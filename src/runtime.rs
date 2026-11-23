@@ -1,0 +1,986 @@
+use crate::audio::{AudioMonitor, AudioStatus, REFILL_INTERVAL, SpeakerOutput};
+use crate::circuit::{Circuit, Kind, Node, Signal};
+use crate::keypad::KeypadMode;
+use crate::peripherals::Peripherals;
+use crate::sim::{Kernel, SignalView, Simulator, TruthTable};
+use std::collections::VecDeque;
+use std::sync::{
+    Arc, Mutex,
+    mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+};
+use std::time::{Duration, Instant};
+
+pub const SAMPLE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 120);
+const CLOCK_POLL_INTERVAL: Duration = Duration::from_millis(1);
+const TELNET_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const CLOCK_SLICE: Duration = Duration::from_millis(3);
+const MAX_CLOCK_LAG: Duration = Duration::from_millis(100);
+const HISTORY_LENGTH: usize = 96;
+
+#[derive(Clone, Default)]
+pub struct SimulationFrame {
+    pub signals: SignalView,
+    pub trace: VecDeque<Vec<Signal>>,
+    pub updates: u64,
+    pub clock_limited: bool,
+    pub audio_status: AudioStatus,
+    pub io_active: bool,
+    revision: u64,
+    serial: u64,
+}
+
+impl SimulationFrame {
+    pub fn without_node(
+        &self,
+        index: usize,
+        previous_count: usize,
+        timing_column: Option<usize>,
+    ) -> Self {
+        let mut preview = self.clone();
+        preview.signals.remove_root_node(index, previous_count);
+        if let Some(column) = timing_column {
+            for row in &mut preview.trace {
+                row.remove(column);
+            }
+        }
+        preview
+    }
+}
+
+pub enum Command {
+    Replace { circuit: Circuit, preserve: bool },
+    UpdateRectangle(usize, Box<Node>),
+    Run(bool),
+    SetKernel(Kernel),
+    Step,
+    Pulse(usize),
+    ToggleInput(usize),
+    ToggleBit(usize, u8),
+    ButtonPressed(usize, bool),
+    KeypadTone(usize, Option<u8>),
+    SetInput(usize, Signal),
+    PeripheralBytes(usize, Vec<u8>),
+    ShowTrace(bool),
+}
+
+struct Request {
+    command: Command,
+    revision: u64,
+    serial: u64,
+}
+
+type Latest = Arc<Mutex<Option<Arc<SimulationFrame>>>>;
+
+pub struct Runtime {
+    sender: Sender<Request>,
+    latest: Latest,
+    audio_monitor: Arc<AudioMonitor>,
+    revision: u64,
+    serial: u64,
+    #[cfg(test)]
+    manual: Option<Engine>,
+}
+
+impl Runtime {
+    #[cfg(test)]
+    pub fn new(circuit: Circuit) -> Self {
+        Self::with_audio(circuit, false)
+    }
+
+    pub fn with_audio(circuit: Circuit, audio_enabled: bool) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let latest = Latest::default();
+        let worker_latest = Arc::clone(&latest);
+        let audio_monitor = Arc::new(AudioMonitor::default());
+        let worker_audio = Arc::clone(&audio_monitor);
+        std::thread::Builder::new()
+            .name("circuit simulator".into())
+            .spawn(move || {
+                run_worker(
+                    circuit,
+                    receiver,
+                    worker_latest,
+                    audio_enabled,
+                    worker_audio,
+                )
+            })
+            .expect("start circuit simulator");
+        Self {
+            sender,
+            latest,
+            audio_monitor,
+            revision: 0,
+            serial: 1,
+            #[cfg(test)]
+            manual: None,
+        }
+    }
+
+    pub fn send(&mut self, command: Command) {
+        if matches!(command, Command::Replace { .. }) {
+            self.revision += 1;
+        }
+        self.serial += 1;
+        let request = Request {
+            command,
+            revision: self.revision,
+            serial: self.serial,
+        };
+        #[cfg(test)]
+        if let Some(engine) = &mut self.manual {
+            engine.handle(request, engine.now);
+            publish(&self.latest, engine.frame());
+            return;
+        }
+        self.sender
+            .send(request)
+            .expect("circuit simulator stopped");
+    }
+
+    pub fn sample(&self) -> Option<Arc<SimulationFrame>> {
+        let guard = self.latest.try_lock().ok()?;
+        let frame = guard.as_ref()?;
+        (frame.revision == self.revision).then(|| Arc::clone(frame))
+    }
+
+    pub fn audio_monitor(&self) -> &AudioMonitor {
+        &self.audio_monitor
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn is_current(&self, frame: &SimulationFrame) -> bool {
+        frame.revision == self.revision && frame.serial == self.serial
+    }
+
+    #[cfg(test)]
+    pub fn manual(circuit: Circuit) -> Self {
+        let (sender, _) = mpsc::channel();
+        let engine = Engine::new(circuit, false);
+        let latest = Latest::default();
+        publish(&latest, engine.frame());
+        Self {
+            sender,
+            latest,
+            audio_monitor: Arc::new(AudioMonitor::default()),
+            revision: 0,
+            serial: 1,
+            manual: Some(engine),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn advance(&mut self, now: f64) -> Option<f64> {
+        let engine = self.manual.as_mut().unwrap();
+        engine.now = now;
+        let delay = engine.advance(now, None);
+        publish(&self.latest, engine.frame());
+        delay
+    }
+
+    #[cfg(test)]
+    pub fn set_time(&mut self, now: f64) {
+        self.manual.as_mut().unwrap().now = now;
+    }
+
+    #[cfg(test)]
+    pub fn next_edge(&self) -> f64 {
+        self.manual.as_ref().unwrap().clocks[0].deadline.unwrap()
+    }
+}
+
+type TruthResult = Result<TruthTable, &'static str>;
+
+#[derive(Default)]
+pub struct TruthTask {
+    pending: Option<(u64, Receiver<TruthResult>)>,
+}
+
+impl TruthTask {
+    pub fn poll(&mut self, revision: u64, circuit: &Circuit) -> Option<TruthResult> {
+        if let Some((running_revision, receiver)) = &self.pending {
+            let finished = match receiver.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => Err("Truth table calculation stopped."),
+            };
+            let matches = *running_revision == revision;
+            self.pending = None;
+            if matches {
+                return Some(finished);
+            }
+        }
+        let (sender, receiver) = mpsc::channel();
+        let circuit = circuit.clone();
+        if std::thread::Builder::new()
+            .name("truth table".into())
+            .spawn(move || {
+                let _ = sender.send(TruthTable::analyze(&circuit));
+            })
+            .is_err()
+        {
+            return Some(Err("Could not start truth table calculation."));
+        }
+        self.pending = Some((revision, receiver));
+        None
+    }
+}
+
+struct Clock {
+    index: usize,
+    durations: [f64; 2],
+    deadline: Option<f64>,
+}
+
+impl Clock {
+    fn duration(&self, level: Signal) -> f64 {
+        self.durations[usize::from(level == Signal::Bits(1, 1))]
+    }
+}
+
+struct Engine {
+    circuit: Circuit,
+    sim: Simulator,
+    audio: Option<SpeakerOutput>,
+    peripherals: Peripherals,
+    network: bool,
+    clocks: Vec<Clock>,
+    timing: Vec<usize>,
+    trace: VecDeque<Vec<Signal>>,
+    capture_trace: bool,
+    updates: u64,
+    running: bool,
+    paused_at: Option<f64>,
+    clock_limited: bool,
+    revision: u64,
+    serial: u64,
+    #[cfg(test)]
+    now: f64,
+}
+
+impl Engine {
+    fn new(circuit: Circuit, network: bool) -> Self {
+        let mut sim = Simulator::new(&circuit);
+        let peripherals = Peripherals::build(&mut sim, Peripherals::default(), network, false);
+        let mut engine = Self {
+            clocks: automatic_clocks(&circuit),
+            timing: timing_indices(&circuit).collect(),
+            circuit,
+            sim,
+            audio: None,
+            peripherals,
+            network,
+            trace: VecDeque::with_capacity(HISTORY_LENGTH),
+            capture_trace: false,
+            updates: 0,
+            running: true,
+            paused_at: None,
+            clock_limited: false,
+            revision: 0,
+            serial: 1,
+            #[cfg(test)]
+            now: 0.0,
+        };
+        engine.record();
+        engine
+    }
+
+    fn handle(&mut self, request: Request, now: f64) {
+        self.serial = request.serial;
+        self.revision = request.revision;
+        match request.command {
+            Command::Replace { circuit, preserve } => self.replace(circuit, preserve, now),
+            Command::SetKernel(kernel) => self.sim.set_kernel(kernel),
+            Command::Run(running) => {
+                if self.running && !running {
+                    self.paused_at = Some(now);
+                } else if !self.running
+                    && running
+                    && let Some(pause) = self.paused_at.take()
+                {
+                    for deadline in self
+                        .clocks
+                        .iter_mut()
+                        .filter_map(|clock| clock.deadline.as_mut())
+                    {
+                        *deadline += (now - pause).max(0.0);
+                    }
+                    self.peripherals.shift((now - pause).max(0.0));
+                }
+                if self.running != running
+                    && let Some(audio) = &mut self.audio
+                {
+                    audio.restart(&self.sim, now);
+                }
+                self.running = running;
+                self.clock_limited = false;
+            }
+            Command::Step => {
+                if self.running {
+                    self.paused_at = Some(now);
+                }
+                self.running = false;
+                self.clock_limited = false;
+                for clock in &mut self.clocks {
+                    clock.deadline = None;
+                }
+                for (index, node) in self.circuit.nodes.iter().enumerate() {
+                    if node.kind == Kind::Clock {
+                        self.sim.set_source(
+                            index,
+                            node.next_single_bit_value(self.sim.source_value(index)),
+                        );
+                    }
+                }
+                self.settle(now);
+                if let Some(audio) = &mut self.audio {
+                    audio.restart(&self.sim, now);
+                }
+            }
+            Command::Pulse(index) => {
+                self.toggle_input(index);
+                if let Some(clock) = self.clocks.iter_mut().find(|clock| clock.index == index) {
+                    clock.deadline = self
+                        .running
+                        .then(|| now + clock.duration(self.sim.source_value(index)));
+                }
+                self.settle(now);
+            }
+            Command::ToggleInput(index) => {
+                self.toggle_input(index);
+                self.settle(now);
+            }
+            Command::ToggleBit(index, bit) => {
+                let node = &self.circuit.nodes[index];
+                if (node.kind == Kind::DipSwitch
+                    || node.kind == Kind::DigitKeypad && node.keypad_mode != KeypadMode::Tone)
+                    && bit < node.bits
+                {
+                    let value = match self.sim.source_value(index) {
+                        Signal::Bits(value, _) => value,
+                        _ => 0,
+                    };
+                    self.sim
+                        .set_source(index, Signal::Bits(value ^ (1 << bit), node.bits));
+                    self.settle(now);
+                }
+            }
+            Command::SetInput(index, signal) => {
+                self.sim.set_source(index, signal);
+                self.settle(now);
+            }
+            Command::ButtonPressed(index, pressed) => {
+                self.sim.press_button(index, pressed);
+                self.settle(now);
+            }
+            Command::KeypadTone(index, key) => {
+                self.peripherals.keypad_button(
+                    &mut self.sim,
+                    index,
+                    key,
+                    self.paused_at.unwrap_or(now),
+                    self.running,
+                );
+                self.settle(now);
+            }
+            Command::ShowTrace(show) => self.capture_trace = show,
+            Command::PeripheralBytes(index, bytes) => {
+                self.peripherals.enqueue(&mut self.sim, index, &bytes);
+            }
+            Command::UpdateRectangle(index, node) => {
+                // Keep the edit baseline current without disturbing the running circuit.
+                self.circuit.nodes[index] = *node;
+            }
+        }
+    }
+
+    fn replace(&mut self, circuit: Circuit, preserve: bool, now: f64) {
+        let mut clocks = automatic_clocks(&circuit);
+        if preserve && self.circuit.nodes.len() == circuit.nodes.len() {
+            let mut previous = self.clocks.iter().peekable();
+            for clock in &mut clocks {
+                while previous.peek().is_some_and(|old| old.index < clock.index) {
+                    previous.next();
+                }
+                if let Some(old) = previous.peek()
+                    && old.index == clock.index
+                    && old.durations == clock.durations
+                {
+                    clock.deadline = old.deadline;
+                }
+            }
+        } else {
+            self.paused_at = None;
+        }
+        self.clocks = clocks;
+        self.timing = timing_indices(&circuit).collect();
+        self.sim = if preserve {
+            self.sim.after_edit(&self.circuit, &circuit)
+        } else {
+            Simulator::with_kernel(&circuit, self.sim.kernel())
+        };
+        self.peripherals = Peripherals::build(
+            &mut self.sim,
+            std::mem::take(&mut self.peripherals),
+            self.network,
+            preserve,
+        );
+        if let Some(audio) = &mut self.audio {
+            audio.configure(&self.sim, now);
+        }
+        self.circuit = circuit;
+        self.trace.clear();
+        self.updates = 0;
+        self.clock_limited = false;
+        self.record();
+    }
+
+    fn toggle_input(&mut self, index: usize) {
+        let value = self.circuit.nodes[index].next_single_bit_value(self.sim.source_value(index));
+        self.sim.set_source(index, value);
+    }
+
+    fn settle(&mut self, now: f64) {
+        self.sim.settle();
+        self.peripherals.observe(&self.sim, now);
+        if let Some(audio) = &mut self.audio {
+            audio.update_level(&self.sim);
+        }
+        self.updates += 1;
+        self.record();
+    }
+
+    fn record(&mut self) {
+        if self.timing.is_empty() {
+            return;
+        }
+        let mut sample = if self.trace.len() == HISTORY_LENGTH {
+            self.trace.pop_front().unwrap()
+        } else {
+            Vec::with_capacity(self.timing.len())
+        };
+        sample.clear();
+        sample.extend(
+            self.timing
+                .iter()
+                .map(|&index| self.sim.read_node(index, &self.circuit.nodes[index])),
+        );
+        self.trace.push_back(sample);
+    }
+
+    fn advance(&mut self, now: f64, stop: Option<Instant>) -> Option<f64> {
+        const EDGE_BUDGET: usize = 512;
+        if !self.running {
+            return None;
+        }
+        self.peripherals.arm(now);
+        for clock in &mut self.clocks {
+            if clock.deadline.is_none() {
+                clock.deadline = Some(now + clock.duration(self.sim.source_value(clock.index)));
+            }
+        }
+        for batch in 0..=EDGE_BUDGET {
+            let next = self
+                .clocks
+                .iter()
+                .filter_map(|clock| clock.deadline)
+                .chain(self.peripherals.deadline())
+                .min_by(f64::total_cmp)?;
+            if next > now {
+                if batch > 0 {
+                    self.clock_limited = false;
+                }
+                return Some(next - now);
+            }
+            let slice_done = batch > 0 && stop.is_some_and(|deadline| Instant::now() >= deadline);
+            if batch == EDGE_BUDGET || slice_done && now - next >= MAX_CLOCK_LAG.as_secs_f64() {
+                // Rebase an excessive backlog without dropping or reordering edges.
+                let retry = CLOCK_POLL_INTERVAL.as_secs_f64();
+                for clock in &mut self.clocks {
+                    *clock.deadline.as_mut().unwrap() += now - next + retry;
+                }
+                self.peripherals.shift(now - next + retry);
+                self.clock_limited = true;
+                return Some(retry);
+            }
+            if slice_done {
+                self.clock_limited = true;
+                return Some(0.0);
+            }
+            if let Some(audio) = &mut self.audio {
+                audio.render_to(next);
+            }
+            self.peripherals.tick(&mut self.sim, next);
+            for clock in &mut self.clocks {
+                if clock
+                    .deadline
+                    .is_some_and(|deadline| (deadline - next).abs() < 1e-9)
+                {
+                    let value = self.circuit.nodes[clock.index]
+                        .next_single_bit_value(self.sim.source_value(clock.index));
+                    self.sim.set_source(clock.index, value);
+                    clock.deadline = Some(next + clock.duration(value));
+                }
+            }
+            self.settle(next);
+        }
+        unreachable!()
+    }
+
+    fn refill_audio(&mut self, time: f64, next_edge: Option<f64>) -> bool {
+        if let Some(audio) = &mut self.audio
+            && self.running
+            && audio.producing()
+        {
+            if next_edge != Some(0.0) {
+                audio.render_to(time);
+            }
+            audio.flush();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn frame(&self) -> SimulationFrame {
+        SimulationFrame {
+            signals: self.sim.signal_view(),
+            trace: if self.capture_trace {
+                self.trace.clone()
+            } else {
+                VecDeque::new()
+            },
+            updates: self.updates,
+            clock_limited: self.clock_limited,
+            audio_status: self
+                .audio
+                .as_ref()
+                .map_or(AudioStatus::Idle, |audio| audio.status(self.running)),
+            io_active: self.peripherals.network_active()
+                || self.running && self.peripherals.active(),
+            revision: self.revision,
+            serial: self.serial,
+        }
+    }
+}
+
+fn publish(latest: &Latest, frame: SimulationFrame) {
+    let frame = Arc::new(frame);
+    // Keep allocation and reclamation outside the shared lock.
+    let previous = latest.lock().unwrap().replace(frame);
+    drop(previous);
+}
+
+fn run_worker(
+    circuit: Circuit,
+    receiver: Receiver<Request>,
+    latest: Latest,
+    audio_enabled: bool,
+    monitor: Arc<AudioMonitor>,
+) {
+    let mut engine = Engine::new(circuit, audio_enabled);
+    if audio_enabled {
+        let mut audio = SpeakerOutput::with_monitor(monitor);
+        audio.configure(&engine.sim, 0.0);
+        engine.audio = Some(audio);
+    }
+    let origin = Instant::now();
+    let mut published_at = origin;
+    let mut published_updates = 0;
+    let mut published_limited = false;
+    let mut next_telnet_poll = 0.0;
+    publish(&latest, engine.frame());
+    loop {
+        let now = Instant::now();
+        let seconds = now.duration_since(origin).as_secs_f64();
+        if engine.peripherals.network_active() && seconds >= next_telnet_poll {
+            if engine.peripherals.poll_network(&mut engine.sim) {
+                publish(&latest, engine.frame());
+            }
+            next_telnet_poll = seconds + TELNET_POLL_INTERVAL.as_secs_f64();
+        }
+        let next_edge = engine.advance(seconds, Some(now + CLOCK_SLICE));
+        let audio_active = engine.refill_audio(seconds, next_edge);
+        let changed =
+            engine.updates != published_updates || engine.clock_limited != published_limited;
+        if changed && published_at.elapsed() >= SAMPLE_INTERVAL {
+            publish(&latest, engine.frame());
+            published_at = Instant::now();
+            published_updates = engine.updates;
+            published_limited = engine.clock_limited;
+        }
+
+        let mut delay = next_edge.map(|secs| {
+            let spent = now.elapsed().as_secs_f64();
+            if secs == 0.0 {
+                Duration::ZERO
+            } else {
+                Duration::from_secs_f64((secs - spent).max(0.0)).max(CLOCK_POLL_INTERVAL)
+            }
+        });
+        if engine.updates != published_updates || engine.clock_limited != published_limited {
+            let until_sample = SAMPLE_INTERVAL.saturating_sub(published_at.elapsed());
+            delay = Some(delay.map_or(until_sample, |delay| delay.min(until_sample)));
+        }
+        if audio_active {
+            delay = Some(delay.map_or(REFILL_INTERVAL, |delay| delay.min(REFILL_INTERVAL)));
+        }
+        if engine.peripherals.network_active() {
+            let poll = Duration::from_secs_f64((next_telnet_poll - seconds).max(0.0));
+            delay = Some(delay.map_or(poll, |delay| delay.min(poll)));
+        }
+        let request = match delay {
+            Some(delay) => match receiver.recv_timeout(delay) {
+                Ok(request) => request,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+            None => match receiver.recv() {
+                Ok(request) => request,
+                Err(_) => break,
+            },
+        };
+        let now = Instant::now();
+        let seconds = now.duration_since(origin).as_secs_f64();
+        let next = engine.advance(seconds, Some(now + CLOCK_SLICE));
+        engine.refill_audio(seconds, next);
+        engine.handle(request, seconds);
+        publish(&latest, engine.frame());
+        published_at = Instant::now();
+        published_updates = engine.updates;
+        published_limited = engine.clock_limited;
+    }
+}
+
+fn automatic_clocks(circuit: &Circuit) -> Vec<Clock> {
+    circuit
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| {
+            (node.kind == Kind::Clock && node.realtime).then(|| {
+                let frequency = node.frequency.max(1);
+                let micros = 500_000 / frequency;
+                let period = if micros == 0 {
+                    0.5 / f64::from(frequency)
+                } else {
+                    f64::from(micros) / 1_000_000.0
+                };
+                let high = f64::from(node.duty.clamp(1, 99)) / 100.0;
+                Clock {
+                    index,
+                    durations: [2.0 * period * (1.0 - high), 2.0 * period * high],
+                    deadline: None,
+                }
+            })
+        })
+        .collect()
+}
+
+pub fn timing_indices(circuit: &Circuit) -> impl Iterator<Item = usize> {
+    circuit
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| {
+            ((node.kind.sink() && node.kind != Kind::MatrixDisplay)
+                || node.kind.live_source()
+                || node.kind.button()
+                || node.kind.stores_data())
+            .then_some(index)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::examples::Example;
+
+    #[test]
+    fn capture_556_hz_from_the_live_audio_worker() {
+        let Some(folder) = std::env::var_os("LOGICRAFT_556_CAPTURE") else {
+            return;
+        };
+        let mut circuit = Example::PwmTone.circuit();
+        circuit.nodes[0].frequency = 556;
+        circuit.nodes[0].duty = 50;
+        let runtime = Runtime::with_audio(circuit, true);
+        let start = Instant::now();
+        // Sample at the normal editor rate while the real host callback runs.
+        while start.elapsed() < Duration::from_secs(5) {
+            std::hint::black_box(runtime.sample());
+            std::thread::sleep(SAMPLE_INTERVAL);
+        }
+        assert!(
+            runtime
+                .sample()
+                .is_some_and(|frame| frame.audio_status == AudioStatus::Playing)
+        );
+        runtime
+            .audio_monitor()
+            .capture_diagnostics(std::path::Path::new(&folder));
+    }
+
+    #[test]
+    fn keypad_tone_pwm_reaches_the_speaker_and_stops_after_a_short_tap() {
+        use crate::circuit::Point;
+        let mut runtime = Runtime::manual(Example::TelephoneKeypad.circuit());
+        runtime.send(Command::KeypadTone(0, Some(10)));
+        runtime.advance(0.0);
+        assert_eq!(
+            current(&runtime).signals.at(Point(240, 0)),
+            Signal::Bits(1, 1)
+        );
+        runtime.advance(0.00003);
+        assert_eq!(
+            current(&runtime).signals.at(Point(240, 0)),
+            Signal::Bits(0, 1)
+        );
+        runtime.send(Command::KeypadTone(0, None));
+        for step in 1..50 {
+            runtime.advance(f64::from(step) / 1_000.0);
+        }
+        assert!(current(&runtime).io_active);
+        runtime.advance(0.051);
+        let frame = current(&runtime);
+        assert!(!frame.io_active);
+        assert_eq!(frame.signals.at(Point(240, 0)), Signal::Bits(0, 1));
+    }
+
+    #[test]
+    fn keyboard_uart_feeds_terminal_at_configured_baud_across_pause() {
+        let mut circuit = Example::TerminalKeyboard.circuit();
+        for node in &mut circuit.nodes {
+            node.terminal.baud = 1_200;
+        }
+        let mut runtime = Runtime::manual(circuit);
+        runtime.send(Command::PeripheralBytes(0, b"A\r\n\x1b[31mB".to_vec()));
+        runtime.advance(0.0);
+        assert_eq!(
+            current(&runtime).signals.at(crate::circuit::Point(280, 0)),
+            Signal::Bits(0, 1)
+        );
+        runtime.advance(0.002);
+        runtime.send(Command::Run(false));
+        runtime.advance(1.0);
+        assert_eq!(
+            current(&runtime)
+                .signals
+                .terminal(0, 1)
+                .unwrap()
+                .screen
+                .cells[0]
+                .byte,
+            b' '
+        );
+        runtime.send(Command::Run(true));
+        runtime.advance(1.1);
+        let frame = current(&runtime);
+        let screen = &frame.signals.terminal(0, 1).unwrap().screen;
+        assert_eq!(screen.cells[0].byte, b'A');
+        assert_eq!(screen.cells[screen.columns].byte, b'B');
+        assert_eq!(screen.cells[screen.columns].fg, 1);
+    }
+
+    #[test]
+    fn switching_kernels_preserves_a_running_uart_frame() {
+        let mut runtime = Runtime::manual(Example::TerminalKeyboard.circuit());
+        runtime.send(Command::PeripheralBytes(0, b"ABC".to_vec()));
+        runtime.advance(0.0004);
+        runtime.send(Command::SetKernel(Kernel::Dirty));
+        runtime.advance(0.0015);
+        runtime.send(Command::SetKernel(Kernel::FullScan));
+        runtime.advance(0.004);
+        let frame = current(&runtime);
+        let screen = &frame.signals.terminal(0, 1).unwrap().screen;
+        assert!(
+            screen
+                .cells
+                .iter()
+                .zip(b"ABC")
+                .all(|(cell, &byte)| cell.byte == byte)
+        );
+    }
+
+    #[test]
+    fn ps2_clocked_frame_has_start_data_odd_parity_and_stop() {
+        use crate::circuit::Point;
+        use crate::terminal::KeyboardMode;
+        let mut circuit = Example::TerminalKeyboard.circuit();
+        circuit.nodes.truncate(1);
+        circuit.wires.clear();
+        circuit.nodes[0].terminal.keyboard_mode = KeyboardMode::Ps2;
+        let mut runtime = Runtime::manual(circuit);
+        runtime.send(Command::PeripheralBytes(0, vec![0x1c]));
+        runtime.advance(0.0);
+        let mut bits = Vec::new();
+        for bit in 0..11 {
+            runtime.advance((f64::from(bit * 3 + 1) + 0.1) / 36_000.0);
+            let frame = current(&runtime);
+            assert_eq!(frame.signals.at(Point(140, 20)), Signal::Bits(0, 1));
+            bits.push(frame.signals.at(Point(140, 0)));
+        }
+        assert_eq!(
+            bits,
+            [0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1].map(|bit| Signal::Bits(bit, 1))
+        );
+    }
+
+    #[test]
+    fn deletion_preview_keeps_surviving_signals_and_timing_columns_aligned() {
+        let circuit = Example::HalfAdder.circuit();
+        let mut runtime = Runtime::manual(circuit.clone());
+        runtime.send(Command::ShowTrace(true));
+        let frame = current(&runtime);
+        let mut remaining = circuit.clone();
+        remaining.nodes.remove(0);
+        let preview = frame.without_node(0, circuit.nodes.len(), Some(0));
+        assert_eq!(preview.updates, frame.updates);
+        for (index, node) in remaining.nodes.iter().enumerate() {
+            assert_eq!(
+                preview.signals.read_node(index, node),
+                frame.signals.read_node(index + 1, node),
+            );
+        }
+        assert_eq!(preview.trace[0].as_slice(), &frame.trace[0][1..]);
+        let powered_wire = circuit.wires[0].0;
+        assert_eq!(preview.signals.at(powered_wire), Signal::Bits(1, 1));
+
+        remaining.nodes.remove(0);
+        let preview = preview.without_node(0, remaining.nodes.len() + 1, Some(0));
+        assert_eq!(preview.trace[0].as_slice(), &frame.trace[0][2..]);
+        assert_eq!(
+            preview.signals.read_node(2, &remaining.nodes[2]),
+            Signal::Bits(1, 1),
+        );
+
+        runtime.send(Command::Replace {
+            circuit: remaining,
+            preserve: true,
+        });
+        assert!(!runtime.is_current(&preview));
+        assert_eq!(current(&runtime).signals.at(powered_wire), Signal::Z);
+    }
+
+    fn current(runtime: &Runtime) -> Arc<SimulationFrame> {
+        let start = Instant::now();
+        loop {
+            if let Some(frame) = runtime.sample()
+                && runtime.is_current(&frame)
+            {
+                return frame;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "worker did not respond"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn asymmetric_clock_preserves_full_cycle_and_reschedules_manual_edges() {
+        let mut circuit = Example::PwmTone.circuit();
+        circuit.nodes[0].frequency = 1;
+        circuit.nodes[0].duty = 25;
+        let mut runtime = Runtime::manual(circuit);
+        assert_eq!(runtime.advance(0.0), Some(0.75));
+        assert_eq!(runtime.advance(0.75), Some(0.25));
+        assert_eq!(
+            current(&runtime).signals.source_value(0),
+            Signal::Bits(1, 1)
+        );
+        assert_eq!(runtime.advance(1.0), Some(0.75));
+        assert_eq!(
+            current(&runtime).signals.source_value(0),
+            Signal::Bits(0, 1)
+        );
+        runtime.set_time(1.125);
+        runtime.send(Command::Pulse(0));
+        assert_eq!(runtime.advance(1.125), Some(0.25));
+        assert_eq!(runtime.advance(1.375), Some(0.75));
+        assert_eq!(current(&runtime).updates, 4);
+    }
+
+    #[test]
+    fn five_kilohertz_counter_keeps_running_without_ui_frames() {
+        let mut circuit = Example::AutomaticCounter.circuit();
+        let clock = circuit
+            .nodes
+            .iter_mut()
+            .find(|node| node.kind == Kind::Clock)
+            .unwrap();
+        clock.frequency = 5_000;
+        let output = circuit
+            .nodes
+            .iter()
+            .position(|node| node.label == "Q")
+            .unwrap();
+        let output_node = circuit.nodes[output].clone();
+        let mut runtime = Runtime::new(circuit);
+        runtime.send(Command::ShowTrace(true));
+        let start_frame = current(&runtime);
+        let start = Instant::now();
+        // No views or sampling calls are active during the first interval.
+        std::thread::sleep(Duration::from_millis(250));
+        let middle = current(&runtime);
+        let unattended =
+            (middle.updates - start_frame.updates) as f64 / start.elapsed().as_secs_f64();
+        let start = Instant::now();
+        let mut frames = 0;
+        let mut previous = middle.clone();
+        while start.elapsed() < Duration::from_millis(250) {
+            std::thread::sleep(SAMPLE_INTERVAL);
+            if let Some(frame) = runtime.sample()
+                && !Arc::ptr_eq(&frame, &previous)
+            {
+                previous = frame;
+                frames += 1;
+            }
+        }
+        let sampled = (previous.updates - middle.updates) as f64 / start.elapsed().as_secs_f64();
+        eprintln!(
+            "5 kHz counter: {unattended:.0} updates/s without sampling; {sampled:.0} updates/s with {frames} snapshots in 250 ms"
+        );
+        assert!(unattended > 4000.0 && sampled > 4000.0);
+        assert!(frames <= 31);
+        assert_eq!(previous.trace.len(), HISTORY_LENGTH);
+        let expected = previous.updates.div_ceil(2) % 16;
+        assert_eq!(
+            previous.signals.read_node(output, &output_node),
+            Signal::Bits(expected, 4)
+        );
+
+        runtime.send(Command::Run(false));
+        let paused = current(&runtime);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(current(&runtime).updates, paused.updates);
+        runtime.send(Command::Step);
+        assert_eq!(current(&runtime).updates, paused.updates + 1);
+    }
+
+    #[test]
+    fn queued_input_and_edits_preserve_state_and_hide_old_topology() {
+        let mut circuit = Example::HalfAdder.circuit();
+        let mut runtime = Runtime::new(circuit.clone());
+        assert_eq!(
+            current(&runtime).signals.source_value(1),
+            Signal::Bits(0, 1)
+        );
+        runtime.send(Command::ToggleInput(1));
+        circuit.nodes[1].label = "Renamed B".to_owned();
+        runtime.send(Command::Replace {
+            circuit,
+            preserve: true,
+        });
+        if let Some(frame) = runtime.sample() {
+            assert_eq!(frame.signals.source_value(1), Signal::Bits(1, 1));
+        }
+        let updated = current(&runtime);
+        assert_eq!(updated.signals.source_value(1), Signal::Bits(1, 1));
+        assert_eq!(updated.signals.source_value(100), Signal::Z);
+        assert_eq!(updated.updates, 0);
+    }
+}

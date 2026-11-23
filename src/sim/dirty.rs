@@ -1,0 +1,259 @@
+use super::{OSCILLATION_LIMIT, Signal, Simulator, apply_pull, drive};
+use crate::circuit::{Kind, OSCILLATION_GRACE};
+
+struct Net {
+    readers: Vec<usize>,
+    drivers: Vec<(usize, usize)>,
+    base: Signal,
+    pull: Signal,
+}
+
+pub(super) struct DirtyScheduler {
+    nets: Vec<Net>,
+    active_nodes: Vec<usize>,
+    queued: Vec<bool>,
+    pending: Vec<usize>,
+    touched: Vec<bool>,
+    resolve: Vec<usize>,
+}
+
+impl DirtyScheduler {
+    pub(super) fn new(sim: &Simulator) -> Self {
+        let connections = &sim.view.connections;
+        let mut nets: Vec<_> = (0..connections.width_masks.len())
+            .map(|_| Net {
+                readers: Vec::new(),
+                drivers: Vec::new(),
+                base: Signal::Z,
+                pull: Signal::Z,
+            })
+            .collect();
+        for &net in &connections.mismatched_nets {
+            nets[net].base = Signal::Conflict;
+        }
+        let mut active_nodes = Vec::new();
+        for (index, pins) in connections.pins.iter().enumerate() {
+            let (inputs, outputs) = pins.split_at(connections.input_counts[index]);
+            if !outputs.is_empty() || sim.nodes[index].node.kind == Kind::MatrixDisplay {
+                active_nodes.push(index);
+                for &net in inputs {
+                    nets[net].readers.push(index);
+                }
+            }
+            // Conflict and Unknown make the existing driver fold order-sensitive.
+            for (output, &net) in outputs.iter().enumerate() {
+                nets[net].drivers.push((index, output));
+            }
+        }
+        for &(net, pull) in &connections.pulls {
+            nets[net].pull = pull;
+        }
+        let mut scheduler = Self {
+            touched: vec![false; nets.len()],
+            queued: vec![false; sim.nodes.len()],
+            pending: Vec::new(),
+            resolve: Vec::new(),
+            nets,
+            active_nodes,
+        };
+        scheduler.restart();
+        scheduler
+    }
+
+    fn restart(&mut self) {
+        self.pending.clear();
+        self.queued.fill(false);
+        for &node in &self.active_nodes {
+            self.pending.push(node);
+            self.queued[node] = true;
+        }
+        self.resolve.clear();
+        self.resolve.extend(0..self.nets.len());
+        self.touched.fill(true);
+    }
+
+    pub(super) fn queue(&mut self, node: usize) {
+        if !std::mem::replace(&mut self.queued[node], true) {
+            self.pending.push(node);
+        }
+    }
+
+    pub(super) fn settle(&mut self, sim: &mut Simulator) {
+        let limit = OSCILLATION_LIMIT + OSCILLATION_GRACE;
+        for delta in 0..=limit {
+            let (mut evaluator, nodes, outputs) = sim.evaluation();
+            for node in self.pending.drain(..) {
+                self.queued[node] = false;
+                evaluator.evaluate(node, &nodes[node], &mut outputs[node]);
+                let connections = &evaluator.view.connections;
+                let output_nets = &connections.pins[node][connections.input_counts[node]..];
+                for &net in output_nets {
+                    if !std::mem::replace(&mut self.touched[net], true) {
+                        self.resolve.push(net);
+                    }
+                }
+            }
+            // All evaluations above sampled the previous delta. Net resolution
+            // depends only on driver outputs, so publishing here is safe.
+            for index in self.resolve.drain(..) {
+                self.touched[index] = false;
+                let net = &self.nets[index];
+                let mut value = net.base;
+                for &(node, output) in &net.drivers {
+                    drive(&mut value, sim.outputs[node][output]);
+                }
+                apply_pull(&mut value, net.pull);
+                if sim.view.nets[index] != value {
+                    if delta == limit {
+                        sim.view.nets[index] = Signal::Unknown;
+                        sim.view.oscillating = true;
+                    } else {
+                        sim.view.nets[index] = value;
+                        for &node in &net.readers {
+                            if !std::mem::replace(&mut self.queued[node], true) {
+                                self.pending.push(node);
+                            }
+                        }
+                    }
+                }
+            }
+            if self.pending.is_empty() {
+                if sim.view.oscillating {
+                    self.restart();
+                }
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::circuit::{Circuit, Node, Point, Wire};
+    use crate::examples::Example;
+    use crate::sim::{Kernel, bits};
+
+    fn assert_same(full: &Simulator, dirty: &Simulator, context: &str) {
+        assert_eq!(full.view.nets, dirty.view.nets, "{context}: nets");
+        assert_eq!(full.outputs, dirty.outputs, "{context}: drivers");
+        assert_eq!(full.view.oscillating, dirty.view.oscillating, "{context}");
+        assert_eq!(full.memory, dirty.memory, "{context}: memory");
+        assert_eq!(full.last_clock, dirty.last_clock, "{context}: clocks");
+        assert_eq!(
+            full.pending_delays, dirty.pending_delays,
+            "{context}: delays"
+        );
+        assert_eq!(full.button_pulses, dirty.button_pulses, "{context}: pulses");
+        assert_eq!(
+            full.view.matrices.len(),
+            dirty.view.matrices.len(),
+            "{context}"
+        );
+        for (key, frame) in full.view.matrices.iter() {
+            let other = &dirty.view.matrices[key];
+            assert_eq!(frame.visible, other.visible, "{context}: matrix visibility");
+            assert_eq!(frame.pixels, other.pixels, "{context}: matrix pixels");
+        }
+        for (key, bank) in full.view.banks.iter() {
+            let other = &dirty.view.banks[key];
+            assert_eq!(bank.last_write, other.last_write, "{context}: bank write");
+            for address in 0..bank.len() {
+                assert_eq!(
+                    bank.get(address),
+                    other.get(address),
+                    "{context}: bank data"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dirty_matches_full_scan_for_builtin_circuits_and_rewiring() {
+        for &(_, examples) in Example::GROUPS {
+            for &example in examples {
+                let circuit = example.circuit();
+                let mut full = Simulator::new(&circuit);
+                let mut dirty = Simulator::with_kernel(&circuit, Kernel::Dirty);
+                assert_same(&full, &dirty, example.title());
+                for step in 0_u64..48 {
+                    for (index, node) in circuit.nodes.iter().enumerate() {
+                        if node.kind.button() {
+                            let pressed = step % 3 == 0;
+                            full.press_button(index, pressed);
+                            dirty.press_button(index, pressed);
+                        } else if node.kind.live_source() {
+                            let value = match (node.kind, step % 13) {
+                                (Kind::Clock, _) => bits(step & 1, 1),
+                                (Kind::Input, 0) => Signal::Z,
+                                (Kind::Input, 1) => Signal::Unknown,
+                                (Kind::Input, 2) => Signal::Conflict,
+                                _ => bits(step.wrapping_mul(index as u64 + 3), node.bits),
+                            };
+                            full.set_source(index, value);
+                            dirty.set_source(index, value);
+                        } else if node.kind == Kind::DigitKeypad {
+                            full.set_keypad_pwm(index, step & 1 != 0);
+                            dirty.set_keypad_pwm(index, step & 1 != 0);
+                        }
+                    }
+                    full.settle();
+                    dirty.settle();
+                    assert_same(&full, &dirty, example.title());
+                }
+                let mut edited = circuit.clone();
+                edited
+                    .nodes
+                    .push(Node::new(Kind::Note, Point(-1000, -1000), "edit"));
+                let full = full.after_edit(&circuit, &edited);
+                let dirty = dirty.after_edit(&circuit, &edited);
+                assert_eq!(dirty.kernel(), Kernel::Dirty);
+                assert_same(&full, &dirty, example.title());
+            }
+        }
+    }
+
+    #[test]
+    fn dirty_preserves_the_oscillation_limit_and_recovers() {
+        let mut circuit = Circuit::default();
+        let gate = Node::new(Kind::And, Point(100, 0), "");
+        let inverter = Node::new(Kind::Not, Point(220, 0), "");
+        let pin = |node: &Node, index: usize| node.transform(node.pins()[index].offset);
+        let enable = pin(&gate, 1);
+        circuit.nodes = vec![Node::new(Kind::Input, enable, "enable"), gate, inverter];
+        let gate = &circuit.nodes[1];
+        let inverter = &circuit.nodes[2];
+        circuit.wires = vec![
+            Wire(pin(gate, 2), pin(inverter, 0)),
+            Wire(pin(inverter, 1), pin(gate, 0)),
+        ];
+        let mut full = Simulator::new(&circuit);
+        let mut dirty = Simulator::with_kernel(&circuit, Kernel::Dirty);
+        for (level, oscillating) in [(1, true), (0, false), (1, true), (0, false)] {
+            for sim in [&mut full, &mut dirty] {
+                sim.set_source(0, bits(level, 1));
+                sim.settle();
+                assert_eq!(sim.view.oscillating, oscillating);
+            }
+            assert_same(&full, &dirty, "feedback");
+        }
+    }
+
+    #[test]
+    fn dirty_resolves_all_drivers_in_circuit_order() {
+        let mut circuit = Circuit::default();
+        let bus = Point(0, 0);
+        circuit.nodes = (0..3).map(|_| Node::new(Kind::Input, bus, "")).collect();
+        let mut sim = Simulator::with_kernel(&circuit, Kernel::Dirty);
+        sim.set_source(2, Signal::Unknown);
+        sim.settle();
+        assert_eq!(sim.at(bus), Signal::Unknown);
+        // The changed driver is in the middle of the fold.
+        sim.set_source(1, bits(1, 1));
+        sim.settle();
+        assert_eq!(sim.at(bus), Signal::Conflict);
+        sim.set_source(0, Signal::Unknown);
+        sim.settle();
+        assert_eq!(sim.at(bus), Signal::Unknown);
+    }
+}

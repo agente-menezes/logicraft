@@ -1,0 +1,402 @@
+//! Run with `cargo bench --locked --bench execution` from app/.
+//! The timed replay includes input writes, settling and reading the I/O endpoints.
+//! The deterministic fixtures and oracle checks are shared by all timing samples.
+
+#![allow(dead_code, unused_imports)] // The benchmark uses a subset of the application modules.
+
+#[path = "../src/bus.rs"]
+mod bus;
+#[path = "../src/chips.rs"]
+mod chips;
+#[path = "../src/circuit.rs"]
+mod circuit;
+#[path = "../src/displays.rs"]
+mod displays;
+#[path = "../src/examples.rs"]
+mod examples;
+#[path = "../src/keypad.rs"]
+mod keypad;
+#[path = "../src/matrix.rs"]
+mod matrix;
+#[path = "../src/package.rs"]
+mod package;
+#[path = "../src/peripherals.rs"]
+mod peripherals;
+#[path = "../src/rom.rs"]
+mod rom;
+#[path = "../src/sim.rs"]
+mod sim;
+#[path = "../src/subcircuit.rs"]
+mod subcircuit;
+#[path = "../src/terminal.rs"]
+mod terminal;
+
+use circuit::{Circuit, Kind, Node, Point, Signal, Wire};
+use examples::Example;
+use peripherals::Peripherals;
+use sim::{Kernel, Simulator};
+use std::hint::black_box;
+use std::sync::Arc;
+use std::time::Instant;
+
+const UPDATES: usize = 4096;
+const SAMPLES: usize = 9;
+
+#[derive(Clone, Copy)]
+enum Endpoint {
+    Net(Point),
+    Pixel { node: usize, index: usize },
+}
+
+impl Endpoint {
+    fn read(self, sim: &Simulator) -> Signal {
+        match self {
+            Self::Net(point) => sim.at(point),
+            Self::Pixel { node, index } => sim
+                .matrix_pixels(0, node)
+                .map_or(Signal::Unknown, |pixels| bits(pixels[index].into(), 24)),
+        }
+    }
+}
+
+struct Event {
+    writes: Vec<(usize, Signal)>,
+    expected: Vec<Signal>,
+}
+
+impl Event {
+    fn apply(&self, sim: &mut Simulator) {
+        for &(source, value) in &self.writes {
+            sim.set_source(source, value);
+        }
+        sim.settle();
+    }
+}
+
+struct Workload {
+    name: &'static str,
+    circuit: Circuit,
+    endpoints: Vec<Endpoint>,
+    events: Vec<Event>,
+}
+
+impl Workload {
+    fn verify(&self, kernel: Kernel) {
+        let mut sim = Simulator::with_kernel(&self.circuit, kernel);
+        for (update, event) in self.events.iter().enumerate() {
+            event.apply(&mut sim);
+            assert!(!sim.oscillating, "{} update {update}", self.name);
+            for (index, (endpoint, expected)) in
+                self.endpoints.iter().zip(&event.expected).enumerate()
+            {
+                assert_eq!(
+                    endpoint.read(&sim),
+                    *expected,
+                    "{} update {update} endpoint {index}",
+                    self.name
+                );
+            }
+            assert_eq!(event.expected.len(), self.endpoints.len());
+        }
+    }
+
+    fn replay(&self, sim: &mut Simulator) {
+        for event in &self.events {
+            black_box(event).apply(sim);
+            for endpoint in &self.endpoints {
+                black_box(endpoint.read(sim));
+            }
+        }
+    }
+
+    fn measure(&self, kernel: Kernel) {
+        self.verify(kernel);
+        measure(
+            self.name,
+            self.circuit.nodes.len(),
+            || Simulator::with_kernel(black_box(&self.circuit), kernel),
+            |sim| {
+                self.replay(sim);
+                self.events.len()
+            },
+        );
+    }
+}
+
+fn measure<T>(name: &str, nodes: usize, setup: impl Fn() -> T, replay: impl Fn(&mut T) -> usize) {
+    let updates = replay(&mut setup());
+    let mut startup_us = [0.0; SAMPLES];
+    let mut update_ns = [0.0; SAMPLES];
+    for (startup, update) in startup_us.iter_mut().zip(&mut update_ns) {
+        let start = Instant::now();
+        let mut state = setup();
+        *startup = start.elapsed().as_secs_f64() * 1e6;
+
+        let start = Instant::now();
+        let count = replay(&mut state);
+        let elapsed = start.elapsed();
+        assert_eq!(count, updates);
+        *update = elapsed.as_secs_f64() * 1e9 / count as f64;
+    }
+    startup_us.sort_by(f64::total_cmp);
+    update_ns.sort_by(f64::total_cmp);
+    println!(
+        "{name:<22} {nodes:>6} {updates:>8} {:>11.1} {:>13.1}  [{:.1}, {:.1}]",
+        startup_us[SAMPLES / 2],
+        update_ns[SAMPLES / 2],
+        update_ns[0],
+        update_ns[SAMPLES - 1]
+    );
+}
+
+fn bits(value: u64, width: u8) -> Signal {
+    Signal::Bits(value, width)
+}
+
+fn part(kind: Kind, pos: Point, width: u8) -> Node {
+    let mut node = Node::new(kind, pos, "");
+    node.bits = width;
+    node
+}
+
+fn pin(node: &Node, index: usize) -> Point {
+    node.transform(node.pins()[index].offset)
+}
+
+fn inverter_chains(
+    name: &'static str,
+    lanes: usize,
+    depth: usize,
+    active_lanes: usize,
+) -> Workload {
+    let mut circuit = Circuit::default();
+    let mut sources = Vec::new();
+    let mut endpoints = Vec::new();
+    for lane in 0..lanes {
+        let y = lane as i32 * 100;
+        let mut previous = Point(0, y);
+        sources.push(circuit.nodes.len());
+        circuit.nodes.push(part(Kind::Input, previous, 1));
+        for stage in 1..=depth {
+            let node = part(Kind::Not, Point(stage as i32 * 100, y), 1);
+            circuit.wires.push(Wire(previous, pin(&node, 0)));
+            previous = pin(&node, 1);
+            circuit.nodes.push(node);
+        }
+        let output = Point((depth + 1) as i32 * 100, y);
+        circuit.wires.push(Wire(previous, output));
+        circuit.nodes.push(part(Kind::Output, output, 1));
+        endpoints.push(Endpoint::Net(output));
+    }
+    let events = (0..UPDATES)
+        .map(|update| {
+            let level = ((update + 1) & 1) as u64;
+            Event {
+                writes: sources[..active_lanes]
+                    .iter()
+                    .map(|&source| (source, bits(level, 1)))
+                    .collect(),
+                expected: (0..lanes)
+                    .map(|lane| {
+                        let input = if lane < active_lanes { level } else { 0 };
+                        bits(input ^ (depth as u64 & 1), 1)
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    Workload {
+        name,
+        circuit,
+        endpoints,
+        events,
+    }
+}
+
+fn clocked_counter() -> Workload {
+    let circuit = Example::AutomaticCounter.circuit();
+    let clock = circuit
+        .nodes
+        .iter()
+        .position(|n| n.kind == Kind::Clock)
+        .unwrap();
+    let output = circuit.nodes.iter().find(|n| n.label == "Q").unwrap().pos;
+    Workload {
+        name: "clocked-counter",
+        circuit,
+        endpoints: vec![Endpoint::Net(output)],
+        events: (0..UPDATES)
+            .map(|update| Event {
+                writes: vec![(clock, bits(((update + 1) & 1) as u64, 1))],
+                expected: vec![bits(((update / 2 + 1) & 15) as u64, 4)],
+            })
+            .collect(),
+    }
+}
+
+fn shared_rom_bus() -> Workload {
+    let mut circuit = Circuit::default();
+    let mut outputs = Vec::new();
+    for (row, contents) in ["0,1,2,3", "ff,fe,fd,fc"].into_iter().enumerate() {
+        let mut rom = part(Kind::Rom, Point(100, row as i32 * 100), 8);
+        rom.address_bits = 2;
+        rom.rom = Some(Arc::new(rom::RomImage::from_text(contents).unwrap()));
+        circuit.nodes.push(part(Kind::Input, pin(&rom, 0), 2));
+        circuit.nodes.push(part(Kind::Input, pin(&rom, 1), 1));
+        outputs.push(pin(&rom, 2));
+        circuit.nodes.push(rom);
+    }
+    let bus = Point(240, outputs[0].1);
+    let bend = Point(bus.0, outputs[1].1);
+    circuit.wires.extend([
+        Wire(outputs[0], bus),
+        Wire(outputs[1], bend),
+        Wire(bend, bus),
+    ]);
+    circuit.nodes.push(part(Kind::Output, bus, 8));
+    Workload {
+        name: "shared-rom-bus",
+        circuit,
+        endpoints: vec![Endpoint::Net(bus)],
+        events: (0..UPDATES)
+            .map(|update| {
+                let select = update & 3;
+                let address = ((update / 4) & 3) as u64;
+                let unknown = update & 16 != 0;
+                let first = if unknown {
+                    Signal::Unknown
+                } else {
+                    bits(address, 2)
+                };
+                let expected = match select {
+                    0 => Signal::Z,
+                    1 if unknown => Signal::Unknown,
+                    1 => bits(address, 8),
+                    2 => bits(255 - address, 8),
+                    _ if unknown => Signal::Unknown,
+                    _ => Signal::Conflict,
+                };
+                Event {
+                    writes: vec![
+                        (0, first),
+                        (1, bits((select & 1) as u64, 1)),
+                        (3, bits(address, 2)),
+                        (4, bits((select >> 1) as u64, 1)),
+                    ],
+                    expected: vec![expected],
+                }
+            })
+            .collect(),
+    }
+}
+
+fn clocked_display() -> Workload {
+    let mut circuit = Example::PixelPainter.circuit();
+    let index = |label| circuit.nodes.iter().position(|n| n.label == label).unwrap();
+    let color = index("COLOR");
+    let clock = index("CLK");
+    let display = circuit
+        .nodes
+        .iter()
+        .position(|n| n.kind == Kind::MatrixDisplay)
+        .unwrap();
+    // Stage the initial color before the first rising edge.
+    circuit.nodes[color].initial = 0xe0;
+    Workload {
+        name: "clocked-display",
+        circuit,
+        endpoints: vec![Endpoint::Pixel {
+            node: display,
+            index: 2 * 8 + 3,
+        }],
+        events: (0..UPDATES)
+            .map(|update| {
+                let (latched, rgb) = if update & 2 == 0 {
+                    (0xe0, 0xff0000)
+                } else {
+                    (0x03, 0xff)
+                };
+                let rising = update & 1 == 0;
+                Event {
+                    writes: if rising {
+                        vec![(clock, bits(1, 1))]
+                    } else {
+                        vec![(clock, bits(0, 1)), (color, bits(latched ^ 0xe3, 8))]
+                    },
+                    expected: vec![bits(rgb, 24)],
+                }
+            })
+            .collect(),
+    }
+}
+
+fn uart_loopback(kernel: Kernel) {
+    let circuit = Example::TerminalKeyboard.circuit();
+    let keyboard = circuit
+        .nodes
+        .iter()
+        .position(|n| n.kind == Kind::Keyboard)
+        .unwrap();
+    let terminal = circuit
+        .nodes
+        .iter()
+        .position(|n| n.kind == Kind::Terminal)
+        .unwrap();
+    let bytes: Vec<_> = (b'!'..=b'~').cycle().take(204).collect();
+    let setup = || {
+        let mut sim = Simulator::with_kernel(black_box(&circuit), kernel);
+        let ports = Peripherals::build(&mut sim, Peripherals::default(), false, false);
+        (sim, ports)
+    };
+    let replay = |(sim, ports): &mut (Simulator, Peripherals)| {
+        ports.enqueue(sim, keyboard, &bytes);
+        ports.arm(0.0);
+        // Ten transmitter and ten receiver deadlines per byte, plus the final idle tick.
+        let updates = 20 * bytes.len() + 1;
+        for _ in 0..updates {
+            let now = ports.deadline().expect("UART ran out of scheduled events");
+            ports.tick(sim, now);
+            sim.settle();
+            ports.observe(sim, now);
+        }
+        assert!(ports.deadline().is_none());
+        black_box(sim.terminal(0, terminal).unwrap().screen.as_ref());
+        updates
+    };
+
+    let mut state = setup();
+    replay(&mut state);
+    let screen = &state.0.terminal(0, terminal).unwrap().screen;
+    for (cell, &byte) in screen.cells.iter().zip(&bytes) {
+        assert_eq!(cell.byte, byte);
+    }
+    assert!(
+        screen.cells[bytes.len()..]
+            .iter()
+            .all(|cell| cell.byte == b' ')
+    );
+    measure("uart-loopback", circuit.nodes.len(), setup, replay);
+}
+
+fn main() {
+    println!("{} · {SAMPLES} samples per fixture", std::env::consts::ARCH);
+    let workloads = [
+        inverter_chains("deep-dense", 16, 31, 16),
+        inverter_chains("deep-sparse", 16, 31, 1),
+        inverter_chains("shallow-dense", 176, 1, 176),
+        clocked_counter(),
+        shared_rom_bus(),
+        clocked_display(),
+    ];
+    for kernel in [Kernel::FullScan, Kernel::Dirty] {
+        println!("\n{kernel:?}");
+        println!(
+            "{:<22} {:>6} {:>8} {:>11} {:>13}  {}",
+            "fixture", "nodes", "updates", "startup µs", "ns/update", "min, max ns/update"
+        );
+        for workload in &workloads {
+            workload.measure(kernel);
+        }
+        uart_loopback(kernel);
+    }
+}

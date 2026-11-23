@@ -1,0 +1,2643 @@
+use crate::circuit::{ButtonMode, GRID, Kind, Node, NumberFormat, Point, Signal};
+use crate::keypad::{KEY_BITS, KEYS, KeypadMode, key_cell};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
+    Ui, Vec2, pos2, vec2,
+};
+
+pub const BG: Color32 = Color32::from_rgb(13, 19, 29);
+pub const PANEL: Color32 = Color32::from_rgb(20, 28, 41);
+pub const TOP: Color32 = Color32::from_rgb(18, 25, 37);
+pub const SURFACE: Color32 = Color32::from_rgb(24, 35, 50);
+pub const BORDER: Color32 = Color32::from_rgb(43, 57, 76);
+pub const TEXT: Color32 = Color32::from_rgb(234, 240, 250);
+pub const MUTED: Color32 = Color32::from_rgb(155, 173, 198);
+pub const DIM: Color32 = Color32::from_rgb(111, 132, 161);
+pub const MINT: Color32 = Color32::from_rgb(93, 229, 190);
+pub const MINT_BG: Color32 = Color32::from_rgb(24, 59, 56);
+pub const BLUE: Color32 = Color32::from_rgb(107, 153, 221);
+pub const ORANGE: Color32 = Color32::from_rgb(244, 186, 107);
+pub const RED: Color32 = Color32::from_rgb(243, 125, 140);
+
+pub fn signal_color(signal: Signal) -> Color32 {
+    match signal {
+        Signal::Bits(0, _) => BLUE,
+        Signal::Bits(_, _) => MINT,
+        Signal::Z => DIM,
+        Signal::Conflict => RED,
+        Signal::Unknown => ORANGE,
+    }
+}
+
+pub fn to_screen(origin: Pos2, zoom: f32, point: Point) -> Pos2 {
+    origin + vec2(point.0 as f32, point.1 as f32) * zoom
+}
+
+pub fn label(p: &Painter, pos: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
+    p.text(pos, align, text, FontId::proportional(size), color);
+}
+
+pub fn mono(p: &Painter, pos: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
+    p.text(pos, align, text, FontId::monospace(size), color);
+}
+
+pub struct View {
+    pub origin: Pos2,
+    pub zoom: f32,
+}
+
+impl View {
+    pub fn at(&self, point: Point) -> Pos2 {
+        to_screen(self.origin, self.zoom, point)
+    }
+    pub fn world(&self, pos: Pos2) -> Pos2 {
+        ((pos - self.origin) / self.zoom).to_pos2()
+    }
+
+    pub fn project_rect(&self, rect: Rect) -> Rect {
+        Rect::from_min_max(
+            self.origin + rect.min.to_vec2() * self.zoom,
+            self.origin + rect.max.to_vec2() * self.zoom,
+        )
+    }
+
+    pub fn snap(&self, pos: Pos2) -> Point {
+        snap_offset(self.world(pos).to_vec2())
+    }
+}
+
+pub fn snap_offset(offset: Vec2) -> Point {
+    let round = |coordinate: f32| (coordinate / GRID as f32 + 0.5).floor() as i32 * GRID;
+    Point(round(offset.x), round(offset.y))
+}
+
+pub fn component_color(node: &Node) -> Color32 {
+    node.display.color.map_or(
+        if node.kind == Kind::SixteenSegment {
+            Color32::from_rgb(170, 139, 255)
+        } else {
+            RED
+        },
+        |[r, g, b]| Color32::from_rgb(r, g, b),
+    )
+}
+
+pub(crate) fn one_line(
+    painter: &Painter,
+    value: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(value.to_owned(), font, color);
+    job.wrap.max_width = width.max(1.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    painter.layout_job(job)
+}
+
+fn signal_card(
+    painter: &Painter,
+    bbox: Rect,
+    node: &Node,
+    signal: Signal,
+    tint: Color32,
+    zoom: f32,
+) {
+    if bbox.width() < 24.0 || bbox.height() < 14.0 {
+        return;
+    }
+    let horizontal = node.rotation % 2 == 0;
+    let margin = (6.0 * zoom).clamp(2.0, 12.0);
+    let font = FontId::monospace((11.0 * zoom).clamp(7.0, 28.0));
+    let full = node.format_signal(signal);
+    let available = (bbox.width() - 2.0 * margin).max(1.0);
+    let badge_limit = if horizontal {
+        (available - 39.0 * zoom).max(available * 0.60)
+    } else {
+        available
+    };
+    let value = one_line(painter, &full, font, tint, badge_limit - margin);
+    let badge_center = if horizontal {
+        pos2(
+            bbox.right() - margin - (value.size().x + margin) / 2.0,
+            bbox.center().y,
+        )
+    } else {
+        bbox.center() + vec2(0.0, (bbox.height() * 0.17).min(17.0 * zoom))
+    };
+    let badge = Rect::from_center_size(badge_center, value.size() + vec2(margin, 4.0 * zoom));
+    painter.rect_filled(badge, 4.0, tint.gamma_multiply(0.19));
+    painter.galley(
+        Align2::CENTER_CENTER
+            .anchor_size(badge_center, value.size())
+            .min,
+        value,
+        tint,
+    );
+
+    let name = one_line(
+        painter,
+        node.display_label(),
+        FontId::proportional((11.5 * zoom).clamp(7.0, 28.0)),
+        TEXT,
+        if horizontal {
+            badge.left() - bbox.left() - 2.0 * margin
+        } else {
+            available
+        },
+    );
+    let (align, pos) = if horizontal {
+        (Align2::LEFT_CENTER, bbox.left_center() + vec2(margin, 0.0))
+    } else {
+        (
+            Align2::CENTER_BOTTOM,
+            pos2(bbox.center().x, badge.top() - margin),
+        )
+    };
+    let clip = if horizontal {
+        Rect::from_min_max(bbox.min, pos2(badge.left() - margin / 2.0, bbox.bottom()))
+    } else {
+        Rect::from_min_max(bbox.min, pos2(bbox.right(), badge.top() - margin / 2.0))
+    };
+    painter
+        .with_clip_rect(painter.clip_rect().intersect(clip))
+        .galley(align.anchor_size(pos, name.size()).min, name, TEXT);
+}
+
+fn outward_label(
+    painter: &Painter,
+    node: &Node,
+    view: &View,
+    distance: i32,
+    text: &str,
+    size: f32,
+    color: Color32,
+) {
+    let anchor = view.at(node.transform(Point(distance, 0)));
+    let align = match node.rotation {
+        1 => Align2::CENTER_BOTTOM,
+        2 => Align2::RIGHT_CENTER,
+        3 => Align2::CENTER_TOP,
+        _ => Align2::LEFT_CENTER,
+    };
+    let text = one_line(
+        painter,
+        text,
+        FontId::proportional(size),
+        color,
+        (120.0 * view.zoom).max(32.0),
+    );
+    painter.galley(align.anchor_size(anchor, text.size()).min, text, color);
+}
+
+pub fn local_bounds(node: &Node) -> (Point, Point) {
+    if let Some(package) = node.package() {
+        return package.body();
+    }
+    if node.kind == Kind::Clock {
+        return (Point(-36, -14), Point(-6, 14));
+    }
+    if node.kind.button() {
+        return (
+            Point(-52, -17),
+            Point(
+                -8,
+                if node.button.mode == ButtonMode::Clocked {
+                    32
+                } else {
+                    17
+                },
+            ),
+        );
+    }
+    let span = if node.kind.fan_in() {
+        (3 + i32::from(node.wide)) * GRID
+    } else if node.kind == Kind::Not {
+        (2 + i32::from(node.wide)) * GRID
+    } else {
+        3 * GRID
+    };
+    if node.kind.display() {
+        let scale = node.display.scale();
+        return (
+            Point(
+                (70.0 - 80.0 * scale).round() as i32,
+                (139.0 - 139.0 * scale).round() as i32,
+            ),
+            Point(70, 139),
+        );
+    }
+    if node.kind == Kind::Tunnel {
+        let depth = if node.rotation % 2 == 0 {
+            node.label.chars().count().clamp(6, 18) as i32 * 7 + 22
+        } else {
+            37
+        };
+        return (Point(0, -10), Point(depth, 10));
+    }
+    if node.kind == Kind::DipSwitch {
+        return (Point(-12 - GRID * i32::from(node.bits), -22), Point(-8, 22));
+    }
+    if node.kind == Kind::LedArray {
+        return (Point(8, -18), Point(12 + GRID * i32::from(node.bits), 18));
+    }
+    if node.kind == Kind::MatrixDisplay {
+        let Point(width, height) = matrix_screen_size(node);
+        return (Point(8, -12), Point(60 + width, (height + 4).max(72)));
+    }
+    if node.kind == Kind::Terminal {
+        return (
+            Point(8, -12),
+            Point(
+                (i32::from(node.terminal.columns) * 6 + 48).clamp(186, 440),
+                (i32::from(node.terminal.rows) * 11 + 8).clamp(72, 330),
+            ),
+        );
+    }
+    if node.kind == Kind::DigitKeypad {
+        return if node.keypad_mode == KeypadMode::Pins {
+            (Point(8, 55), Point(80, 159))
+        } else {
+            (Point(8, -64), Point(132, 64))
+        };
+    }
+    if node.kind == Kind::Keyboard {
+        let bottom = if node.terminal.keyboard_mode == crate::terminal::KeyboardMode::Matrix {
+            54
+        } else {
+            44
+        };
+        return (Point(8, -16), Point(132, bottom));
+    }
+    if node.kind.pull() {
+        return if node.kind == Kind::PullUp {
+            (Point(-10, -52), Point(10, -8))
+        } else {
+            (Point(-10, 8), Point(10, 52))
+        };
+    }
+    if node.kind == Kind::Buffer {
+        return (Point(6, -16), Point(31, 16));
+    }
+    if node.kind == Kind::DelayedBuffer {
+        return (Point(8, -12), Point(52, 32));
+    }
+    if node.kind == Kind::RegisterBank {
+        return (Point(8, -12), Point(72, 112));
+    }
+    if node.kind == Kind::ShiftRegister {
+        return (Point(8, -12), Point(52, 72));
+    }
+    if node.kind == Kind::Speaker {
+        return (Point(8, -21), Point(69, 21));
+    }
+    if node.kind == Kind::Led {
+        return (Point(7, -14), Point(41, 14));
+    }
+    if matches!(node.kind, Kind::Power | Kind::Ground) {
+        return (Point(-25, -9), Point(-4, 9));
+    }
+    if node.kind == Kind::Subcircuit {
+        let pins = node.pins();
+        let x = pins
+            .iter()
+            .map(|pin| pin.offset.0)
+            .max()
+            .unwrap_or(70)
+            .max(55);
+        let y = pins.iter().map(|pin| pin.offset.1).max().unwrap_or(24);
+        let left = pins.iter().map(|pin| pin.offset.0).min().unwrap_or(0);
+        let top = pins.iter().map(|pin| pin.offset.1).min().unwrap_or(0);
+        return (
+            Point(left + 5, top - 11),
+            Point(x - 5, (y + 11).max(top + 34)),
+        );
+    }
+    let bus_space = match node.bits {
+        2..=12 => 26,
+        13.. => 42,
+        _ => 0,
+    };
+    let layout_format = if matches!(node.kind, Kind::Input | Kind::Output) {
+        NumberFormat::Binary
+    } else {
+        node.number_format
+    };
+    // Reserve the widest value so changing the number format cannot resize a port.
+    let badge_width = layout_format.max_digits(node.bits) as i32 * 7;
+    let bus_space = bus_space.max((badge_width + 48 - 63).max(0));
+    let half_height = if node.rotation % 2 != 0 && node.bits > 1 {
+        25
+    } else {
+        17
+    };
+    let half_height = if node.rotation % 2 != 0 {
+        half_height.max((badge_width + 16) / 2)
+    } else {
+        half_height
+    };
+    if node.kind.source() {
+        (
+            Point(
+                if node.rotation % 2 == 0 {
+                    -72 - bus_space
+                } else {
+                    -72
+                },
+                -half_height,
+            ),
+            Point(-9, half_height),
+        )
+    } else if node.kind.sink() {
+        (
+            Point(9, -half_height),
+            Point(
+                if node.rotation % 2 == 0 {
+                    89 + bus_space
+                } else {
+                    89
+                },
+                half_height,
+            ),
+        )
+    } else if node.kind == Kind::Not {
+        (Point(5, -18), Point(span - 16, 18))
+    } else if node.kind.fan_in() {
+        let high = (i32::from(node.inputs) - 1 + i32::from(node.inputs % 2 == 0)) * GRID;
+        (Point(8, -10), Point(span - 8, high + 10))
+    } else if let Some(splitter) = &node.splitter {
+        let rows = splitter
+            .ports
+            .as_ref()
+            .map_or(1, |ports| ports.inputs.len().max(ports.outputs.len()));
+        (
+            Point(4, -8),
+            Point(
+                16,
+                (rows as i32 - 1) * i32::from(splitter.spacing) * GRID + 8,
+            ),
+        )
+    } else if node.kind == Kind::BitSelect {
+        (Point(7, -10), Point(33, 10))
+    } else if matches!(node.kind, Kind::Negate | Kind::BitCount | Kind::BitExtend) {
+        (Point(8, -12), Point(52, 12))
+    } else if node.kind.has_selector() {
+        (Point(5, -9), Point(35, node.channel_count() * GRID + 9))
+    } else if node.kind == Kind::Driver {
+        (Point(-13, -12), Point(15, 12))
+    } else if node.kind == Kind::DffAsync {
+        (Point(8, -12), Point(52, 71))
+    } else if node.kind == Kind::CounterPreset {
+        (Point(8, -12), Point(52, 111))
+    } else if matches!(
+        node.kind,
+        Kind::Dff
+            | Kind::Register
+            | Kind::JkFlipFlop
+            | Kind::TFlipFlop
+            | Kind::SrLatch
+            | Kind::DLatch
+            | Kind::Add
+            | Kind::Subtract
+            | Kind::Multiply
+            | Kind::Compare
+            | Kind::Shift
+            | Kind::Counter
+            | Kind::Rom
+    ) {
+        (Point(8, -12), Point(52, 51))
+    } else if node.kind == Kind::Rectangle {
+        (
+            Point(0, 0),
+            Point(node.dimensions.0 * GRID, node.dimensions.1 * GRID),
+        )
+    } else {
+        let width = node.display_label().chars().count().clamp(5, 33) as i32 * 8 + 16;
+        (Point(0, -14), Point(width, 14))
+    }
+}
+
+pub fn node_rect(view: &View, node: &Node) -> Rect {
+    let (Point(x1, y1), Point(x2, y2)) = local_bounds(node);
+    let first = view.at(node.transform(Point(x1, y1)));
+    let second = view.at(node.transform(Point(x2, y2)));
+    Rect::from_two_pos(first, second)
+}
+
+pub fn button_face(view: &View, node: &Node) -> Rect {
+    Rect::from_two_pos(
+        view.at(node.transform(Point(-46, -11))),
+        view.at(node.transform(Point(-14, 11))),
+    )
+}
+
+fn keypad_key(view: &View, node: &Node, digit: usize) -> Rect {
+    let (row, column) = key_cell(digit);
+    let (x, y, radius) = if node.keypad_mode == KeypadMode::Pins {
+        (24 + column as i32 * 20, 70 + row as i32 * 24, 9)
+    } else {
+        (26 + column as i32 * 28, -42 + row as i32 * 28, 12)
+    };
+    Rect::from_two_pos(
+        view.at(node.transform(Point(x - radius, y - radius))),
+        view.at(node.transform(Point(x + radius, y + radius))),
+    )
+}
+
+pub fn keypad_digit_at(view: &View, node: &Node, pointer: Pos2) -> Option<u8> {
+    (0..KEYS.len())
+        .find(|&digit| keypad_key(view, node, digit).contains(pointer))
+        .map(|digit| digit as u8)
+}
+
+fn terminal_rect(view: &View, node: &Node) -> Rect {
+    let (_, Point(right, bottom)) = local_bounds(node);
+    Rect::from_two_pos(
+        view.at(node.transform(Point(38, -5))),
+        view.at(node.transform(Point(right - 7, bottom - 7))),
+    )
+}
+
+pub fn terminal_content(
+    painter: &Painter,
+    view: &View,
+    node: &Node,
+    screen: &crate::terminal::Screen,
+) {
+    let rect = terminal_rect(view, node);
+    let cell = rect.size() / vec2(screen.columns as f32, screen.rows as f32);
+    let font_size = (cell.x / 0.61).min(cell.y * 0.91);
+    if font_size < 3.0 {
+        return;
+    }
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
+    let font = FontId::monospace(font_size);
+    for (row, cells) in screen.cells.chunks_exact(screen.columns).enumerate() {
+        let mut start = 0;
+        while start < cells.len() {
+            let style = cells[start];
+            let end = start
+                + 1
+                + cells[start + 1..]
+                    .iter()
+                    .take_while(|cell| cell.fg == style.fg && cell.bg == style.bg)
+                    .count();
+            let base = rect.min + vec2(start as f32 * cell.x, row as f32 * cell.y);
+            if style.bg != 0 {
+                painter.rect_filled(
+                    Rect::from_min_size(base, vec2((end - start) as f32 * cell.x, cell.y)),
+                    0.0,
+                    terminal_color(style.bg, node.terminal.depth),
+                );
+            }
+            for (col, glyph) in cells[start..end]
+                .iter()
+                .enumerate()
+                .filter(|(_, glyph)| glyph.byte != b' ')
+            {
+                let ch = match glyph.byte {
+                    234 => '┘',
+                    235 => '┐',
+                    236 => '┌',
+                    237 => '└',
+                    238 => '┼',
+                    241 => '─',
+                    244 => '├',
+                    245 => '┤',
+                    246 => '┴',
+                    247 => '┬',
+                    248 => '│',
+                    byte => char::from(byte),
+                };
+                let mut utf8 = [0; 4];
+                painter.text(
+                    base + vec2((col as f32 + 0.5) * cell.x, cell.y / 2.0),
+                    Align2::CENTER_CENTER,
+                    ch.encode_utf8(&mut utf8),
+                    font.clone(),
+                    terminal_color(style.fg, node.terminal.depth),
+                );
+            }
+            start = end;
+        }
+    }
+    if screen.cursor {
+        let position = rect.min
+            + vec2(
+                screen.column as f32 * cell.x,
+                (screen.row + 1) as f32 * cell.y,
+            );
+        painter.rect_filled(
+            Rect::from_min_size(position - vec2(0.0, 1.0), vec2(cell.x, 1.0)),
+            0.0,
+            MINT,
+        );
+    }
+}
+
+fn terminal_color(index: u8, depth: u8) -> Color32 {
+    const PALETTE: [u32; 16] = [
+        0x080c11, 0xdb5b63, 0x66d18f, 0xe8cb6a, 0x69a2fa, 0xc98be2, 0x64d8da, 0xc4d3df, 0x606a79,
+        0xff7c85, 0x86f6ae, 0xffe783, 0x90bdff, 0xe8a7ff, 0x9bfcff, 0xf5faff,
+    ];
+    let rgb = if depth == 1 {
+        PALETTE[if index == 0 { 0 } else { 7 }]
+    } else if depth == 4 || index < 16 {
+        PALETTE[usize::from(index % 16)]
+    } else if index < 232 {
+        let n = index - 16;
+        let channel = |v: u8| if v == 0 { 0 } else { u32::from(v) * 40 + 55 };
+        (channel(n / 36) << 16) | (channel(n / 6 % 6) << 8) | channel(n % 6)
+    } else {
+        u32::from((index - 232) * 10 + 8) * 0x010101
+    };
+    let [_, r, g, b] = rgb.to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+fn matrix_screen_size(node: &Node) -> Point {
+    let width = i32::from(node.matrix.width);
+    let height = i32::from(node.matrix.height);
+    let longest = width.max(height);
+    Point(
+        (176 * width / longest).max(12),
+        (176 * height / longest).max(12),
+    )
+}
+
+pub fn matrix_screen(painter: &Painter, view: &View, node: &Node, texture: egui::TextureId) {
+    let Point(width, height) = matrix_screen_size(node);
+    let mut mesh = egui::Mesh::with_texture(texture);
+    for (x, y, u, v) in [
+        (52, -4, 0.0, 0.0),
+        (52 + width, -4, 1.0, 0.0),
+        (52 + width, height - 4, 1.0, 1.0),
+        (52, height - 4, 0.0, 1.0),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: view.at(node.transform(Point(x, y))),
+            uv: pos2(u, v),
+            color: Color32::WHITE,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+}
+
+fn bank_cell_x(node: &Node, bit: u8) -> i32 {
+    if node.kind == Kind::DipSwitch {
+        -GRID * (i32::from(bit) + 1)
+    } else {
+        GRID * i32::from(node.bits - bit)
+    }
+}
+
+pub fn register_badge(painter: &Painter, view: &View, node: &Node, value: &str) {
+    let bbox = node_rect(view, node);
+    let z = view.zoom;
+    let y = match node.kind {
+        Kind::RegisterBank => 51,
+        Kind::ShiftRegister => 28,
+        _ => 30,
+    };
+    let anchor = if node.rotation % 2 == 0 {
+        view.at(node.transform(Point(
+            if node.kind == Kind::RegisterBank {
+                45
+            } else {
+                30
+            },
+            y,
+        )))
+    } else {
+        bbox.center()
+    };
+    let galley = one_line(
+        painter,
+        value,
+        FontId::monospace((8.0 * z).clamp(6.5, 13.0)),
+        MINT,
+        (bbox.width() - 10.0 * z).max(5.0),
+    );
+    let background = Rect::from_center_size(anchor, galley.size() + vec2(4.0, 2.0));
+    painter.rect_filled(background, 3.0, BG);
+    painter.galley(anchor - galley.size() / 2.0, galley, MINT);
+}
+
+pub fn dip_bit_at(view: &View, node: &Node, pointer: Pos2) -> Option<u8> {
+    (0..node.bits).find(|&bit| {
+        let x = bank_cell_x(node, bit);
+        Rect::from_two_pos(
+            view.at(node.transform(Point(x - 10, -18))),
+            view.at(node.transform(Point(x + 10, 18))),
+        )
+        .contains(pointer)
+    })
+}
+
+fn pull_symbol(painter: &Painter, kind: Kind, map: impl Fn(i32, i32) -> Pos2, stroke: Stroke) {
+    let side = if kind == Kind::PullUp { -1 } else { 1 };
+    let points = [
+        (0, 0),
+        (0, 10),
+        (6, 14),
+        (-6, 19),
+        (6, 24),
+        (-6, 29),
+        (6, 34),
+        (0, 38),
+        (0, if kind == Kind::PullUp { 51 } else { 44 }),
+    ];
+    painter.add(Shape::line(
+        points.map(|(x, y)| map(x, side * y)).to_vec(),
+        stroke,
+    ));
+    if kind == Kind::PullUp {
+        painter.add(Shape::line(
+            vec![map(-7, -44), map(0, -51), map(7, -44)],
+            stroke,
+        ));
+    } else {
+        for (y, width) in [(44, 7), (48, 4), (52, 2)] {
+            painter.line_segment([map(-width, y), map(width, y)], stroke);
+        }
+    }
+}
+
+pub fn node(
+    painter: &Painter,
+    view: &View,
+    node: &Node,
+    signal: Signal,
+    selected: bool,
+    ghost: bool,
+    pin_signal: impl Fn(Point) -> Signal,
+) {
+    let z = view.zoom;
+    let color = if ghost {
+        MINT.gamma_multiply(0.65)
+    } else if selected {
+        MINT
+    } else {
+        MUTED
+    };
+    let kind = node.kind;
+    let map = |x: i32, y: i32| view.at(node.transform(Point(x, y)));
+    let bbox = node_rect(view, node);
+    let outline = Stroke::new((1.45 * z).clamp(1.0, 2.7), color);
+    let gate_fill = if selected { MINT_BG } else { SURFACE };
+    let scale_font = |size: f32| (size * z).clamp(8.0, 30.0);
+
+    if selected && kind != Kind::Rectangle {
+        painter.rect(
+            bbox.expand(7.0),
+            7.0,
+            MINT.gamma_multiply(0.08),
+            Stroke::new(1.0, MINT.gamma_multiply(0.5)),
+            StrokeKind::Inside,
+        );
+    }
+    if let Some(package) = node.package() {
+        let (Point(left, top), Point(right, _)) = package.body();
+        let edge = if selected {
+            MINT
+        } else {
+            BLUE.gamma_multiply(0.81)
+        };
+        let fill = if selected {
+            MINT_BG
+        } else {
+            Color32::from_rgb(33, 44, 62)
+        };
+        let chip_outline = Stroke::new((1.35 * z).clamp(1.0, 2.5), edge);
+        let pins: std::collections::HashSet<_> =
+            node.pins().into_iter().map(|pin| pin.offset).collect();
+        for number in 1..=package.count {
+            let offset @ Point(x, y) = package.offset(number);
+            let connected = pins.contains(&offset);
+            let inner = if x == 0 { left + 2 } else { right - 2 };
+            let outer = if x == 0 { x + 3 } else { x - 3 };
+            let lead = Rect::from_two_pos(map(outer, y - 5), map(inner, y + 5));
+            let lead_color = if connected { DIM } else { BORDER };
+            painter.rect(
+                lead,
+                1.2,
+                lead_color,
+                Stroke::new(1.0, BG),
+                StrokeKind::Inside,
+            );
+        }
+        painter.rect(
+            bbox,
+            (5.0 * z).clamp(2.0, 12.0),
+            fill,
+            chip_outline,
+            StrokeKind::Inside,
+        );
+        let mid = (left + right) / 2;
+        let notch = map(mid, top);
+        let radius = 8.0 * z;
+        let inward = (map(mid, top + 1) - notch).normalized();
+        let tangent = vec2(inward.y, -inward.x);
+        painter.circle_filled(notch, radius, BG);
+        let arc = (0..=14)
+            .map(|i| {
+                let angle = std::f32::consts::PI * (i as f32 / 14.0);
+                notch + (tangent * angle.cos() + inward * angle.sin()) * radius
+            })
+            .collect();
+        painter.add(Shape::line(arc, chip_outline));
+        let title = one_line(
+            painter,
+            node.name(),
+            FontId::monospace(scale_font(13.0)),
+            TEXT,
+            (bbox.width() - 14.0 * z).max(10.0),
+        );
+        let title_pos = if node.label.is_empty() {
+            bbox.center()
+        } else {
+            bbox.center() - vec2(0.0, 5.5 * z)
+        };
+        painter.galley(
+            Align2::CENTER_CENTER
+                .anchor_size(title_pos, title.size())
+                .min,
+            title,
+            TEXT,
+        );
+        if !node.label.is_empty() && z >= 0.55 {
+            let name = one_line(
+                painter,
+                &node.label,
+                FontId::proportional(scale_font(10.0)),
+                MUTED,
+                (bbox.width() - 14.0 * z).max(10.0),
+            );
+            painter.galley(
+                Align2::CENTER_CENTER
+                    .anchor_size(bbox.center() + vec2(0.0, 8.0 * z), name.size())
+                    .min,
+                name,
+                MUTED,
+            );
+        }
+        if z >= 0.64 && package.count >= 8 {
+            let caption = |number| {
+                node.module
+                    .as_ref()
+                    .and_then(|m| m.ports.iter().find(|p| p.number == number))
+                    .filter(|p| matches!(p.name.as_str(), "VCC" | "GND"))
+                    .map_or_else(|| number.to_string(), |p| p.name.clone())
+            };
+            let corners = [1, package.count / 2, package.count / 2 + 1, package.count];
+            for number in corners {
+                let Point(x, y) = package.offset(number);
+                let inside = if x == 0 { left + 11 } else { right - 11 };
+                mono(
+                    painter,
+                    map(inside, y),
+                    Align2::CENTER_CENTER,
+                    &caption(number),
+                    scale_font(6.6),
+                    MUTED,
+                );
+            }
+        }
+    } else if kind.display() {
+        let on_color = node.display.color.map_or(
+            if kind == Kind::SixteenSegment {
+                Color32::from_rgb(170, 139, 255)
+            } else {
+                RED
+            },
+            |[r, g, b]| Color32::from_rgb(r, g, b),
+        );
+        let pins = node.pins();
+        let (bits, dot) = node
+            .display
+            .lit(kind, |i| pin_signal(node.transform(pins[i].offset)));
+        painter.rect(bbox, 4.0, BG, Stroke::new(1.2, BORDER), StrokeKind::Inside);
+        segment_art(painter, node, view, bits, dot, on_color);
+        for pin in pins {
+            let Point(x, y) = pin.offset;
+            let (Point(left, top), Point(right, bottom)) = local_bounds(node);
+            let target_y = if y == 0 { top } else { bottom };
+            let other = map(x.clamp(left, right), target_y);
+            painter.line_segment([map(x, y), other], outline);
+        }
+    } else if kind == Kind::Tunnel {
+        let tint = signal_color(signal);
+        painter.line_segment([map(0, 0), map(4, 0)], Stroke::new(1.5, tint));
+        painter.add(Shape::convex_polygon(
+            vec![map(4, 0), map(15, -7), map(15, 7)],
+            tint.gamma_multiply(0.23),
+            Stroke::new(1.5, tint),
+        ));
+        let caption = if node.label.trim().is_empty() {
+            "Name tunnel"
+        } else {
+            &node.label
+        };
+        outward_label(painter, node, view, 20, caption, scale_font(11.0), TEXT);
+    } else if matches!(kind, Kind::DipSwitch | Kind::LedArray) {
+        let switches = kind == Kind::DipSwitch;
+        let pin_tint = signal_color(signal);
+        let lamp = component_color(node);
+        let link = if switches { -8 } else { 8 };
+        painter.line_segment([map(0, 0), map(link, 0)], Stroke::new(2.0 * z, pin_tint));
+        painter.rect(bbox, 5.0, BG, outline, StrokeKind::Inside);
+        let cell = |x, y, w, h| Rect::from_two_pos(map(x - w, y - h), map(x + w, y + h));
+        for bit in 0..node.bits {
+            let x = bank_cell_x(node, bit);
+            let high = matches!(signal, Signal::Bits(value, _) if value & (1 << bit) != 0);
+            if switches {
+                painter.rect_filled(cell(x, 0, 7, 15), 3.0, BORDER);
+                let y = if high { -7 } else { 7 };
+                painter.rect_filled(cell(x, y, 6, 6), 2.0, if high { MINT } else { MUTED });
+            } else {
+                let tint = match signal {
+                    Signal::Bits(_, _) if high => lamp,
+                    Signal::Conflict | Signal::Unknown => pin_tint.gamma_multiply(0.75),
+                    _ => BORDER,
+                };
+                painter.rect(
+                    cell(x, 0, 7, 11),
+                    2.0,
+                    if high { lamp } else { SURFACE },
+                    Stroke::new(1.0, tint),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+        if !node.label.is_empty() {
+            let caption = one_line(
+                painter,
+                &node.label,
+                FontId::proportional(scale_font(11.0)),
+                TEXT,
+                bbox.width().max(25.0),
+            );
+            painter.galley(
+                pos2(
+                    bbox.center().x - caption.size().x / 2.0,
+                    bbox.top() - caption.size().y - 4.0,
+                ),
+                caption,
+                TEXT,
+            );
+        }
+    } else if kind == Kind::DigitKeypad {
+        let active = match signal {
+            Signal::Bits(value, KEY_BITS) => value,
+            _ => 0,
+        };
+        painter.rect(bbox, 7.0, gate_fill, outline, StrokeKind::Inside);
+        for (digit, name) in KEYS.into_iter().enumerate() {
+            let key = keypad_key(view, node, digit);
+            let on = active & (1 << digit) != 0;
+            if !on {
+                painter.rect_filled(key.translate(vec2(0.0, (1.6 * z).min(3.0))), 4.0, BG);
+            }
+            painter.rect(
+                key,
+                (4.0 * z).clamp(2.0, 6.0),
+                if on {
+                    MINT_BG
+                } else {
+                    Color32::from_rgb(33, 48, 68)
+                },
+                Stroke::new(
+                    (z * 1.1).clamp(0.75, 1.5),
+                    if on { MINT } else { DIM.gamma_multiply(0.62) },
+                ),
+                StrokeKind::Inside,
+            );
+            if z >= 0.55 {
+                mono(
+                    painter,
+                    key.center(),
+                    Align2::CENTER_CENTER,
+                    name,
+                    scale_font(11.0),
+                    if on { MINT } else { TEXT },
+                );
+            }
+        }
+        for pin in node.pins() {
+            let Point(x, y) = pin.offset;
+            let lead = if node.keypad_mode == KeypadMode::Pins {
+                8
+            } else {
+                9
+            };
+            painter.line_segment([map(x, y), map(x - lead, y)], outline);
+            if z >= 0.55 {
+                let align = match node.rotation {
+                    1 => Align2::CENTER_TOP,
+                    2 => Align2::LEFT_CENTER,
+                    3 => Align2::CENTER_BOTTOM,
+                    _ => Align2::RIGHT_CENTER,
+                };
+                label(
+                    painter,
+                    map(x - lead - 3, y),
+                    align,
+                    pin.name,
+                    scale_font(7.5),
+                    MUTED,
+                );
+            }
+        }
+        label(
+            painter,
+            bbox.center_top() - vec2(0.0, 5.0),
+            Align2::CENTER_BOTTOM,
+            node.display_label(),
+            scale_font(11.0),
+            TEXT,
+        );
+    } else if matches!(kind, Kind::Terminal | Kind::Keyboard) {
+        painter.rect(bbox, 5.0, gate_fill, outline, StrokeKind::Inside);
+        if kind == Kind::Terminal {
+            painter.rect_filled(
+                terminal_rect(view, node),
+                2.0,
+                terminal_color(0, node.terminal.depth),
+            );
+        } else if kind == Kind::Keyboard && z >= 0.55 {
+            let area = Rect::from_two_pos(map(14, -10), map(80, 36));
+            let mode = node.terminal.keyboard_mode;
+            let caption = one_line(
+                painter,
+                if mode == crate::terminal::KeyboardMode::Matrix {
+                    "Matrix"
+                } else {
+                    mode.name()
+                },
+                FontId::proportional(scale_font(10.0)),
+                TEXT,
+                area.width(),
+            );
+            painter.galley(area.center() - caption.size() / 2.0, caption, TEXT);
+        }
+        for pin in node.pins() {
+            let Point(x, y) = pin.offset;
+            let direction = if x == 0 { 1 } else { -1 };
+            painter.line_segment([map(x, y), map(x + direction * 8, y)], outline);
+            if z >= 0.55 && kind == Kind::Keyboard {
+                let align = match node.rotation {
+                    1 => Align2::CENTER_TOP,
+                    2 => Align2::LEFT_CENTER,
+                    3 => Align2::CENTER_BOTTOM,
+                    _ => Align2::RIGHT_CENTER,
+                };
+                let stagger = if node.rotation % 2 != 0 && y != 0 {
+                    GRID
+                } else {
+                    0
+                };
+                let padding = (4.0 / z).ceil().max(4.0) as i32 + stagger;
+                let bounds = bbox.shrink(2.0);
+                let caption = one_line(
+                    painter,
+                    pin.name,
+                    FontId::proportional((7.5 * z).clamp(6.0, 14.0)),
+                    MUTED,
+                    bounds.width(),
+                );
+                let size = caption.size();
+                let mut origin = align.anchor_size(map(x - 8 - padding, y), size).min;
+                origin.x = origin
+                    .x
+                    .clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
+                painter.galley(origin, caption, MUTED);
+            } else if z >= 0.55 {
+                label(
+                    painter,
+                    map(x + direction * 20, y),
+                    Align2::CENTER_CENTER,
+                    pin.name,
+                    (7.5 * z).clamp(6.0, 14.0),
+                    MUTED,
+                );
+            }
+        }
+        label(
+            painter,
+            bbox.center_top() - vec2(0.0, 5.0),
+            Align2::CENTER_BOTTOM,
+            node.display_label(),
+            scale_font(11.0),
+            TEXT,
+        );
+    } else if kind == Kind::MatrixDisplay {
+        painter.rect(bbox, 5.0, gate_fill, outline, StrokeKind::Inside);
+        let Point(width, height) = matrix_screen_size(node);
+        painter.rect_filled(
+            Rect::from_two_pos(map(52, -4), map(52 + width, height - 4)),
+            0.0,
+            Color32::BLACK,
+        );
+        for (index, name) in node.matrix.inputs().iter().enumerate() {
+            let y = index as i32 * GRID;
+            painter.line_segment([map(0, y), map(8, y)], outline);
+            if z >= 0.55 {
+                let position = map(29, y);
+                label(
+                    painter,
+                    position,
+                    Align2::CENTER_CENTER,
+                    name,
+                    (8.5 * z).clamp(6.0, 15.0),
+                    MUTED,
+                );
+            }
+        }
+        label(
+            painter,
+            bbox.center_top() - vec2(0.0, 5.0),
+            Align2::CENTER_BOTTOM,
+            node.display_label(),
+            scale_font(11.0),
+            TEXT,
+        );
+    } else if kind == Kind::Speaker {
+        painter.rect(bbox, 5.0, gate_fill, outline, StrokeKind::Inside);
+        painter.line_segment(
+            [map(0, 0), map(8, 0)],
+            Stroke::new(1.7, signal_color(signal)),
+        );
+        icon(
+            painter,
+            bbox.center(),
+            (27.0 * z).clamp(8.0, 35.0),
+            if node.volume == 0 { DIM } else { MINT },
+            Icon::Speaker,
+        );
+        if z >= 0.45 {
+            label(
+                painter,
+                bbox.center_top() - vec2(0.0, 3.0),
+                Align2::CENTER_BOTTOM,
+                node.display_label(),
+                scale_font(10.5),
+                TEXT,
+            );
+        }
+    } else if kind == Kind::Led {
+        let lamp = component_color(node);
+        let active = matches!(signal, Signal::Bits(value, _) if value != 0);
+        let center = map(24, 0);
+        let radius = (12.0 * z).max(3.0);
+        let pin_tint = signal_color(signal);
+        painter.line_segment([map(0, 0), map(11, 0)], Stroke::new(1.7, pin_tint));
+        if active {
+            painter.circle_filled(center, radius + 4.0 * z, lamp.gamma_multiply(0.15));
+        }
+        painter.circle(
+            center,
+            radius,
+            if active { lamp } else { SURFACE },
+            Stroke::new(1.4, if active { lamp } else { MUTED }),
+        );
+        if active {
+            painter.circle_filled(
+                center - vec2(radius * 0.22, radius * 0.24),
+                radius * 0.28,
+                Color32::WHITE.gamma_multiply(0.40),
+            );
+        }
+        if !node.label.is_empty() {
+            outward_label(painter, node, view, 43, &node.label, scale_font(11.0), TEXT);
+        }
+    } else if kind == Kind::Subcircuit {
+        let tint = if node.module_usable() { BLUE } else { ORANGE };
+        painter.rect(
+            bbox,
+            5.0,
+            gate_fill,
+            Stroke::new(1.4, tint),
+            StrokeKind::Inside,
+        );
+        label(
+            painter,
+            bbox.center_top() - vec2(0.0, 5.0),
+            Align2::CENTER_BOTTOM,
+            node.display_label(),
+            scale_font(11.0),
+            TEXT,
+        );
+        let (Point(left, top), Point(right, bottom)) = local_bounds(node);
+        for pin in node.pins() {
+            let Point(x, y) = pin.offset;
+            let center = map(x.clamp(left, right), y.clamp(top, bottom));
+            painter.line_segment([map(x, y), center], Stroke::new(1.25, tint));
+            if node.rotation % 2 == 0 && z > 0.75 && (x < left || x > right) {
+                let caption = node.pin_name(&pin);
+                let x = if pin.output {
+                    center.x - 4.0
+                } else {
+                    center.x + 4.0
+                };
+                label(
+                    painter,
+                    pos2(x, center.y),
+                    if pin.output {
+                        Align2::RIGHT_CENTER
+                    } else {
+                        Align2::LEFT_CENTER
+                    },
+                    &caption,
+                    scale_font(8.0),
+                    MUTED,
+                );
+            }
+        }
+    } else if matches!(kind, Kind::Power | Kind::Ground) {
+        let tint = if ghost { MINT } else { signal_color(signal) };
+        let line = Stroke::new((1.35 * z).clamp(1.0, 2.2), tint);
+        painter.line_segment([map(0, 0), map(-12, 0)], line);
+        if kind == Kind::Ground {
+            for (x, span) in [(-12, 7), (-17, 5), (-22, 2)] {
+                painter.line_segment([map(x, -span), map(x, span)], line);
+            }
+        } else {
+            painter.add(Shape::line(
+                vec![map(-12, -6), map(-22, 0), map(-12, 6)],
+                line,
+            ));
+        }
+        if !node.label.is_empty() {
+            label(
+                painter,
+                bbox.center_top() - vec2(0.0, 5.0),
+                Align2::CENTER_BOTTOM,
+                &node.label,
+                scale_font(10.0),
+                TEXT,
+            );
+        }
+    } else if kind.pull() {
+        pull_symbol(painter, kind, map, outline);
+        if !node.label.is_empty() {
+            let (anchor, align) = if node.rotation % 2 == 0 {
+                (bbox.right_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER)
+            } else {
+                (bbox.center_top() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM)
+            };
+            label(painter, anchor, align, &node.label, scale_font(10.5), TEXT);
+        }
+    } else if kind == Kind::Clock {
+        painter.line_segment(
+            [map(-6, 0), map(0, 0)],
+            Stroke::new(
+                outline.width,
+                if ghost { MINT } else { signal_color(signal) },
+            ),
+        );
+        painter.rect(bbox, 4.0, gate_fill, outline, StrokeKind::Inside);
+        let wave = [
+            (-31, 5),
+            (-26, 5),
+            (-26, -5),
+            (-21, -5),
+            (-21, 5),
+            (-16, 5),
+            (-16, -5),
+            (-11, -5),
+        ];
+        painter.add(Shape::line(wave.map(|(x, y)| map(x, y)).to_vec(), outline));
+        label(
+            painter,
+            bbox.center_top() - vec2(0.0, 4.0),
+            Align2::CENTER_BOTTOM,
+            node.display_label(),
+            scale_font(10.5),
+            TEXT,
+        );
+    } else if kind.button() {
+        let active =
+            matches!(signal, Signal::Bits(value, 1) if (value != 0) ^ node.button.active_low);
+        let face = button_face(view, node);
+        painter.rect(bbox, 5.0, gate_fill, outline, StrokeKind::Inside);
+        painter.line_segment([map(-8, 0), map(0, 0)], outline);
+        painter.rect(
+            face,
+            4.0,
+            if active { MINT_BG } else { TOP },
+            Stroke::new(1.3, if active { MINT } else { BORDER }),
+            StrokeKind::Inside,
+        );
+        mono(
+            painter,
+            face.center(),
+            Align2::CENTER_CENTER,
+            if active {
+                if node.button.active_low { "0" } else { "1" }
+            } else if kind == Kind::ResetButton {
+                "RST"
+            } else {
+                "PUSH"
+            },
+            scale_font(8.0),
+            if active { MINT } else { TEXT },
+        );
+        if node.button.mode == ButtonMode::Clocked {
+            painter.line_segment([map(-3 * GRID, GRID), map(-52, GRID)], outline);
+            label(
+                painter,
+                map(-30, 22),
+                Align2::CENTER_CENTER,
+                "CLK",
+                scale_font(8.0),
+                MUTED,
+            );
+        }
+        label(
+            painter,
+            bbox.center_top() - vec2(0.0, 5.0),
+            Align2::CENTER_BOTTOM,
+            node.display_label(),
+            scale_font(11.0),
+            TEXT,
+        );
+    } else if kind.source() || kind.sink() {
+        let tint = signal_color(signal);
+        let border = if selected {
+            MINT
+        } else {
+            tint.gamma_multiply(0.65)
+        };
+        painter.rect(
+            bbox,
+            6.0,
+            gate_fill,
+            Stroke::new(1.30, border),
+            StrokeKind::Inside,
+        );
+        let link = if kind.source() { -9 } else { 9 };
+        painter.line_segment([map(0, 0), map(link, 0)], Stroke::new(2.0 * z, tint));
+        signal_card(painter, bbox, node, signal, tint, z);
+    } else if kind.fan_in() || kind == Kind::Not {
+        let (Point(x1, y1), Point(x2, y2)) = local_bounds(node);
+        let w = (x2 - x1) as f32;
+        let center_y = (y1 + y2) as f32 / 2.0;
+        let half = (y2 - y1) as f32 / 2.0;
+        let coords = |x: f32, y: f32| {
+            let x = x1 as f32 + x * w;
+            let y = (center_y + half * y) * if node.mirrored { -1.0 } else { 1.0 };
+            let offset = match node.rotation {
+                1 => vec2(y, -x),
+                2 => vec2(-x, -y),
+                3 => vec2(-y, x),
+                _ => vec2(x, y),
+            };
+            view.at(node.pos) + offset * z
+        };
+        let and_shape = matches!(kind, Kind::And | Kind::Nand);
+        let tip = coords(if and_shape { 0.93 } else { 1.0 }, 0.0);
+        let bubble_radius = 4.2 * z;
+        let mut bubble = None;
+        let mut points = if kind == Kind::Not {
+            vec![coords(0.0, -0.85), coords(1.0, 0.0), coords(0.0, 0.85)]
+        } else if and_shape {
+            let mut path = vec![coords(0.0, -1.0), coords(0.47, -1.0)];
+            for i in 1..=20 {
+                let a = std::f32::consts::PI * (i as f32 / 20.0 - 0.5);
+                path.push(coords(0.47 + 0.46 * a.cos(), a.sin()));
+            }
+            path.push(coords(0.0, 1.0));
+            path
+        } else {
+            let mut path = Vec::new();
+            for i in 0..=20 {
+                let t = i as f32 / 20.0;
+                path.push(coords(t, -1.0 + t.powf(2.25)));
+            }
+            for i in (0..20).rev() {
+                let t = i as f32 / 20.0;
+                path.push(coords(t, 1.0 - t.powf(2.25)));
+            }
+            for i in 1..20 {
+                let t = 1.0 - i as f32 / 10.0;
+                path.push(coords(0.23 * (1.0 - t * t), t));
+            }
+            path
+        };
+        if matches!(kind, Kind::Xor | Kind::Xnor) {
+            let wing = (0..=20)
+                .map(|i| {
+                    let t = 1.0 - i as f32 / 10.0;
+                    coords(0.23 * (1.0 - t * t) - 0.15, t)
+                })
+                .collect();
+            painter.add(Shape::line(wing, outline));
+        }
+        for pin in node.pins() {
+            let Point(x, y) = pin.offset;
+            if pin.output {
+                let terminal = map(x, y);
+                let start = if kind.inverted() {
+                    let direction = (terminal - tip).normalized();
+                    bubble = Some(tip + direction * bubble_radius);
+                    tip + direction * (2.0 * bubble_radius)
+                } else {
+                    tip
+                };
+                painter.line_segment([start, terminal], outline);
+                continue;
+            }
+            let end = if and_shape || kind == Kind::Not {
+                x1
+            } else {
+                let normalized = (y as f32 - center_y) / half;
+                x1 + ((1.0 - normalized * normalized) * w * 0.23) as i32
+            };
+            painter.line_segment([map(x, y), map(end, y)], outline);
+        }
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(coords(0.43, 0.0), gate_fill);
+        for point in &points {
+            mesh.colored_vertex(*point, gate_fill);
+        }
+        for i in 0..points.len() as u32 {
+            mesh.add_triangle(0, 1 + i, 1 + (i + 1) % points.len() as u32);
+        }
+        painter.add(Shape::mesh(mesh));
+        points.push(points[0]);
+        painter.add(Shape::line(points, outline));
+        if let Some(bubble) = bubble {
+            painter.circle(
+                bubble,
+                bubble_radius,
+                BG,
+                Stroke::new(outline.width.min(1.45 * z), outline.color),
+            );
+        }
+        let name = if node.label.is_empty() {
+            kind.name()
+        } else {
+            &node.label
+        };
+        label(
+            painter,
+            pos2(bbox.center().x, bbox.top() - 8.0 * z),
+            Align2::CENTER_BOTTOM,
+            name,
+            scale_font(11.0),
+            TEXT,
+        );
+    } else if let Some(splitter) = &node.splitter {
+        let tint = if splitter.ports.is_ok() {
+            color
+        } else {
+            ORANGE
+        };
+        painter.rect(
+            bbox,
+            3.0,
+            gate_fill,
+            Stroke::new(1.5, tint),
+            StrokeKind::Inside,
+        );
+        let caption = if node.label.is_empty() {
+            "BUS"
+        } else {
+            &node.label
+        };
+        label(
+            painter,
+            bbox.center_top() - vec2(0.0, 5.0),
+            Align2::CENTER_BOTTOM,
+            caption,
+            scale_font(11.0),
+            tint,
+        );
+        for pin in node.pins() {
+            let Point(x, y) = pin.offset;
+            painter.line_segment(
+                [map(x, y), map(if pin.output { 15 } else { 5 }, y)],
+                outline,
+            );
+        }
+    } else if kind == Kind::Buffer {
+        painter.line_segment([map(0, 0), map(6, 0)], outline);
+        painter.line_segment([map(31, 0), map(40, 0)], outline);
+        painter.add(Shape::convex_polygon(
+            vec![map(6, -16), map(31, 0), map(6, 16)],
+            gate_fill,
+            outline,
+        ));
+        if !node.label.is_empty() {
+            label(
+                painter,
+                bbox.center_top() - vec2(0.0, 4.0),
+                Align2::CENTER_BOTTOM,
+                &node.label,
+                scale_font(11.0),
+                TEXT,
+            );
+        }
+    } else if kind == Kind::Driver {
+        let pins = node.pins();
+        let select_y = pins[1].offset.1;
+        painter.line_segment([map(-GRID, 0), map(-12, 0)], outline);
+        painter.line_segment([map(12, 0), map(pins[2].offset.0, 0)], outline);
+        let stem_end = select_y.signum() * 6;
+        painter.line_segment([map(0, select_y), map(0, stem_end)], outline);
+        painter.add(egui::Shape::convex_polygon(
+            vec![map(-12, -10), map(12, 0), map(-12, 10)],
+            gate_fill,
+            outline,
+        ));
+        if node.active_low_driver() {
+            painter.circle(map(0, stem_end), 2.6 * z, gate_fill, outline);
+        }
+        if node.invert_output {
+            painter.circle(map(17, 0), 3.2 * z, gate_fill, outline);
+        }
+        if !node.label.is_empty() {
+            label(
+                painter,
+                bbox.center_top() - vec2(0.0, 5.0),
+                Align2::CENTER_BOTTOM,
+                &node.label,
+                scale_font(11.0),
+                TEXT,
+            );
+        }
+    } else if Kind::ADVANCED.contains(&kind) {
+        let caption = match kind {
+            Kind::Mux => "MUX",
+            Kind::Demux => "DEMUX",
+            Kind::Decoder => "DECODE",
+            Kind::Add => "ADD",
+            Kind::Negate => "NEG",
+            Kind::BitCount => "BIT COUNT",
+            Kind::BitExtend => "SIGN EXTEND",
+            Kind::BitSelect => "BIT SELECT",
+            Kind::Shift => "SHIFT",
+            Kind::Subtract => "SUB",
+            Kind::Multiply => {
+                if node.signed {
+                    "SIGNED ×"
+                } else {
+                    "MULTIPLY"
+                }
+            }
+            Kind::Compare => {
+                if node.signed {
+                    "SIGNED CMP"
+                } else {
+                    "COMPARE"
+                }
+            }
+            Kind::Counter => "COUNTER",
+            Kind::CounterPreset => "PRESET COUNTER",
+            Kind::Rom => "ROM",
+            Kind::Register => "REG",
+            Kind::DelayedBuffer => "DELAY",
+            Kind::ShiftRegister => "SHIFT REG",
+            Kind::RegisterBank => "REGISTER BANK",
+            Kind::DLatch => "D LATCH",
+            Kind::SrLatch => "SR LATCH",
+            Kind::JkFlipFlop => "JK FF",
+            Kind::TFlipFlop => "T FF",
+            _ => "D FF",
+        };
+        painter.rect(bbox, 4.0, gate_fill, outline, StrokeKind::Inside);
+        let display_name = if node.label.is_empty() {
+            caption
+        } else {
+            &node.label
+        };
+        let (caption_pos, caption_align) = if kind == Kind::Decoder {
+            let align = match node.rotation {
+                1 => Align2::CENTER_TOP,
+                2 => Align2::LEFT_CENTER,
+                3 => Align2::CENTER_BOTTOM,
+                _ => Align2::RIGHT_CENTER,
+            };
+            (map(0, (node.channel_count() - 1) * GRID / 2), align)
+        } else {
+            (bbox.center_top() - vec2(0.0, 5.0), Align2::CENTER_BOTTOM)
+        };
+        label(
+            painter,
+            caption_pos,
+            caption_align,
+            display_name,
+            scale_font(11.0),
+            TEXT,
+        );
+        for pin in node.pins() {
+            let Point(x, y) = pin.offset;
+            if kind.has_selector() && pin.name == "Select" {
+                continue;
+            }
+            if kind == Kind::BitSelect && pin.name == "Select" {
+                painter.line_segment([map(x, y), map(x, y.signum() * 10)], outline);
+                continue;
+            }
+            let inner_x = if pin.output { x - 8 } else { x.max(0) + 8 };
+            painter.line_segment([map(x, y), map(inner_x, y)], outline);
+            if !kind.inverted_pin_names().is_empty() && x < 0 {
+                painter.circle(map(-4, y), 3.3 * z, gate_fill, outline);
+            }
+            let caption = match pin.name {
+                "Data in" => "D",
+                "Write enable" => "WE",
+                "Write address" => "W",
+                "Read address A" => "A",
+                "Read address B" => "B",
+                "Data A" => "DA",
+                "Data B" => "DB",
+                "Serial in" => "In",
+                "Carry in" => "Ci",
+                "Carry out" => "Co",
+                "Borrow in" => "Bi",
+                "Borrow out" => "Bo",
+                "Difference" => "D",
+                "Sum" => "S",
+                "Clock" => ">",
+                "Enable" => "En",
+                "Overflow" => "Ov",
+                "Clear" => "Clr",
+                "Set" => "S",
+                "Count" => "Q",
+                "Product" => "P",
+                "Address" => "A",
+                "Select" => "Sel",
+                "Data" if pin.output => "D",
+                name => name,
+            };
+            if z >= 0.7 && (!kind.has_selector() || pin.channel.is_some()) {
+                let caption = pin
+                    .channel
+                    .map_or_else(|| caption.to_owned(), |c| c.to_string());
+                let text_x = if kind.has_selector() {
+                    if pin.output { 30 } else { 10 }
+                } else if pin.output {
+                    inner_x - 7
+                } else {
+                    inner_x + 7
+                };
+                mono(
+                    painter,
+                    map(text_x, y),
+                    Align2::CENTER_CENTER,
+                    &caption,
+                    scale_font(7.0),
+                    MUTED,
+                );
+            }
+        }
+    } else if kind == Kind::Rectangle {
+        let rgba = |[r, g, b, a]: [u8; 4]| Color32::from_rgba_unmultiplied(r, g, b, a);
+        painter.rect(
+            bbox,
+            5.0,
+            rgba(node.rectangle.fill),
+            Stroke::new(
+                f32::from(node.rectangle.stroke_width) * z,
+                node.rectangle.stroke.map_or(BORDER, rgba),
+            ),
+            StrokeKind::Inside,
+        );
+        if !node.label.is_empty() && node.label != "-" {
+            label(
+                painter,
+                bbox.left_top() + vec2(9.0, -4.0),
+                Align2::LEFT_BOTTOM,
+                &node.label,
+                scale_font(11.0),
+                MUTED,
+            );
+        }
+    } else {
+        let tint = if kind == Kind::Other { ORANGE } else { MUTED };
+        if kind != Kind::Note {
+            painter.rect(
+                bbox,
+                5.0,
+                gate_fill,
+                Stroke::new(1.0, tint.gamma_multiply(0.6)),
+                StrokeKind::Inside,
+            );
+        }
+        label(
+            painter,
+            bbox.left_center() + vec2(7.0, 0.0),
+            Align2::LEFT_CENTER,
+            node.display_label(),
+            scale_font(11.0),
+            tint,
+        );
+    }
+    for pin in node.pins() {
+        let point = node.transform(pin.offset);
+        let tint = if ghost {
+            MINT
+        } else {
+            signal_color(pin_signal(point))
+        };
+        if (kind.has_selector() || kind == Kind::BitSelect) && pin.name == "Select" {
+            let r = (3.4 * z).clamp(3.0, 6.5);
+            let center = view.at(point);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    center + vec2(0.0, -r),
+                    center + vec2(r, 0.0),
+                    center + vec2(0.0, r),
+                    center + vec2(-r, 0.0),
+                ],
+                BG,
+                Stroke::new(1.45, tint),
+            ));
+            continue;
+        }
+        let (radius, stroke_width) = if pin.output && kind.inverted() {
+            // Keep the connection marker clear of the inversion bubble when zoomed out.
+            ((3.0 * z).min(6.0), (1.45 * z).min(1.45))
+        } else {
+            ((3.0 * z).clamp(2.5, 6.0), 1.45)
+        };
+        painter.circle(view.at(point), radius, BG, Stroke::new(stroke_width, tint));
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum CanvasBackground {
+    #[default]
+    Dotted,
+    Grid,
+    None,
+}
+
+impl CanvasBackground {
+    pub const OPTIONS: [(Self, &'static str); 3] = [
+        (Self::Dotted, "Dotted"),
+        (Self::Grid, "Grid"),
+        (Self::None, "None"),
+    ];
+}
+
+pub fn canvas_background(painter: &Painter, rect: Rect, view: &View, background: CanvasBackground) {
+    painter.rect_filled(rect, 0.0, BG);
+    if background == CanvasBackground::None {
+        return;
+    }
+    let mut stride = GRID as f32 * view.zoom;
+    while stride < 16.0 {
+        stride *= 2.0;
+    }
+    let start = rect.min
+        + vec2(
+            (view.origin.x - rect.min.x).rem_euclid(stride),
+            (view.origin.y - rect.min.y).rem_euclid(stride),
+        );
+    if background == CanvasBackground::Grid {
+        let line = Stroke::new(1.0, Color32::from_rgb(28, 39, 54));
+        let mut x = start.x;
+        while x < rect.right() {
+            painter.vline(x, rect.y_range(), line);
+            x += stride;
+        }
+        let mut y = start.y;
+        while y < rect.bottom() {
+            painter.hline(rect.x_range(), y, line);
+            y += stride;
+        }
+        return;
+    }
+    let dot = Color32::from_rgb(42, 55, 74);
+    let mut y = start.y;
+    while y < rect.bottom() {
+        let mut x = start.x;
+        while x < rect.right() {
+            painter.circle_filled(pos2(x, y), 1.05, dot);
+            x += stride;
+        }
+        y += stride;
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Icon {
+    New,
+    Open,
+    Save,
+    Arrow,
+    Wire,
+    Hand,
+    Undo,
+    Redo,
+    Rotate,
+    Delete,
+    Play,
+    Pause,
+    Step,
+    Reset,
+    Table,
+    Scope,
+    Clock,
+    Search,
+    Fit,
+    Previous,
+    Next,
+    Close,
+    Download,
+    Speaker,
+    Minus,
+    Plus,
+}
+
+pub fn icon(p: &Painter, center: Pos2, size: f32, color: Color32, icon: Icon) {
+    let v = |x: f32, y: f32| center + size * vec2(x, y);
+    let stroke = Stroke::new((size * 0.085).clamp(1.15, 2.3), color);
+    let line = |points: &[(f32, f32)]| {
+        p.add(Shape::line(
+            points.iter().map(|&(x, y)| v(x, y)).collect(),
+            stroke,
+        ));
+    };
+    let rectangle = |a: (f32, f32), b: (f32, f32)| {
+        p.rect_stroke(
+            Rect::from_two_pos(v(a.0, a.1), v(b.0, b.1)),
+            1.6,
+            stroke,
+            StrokeKind::Middle,
+        );
+    };
+    let dot = |x, y| {
+        p.circle(v(x, y), size * 0.10, BG, stroke);
+    };
+    use Icon::*;
+    match icon {
+        New => {
+            line(&[
+                (-0.30, 0.43),
+                (-0.30, -0.42),
+                (0.11, -0.42),
+                (0.34, -0.19),
+                (0.34, 0.43),
+                (-0.30, 0.43),
+            ]);
+            line(&[(0.11, -0.42), (0.11, -0.19), (0.34, -0.19)]);
+        }
+        Open => line(&[
+            (-0.43, 0.33),
+            (-0.43, -0.31),
+            (-0.12, -0.31),
+            (0.02, -0.18),
+            (0.38, -0.18),
+            (0.38, -0.05),
+            (0.49, -0.05),
+            (0.29, 0.33),
+            (-0.43, 0.33),
+            (-0.22, -0.05),
+            (0.38, -0.05),
+        ]),
+        Save => {
+            line(&[
+                (-0.39, -0.39),
+                (0.22, -0.39),
+                (0.39, -0.23),
+                (0.39, 0.39),
+                (-0.39, 0.39),
+                (-0.39, -0.39),
+            ]);
+            rectangle((-0.20, 0.07), (0.20, 0.39));
+            line(&[(-0.19, -0.39), (-0.19, -0.13), (0.17, -0.13), (0.17, -0.39)]);
+        }
+        Arrow => line(&[
+            (-0.30, -0.42),
+            (0.35, 0.10),
+            (0.06, 0.12),
+            (0.16, 0.41),
+            (-0.02, 0.46),
+            (-0.14, 0.17),
+            (-0.33, 0.33),
+            (-0.30, -0.42),
+        ]),
+        Wire => {
+            line(&[(-0.35, 0.28), (-0.08, 0.28), (-0.08, -0.26), (0.35, -0.26)]);
+            dot(-0.35, 0.28);
+            dot(0.35, -0.26);
+        }
+        Hand => line(&[
+            (-0.17, 0.40),
+            (-0.39, 0.02),
+            (-0.31, -0.08),
+            (-0.12, 0.10),
+            (-0.12, -0.40),
+            (0.02, -0.40),
+            (0.02, -0.12),
+            (0.27, -0.12),
+            (0.38, -0.01),
+            (0.33, 0.25),
+            (0.21, 0.40),
+            (-0.17, 0.40),
+        ]),
+        Undo | Redo => {
+            let x = if matches!(icon, Undo) { 1.0 } else { -1.0 };
+            line(&[
+                (-0.40 * x, -0.12),
+                (0.10 * x, -0.12),
+                (0.29 * x, -0.02),
+                (0.35 * x, 0.14),
+                (0.28 * x, 0.29),
+                (0.12 * x, 0.36),
+            ]);
+            line(&[(-0.16 * x, -0.36), (-0.40 * x, -0.12), (-0.16 * x, 0.12)]);
+        }
+        Rotate => {
+            line(&[
+                (-0.13, -0.02),
+                (0.08, -0.23),
+                (0.29, -0.02),
+                (0.08, 0.19),
+                (-0.13, -0.02),
+            ]);
+            line(&[(-0.47, 0.10), (-0.40, -0.20), (-0.22, -0.36), (0.03, -0.42)]);
+            line(&[(-0.45, -0.13), (-0.47, 0.12), (-0.22, 0.05)]);
+        }
+        Reset => {
+            let arc: Vec<_> = (0..=20)
+                .map(|i| {
+                    let a = -2.55 + i as f32 * 4.9 / 20.0;
+                    (a.cos() * 0.35, a.sin() * 0.35)
+                })
+                .collect();
+            line(&arc);
+            let (x, y) = arc[0];
+            line(&[(x, y - 0.22), (x, y), (x + 0.23, y)]);
+        }
+        Delete => {
+            line(&[(-0.42, -0.28), (0.42, -0.28)]);
+            line(&[(-0.15, -0.29), (-0.11, -0.40), (0.11, -0.40), (0.15, -0.29)]);
+            line(&[(-0.31, -0.26), (-0.25, 0.40), (0.25, 0.40), (0.31, -0.26)]);
+            line(&[(-0.09, -0.10), (-0.07, 0.23)]);
+            line(&[(0.09, -0.10), (0.07, 0.23)]);
+        }
+        Play | Step => {
+            let shift = if matches!(icon, Step) { -0.10 } else { 0.0 };
+            p.add(Shape::convex_polygon(
+                vec![
+                    v(-0.26 + shift, -0.37),
+                    v(0.34 + shift, 0.0),
+                    v(-0.26 + shift, 0.37),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+            if matches!(icon, Step) {
+                line(&[(0.38, -0.34), (0.38, 0.34)]);
+            }
+        }
+        Pause => {
+            line(&[(-0.16, -0.33), (-0.16, 0.33)]);
+            line(&[(0.16, -0.33), (0.16, 0.33)]);
+        }
+        Table => {
+            rectangle((-0.40, -0.34), (0.40, 0.34));
+            line(&[(-0.40, -0.10), (0.40, -0.10)]);
+            line(&[(-0.40, 0.12), (0.40, 0.12)]);
+            line(&[(-0.13, -0.34), (-0.13, 0.34)]);
+            line(&[(0.13, -0.34), (0.13, 0.34)]);
+        }
+        Clock => {
+            p.circle_stroke(center, size * 0.41, stroke);
+            line(&[(0.0, -0.25), (0.0, 0.0), (0.19, 0.10)]);
+        }
+        Scope => line(&[
+            (-0.43, 0.23),
+            (-0.23, 0.23),
+            (-0.23, -0.23),
+            (0.07, -0.23),
+            (0.07, 0.23),
+            (0.29, 0.23),
+            (0.29, -0.23),
+            (0.43, -0.23),
+        ]),
+        Search => {
+            p.circle_stroke(v(-0.08, -0.08), size * 0.25, stroke);
+            line(&[(0.10, 0.10), (0.34, 0.34)]);
+        }
+        Fit => {
+            for (x, y) in [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)] {
+                line(&[
+                    (x * 0.20, y * 0.39),
+                    (x * 0.39, y * 0.39),
+                    (x * 0.39, y * 0.20),
+                ]);
+            }
+        }
+        Previous | Next => {
+            let x = if matches!(icon, Previous) { 1.0 } else { -1.0 };
+            line(&[(0.16 * x, -0.33), (-0.16 * x, 0.0), (0.16 * x, 0.33)]);
+        }
+        Close => {
+            line(&[(-0.30, -0.30), (0.30, 0.30)]);
+            line(&[(0.30, -0.30), (-0.30, 0.30)]);
+        }
+        Speaker => {
+            line(&[
+                (-0.46, -0.15),
+                (-0.28, -0.15),
+                (-0.06, -0.35),
+                (-0.06, 0.35),
+                (-0.28, 0.15),
+                (-0.46, 0.15),
+                (-0.46, -0.15),
+            ]);
+            line(&[
+                (0.10, -0.18),
+                (0.21, -0.10),
+                (0.24, 0.0),
+                (0.21, 0.10),
+                (0.10, 0.18),
+            ]);
+            line(&[
+                (0.22, -0.35),
+                (0.38, -0.24),
+                (0.46, -0.09),
+                (0.46, 0.09),
+                (0.38, 0.24),
+                (0.22, 0.35),
+            ]);
+        }
+        Download => {
+            line(&[(0.0, -0.38), (0.0, 0.15)]);
+            line(&[(-0.19, -0.02), (0.0, 0.18), (0.19, -0.02)]);
+            line(&[(-0.35, 0.08), (-0.35, 0.36), (0.35, 0.36), (0.35, 0.08)]);
+        }
+        Minus | Plus => {
+            line(&[(-0.35, 0.0), (0.35, 0.0)]);
+            if matches!(icon, Plus) {
+                line(&[(0.0, -0.35), (0.0, 0.35)]);
+            }
+        }
+    }
+}
+
+pub(crate) fn bar_button(
+    ui: &mut Ui,
+    symbol: Icon,
+    title: &str,
+    width: f32,
+    selected: bool,
+    enabled: bool,
+    tip: &str,
+) -> Response {
+    bar_button_sized(ui, symbol, title, vec2(width, 33.0), selected, enabled, tip)
+}
+
+pub(crate) fn bar_button_sized(
+    ui: &mut Ui,
+    symbol: Icon,
+    title: &str,
+    size: Vec2,
+    selected: bool,
+    enabled: bool,
+    tip: &str,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(
+        size,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let p = ui.painter();
+    let color = if !enabled {
+        DIM.gamma_multiply(0.62)
+    } else if selected {
+        MINT
+    } else {
+        MUTED
+    };
+    let fill = if selected {
+        MINT_BG
+    } else if response.hovered() && enabled {
+        SURFACE
+    } else {
+        Color32::TRANSPARENT
+    };
+    p.rect_filled(rect, 6, fill);
+    if selected {
+        p.rect_stroke(
+            rect,
+            6,
+            Stroke::new(1.0, MINT.gamma_multiply(0.32)),
+            StrokeKind::Inside,
+        );
+    }
+    let pos = if title.is_empty() {
+        rect.center()
+    } else {
+        pos2(rect.left() + 16.0, rect.center().y)
+    };
+    icon(p, pos, 16.0, color, symbol);
+    if !title.is_empty() {
+        label(
+            p,
+            pos + vec2(13.0, 0.0),
+            Align2::LEFT_CENTER,
+            title,
+            13.0,
+            if selected { MINT } else { TEXT },
+        );
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tip));
+    response.on_hover_text(tip)
+}
+
+fn segment_art(painter: &Painter, node: &Node, view: &View, bits: u16, dot: bool, on: Color32) {
+    let (Point(left, top), Point(right, bottom)) = local_bounds(node);
+    let scale = node.display.scale();
+    let off = Color32::from_rgb(29, 35, 49);
+    let project = |p: Pos2| {
+        view.at(node.transform(Point(
+            (left as f32 + p.x * (right - left) as f32).round() as i32,
+            (top as f32 + p.y * (bottom - top) as f32).round() as i32,
+        )))
+    };
+    let seven = [
+        ((0.23, 0.11), (0.73, 0.11)),
+        ((0.79, 0.15), (0.79, 0.46)),
+        ((0.79, 0.54), (0.79, 0.86)),
+        ((0.23, 0.90), (0.73, 0.90)),
+        ((0.17, 0.54), (0.17, 0.86)),
+        ((0.17, 0.15), (0.17, 0.46)),
+        ((0.23, 0.50), (0.73, 0.50)),
+    ];
+    let sixteen = [
+        ((0.22, 0.10), (0.45, 0.10)),
+        ((0.53, 0.10), (0.76, 0.10)),
+        ((0.82, 0.14), (0.82, 0.46)),
+        ((0.82, 0.54), (0.82, 0.86)),
+        ((0.53, 0.90), (0.76, 0.90)),
+        ((0.22, 0.90), (0.45, 0.90)),
+        ((0.16, 0.54), (0.16, 0.86)),
+        ((0.16, 0.14), (0.16, 0.46)),
+        ((0.22, 0.50), (0.45, 0.50)),
+        ((0.53, 0.50), (0.76, 0.50)),
+        ((0.26, 0.17), (0.40, 0.44)),
+        ((0.49, 0.14), (0.49, 0.46)),
+        ((0.72, 0.17), (0.58, 0.44)),
+        ((0.58, 0.56), (0.72, 0.83)),
+        ((0.49, 0.54), (0.49, 0.86)),
+        ((0.40, 0.56), (0.26, 0.83)),
+    ];
+    let strips = if node.kind == Kind::SixteenSegment {
+        sixteen.as_slice()
+    } else {
+        seven.as_slice()
+    };
+    for (i, &((x0, y0), (x1, y1))) in strips.iter().enumerate() {
+        let a = project(pos2(x0, y0));
+        let b = project(pos2(x1, y1));
+        let along = (b - a).normalized() * (3.0 * scale * view.zoom).max(1.0);
+        let across = vec2(-along.y, along.x);
+        let fill = if bits & (1 << i) != 0 { on } else { off };
+        let polygon = vec![
+            a,
+            a + along + across,
+            b - along + across,
+            b,
+            b - along - across,
+            a + along - across,
+        ];
+        painter.add(Shape::convex_polygon(polygon, fill, Stroke::NONE));
+    }
+    painter.circle_filled(
+        project(pos2(0.91, 0.90)),
+        (3.1 * scale * view.zoom).max(1.0),
+        if dot { on } else { off },
+    );
+}
+
+pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
+    let s = Stroke::new(1.2, color);
+    let at = |x, y| center + vec2(x, y);
+    let line = |points: &[(f32, f32)]| {
+        p.add(Shape::line(
+            points.iter().map(|&(x, y)| at(x, y)).collect(),
+            s,
+        ));
+    };
+    match kind {
+        Kind::Clock => icon(p, center, 18.0, color, Icon::Scope),
+        Kind::ResetButton => icon(p, center, 18.0, color, Icon::Reset),
+        Kind::Button => {
+            p.rect_stroke(
+                Rect::from_center_size(center, vec2(17.0, 12.0)),
+                2.0,
+                s,
+                StrokeKind::Inside,
+            );
+            p.circle_stroke(center, 3.1, s);
+        }
+        Kind::Input | Kind::Output => {
+            p.rect_stroke(
+                Rect::from_center_size(center, vec2(13.0, 10.0)),
+                2.0,
+                s,
+                StrokeKind::Middle,
+            );
+            let direction = if kind == Kind::Input { 1.0 } else { -1.0 };
+            line(&[(6.5 * direction, 0.0), (9.0 * direction, 0.0)]);
+            p.circle_filled(center, 1.7, color);
+        }
+        Kind::PullUp | Kind::PullDown => {
+            let pin_y = if kind == Kind::PullUp { 9.0 } else { -9.0 };
+            pull_symbol(
+                p,
+                kind,
+                |x, y| at(x as f32 * 0.55, pin_y + y as f32 * 0.34),
+                s,
+            );
+        }
+        Kind::Buffer => line(&[(-6., -6.), (6., 0.), (-6., 6.), (-6., -6.)]),
+        Kind::DelayedBuffer => {
+            line(&[(-5., -7.), (7., -2.), (-5., 3.), (-5., -7.)]);
+            line(&[(-8., 7.), (-5., 7.), (-5., 4.), (-2., 4.)]);
+        }
+        Kind::Ground => {
+            line(&[(0., -7.), (0., 0.)]);
+            for (y, width) in [(0., 6.), (3., 4.), (6., 2.)] {
+                line(&[(-width, y), (width, y)]);
+            }
+        }
+        Kind::Power => {
+            line(&[(0., 7.), (0., -6.)]);
+            line(&[(-5., -1.), (0., -6.), (5., -1.)]);
+        }
+        Kind::DipSwitch | Kind::LedArray => {
+            p.rect_stroke(
+                Rect::from_center_size(center, vec2(18., 13.)),
+                2.,
+                s,
+                StrokeKind::Middle,
+            );
+            for (i, x) in [-5.2, 0., 5.2].into_iter().enumerate() {
+                if kind == Kind::DipSwitch {
+                    line(&[(x, -4.), (x, 4.)]);
+                    p.rect_filled(
+                        Rect::from_center_size(
+                            at(x, if i == 1 { -2. } else { 2. }),
+                            vec2(3.5, 3.5),
+                        ),
+                        0.8,
+                        color,
+                    );
+                } else {
+                    p.rect_filled(Rect::from_center_size(at(x, 0.), vec2(3., 7.)), 0.9, color);
+                }
+            }
+        }
+        Kind::Speaker => icon(p, center, 18.0, color, Icon::Speaker),
+        Kind::Terminal | Kind::Keyboard | Kind::DigitKeypad => {
+            p.rect_stroke(
+                Rect::from_center_size(center, vec2(17.0, 13.0)),
+                2.0,
+                s,
+                StrokeKind::Inside,
+            );
+            if kind == Kind::Terminal {
+                line(&[(-5., -3.), (-1., 0.), (-5., 3.)]);
+                line(&[(1., 3.), (5., 3.)]);
+            } else {
+                for y in [-3.0, 0.0, 3.0] {
+                    for x in [-5.0, 0.0, 5.0] {
+                        p.circle_filled(at(x, y), 0.8, color);
+                    }
+                }
+            }
+        }
+        Kind::MatrixDisplay => {
+            p.rect_stroke(
+                Rect::from_center_size(center, vec2(17.0, 14.0)),
+                2.0,
+                s,
+                StrokeKind::Inside,
+            );
+            for (x, y) in [(-4.0, -3.0), (0.0, 0.0), (4.0, 3.0), (4.0, -3.0)] {
+                p.rect_filled(
+                    Rect::from_center_size(at(x, y), Vec2::splat(2.2)),
+                    0.0,
+                    color,
+                );
+            }
+        }
+        Kind::Led => {
+            p.circle_stroke(at(-1., 1.), 5.0, s);
+            p.circle_filled(at(-1., 1.), 2.1, color);
+            line(&[(4., -3.), (7., -6.)]);
+            line(&[(6., 0.), (9., -2.)]);
+        }
+        Kind::Probe => {
+            line(&[
+                (-8., 6.),
+                (-4., 2.),
+                (-1., 2.),
+                (6., -5.),
+                (3., -8.),
+                (-4., -1.),
+                (-4., 2.),
+            ]);
+            p.circle_filled(at(-8., 6.), 1.3, color);
+        }
+        Kind::SevenSegment | Kind::HexDisplay | Kind::SixteenSegment => {
+            let segments: &[&[(f32, f32)]] = &[
+                &[(-3., -6.), (3., -6.)],
+                &[(5., -5.), (5., -1.)],
+                &[(5., 1.), (5., 5.)],
+                &[(-3., 6.), (3., 6.)],
+                &[(-5., 1.), (-5., 5.)],
+                &[(-5., -5.), (-5., -1.)],
+                &[(-3., 0.), (3., 0.)],
+            ];
+            for (index, points) in segments.iter().enumerate() {
+                if kind != Kind::HexDisplay || index != 3 {
+                    line(points);
+                }
+            }
+            if kind == Kind::SixteenSegment {
+                line(&[(-3., -4.), (3., 4.)]);
+                line(&[(3., -4.), (-3., 4.)]);
+            }
+            if kind == Kind::HexDisplay {
+                p.circle_filled(at(8., 6.), 1.1, color);
+            }
+        }
+        Kind::Mux | Kind::Demux => {
+            let direction = if kind == Kind::Mux { 1.0 } else { -1.0 };
+            line(&[
+                (-6. * direction, -7.),
+                (6. * direction, -3.),
+                (6. * direction, 3.),
+                (-6. * direction, 7.),
+                (-6. * direction, -7.),
+            ]);
+            line(&[(-9. * direction, -4.), (-6. * direction, -4.)]);
+            line(&[(-9. * direction, 4.), (-6. * direction, 4.)]);
+            line(&[(6. * direction, 0.), (9. * direction, 0.)]);
+        }
+        Kind::Not => {
+            line(&[(-6., -6.), (5., 0.), (-6., 6.), (-6., -6.)]);
+            p.circle_stroke(at(7., 0.), 1.8, s);
+        }
+        Kind::And | Kind::Nand => {
+            line(&[
+                (-6., -6.),
+                (-1., -6.),
+                (3., -5.),
+                (6., -2.),
+                (6., 2.),
+                (3., 5.),
+                (-1., 6.),
+                (-6., 6.),
+                (-6., -6.),
+            ]);
+            if kind.inverted() {
+                p.circle_stroke(at(8., 0.), 1.8, s);
+            }
+        }
+        Kind::Or | Kind::Xor | Kind::Nor | Kind::Xnor => {
+            line(&[
+                (-6., -6.),
+                (-1., -6.),
+                (3., -4.),
+                (6., 0.),
+                (3., 4.),
+                (-1., 6.),
+                (-6., 6.),
+                (-4., 2.),
+                (-4., -2.),
+                (-6., -6.),
+            ]);
+            if matches!(kind, Kind::Xor | Kind::Xnor) {
+                line(&[(-8., -6.), (-6., -2.), (-6., 2.), (-8., 6.)]);
+            }
+            if kind.inverted() {
+                p.circle_stroke(at(8., 0.), 1.8, s);
+            }
+        }
+        _ => {
+            p.rect_stroke(
+                Rect::from_center_size(center, vec2(15.0, 13.0)),
+                2.0,
+                s,
+                StrokeKind::Middle,
+            );
+            mono(
+                p,
+                center,
+                Align2::CENTER_CENTER,
+                match kind {
+                    Kind::Constant => "01",
+                    Kind::Dff => "D",
+                    Kind::DffAsync => "DS",
+                    Kind::Register => "R",
+                    Kind::ShiftRegister => "R›",
+                    Kind::RegisterBank => "RF",
+                    Kind::DLatch => "DL",
+                    Kind::SrLatch => "SR",
+                    Kind::JkFlipFlop => "JK",
+                    Kind::TFlipFlop => "T",
+                    Kind::Splitter => "⋮",
+                    Kind::Tunnel => "›",
+                    Kind::Subcircuit => "□",
+                    Kind::Add => "+",
+                    Kind::Subtract => "−",
+                    Kind::Multiply => "×",
+                    Kind::Compare => "≷",
+                    Kind::Negate => "±",
+                    Kind::BitCount => "Σ",
+                    Kind::BitExtend => "±8",
+                    Kind::BitSelect => "[i]",
+                    Kind::Shift => "≫",
+                    Kind::Counter => "#",
+                    Kind::CounterPreset => "#↓",
+                    Kind::Rom => "M",
+                    Kind::Driver => "▷",
+                    Kind::Decoder => "1:n",
+                    Kind::Rectangle => "▭",
+                    Kind::Test => "✓",
+                    _ => "T",
+                },
+                9.0,
+                color,
+            );
+        }
+    }
+}
+
+pub fn segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let d = b - a;
+    let t = if d == Vec2::ZERO {
+        0.0
+    } else {
+        ((p - a).dot(d) / d.length_sq()).clamp(0.0, 1.0)
+    };
+    p.distance(a + d * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canvas_backgrounds_share_grid_alignment_and_none_stays_plain() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(70.0, 70.0));
+        let view = View {
+            origin: pos2(7.0, 11.0),
+            zoom: 1.0,
+        };
+        let render = |background| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                canvas_background(ui.painter(), rect, &view, background);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .map(|shape| shape.shape)
+                .collect::<Vec<_>>()
+        };
+        let plain = render(CanvasBackground::None);
+        assert!(
+            matches!(plain.as_slice(), [Shape::Rect(fill)] if fill.rect == rect && fill.fill == BG)
+        );
+        let dotted = render(CanvasBackground::Dotted);
+        assert!(
+            dotted
+                .iter()
+                .any(|shape| matches!(shape, Shape::Circle(dot) if dot.center == view.origin))
+        );
+        let grid = render(CanvasBackground::Grid);
+        for points in [
+            [pos2(7.0, 0.0), pos2(7.0, 70.0)],
+            [pos2(0.0, 11.0), pos2(70.0, 11.0)],
+        ] {
+            assert!(grid.iter().any(|shape| matches!(shape, Shape::LineSegment { points: actual, .. } if *actual == points)));
+        }
+    }
+
+    #[test]
+    fn keyboard_pin_captions_fit_inside_the_body_without_overlaps() {
+        use crate::terminal::KeyboardMode;
+        let ctx = egui::Context::default();
+        for mode in [KeyboardMode::Matrix, KeyboardMode::Ps2, KeyboardMode::Uart] {
+            let mut keyboard = Node::new(Kind::Keyboard, Point(0, 0), "");
+            keyboard.terminal.keyboard_mode = mode;
+            for rotation in 0..4 {
+                keyboard.rotation = rotation;
+                for zoom in [0.55, 1.0, 2.5] {
+                    let view = View {
+                        origin: pos2(250.0, 250.0),
+                        zoom,
+                    };
+                    let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        node(
+                            ui.painter(),
+                            &view,
+                            &keyboard,
+                            Signal::Bits(255, 8),
+                            false,
+                            false,
+                            |_| Signal::Bits(255, 8),
+                        );
+                    });
+                    frame.textures_delta.clear();
+                    let labels: Vec<_> = frame
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            Shape::Text(text) if text.galley.text() != "Full keyboard" => {
+                                Some(text.visual_bounding_rect())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(labels.len(), keyboard.pins().len() + 1);
+                    let body = node_rect(&view, &keyboard);
+                    for (index, rect) in labels.iter().copied().enumerate() {
+                        assert!(
+                            body.contains_rect(rect),
+                            "{mode:?} rotation {rotation} zoom {zoom}"
+                        );
+                        assert!(
+                            labels[..index].iter().all(|label| !rect.intersects(*label)),
+                            "{mode:?} rotation {rotation} zoom {zoom} {labels:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inverted_gate_bubbles_clear_the_output_connection_marker() {
+        let ctx = egui::Context::default();
+        for kind in [Kind::Nand, Kind::Nor, Kind::Xnor, Kind::Not] {
+            let mut gate = Node::new(kind, Point(0, 0), "");
+            for (rotation, zoom) in [(0, 2.5), (1, 0.2), (2, 1.0), (3, 0.5)] {
+                gate.rotation = rotation;
+                let view = View {
+                    origin: pos2(250.0, 250.0),
+                    zoom,
+                };
+                let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    node(
+                        ui.painter(),
+                        &view,
+                        &gate,
+                        Signal::Bits(1, 1),
+                        false,
+                        false,
+                        |_| Signal::Bits(1, 1),
+                    );
+                });
+                frame.textures_delta.clear();
+                let output = gate.pins().into_iter().find(|pin| pin.output).unwrap();
+                let terminal = view.at(gate.transform(output.offset));
+                let circles: Vec<_> = frame
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        Shape::Circle(circle) => Some(circle),
+                        _ => None,
+                    })
+                    .collect();
+                let bubble = circles[0];
+                let pin = circles.last().unwrap();
+                assert_eq!(pin.center, terminal);
+                assert!(
+                    bubble.center.distance(pin.center)
+                        > bubble.radius
+                            + pin.radius
+                            + (bubble.stroke.width + pin.stroke.width) / 2.0,
+                    "{kind:?} at {zoom}×",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pull_resistors_draw_their_schematic_instead_of_a_signal_card() {
+        let ctx = egui::Context::default();
+        let view = View {
+            origin: pos2(80.0, 80.0),
+            zoom: 1.0,
+        };
+        for (kind, terminal) in [(Kind::PullUp, -51), (Kind::PullDown, 44)] {
+            let mut resistor = Node::new(kind, Point(0, 0), "");
+            for rotation in 0..4 {
+                resistor.rotation = rotation;
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    node(
+                        ui.painter(),
+                        &view,
+                        &resistor,
+                        Signal::Bits(0, 1),
+                        false,
+                        false,
+                        |_| Signal::Bits(0, 1),
+                    );
+                });
+                output.textures_delta.clear();
+                let pin = view.at(resistor.pos);
+                let end = view.at(resistor.transform(Point(0, terminal)));
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape, Shape::Path(path)
+                    if path.points.len() == 9 && path.points[0] == pin && path.points[8] == end
+                )));
+                assert!(
+                    !output
+                        .shapes
+                        .iter()
+                        .any(|shape| matches!(&shape.shape, Shape::Rect(_)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn signal_cards_keep_their_geometry_and_align_mixed_formats() {
+        for kind in [Kind::Input, Kind::Output] {
+            let mut node = Node::new(kind, Point(0, 0), "");
+            for bits in [1, 10, 16, 64] {
+                node.bits = bits;
+                for rotation in 0..4 {
+                    node.rotation = rotation;
+                    node.number_format = NumberFormat::Binary;
+                    let expected = local_bounds(&node);
+                    for format in NumberFormat::ALL {
+                        node.number_format = format;
+                        assert_eq!(local_bounds(&node), expected);
+                        assert_eq!(node.pins()[0].offset, Point(0, 0));
+                    }
+                }
+            }
+        }
+
+        let signal = Signal::Bits(50, 10);
+        let rows = [
+            ("DEC", NumberFormat::Decimal),
+            ("BIN", NumberFormat::Binary),
+            ("HEX", NumberFormat::Hexadecimal),
+            ("OCT", NumberFormat::Octal),
+        ];
+        for (width, zoom) in [(940.0, 0.75), (1352.0, 1.17)] {
+            let ctx = egui::Context::default();
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 450.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let view = View {
+                        origin: pos2(100.0, 100.0),
+                        zoom,
+                    };
+                    for (row, (label, format)) in rows.into_iter().enumerate() {
+                        let mut output = Node::new(Kind::Output, Point(0, row as i32 * 60), label);
+                        output.bits = 10;
+                        output.number_format = format;
+                        node(ui.painter(), &view, &output, signal, false, false, |_| {
+                            signal
+                        });
+                    }
+                },
+            );
+            frame.textures_delta.clear();
+            let letters = frame
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Text(text) => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let mut right = None;
+            for (_, format) in rows {
+                let value = signal.display_as(format);
+                let text = letters
+                    .iter()
+                    .find(|text| text.galley.text() == value)
+                    .unwrap();
+                let edge = text.pos.x + text.galley.size().x;
+                let reference = *right.get_or_insert(edge);
+                assert!((edge - reference).abs() < 0.75);
+            }
+        }
+    }
+}
