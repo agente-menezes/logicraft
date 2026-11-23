@@ -65,3 +65,57 @@ b8dda5a1537df1231f3c317d47ec667ecf90130d3b0c2bf1539cf2f7d2f461e1  benches/execut
 ce6c1954054e1248ffa5f63db37824de470e7cfb159e6d18ca48f5af0fffb442  src/sim.rs
 77741ff0b09f984209b1abd41673aa3c22a3eadb84ee78b7181e5dc7088e8cd8  src/sim/dirty.rs
 dc60edcc49a0840af528b317ede236c76d049b160e96814f26699e7f7f8d6642  Cargo.lock
+
+Combinational plan, 2026-11-23
+Same host, toolchain, command and sampling method as above. All three kernels
+ran in one invocation and passed the same output checks. Wide-logic adds 32
+eight-bit reconvergent gate networks and drives all four signal states.
+
+The planned kernel lowers unary and binary Boolean gates in eligible acyclic
+regions to an ordered list of operations with fixed net IDs. Regions rerun
+when a boundary net changes. Gates that can affect a delta-sensitive device
+keep their original timing. The counter, ROM bus, display and UART workloads
+exercise the dirty fallback in this run. Startup measures topology building
+and the initial settle for each kernel, including plan construction.
+
+aarch64 · 9 samples per fixture
+
+FullScan
+fixture                 nodes  updates  startup µs     ns/update  min, max ns/update
+deep-dense                528     4096       401.5      163722.0  [162347.4, 164900.8]
+deep-sparse               528     4096       392.2      162641.3  [160398.5, 166621.7]
+shallow-dense             528     4096       195.8       14604.9  [13711.4, 15714.3]
+wide-logic                192     4096       109.4        6735.4  [6554.5, 7069.5]
+clocked-counter             7     4096         5.5         206.6  [203.7, 219.3]
+shared-rom-bus              7     4096         3.3         184.3  [182.8, 200.3]
+clocked-display             5     4096         4.2         142.8  [140.9, 154.3]
+uart-loopback               2     4081         3.9          43.6  [41.6, 64.2]
+
+Dirty
+fixture                 nodes  updates  startup µs     ns/update  min, max ns/update
+deep-dense                528     4096       275.6       11021.3  [10744.7, 11298.2]
+deep-sparse               528     4096       264.4        1089.6  [1014.8, 1134.1]
+shallow-dense             528     4096       188.5        9912.8  [9589.6, 10605.9]
+wide-logic                192     4096       104.9        3372.3  [3226.2, 3567.2]
+clocked-counter             7     4096         6.0          86.8  [84.8, 110.0]
+shared-rom-bus              7     4096         3.3          98.7  [93.4, 140.5]
+clocked-display             5     4096         3.9          78.9  [73.9, 86.2]
+uart-loopback               2     4081         2.4          31.6  [31.1, 57.5]
+
+Planned
+fixture                 nodes  updates  startup µs     ns/update  min, max ns/update
+deep-dense                528     4096       259.4        1794.7  [1729.7, 1857.1]
+deep-sparse               528     4096       235.6         492.7  [364.5, 539.1]
+shallow-dense             528     4096       194.4        8081.6  [7701.6, 8572.2]
+wide-logic                192     4096       102.7        2244.7  [2117.8, 2433.5]
+clocked-counter             7     4096         5.2          88.9  [88.1, 92.7]
+shared-rom-bus              7     4096         3.0          96.6  [94.0, 109.7]
+clocked-display             5     4096         4.1          81.3  [79.7, 97.8]
+uart-loopback               2     4081         1.5          32.2  [32.0, 32.7]
+
+SHA-256
+e5fc8d8b30b5eef54ea327f1f5c5c4ffce0935272b0d1e4b331c488aee4e8fb4  benches/execution.rs
+47218468f41718f5bda849bf6375d35a1e661a50860292a6f39aa1c1993fac72  src/sim.rs
+82681f25b3f60807e2e1de4e20cf4a66fc758878d12b73fe5e00baa7ef3cbd8d  src/sim/dirty.rs
+c757963b50a6a411cd901e7c34def03382ce1bbb20a476f8f8ea7c6fa7d45dbc  src/sim/plan.rs
+dc60edcc49a0840af528b317ede236c76d049b160e96814f26699e7f7f8d6642  Cargo.lock

@@ -1,0 +1,83 @@
+# Simulation kernels
+
+Logicraft uses three kernels to propagate signals between runtime events.
+Choose one under **View options → Execution kernel**. Full scan is the
+default and the reference for checking the two Execute kernels.
+
+## Shared netlist and timing
+
+The simulator expands usable subcircuit instances, joins wired points and
+tunnels into numbered nets, and records the net at each component pin.
+Component outputs and resolved net values have separate storage because several
+outputs can drive the same net. The runtime supplies clock and peripheral
+events to the simulator and observes the settled values after each update.
+The UI receives snapshots at its own cadence.
+[Netlist and evaluator](../src/sim.rs) · [Runtime](../src/runtime.rs)
+
+In a delta step, components read the previous set of net values and update
+their own outputs or state. The scheduler then resolves the affected nets
+before any component can sample them again. A delta advances propagation and
+can produce a derived clock edge within a single runtime update. All deltas in
+an update share its simulation timestamp.
+
+The resolver handles known bit vectors, high impedance, unknown values, and
+conflicts. It seeds width mismatches as conflicts, folds drivers in circuit
+order, then applies pulls. Driver order matters. Folding `0, 1, Unknown`
+produces `Conflict`, while folding `Unknown, 0, 1` produces `Unknown`.
+
+## Full scan
+
+Each delta visits the expanded components in circuit order. It rebuilds a
+second net array from the driver outputs, mismatches, and pulls. If the two net
+arrays are equal, the circuit has settled. Otherwise the arrays swap roles and
+evaluation repeats. At the propagation limit, the kernel marks the circuit as
+oscillating and sets the nets still changing on that delta to unknown.
+[Full scan implementation](../src/sim.rs)
+
+Full scan pays for every visit and resolution on each delta. A change near the
+start of a long chain can therefore require repeated passes over unrelated
+branches. Its two arrays make the boundary between evaluation and publication
+explicit.
+
+## Dirty scheduling
+
+The dirty scheduler stores reverse dependencies for each net and caches the
+last output of each driver. An external source change queues its component.
+A delta evaluates the queued components, gathers the nets they drive, and
+resolves each gathered net from all its cached drivers in circuit order. A net
+whose resolved value changes queues its readers for the next delta.
+Scheduler initialization seeds the work queues. After reaching the oscillation
+limit, the scheduler also reseeds them for the next update.
+[Dirty scheduler implementation](../src/sim/dirty.rs)
+
+The scheduler skips work on stable branches while retaining the same
+propagation steps. This is why a derived clock pulse can still reach a
+flip-flop even when the pulse disappears before the circuit settles.
+
+## Combinational plan
+
+The planned kernel builds ordered regions of eligible unary and binary Boolean
+gates. Each operation stores its kind, width, and net offsets. The planner
+checks drivers, pulls, and width conflicts, then walks candidates in
+topological order and checks their depth against the propagation limit. A
+backward pass keeps gates on the dirty scheduler when their outputs feed an
+active component outside the plan. In particular, a path to a flip-flop clock
+retains its delta timing.
+[Plan builder and executor](../src/sim/plan.rs)
+
+When a boundary net changes, the dirty scheduler queues the region. After
+delta propagation finishes, the region runs once in topological order, writing
+each result directly to its single-driver net and updating its cached output.
+A later gate can read that result in the same pass. The current implementation
+still publishes the resulting internal net values. The whole-subcircuit design
+extends this approach by defining observability at the box boundary.
+[Execute mode design](execute-mode.md)
+
+## Verification
+
+From `app/`, run `cargo bench --locked --bench execution` to compare all
+three kernels. The harness checks expected outputs before timing, measures
+startup separately, and includes a deadline-driven UART replay. Simulator tests
+also compare settled nets and state across kernels and exercise a derived clock
+pulse alongside a planned branch.
+[Benchmark harness](../benches/execution.rs) · [Measured baseline](../benches/baseline.txt) · [Kernel tests](../src/sim/dirty.rs)

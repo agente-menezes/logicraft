@@ -1,11 +1,17 @@
-use super::{OSCILLATION_LIMIT, Signal, Simulator, apply_pull, drive};
+use super::{Kernel, OSCILLATION_LIMIT, Signal, Simulator, apply_pull, drive, plan::Plan};
 use crate::circuit::{Kind, OSCILLATION_GRACE};
 
-struct Net {
-    readers: Vec<usize>,
-    drivers: Vec<(usize, usize)>,
+pub(super) struct Net {
+    pub(super) readers: Vec<usize>,
+    pub(super) drivers: Vec<(usize, usize)>,
     base: Signal,
     pull: Signal,
+}
+
+impl Net {
+    pub(super) fn direct(&self) -> bool {
+        self.base == Signal::Z && self.pull == Signal::Z
+    }
 }
 
 pub(super) struct DirtyScheduler {
@@ -15,10 +21,11 @@ pub(super) struct DirtyScheduler {
     pending: Vec<usize>,
     touched: Vec<bool>,
     resolve: Vec<usize>,
+    plan: Option<Plan>,
 }
 
 impl DirtyScheduler {
-    pub(super) fn new(sim: &Simulator) -> Self {
+    pub(super) fn new(sim: &Simulator, kernel: Kernel) -> Self {
         let connections = &sim.view.connections;
         let mut nets: Vec<_> = (0..connections.width_masks.len())
             .map(|_| Net {
@@ -48,6 +55,8 @@ impl DirtyScheduler {
         for &(net, pull) in &connections.pulls {
             nets[net].pull = pull;
         }
+        let plan =
+            (kernel == Kernel::Planned).then(|| Plan::build(sim, &mut nets, &mut active_nodes));
         let mut scheduler = Self {
             touched: vec![false; nets.len()],
             queued: vec![false; sim.nodes.len()],
@@ -55,9 +64,18 @@ impl DirtyScheduler {
             resolve: Vec::new(),
             nets,
             active_nodes,
+            plan,
         };
         scheduler.restart();
         scheduler
+    }
+
+    pub(super) fn kernel(&self) -> Kernel {
+        if self.plan.is_some() {
+            Kernel::Planned
+        } else {
+            Kernel::Dirty
+        }
     }
 
     fn restart(&mut self) {
@@ -109,6 +127,9 @@ impl DirtyScheduler {
                         sim.view.oscillating = true;
                     } else {
                         sim.view.nets[index] = value;
+                        if let Some(plan) = &mut self.plan {
+                            plan.net_changed(index);
+                        }
                         for &node in &net.readers {
                             if !std::mem::replace(&mut self.queued[node], true) {
                                 self.pending.push(node);
@@ -121,6 +142,9 @@ impl DirtyScheduler {
                 if sim.view.oscillating {
                     self.restart();
                 }
+                if let Some(plan) = &mut self.plan {
+                    plan.run(sim);
+                }
                 return;
             }
         }
@@ -132,7 +156,7 @@ mod tests {
     use super::*;
     use crate::circuit::{Circuit, Node, Point, Wire};
     use crate::examples::Example;
-    use crate::sim::{Kernel, bits};
+    use crate::sim::{Scheduler, bits};
 
     fn assert_same(full: &Simulator, dirty: &Simulator, context: &str) {
         assert_eq!(full.view.nets, dirty.view.nets, "{context}: nets");
@@ -169,52 +193,54 @@ mod tests {
     }
 
     #[test]
-    fn dirty_matches_full_scan_for_builtin_circuits_and_rewiring() {
-        for &(_, examples) in Example::GROUPS {
-            for &example in examples {
-                let circuit = example.circuit();
-                let mut full = Simulator::new(&circuit);
-                let mut dirty = Simulator::with_kernel(&circuit, Kernel::Dirty);
-                assert_same(&full, &dirty, example.title());
-                for step in 0_u64..48 {
-                    for (index, node) in circuit.nodes.iter().enumerate() {
-                        if node.kind.button() {
-                            let pressed = step % 3 == 0;
-                            full.press_button(index, pressed);
-                            dirty.press_button(index, pressed);
-                        } else if node.kind.live_source() {
-                            let value = match (node.kind, step % 13) {
-                                (Kind::Clock, _) => bits(step & 1, 1),
-                                (Kind::Input, 0) => Signal::Z,
-                                (Kind::Input, 1) => Signal::Unknown,
-                                (Kind::Input, 2) => Signal::Conflict,
-                                _ => bits(step.wrapping_mul(index as u64 + 3), node.bits),
-                            };
-                            full.set_source(index, value);
-                            dirty.set_source(index, value);
-                        } else if node.kind == Kind::DigitKeypad {
-                            full.set_keypad_pwm(index, step & 1 != 0);
-                            dirty.set_keypad_pwm(index, step & 1 != 0);
+    fn kernels_match_full_scan_for_builtin_circuits_and_rewiring() {
+        for kernel in [Kernel::Dirty, Kernel::Planned] {
+            for &(_, examples) in Example::GROUPS {
+                for &example in examples {
+                    let circuit = example.circuit();
+                    let mut full = Simulator::new(&circuit);
+                    let mut candidate = Simulator::with_kernel(&circuit, kernel);
+                    assert_same(&full, &candidate, example.title());
+                    for step in 0_u64..48 {
+                        for (index, node) in circuit.nodes.iter().enumerate() {
+                            if node.kind.button() {
+                                let pressed = step % 3 == 0;
+                                full.press_button(index, pressed);
+                                candidate.press_button(index, pressed);
+                            } else if node.kind.live_source() {
+                                let value = match (node.kind, step % 13) {
+                                    (Kind::Clock, _) => bits(step & 1, 1),
+                                    (Kind::Input, 0) => Signal::Z,
+                                    (Kind::Input, 1) => Signal::Unknown,
+                                    (Kind::Input, 2) => Signal::Conflict,
+                                    _ => bits(step.wrapping_mul(index as u64 + 3), node.bits),
+                                };
+                                full.set_source(index, value);
+                                candidate.set_source(index, value);
+                            } else if node.kind == Kind::DigitKeypad {
+                                full.set_keypad_pwm(index, step & 1 != 0);
+                                candidate.set_keypad_pwm(index, step & 1 != 0);
+                            }
                         }
+                        full.settle();
+                        candidate.settle();
+                        assert_same(&full, &candidate, example.title());
                     }
-                    full.settle();
-                    dirty.settle();
-                    assert_same(&full, &dirty, example.title());
+                    let mut edited = circuit.clone();
+                    edited
+                        .nodes
+                        .push(Node::new(Kind::Note, Point(-1000, -1000), "edit"));
+                    let full = full.after_edit(&circuit, &edited);
+                    let candidate = candidate.after_edit(&circuit, &edited);
+                    assert_eq!(candidate.kernel(), kernel);
+                    assert_same(&full, &candidate, example.title());
                 }
-                let mut edited = circuit.clone();
-                edited
-                    .nodes
-                    .push(Node::new(Kind::Note, Point(-1000, -1000), "edit"));
-                let full = full.after_edit(&circuit, &edited);
-                let dirty = dirty.after_edit(&circuit, &edited);
-                assert_eq!(dirty.kernel(), Kernel::Dirty);
-                assert_same(&full, &dirty, example.title());
             }
         }
     }
 
     #[test]
-    fn dirty_preserves_the_oscillation_limit_and_recovers() {
+    fn kernels_preserve_the_oscillation_limit_and_recovers() {
         let mut circuit = Circuit::default();
         let gate = Node::new(Kind::And, Point(100, 0), "");
         let inverter = Node::new(Kind::Not, Point(220, 0), "");
@@ -227,16 +253,65 @@ mod tests {
             Wire(pin(gate, 2), pin(inverter, 0)),
             Wire(pin(inverter, 1), pin(gate, 0)),
         ];
-        let mut full = Simulator::new(&circuit);
-        let mut dirty = Simulator::with_kernel(&circuit, Kernel::Dirty);
-        for (level, oscillating) in [(1, true), (0, false), (1, true), (0, false)] {
-            for sim in [&mut full, &mut dirty] {
-                sim.set_source(0, bits(level, 1));
-                sim.settle();
-                assert_eq!(sim.view.oscillating, oscillating);
+        for kernel in [Kernel::Dirty, Kernel::Planned] {
+            let mut full = Simulator::new(&circuit);
+            let mut candidate = Simulator::with_kernel(&circuit, kernel);
+            for (level, oscillating) in [(1, true), (0, false), (1, true), (0, false)] {
+                for sim in [&mut full, &mut candidate] {
+                    sim.set_source(0, bits(level, 1));
+                    sim.settle();
+                    assert_eq!(sim.view.oscillating, oscillating);
+                }
+                assert_same(&full, &candidate, "feedback");
             }
-            assert_same(&full, &dirty, "feedback");
         }
+    }
+
+    #[test]
+    fn plan_keeps_a_derived_clock_pulse_and_accelerates_its_independent_branch() {
+        let mut circuit = Circuit::default();
+        let source = Point(0, 0);
+        let power = Point(0, 100);
+        circuit.nodes = vec![
+            Node::new(Kind::Input, source, ""),
+            Node::new(Kind::Power, power, ""),
+            Node::new(Kind::Not, Point(100, 0), ""),
+            Node::new(Kind::Not, Point(200, 0), ""),
+            Node::new(Kind::Xor, Point(300, 0), ""),
+            Node::new(Kind::Dff, Point(400, 0), ""),
+            Node::new(Kind::Not, Point(100, 200), ""),
+        ];
+        let pin = |node: usize, index: usize| {
+            let node = &circuit.nodes[node];
+            node.transform(node.pins()[index].offset)
+        };
+        let q = pin(5, 2);
+        let display = pin(6, 1);
+        circuit.wires = vec![
+            Wire(source, pin(2, 0)),
+            Wire(pin(2, 1), pin(3, 0)),
+            Wire(source, pin(4, 0)),
+            Wire(pin(3, 1), pin(4, 1)),
+            Wire(power, pin(5, 0)),
+            Wire(pin(4, 2), pin(5, 1)),
+            Wire(source, pin(6, 0)),
+        ];
+        let mut full = Simulator::new(&circuit);
+        let mut planned = Simulator::with_kernel(&circuit, Kernel::Planned);
+        let Scheduler::Dirty(scheduler) = &planned.scheduler else {
+            unreachable!();
+        };
+        assert!(scheduler.active_nodes.contains(&4));
+        assert!(!scheduler.active_nodes.contains(&6));
+        assert_eq!(planned.at(q), bits(0, 1));
+
+        for sim in [&mut full, &mut planned] {
+            sim.set_source(0, bits(1, 1));
+            sim.settle();
+        }
+        assert_same(&full, &planned, "derived clock and independent branch");
+        assert_eq!(planned.at(q), bits(1, 1));
+        assert_eq!(planned.at(display), bits(0, 1));
     }
 
     #[test]

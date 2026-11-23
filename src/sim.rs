@@ -10,6 +10,8 @@ use std::sync::Arc;
 
 #[path = "sim/dirty.rs"]
 mod dirty;
+#[path = "sim/plan.rs"]
+mod plan;
 use dirty::DirtyScheduler;
 
 type NetPoint = (usize, Point);
@@ -146,6 +148,14 @@ impl ExpandedCircuit {
     }
 }
 
+fn find_root(parents: &mut [usize], mut index: usize) -> usize {
+    while parents[index] != index {
+        parents[index] = parents[parents[index]];
+        index = parents[index];
+    }
+    index
+}
+
 #[derive(Default)]
 struct Connections {
     points: HashMap<NetPoint, usize>,
@@ -203,16 +213,9 @@ impl Connections {
                     .collect()
             })
             .collect();
-        fn root(parents: &mut [usize], mut index: usize) -> usize {
-            while parents[index] != index {
-                parents[index] = parents[parents[index]];
-                index = parents[index];
-            }
-            index
-        }
         for (a, b) in wires {
-            let first = root(&mut parents, a);
-            let second = root(&mut parents, b);
+            let first = find_root(&mut parents, a);
+            let second = find_root(&mut parents, b);
             parents[first] = second;
         }
         let mut width_masks = vec![0_u64; parents.len()];
@@ -221,7 +224,7 @@ impl Connections {
             .map(|pins| {
                 pins.iter()
                     .map(|&(index, bits)| {
-                        let net = root(&mut parents, index);
+                        let net = find_root(&mut parents, index);
                         if let Some(bits) = bits {
                             width_masks[net] |= 1 << (bits - 1);
                         }
@@ -262,7 +265,7 @@ impl Connections {
             .collect();
         let points = indices
             .into_iter()
-            .map(|(point, n)| (point, root(&mut parents, n)))
+            .map(|(point, n)| (point, find_root(&mut parents, n)))
             .collect();
         Self {
             points,
@@ -362,6 +365,7 @@ pub enum Kernel {
     #[default]
     FullScan,
     Dirty,
+    Planned,
 }
 
 enum Scheduler {
@@ -552,7 +556,7 @@ impl Simulator {
     pub fn kernel(&self) -> Kernel {
         match self.scheduler {
             Scheduler::FullScan => Kernel::FullScan,
-            Scheduler::Dirty(_) => Kernel::Dirty,
+            Scheduler::Dirty(ref scheduler) => scheduler.kernel(),
         }
     }
 
@@ -562,11 +566,11 @@ impl Simulator {
                 self.next_nets.resize(self.view.nets.len(), Signal::Z);
                 self.scheduler = Scheduler::FullScan;
             }
-            Kernel::Dirty if self.kernel() != kernel => {
-                self.scheduler = Scheduler::Dirty(Box::new(DirtyScheduler::new(self)));
+            Kernel::Dirty | Kernel::Planned if self.kernel() != kernel => {
+                self.scheduler = Scheduler::Dirty(Box::new(DirtyScheduler::new(self, kernel)));
                 self.next_nets = Vec::new();
             }
-            Kernel::Dirty => {}
+            Kernel::Dirty | Kernel::Planned => {}
         }
     }
 

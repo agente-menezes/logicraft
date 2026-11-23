@@ -234,6 +234,67 @@ fn clocked_counter() -> Workload {
     }
 }
 
+fn wide_logic() -> Workload {
+    const LANES: usize = 32;
+    let mut circuit = Circuit::default();
+    let mut endpoints = Vec::new();
+    for lane in 0..LANES {
+        let y = lane as i32 * 160;
+        let left = Point(0, y);
+        let right = Point(0, y + 100);
+        let either = part(Kind::Or, Point(100, y), 8);
+        let one = part(Kind::Xor, Point(100, y + 60), 8);
+        let output = part(Kind::And, Point(220, y), 8);
+        let sink = Point(320, y);
+        circuit.wires.extend([
+            Wire(left, pin(&either, 0)),
+            Wire(left, pin(&one, 0)),
+            Wire(right, pin(&either, 1)),
+            Wire(right, pin(&one, 1)),
+            Wire(pin(&either, 2), pin(&output, 0)),
+            Wire(pin(&one, 2), pin(&output, 1)),
+            Wire(pin(&output, 2), sink),
+        ]);
+        circuit.nodes.extend([
+            part(Kind::Input, left, 8),
+            part(Kind::Input, right, 8),
+            either,
+            one,
+            output,
+            part(Kind::Output, sink, 8),
+        ]);
+        endpoints.push(Endpoint::Net(sink));
+    }
+    let events = (0..UPDATES)
+        .map(|update| {
+            let mut writes = Vec::with_capacity(2 * LANES);
+            let mut expected = Vec::with_capacity(LANES);
+            for lane in 0..LANES {
+                let a = ((update + lane) & 255) as u64;
+                let b = ((update * 7 + lane * 11) & 255) as u64;
+                let left = match update % 13 {
+                    0 => Signal::Z,
+                    1 => Signal::Conflict,
+                    2 => Signal::Unknown,
+                    _ => bits(a, 8),
+                };
+                writes.extend([(lane * 6, left), (lane * 6 + 1, bits(b, 8))]);
+                expected.push(match left {
+                    Signal::Bits(..) => bits(a ^ b, 8),
+                    _ => Signal::Unknown,
+                });
+            }
+            Event { writes, expected }
+        })
+        .collect();
+    Workload {
+        name: "wide-logic",
+        circuit,
+        endpoints,
+        events,
+    }
+}
+
 fn shared_rom_bus() -> Workload {
     let mut circuit = Circuit::default();
     let mut outputs = Vec::new();
@@ -384,11 +445,12 @@ fn main() {
         inverter_chains("deep-dense", 16, 31, 16),
         inverter_chains("deep-sparse", 16, 31, 1),
         inverter_chains("shallow-dense", 176, 1, 176),
+        wide_logic(),
         clocked_counter(),
         shared_rom_bus(),
         clocked_display(),
     ];
-    for kernel in [Kernel::FullScan, Kernel::Dirty] {
+    for kernel in [Kernel::FullScan, Kernel::Dirty, Kernel::Planned] {
         println!("\n{kernel:?}");
         println!(
             "{:<22} {:>6} {:>8} {:>11} {:>13}  {}",

@@ -1707,6 +1707,7 @@ impl Workbench {
                                 for (kernel, label) in [
                                     (Kernel::FullScan, "Simulate (full scan)"),
                                     (Kernel::Dirty, "Execute (dirty scheduling)"),
+                                    (Kernel::Planned, "Execute (combinational plan)"),
                                 ] {
                                     if ui.radio_value(&mut self.kernel, kernel, label).changed() {
                                         self.command(Command::SetKernel(kernel));
