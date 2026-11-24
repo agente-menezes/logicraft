@@ -17,7 +17,7 @@ use crate::paint::{
 use crate::rom::{MAX_ADDRESS_BITS, RomImage};
 use crate::runtime::{Command, Runtime, SAMPLE_INTERVAL, SimulationFrame, TruthTask};
 use crate::scene::{Scene, world_pos};
-use crate::sim::{Kernel, RegisterWords, SignalView, TruthTable};
+use crate::sim::{Kernel, SignalView, TruthTable};
 use crate::snapshot;
 use crate::subcircuit::{self, Loader, Module};
 use crate::terminal::{self, KeyboardMode, TelnetStatus};
@@ -31,6 +31,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
+
+#[path = "workbench/memory.rs"]
+mod memory;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -458,6 +461,7 @@ pub struct Workbench {
     notice: Option<String>,
     pending: Option<Action>,
     live_input: Option<LiveInput>,
+    memory_viewer: Option<memory::Viewer>,
     chip_editor: Option<ChipEditor>,
     allow_close: bool,
     shot: Option<Snapshot>,
@@ -560,6 +564,7 @@ impl Workbench {
             notice: None,
             pending: None,
             live_input: None,
+            memory_viewer: None,
             chip_editor: None,
             allow_close: false,
             shot: screenshot.map(|path| Snapshot {
@@ -590,6 +595,7 @@ impl Workbench {
         self.example = None;
         self.path = path;
         self.live_input = None;
+        self.memory_viewer = None;
         self.chip_editor = None;
         self.finder = None;
         self.tabs = vec![CanvasTab::new(1, "Circuit", None)];
@@ -1851,6 +1857,7 @@ impl Workbench {
             self.live_input_dialog(&ctx);
             self.chip_layout_dialog(&ctx);
             self.finder_dialog(&ctx);
+            self.memory_dialog(&ctx);
         }
         if self.sample.io_active
             || self.running && self.automatic_clocks
@@ -2505,14 +2512,16 @@ impl Workbench {
                         Library::More,
                     ),
                     (
-                        "REGISTERS & MEMORY",
+                        "PROCESSORS & MEMORY",
                         &[
+                            Mos6502,
                             Register,
                             ShiftRegister,
                             RegisterBank,
                             Counter,
                             CounterPreset,
                             Rom,
+                            SdCard,
                         ],
                         Library::More,
                     ),
@@ -2837,9 +2846,9 @@ impl Workbench {
                                 node.number_format,
                             );
                         }
-                        if node.kind.register_view()
-                            && let Some(scope) = self.view_scope()
-                        {
+                        if matches!(node.kind, Kind::RegisterBank | Kind::Rom) {
+                            self.memory_button(ui, node, index);
+                        } else if node.kind.register_view() && self.view_scope().is_some() {
                             let value = node
                                 .pins()
                                 .into_iter()
@@ -2847,7 +2856,19 @@ impl Workbench {
                                 .map_or(Signal::Unknown, |pin| {
                                     self.visible_signal(node.transform(pin.offset))
                                 });
-                            self.register_inspector(ui, node, scope, index, value);
+                            self.register_inspector(ui, node, value);
+                        }
+                        if node.kind == Kind::SdCard
+                            && let Some(scope) = self.view_scope()
+                            && Self::sd_image_status(
+                                &self.sample.signals,
+                                ui,
+                                &node.sd_card.image,
+                                scope,
+                                index,
+                            )
+                        {
+                            self.command(Command::MountSdImage(node.sd_card.image.clone()));
                         }
                         if ui
                             .add_enabled(
@@ -2980,6 +3001,7 @@ impl Workbench {
         );
         let mut apply = name.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let mut save_speaker_audio = false;
+        let mut mount_sd_image = false;
         if let Some(splitter) = &mut fields.splitter {
             if splitter_editor(ui, splitter) {
                 draft.splitter = Some(Box::new(splitter.clone()));
@@ -3543,6 +3565,46 @@ impl Workbench {
             ui.checkbox(&mut draft.invert_output, "Invert the output");
             ui.checkbox(&mut draft.flip_selector, "Select pin below");
         }
+        if draft.supports_pin_layout() {
+            property_row(ui, "Pin layout", |ui| {
+                egui::ComboBox::from_id_salt("component pin layout")
+                    .selected_text(draft.pin_layout.name())
+                    .show_ui(ui, |ui| {
+                        for layout in crate::circuit::PinLayout::ALL {
+                            ui.selectable_value(&mut draft.pin_layout, layout, layout.name());
+                        }
+                    });
+            });
+        }
+        if draft.kind == Kind::SdCard {
+            property_row(ui, "Capacity", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut draft.sd_card.size_mib)
+                        .range(1..=crate::sdcard::MAX_SIZE_MIB)
+                        .suffix(" MiB"),
+                );
+            });
+            ui.horizontal(|ui| {
+                let choice = if ui.button("Choose image…").clicked() {
+                    rfd::FileDialog::new()
+                        .add_filter("Raw SD card image", &["img", "bin", "raw"])
+                        .pick_file()
+                } else if ui.button("New image…").clicked() {
+                    rfd::FileDialog::new()
+                        .add_filter("Raw SD card image", &["img"])
+                        .set_file_name("sdcard.img")
+                        .save_file()
+                } else {
+                    None
+                };
+                if let Some(path) = choice.and_then(|path| path.to_str().map(str::to_owned)) {
+                    draft.sd_card.image = path;
+                    mount_sd_image = true;
+                }
+            });
+            mount_sd_image |=
+                Self::sd_image_status(&self.sample.signals, ui, &draft.sd_card.image, 0, index);
+        }
         if draft.kind == Kind::Rom {
             property_row(ui, "Address width", |ui| {
                 ui.add(egui::DragValue::new(&mut draft.address_bits).range(1..=MAX_ADDRESS_BITS));
@@ -3694,6 +3756,11 @@ impl Workbench {
             }
             ui.ctx().request_repaint();
         }
+        if mount_sd_image {
+            self.command(Command::MountSdImage(
+                self.circuit.nodes[index].sd_card.image.clone(),
+            ));
+        }
         if pulse_clock {
             self.pulse_clock(index);
         }
@@ -3703,11 +3770,19 @@ impl Workbench {
             self.inspect_module_tab(index);
             ui.ctx().request_repaint();
         }
-        if original.kind.register_view() {
-            self.register_inspector(ui, &original, 0, index, selected_value);
+        if matches!(original.kind, Kind::RegisterBank | Kind::Rom) {
+            self.memory_button(ui, &original, index);
+        }
+        if matches!(original.kind, Kind::Register | Kind::ShiftRegister) {
+            self.register_inspector(ui, &original, selected_value);
         } else if !matches!(
             original.kind,
-            Kind::Clock | Kind::MatrixDisplay | Kind::Terminal | Kind::Keyboard | Kind::DigitKeypad
+            Kind::Clock
+                | Kind::MatrixDisplay
+                | Kind::Terminal
+                | Kind::Keyboard
+                | Kind::DigitKeypad
+                | Kind::RegisterBank
         ) && original.module.is_none()
         {
             ui.separator();
@@ -3728,27 +3803,72 @@ impl Workbench {
         }
     }
 
-    fn register_inspector(
-        &self,
+    fn sd_image_status(
+        signals: &SignalView,
         ui: &mut Ui,
-        node: &Node,
+        image: &str,
         scope: usize,
         index: usize,
-        signal: Signal,
-    ) {
+    ) -> bool {
+        if image.is_empty() {
+            text(ui, "No SD image selected", 12.0, MUTED);
+            return false;
+        }
+        ui.add(egui::Label::new(image).truncate())
+            .on_hover_text(image);
+        if let Some(error) = signals.sd_card_error(scope, index) {
+            text(ui, error, 12.0, ORANGE);
+        }
+        if signals.sd_image_mounted(image) {
+            text(ui, "Image inserted · writes update this file", 12.0, MUTED);
+            false
+        } else {
+            ui.button("Insert image")
+                .on_hover_text("Allow the circuit to read and write this image.")
+                .clicked()
+        }
+    }
+
+    fn register_inspector(&self, ui: &mut Ui, node: &Node, signal: Signal) {
         ui.separator();
         section(ui, "STORED VALUES");
-        if node.kind != Kind::RegisterBank {
-            ui.label(
-                RichText::new(node.format_signal(signal))
-                    .monospace()
-                    .color(signal_color(signal))
-                    .size(20.0),
-            );
-        } else if let Some(words) = self.sample.signals.register_words(scope, index) {
-            bank_words_panel(ui, node, words, (self.runtime.revision(), scope, index));
-        } else {
-            text(ui, "Waiting for simulation…", 11.5, MUTED);
+        ui.label(
+            RichText::new(node.format_signal(signal))
+                .monospace()
+                .color(signal_color(signal))
+                .size(20.0),
+        );
+    }
+
+    fn memory_button(&mut self, ui: &mut Ui, node: &Node, index: usize) {
+        ui.separator();
+        if ui.button("Browse memory…").clicked() {
+            let tab = self.tabs[self.active_tab].id;
+            self.memory_viewer = Some(memory::Viewer::new(
+                tab,
+                index,
+                self.runtime.revision(),
+                node.address_bits,
+            ));
+        }
+    }
+
+    fn memory_dialog(&mut self, ctx: &Context) {
+        let Some(mut viewer) = self.memory_viewer.take() else {
+            return;
+        };
+        if self.tabs[self.active_tab].id != viewer.tab || self.runtime.revision() != viewer.revision
+        {
+            return;
+        }
+        let Some(node) = self.visible_circuit().nodes.get(viewer.index) else {
+            return;
+        };
+        let words = self
+            .view_scope()
+            .and_then(|scope| self.sample.signals.register_words(scope, viewer.index));
+        if viewer.show(ctx, node, words) {
+            self.memory_viewer = Some(viewer);
         }
     }
 
@@ -4424,84 +4544,6 @@ fn chip_library_item(ui: &mut Ui, chip: &chips::Chip, selected: bool) -> Respons
 
 fn fast_clock(clock: &Node, running: bool) -> bool {
     clock.kind == Kind::Clock && clock.realtime && running && clock.frequency > 30
-}
-
-fn bank_words_panel(
-    ui: &mut Ui,
-    node: &Node,
-    words: &RegisterWords,
-    identity: (u64, usize, usize),
-) {
-    const PAGE: usize = 8;
-    let id = ui.id().with(("register bank page", identity.1, identity.2));
-    let mut address = ui
-        .data_mut(|data| data.get_temp::<(u64, usize)>(id))
-        .filter(|(revision, _)| *revision == identity.0)
-        .map_or(0, |(_, address)| address.min(words.len() - 1));
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(address >= PAGE, egui::Button::new("‹").small())
-            .on_hover_text("Previous words")
-            .clicked()
-        {
-            address -= PAGE;
-        }
-        ui.add(
-            egui::DragValue::new(&mut address)
-                .range(0..=words.len() - 1)
-                .prefix("R"),
-        )
-        .on_hover_text("Enter an address to find its word");
-        if ui
-            .add_enabled(
-                (address / PAGE + 1) * PAGE < words.len(),
-                egui::Button::new("›").small(),
-            )
-            .on_hover_text("Next words")
-            .clicked()
-        {
-            address = (address / PAGE + 1) * PAGE;
-        }
-        if let Some(written) = words.last_write
-            && ui
-                .small_button("Last write")
-                .on_hover_text(format!("Show R{written}"))
-                .clicked()
-        {
-            address = written;
-        }
-    });
-    ui.data_mut(|data| data.insert_temp(id, (identity.0, address)));
-    let first = address / PAGE * PAGE;
-    egui::Grid::new(id.with("words"))
-        .striped(true)
-        .num_columns(2)
-        .show(ui, |ui| {
-            for index in first..(first + PAGE).min(words.len()) {
-                let signal = words.get(index);
-                let value = node.format_signal(signal);
-                let address_color = if words.last_write == Some(index) {
-                    MINT
-                } else {
-                    MUTED
-                };
-                ui.label(
-                    RichText::new(format!("R{index}"))
-                        .monospace()
-                        .color(address_color),
-                );
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&value)
-                            .monospace()
-                            .color(signal_color(signal)),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(value);
-                ui.end_row();
-            }
-        });
 }
 
 fn clock_controls(
@@ -6201,7 +6243,7 @@ mod tests {
     }
 
     #[test]
-    fn register_bank_inspector_displays_unselected_words() {
+    fn memory_viewer_displays_ram_outside_the_live_read_port() {
         let ctx = Context::default();
         let mut editor = Workbench::new(&ctx, None, None);
         let circuit = Example::LiveRegisterBank.circuit();
@@ -6234,9 +6276,32 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(labels.iter().any(|label| label == "STORED VALUES"));
-        assert!(labels.iter().any(|label| label == "R1"));
-        assert!(labels.iter().any(|label| label == "0x25"));
+        assert!(labels.iter().any(|label| label == "Browse memory…"));
+        editor.memory_viewer = Some(memory::Viewer::new(1, 0, editor.runtime.revision(), 2));
+        let mut labels = Vec::new();
+        for _ in 0..2 {
+            let frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))),
+                    ..Default::default()
+                },
+                |_| editor.memory_dialog(&ctx),
+            );
+            labels.extend(
+                frame
+                    .shapes
+                    .into_iter()
+                    .filter_map(|shape| match shape.shape {
+                        egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                        _ => None,
+                    }),
+            );
+        }
+        assert!(labels.iter().any(|label| label == "ADDRESS"));
+        assert!(labels.iter().any(|label| label == "ASCII"));
+        assert!(labels.iter().any(|label| label == "25"));
+        assert!(labels.iter().any(|label| label == ".%.."));
+        assert!(labels.iter().any(|label| label == "Last write  0x01"));
     }
 
     #[test]

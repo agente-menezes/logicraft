@@ -1,4 +1,5 @@
 use crate::circuit::mask;
+use crate::spi::Mode0;
 
 pub const MAX_MATRIX_SIZE: u16 = 320;
 
@@ -54,6 +55,15 @@ impl Default for MatrixSettings {
 }
 
 impl MatrixSettings {
+    pub fn screen_size(self) -> (i32, i32) {
+        let (width, height) = (i32::from(self.width), i32::from(self.height));
+        let longest = width.max(height).max(1);
+        (
+            (176 * width / longest).max(12),
+            (176 * height / longest).max(12),
+        )
+    }
+
     pub const DEPTHS: [(u8, &str); 5] = [
         (1, "1-bit monochrome"),
         (8, "8-bit RGB332"),
@@ -127,30 +137,57 @@ pub enum MatrixEffect {
 
 #[derive(Clone)]
 pub struct MatrixState {
+    clock_high: bool,
     serial_pixel: usize,
     word: u64,
     word_bits: u8,
     invalid_word: bool,
-    spi: SpiDisplay,
+    spi: Mode0,
+    display: SpiDisplay,
 }
 
 impl MatrixState {
     pub fn new(settings: MatrixSettings) -> Self {
         Self {
+            clock_high: false,
             serial_pixel: 0,
             word: 0,
             word_bits: 0,
             invalid_word: false,
-            spi: SpiDisplay::new(settings),
+            spi: Mode0::default(),
+            display: SpiDisplay::new(settings),
         }
     }
 
     pub fn tick(
         &mut self,
         settings: MatrixSettings,
-        rising: bool,
         read: impl Fn(usize) -> Option<u64>,
     ) -> Option<MatrixEffect> {
+        if settings.protocol == MatrixProtocol::Ili9341 {
+            let byte = self.spi.update(
+                read(2) == Some(0),
+                read(0).map(|bit| bit == 1),
+                read(1).map(|bit| bit != 0),
+            )?;
+            return match byte {
+                Ok(value) => self.display.byte(settings, read(3)? != 0, value),
+                Err(()) => {
+                    self.display.count = 0;
+                    self.display.command = 0;
+                    None
+                }
+            };
+        }
+        let clock = if settings.protocol == MatrixProtocol::Parallel {
+            3
+        } else {
+            0
+        };
+        let rising = read(clock).is_some_and(|level| {
+            let high = level == 1;
+            !std::mem::replace(&mut self.clock_high, high) && high
+        });
         if settings.protocol == MatrixProtocol::Parallel {
             if !rising {
                 return None;
@@ -169,11 +206,7 @@ impl MatrixState {
         }
         let bit = read(1);
         self.invalid_word |= bit.is_none();
-        let width = if settings.protocol == MatrixProtocol::Serial {
-            settings.depth
-        } else {
-            8
-        };
+        let width = settings.depth;
         self.word = (self.word << 1) | (bit.unwrap_or_default() & 1);
         self.word_bits += 1;
         if self.word_bits < width {
@@ -181,14 +214,9 @@ impl MatrixState {
         }
         self.word_bits = 0;
         if std::mem::take(&mut self.invalid_word) {
-            self.spi.count = 0;
-            self.spi.command = 0;
             return None;
         }
         let word = self.word & mask(width);
-        if settings.protocol == MatrixProtocol::Ili9341 {
-            return self.spi.byte(settings, read(3)? != 0, word as u8);
-        }
         let pixel = self.serial_pixel;
         self.serial_pixel = (pixel + 1) % settings.pixel_count();
         Some(MatrixEffect::Pixel(pixel, rgb(word, settings.depth)))

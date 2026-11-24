@@ -7,6 +7,7 @@ use crate::package::{
     attribute as circuit_attribute, parse_pin_spacing,
 };
 use crate::rom::{MAX_ADDRESS_BITS, RomImage};
+use crate::sdcard::{MAX_SIZE_MIB, Settings as SdSettings};
 use crate::subcircuit::{Loader, Module};
 use crate::terminal::{KeyboardMode, TerminalSettings};
 use std::{
@@ -94,6 +95,8 @@ pub enum Kind {
     Counter,
     CounterPreset,
     Rom,
+    SdCard,
+    Mos6502,
     Driver,
     Register,
     Splitter,
@@ -154,6 +157,8 @@ impl Kind {
         Self::Counter,
         Self::CounterPreset,
         Self::Rom,
+        Self::SdCard,
+        Self::Mos6502,
         Self::Driver,
         Self::Register,
         Self::Splitter,
@@ -230,6 +235,8 @@ impl Kind {
             Self::Counter => "Counter",
             Self::CounterPreset => "Preset counter",
             Self::Rom => "ROM",
+            Self::SdCard => "SD card",
+            Self::Mos6502 => "MOS 6502",
             Self::Driver => "Tri-state buffer",
             Self::Register => "Register",
             Self::Splitter => "Bus splitter / joiner",
@@ -297,6 +304,8 @@ impl Kind {
             Self::Counter => "Counter",
             Self::CounterPreset => "CounterPreset",
             Self::Rom => "ROM",
+            Self::SdCard => "LogicraftSdCard",
+            Self::Mos6502 => "LogicraftMos6502",
             Self::Driver => "Driver",
             Self::Register => "Register",
             Self::Splitter => "Splitter",
@@ -439,6 +448,8 @@ impl Kind {
                 | Self::Register
                 | Self::Counter
                 | Self::CounterPreset
+                | Self::SdCard
+                | Self::Mos6502
         )
     }
     pub fn signed_arithmetic(self) -> bool {
@@ -471,6 +482,8 @@ impl Kind {
                     | Self::Clock
                     | Self::Probe
                     | Self::Splitter
+                    | Self::SdCard
+                    | Self::Mos6502
                     | Self::Tunnel
                     | Self::Subcircuit
             )
@@ -545,6 +558,10 @@ impl Kind {
             }
             Self::CounterPreset => "Count up or down, load a value, or clear on a rising edge.",
             Self::Rom => "Look up a stored word by address. Select enables the output.",
+            Self::SdCard => "Read and write a raw SD card image over SPI mode 0.",
+            Self::Mos6502 => {
+                "Run a program from a wired ROM or RAM. Connect a clock, address bus, data bus, and read/write control."
+            }
             Self::Driver => {
                 "Drive a shared bus when selected. Otherwise the output is disconnected."
             }
@@ -688,6 +705,37 @@ impl ShiftMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PinLayout {
+    #[default]
+    Default,
+    Split,
+    AllLeft,
+    AllRight,
+}
+
+impl PinLayout {
+    pub const ALL: [Self; 4] = [Self::Default, Self::Split, Self::AllLeft, Self::AllRight];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Split => "In left, out right",
+            Self::AllLeft => "All left",
+            Self::AllRight => "All right",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Split => "split",
+            Self::AllLeft => "left",
+            Self::AllRight => "right",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
     pub kind: Kind,
@@ -719,6 +767,8 @@ pub struct Node {
     pub shift_right: bool,
     pub shift_mode: ShiftMode,
     pub rom: Option<Arc<RomImage>>,
+    pub sd_card: SdSettings,
+    pub pin_layout: PinLayout,
     pub invert_output: bool,
     pub initial: u64,
     pub high_z: bool,
@@ -827,6 +877,8 @@ impl Node {
             shift_right: false,
             shift_mode: ShiftMode::Logical,
             rom: None,
+            sd_card: SdSettings::default(),
+            pin_layout: PinLayout::Default,
             invert_output: false,
             initial: u64::from(kind == Kind::Constant),
             high_z: false,
@@ -1051,11 +1103,71 @@ impl Node {
                 };
                 pin.offset = package.offset(number);
             }
+        } else if let Some((left, right)) = self.pin_layout_columns() {
+            let mut rows = [0, 0];
+            for pin in &mut pins {
+                let on_right = self.pin_layout == PinLayout::AllRight
+                    || self.pin_layout == PinLayout::Split && pin.output;
+                let row = &mut rows[usize::from(on_right)];
+                pin.offset = Point(if on_right { right } else { left }, *row * GRID);
+                *row += 1;
+            }
         }
         pins
     }
 
-    fn schematic_pins(&self) -> Vec<Pin> {
+    pub fn supports_pin_layout(&self) -> bool {
+        if self.kind == Kind::Subcircuit {
+            return self
+                .module
+                .as_ref()
+                .is_some_and(|module| !module.ports.is_empty())
+                && !self.module_chip();
+        }
+        let boxed = Kind::ADVANCED.contains(&self.kind)
+            && !matches!(
+                self.kind,
+                Kind::Buffer | Kind::Driver | Kind::Splitter | Kind::Tunnel
+            );
+        (boxed
+            || matches!(
+                self.kind,
+                Kind::Terminal | Kind::Keyboard | Kind::MatrixDisplay | Kind::DigitKeypad
+            ))
+            && self.package().is_none()
+    }
+
+    pub fn terminal_box_size(&self) -> Point {
+        Point(
+            (i32::from(self.terminal.columns) * 6 + 48).clamp(186, 440),
+            (i32::from(self.terminal.rows) * 11 + 8).clamp(72, 330),
+        )
+    }
+
+    pub fn pin_layout_columns(&self) -> Option<(i32, i32)> {
+        if self.pin_layout == PinLayout::Default || !self.supports_pin_layout() {
+            return None;
+        }
+        let (left, right) = match self.kind {
+            Kind::Terminal => (-2 * GRID, self.terminal_box_size().0 + 2 * GRID),
+            Kind::MatrixDisplay => (-2 * GRID, 100 + self.matrix.screen_size().0),
+            Kind::Keyboard | Kind::DigitKeypad => (-2 * GRID, 180),
+            Kind::Mos6502 => (0, 160),
+            Kind::Subcircuit => (
+                0,
+                self.schematic_pins()
+                    .iter()
+                    .map(|pin| pin.offset.0)
+                    .max()
+                    .unwrap_or(0)
+                    .max(100),
+            ),
+            _ => (0, 100),
+        };
+        Some((left, (right + GRID - 1) / GRID * GRID))
+    }
+
+    pub fn schematic_pins(&self) -> Vec<Pin> {
         let input = |x, y, name, bits| Pin {
             offset: Point(x, y),
             output: false,
@@ -1432,6 +1544,36 @@ impl Node {
                     input(0, 0, "Data", data),
                     input(0, 2 * GRID, "Shift", Some(self.shift_width())),
                     output(right, GRID, "Out"),
+                ];
+            }
+            Kind::SdCard => {
+                return vec![
+                    input(0, 0, "SCK", flag),
+                    input(0, GRID, "MOSI", flag),
+                    input(0, 2 * GRID, "CS#", flag),
+                    one_bit(5 * GRID, GRID, "MISO"),
+                ];
+            }
+            Kind::Mos6502 => {
+                let right = 8 * GRID;
+                return vec![
+                    input(0, 0, "PHI2", flag),
+                    input(0, GRID, "RESET#", flag),
+                    input(0, 2 * GRID, "RDY", flag),
+                    input(0, 3 * GRID, "IRQ#", flag),
+                    input(0, 4 * GRID, "NMI#", flag),
+                    input(0, 5 * GRID, "SO#", flag),
+                    input(0, 6 * GRID, "D IN", Some(8)),
+                    Pin {
+                        bits: Some(16),
+                        ..output(right, 0, "A")
+                    },
+                    one_bit(right, 2 * GRID, "R/W"),
+                    one_bit(right, 4 * GRID, "SYNC"),
+                    Pin {
+                        bits: Some(8),
+                        ..output(right, 6 * GRID, "D OUT")
+                    },
                 ];
             }
             Kind::Rom => {
@@ -1849,6 +1991,21 @@ impl Circuit {
                                                 .parse::<u8>()
                                                 .unwrap_or(2)
                                                 .clamp(1, MAX_ADDRESS_BITS);
+                                        }
+                                        "logicraftSdImage" if node.kind == Kind::SdCard => {
+                                            node.sd_card.image = value_text.into();
+                                        }
+                                        "logicraftSdSizeMiB" if node.kind == Kind::SdCard => {
+                                            node.sd_card.size_mib = value_text
+                                                .parse::<u32>()
+                                                .unwrap_or(SdSettings::default().size_mib)
+                                                .clamp(1, MAX_SIZE_MIB);
+                                        }
+                                        "logicraftPinLayout" => {
+                                            node.pin_layout = PinLayout::ALL
+                                                .into_iter()
+                                                .find(|layout| layout.id() == value_text)
+                                                .unwrap_or_default();
                                         }
                                         "Data" if node.kind == Kind::Rom => {
                                             match RomImage::from_xml(value) {
@@ -2274,6 +2431,24 @@ impl Circuit {
             }
             if node.kind == Kind::RegisterBank && node.address_bits != 2 {
                 attribute("AddrBits", &format!("<int>{}</int>", node.address_bits));
+            }
+            if node.kind == Kind::SdCard {
+                attribute(
+                    "logicraftSdSizeMiB",
+                    &format!("<int>{}</int>", node.sd_card.size_mib),
+                );
+                if !node.sd_card.image.is_empty() {
+                    attribute(
+                        "logicraftSdImage",
+                        &format!("<string>{}</string>", escape(&node.sd_card.image)),
+                    );
+                }
+            }
+            if node.pin_layout != PinLayout::Default {
+                attribute(
+                    "logicraftPinLayout",
+                    &format!("<string>{}</string>", node.pin_layout.id()),
+                );
             }
             if node.kind == Kind::Rom {
                 if node.address_bits != 2 {

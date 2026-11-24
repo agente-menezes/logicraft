@@ -52,6 +52,7 @@ pub enum Command {
     UpdateRectangle(usize, Box<Node>),
     Run(bool),
     SetKernel(Kernel),
+    MountSdImage(String),
     Step,
     Pulse(usize),
     ToggleInput(usize),
@@ -293,6 +294,10 @@ impl Engine {
         match request.command {
             Command::Replace { circuit, preserve } => self.replace(circuit, preserve, now),
             Command::SetKernel(kernel) => self.sim.set_kernel(kernel),
+            Command::MountSdImage(image) => {
+                self.sim.mount_sd_image(image);
+                self.settle(now);
+            }
             Command::Run(running) => {
                 if self.running && !running {
                     self.paused_at = Some(now);

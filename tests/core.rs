@@ -16,9 +16,15 @@ mod matrix;
 #[path = "../src/rom.rs"]
 #[allow(dead_code)]
 mod rom;
+#[path = "../src/sdcard.rs"]
+#[allow(dead_code)]
+mod sdcard;
 #[path = "../src/sim.rs"]
 #[allow(dead_code)]
 mod sim;
+#[path = "../src/spi.rs"]
+#[allow(dead_code)]
+mod spi;
 #[path = "../src/subcircuit.rs"]
 #[allow(dead_code)]
 mod subcircuit;
@@ -884,6 +890,32 @@ fn built_in_examples_round_trip_and_react_to_inputs() {
                     assert_eq!(read(&sim, "Q"), bus(count % 16));
                     put(&mut sim, "CLK", 0);
                     assert_eq!(read(&sim, "Q"), bus(count % 16));
+                }
+            }
+            Example::Mos6502System => {
+                for kernel in [
+                    sim::Kernel::FullScan,
+                    sim::Kernel::Dirty,
+                    sim::Kernel::Planned,
+                ] {
+                    let mut sim = Simulator::with_kernel(&circuit, kernel);
+                    assert_eq!(read(&sim, "RAM $0200"), Signal::Bits(0, 8));
+                    for cycle in 1..=48 {
+                        put(&mut sim, "CLK", 1);
+                        put(&mut sim, "CLK", 0);
+                        if cycle == 23 || cycle == 48 {
+                            let expected = if cycle == 23 { 1 } else { 2 };
+                            assert_eq!(
+                                read(&sim, "RAM $0200"),
+                                Signal::Bits(expected, 8),
+                                "{kernel:?}"
+                            );
+                        }
+                        assert!(!sim.oscillating);
+                    }
+                    let ram = sim.register_words(0, index("32 KiB RAM")).unwrap();
+                    assert_eq!(ram.get(0x01ff), Signal::Bits(0x80, 8));
+                    assert_eq!(ram.get(0x01fe), Signal::Bits(0x05, 8));
                 }
             }
         }
@@ -2031,4 +2063,360 @@ fn bank_snapshots_keep_older_values_and_rewiring_preserves_live_words() {
         edited.register_words(0, 0).unwrap().get(1),
         Signal::Bits(0x25, 8)
     );
+}
+
+#[test]
+fn mos6502_executes_a_rom_program_on_the_circuit_bus_under_every_kernel() {
+    use sim::Kernel;
+
+    let cpu = Node::new(Kind::Mos6502, Point(0, 0), "");
+    let pins = cpu.pins();
+    let cpu_pin = |index: usize| cpu.transform(pins[index].offset);
+    let mut rom = Node::new(Kind::Rom, Point(240, 0), "");
+    rom.bits = 8;
+    rom.address_bits = 16;
+    rom.rom = Some(std::sync::Arc::new(
+        rom::RomImage::from_text("32768*0,a9,42,8d,00,20,4c,05,80,32756*0,00,80").unwrap(),
+    ));
+    let rom_pins = rom.pins();
+    let rom_pin = |index: usize| rom.transform(rom_pins[index].offset);
+    let [address, rw, sync, data] = [cpu_pin(7), cpu_pin(8), cpu_pin(9), cpu_pin(6)];
+    let bus = Point(320, 140);
+    let data_out_junction = Point(cpu_pin(10).0, bus.1);
+    let mut nodes = vec![cpu.clone(), rom.clone()];
+    for (index, name) in ["Clock", "Reset", "Ready"].into_iter().enumerate() {
+        let mut input = Node::new(Kind::Input, cpu_pin(index), name);
+        input.initial = u64::from(index != 0);
+        nodes.push(input);
+    }
+    let circuit = empty_with(
+        nodes,
+        vec![
+            Wire(address, rom_pin(0)),
+            Wire(rw, rom_pin(1)),
+            Wire(rom_pin(2), Point(bus.0, rom_pin(2).1)),
+            Wire(Point(bus.0, rom_pin(2).1), bus),
+            Wire(bus, data_out_junction),
+            Wire(data_out_junction, Point(data.0, bus.1)),
+            Wire(data, Point(data.0, bus.1)),
+            Wire(cpu_pin(10), data_out_junction),
+        ],
+    );
+    let restored = Circuit::from_xml(&circuit.to_xml()).unwrap();
+    assert_eq!(restored.nodes, circuit.nodes);
+    assert_eq!(restored.wires, circuit.wires);
+
+    let drive = |sim: &mut Simulator, pin, value| {
+        sim.set_source(pin, bit(value));
+        sim.settle();
+    };
+    let cycle = |sim: &mut Simulator| {
+        let previous = [sim.at(address), sim.at(rw), sim.at(sync), sim.at(data)];
+        drive(sim, 2, 1);
+        assert_eq!(
+            [sim.at(address), sim.at(rw), sim.at(sync), sim.at(data)],
+            previous
+        );
+        drive(sim, 2, 0);
+    };
+    for kernel in [Kernel::FullScan, Kernel::Dirty, Kernel::Planned] {
+        let mut sim = Simulator::with_kernel(&restored, kernel);
+        sim.settle();
+        for _ in 0..5 {
+            cycle(&mut sim);
+        }
+        assert_eq!(sim.at(address), Signal::Bits(0xfffc, 16));
+        assert_eq!(sim.at(rw), bit(1));
+        drive(&mut sim, 4, 0);
+        cycle(&mut sim);
+        assert_eq!(sim.at(address), Signal::Bits(0xfffc, 16));
+        drive(&mut sim, 4, 1);
+        cycle(&mut sim);
+        assert_eq!(sim.at(address), Signal::Bits(0xfffd, 16));
+        assert_eq!(sim.at(data), Signal::Bits(0x80, 8));
+        cycle(&mut sim);
+        assert_eq!(sim.at(address), Signal::Bits(0x8000, 16));
+        assert_eq!(sim.at(sync), bit(1));
+        assert_eq!(sim.at(data), Signal::Bits(0xa9, 8));
+
+        drive(&mut sim, 2, 1);
+        let mut edited = restored.clone();
+        edited.nodes[0].label = "Processor".into();
+        let mut sim = sim.after_edit(&restored, &edited);
+        assert_eq!(sim.at(address), Signal::Bits(0x8000, 16));
+        drive(&mut sim, 2, 0);
+        assert_eq!(sim.at(address), Signal::Bits(0x8001, 16));
+        for _ in 0..4 {
+            cycle(&mut sim);
+        }
+        assert_eq!(sim.at(address), Signal::Bits(0x2000, 16));
+        assert_eq!(sim.at(rw), bit(0));
+        assert_eq!(sim.at(sync), bit(0));
+        assert_eq!(sim.at(data), Signal::Bits(0x42, 8));
+        drive(&mut sim, 4, 0);
+        cycle(&mut sim);
+        assert_eq!(sim.at(address), Signal::Bits(0x8005, 16));
+        assert_eq!(sim.at(rw), bit(1));
+        assert_eq!(sim.at(data), Signal::Bits(0x4c, 8));
+
+        drive(&mut sim, 4, 1);
+        drive(&mut sim, 3, 0);
+        let held = sim.at(address);
+        for _ in 0..8 {
+            cycle(&mut sim);
+            assert_eq!(sim.at(address), held);
+            assert_eq!(sim.at(rw), bit(1));
+            assert_eq!(sim.at(sync), bit(0));
+        }
+        drive(&mut sim, 3, 1);
+        for _ in 0..7 {
+            cycle(&mut sim);
+        }
+        assert_eq!(sim.at(address), Signal::Bits(0x8000, 16));
+        assert_eq!(sim.at(sync), bit(1));
+    }
+}
+
+#[test]
+fn boxed_pin_layouts_preserve_pin_identity_and_keep_chip_and_symbol_geometry() {
+    use circuit::{GRID, PinLayout};
+
+    let mut rom = Node::new(Kind::Rom, Point(200, 0), "");
+    rom.bits = 8;
+    rom.rom = Some(std::sync::Arc::new(
+        rom::RomImage::from_text("00,42").unwrap(),
+    ));
+    let mut address = Node::new(Kind::Input, Point(0, 0), "");
+    address.bits = 2;
+    address.initial = 1;
+    let select = Node::new(Kind::Power, Point(0, 2 * GRID), "");
+    let out = Point(420, GRID);
+    let mut circuit = empty_with(
+        vec![rom.clone(), address, select],
+        vec![
+            Wire(Point(0, 0), Point(200, 0)),
+            Wire(Point(0, 2 * GRID), Point(200, 2 * GRID)),
+            Wire(Point(260, GRID), out),
+        ],
+    );
+    for layout in [
+        PinLayout::AllRight,
+        PinLayout::AllLeft,
+        PinLayout::Split,
+        PinLayout::Default,
+    ] {
+        rom.pin_layout = layout;
+        circuit.set_node(0, rom.clone());
+        circuit = Circuit::from_xml(&circuit.to_xml()).unwrap();
+        assert_eq!(circuit.nodes[0].pin_layout, layout);
+        assert_eq!(Simulator::new(&circuit).at(out), Signal::Bits(0x42, 8));
+        let pins = circuit.nodes[0].pins();
+        let input_x = if layout == PinLayout::AllRight {
+            5 * GRID
+        } else {
+            0
+        };
+        assert_eq!(pins[0].offset.0, input_x);
+        assert_eq!(pins[1].offset.0, input_x);
+        assert_eq!(
+            pins[2].offset.0,
+            match layout {
+                PinLayout::AllLeft => 0,
+                PinLayout::Default => 3 * GRID,
+                _ => 5 * GRID,
+            }
+        );
+    }
+
+    let mut nand = Node::new(Kind::Nand, Point(0, 0), "");
+    let native = nand.pins()[0].offset;
+    nand.pin_layout = PinLayout::AllRight;
+    assert!(!nand.supports_pin_layout());
+    assert_eq!(nand.pins()[0].offset, native);
+    rom.chip_view = true;
+    rom.pin_layout = PinLayout::AllRight;
+    assert!(!rom.supports_pin_layout());
+    assert_eq!(rom.pins()[0].offset, rom.package().unwrap().offset(1));
+}
+
+#[test]
+fn spi_sd_card_persists_sectors_and_runs_under_every_kernel() {
+    use circuit::{GRID, PinLayout};
+    use sim::Kernel;
+    use std::io::{Read, Seek, SeekFrom};
+
+    struct Master {
+        sim: Simulator,
+        miso: Point,
+    }
+
+    impl Master {
+        fn drive(&mut self, pin: usize, level: bool) {
+            self.sim.set_source(pin, bit(u64::from(level)));
+            self.sim.settle();
+        }
+
+        fn byte(&mut self, byte: u8) -> u8 {
+            let mut incoming = 0;
+            for shift in (0..8).rev() {
+                self.drive(2, byte & (1 << shift) != 0);
+                self.drive(1, true);
+                let read = self.sim.at(self.miso);
+                assert!(matches!(read, Signal::Bits(0 | 1, 1)));
+                incoming = (incoming << 1) | u8::from(read == bit(1));
+                self.drive(1, false);
+            }
+            incoming
+        }
+
+        fn wait_for_byte(&mut self) -> u8 {
+            for _ in 0..16 {
+                let value = self.byte(0xff);
+                if value != 0xff {
+                    return value;
+                }
+            }
+            panic!("SD card did not respond");
+        }
+
+        fn command(&mut self, number: u8, argument: u32, crc: u8) -> u8 {
+            self.byte(0x40 | number);
+            for byte in argument.to_be_bytes() {
+                self.byte(byte);
+            }
+            self.byte(crc);
+            self.wait_for_byte()
+        }
+
+        fn read_sector(&mut self) -> Vec<u8> {
+            assert_eq!(self.wait_for_byte(), 0xfe);
+            let data = (0..512).map(|_| self.byte(0xff)).collect();
+            self.byte(0xff);
+            self.byte(0xff);
+            data
+        }
+
+        fn write_sector(&mut self, token: u8, pattern: &[u8]) {
+            self.byte(token);
+            for &byte in pattern {
+                self.byte(byte);
+            }
+            self.byte(0xff);
+            self.byte(0xff);
+            assert_eq!(self.wait_for_byte(), 0x05);
+            assert_eq!(self.byte(0xff), 0);
+            assert_eq!(self.byte(0xff), 0xff);
+        }
+    }
+
+    for kernel in [Kernel::FullScan, Kernel::Dirty, Kernel::Planned] {
+        let temp = tempfile::tempdir().unwrap();
+        let image = temp.path().join("card & image.img");
+        let mut card = Node::new(Kind::SdCard, Point(200, 0), "Storage");
+        card.sd_card.image = image.to_str().unwrap().into();
+        card.sd_card.size_mib = 1;
+        let pins = card.pins();
+        let miso = Point(460, GRID);
+        let mut circuit = Circuit::default();
+        circuit.nodes.push(card.clone());
+        for (index, pin) in pins[..3].iter().enumerate() {
+            let mut node = Node::new(Kind::Input, Point(0, pin.offset.1), pin.name);
+            node.initial = u64::from(index == 2);
+            circuit.wire_path(&[node.pos, card.transform(pin.offset)]);
+            circuit.nodes.push(node);
+        }
+        circuit.wire_path(&[card.transform(pins[3].offset), miso]);
+        let options = Circuit::from_xml(&circuit.to_xml()).unwrap();
+        assert_eq!(options.nodes, circuit.nodes);
+
+        let mut master = Master {
+            sim: Simulator::with_kernel(&circuit, kernel),
+            miso,
+        };
+        master.drive(3, false);
+        assert_eq!(master.sim.at(miso), Signal::Z);
+        assert!(!image.exists());
+        master.sim.mount_sd_image(card.sd_card.image.clone());
+        master.sim.settle();
+        assert_eq!(master.sim.at(miso), bit(1));
+        assert_eq!(master.command(0, 0, 0x01), 0x09);
+        assert!(!image.exists());
+        assert_eq!(master.command(0, 0, 0x95), 1);
+        assert_eq!(image.metadata().unwrap().len(), 1_048_576);
+        master.drive(3, true);
+        assert_eq!(master.sim.at(miso), Signal::Z);
+        master.drive(3, false);
+        assert_eq!(master.command(8, 0x1aa, 0x87), 1);
+        assert_eq!(
+            (0..4).map(|_| master.byte(0xff)).collect::<Vec<_>>(),
+            [0, 0, 1, 0xaa]
+        );
+        assert_eq!(master.command(55, 0, 1), 1);
+        master.drive(3, true);
+        master.drive(3, false);
+        assert_eq!(master.command(41, 1 << 30, 1), 0);
+        for layout in PinLayout::ALL {
+            master.drive(3, true);
+            let mut changed = circuit.clone();
+            card.pin_layout = layout;
+            changed.set_node(0, card.clone());
+            let saved = Circuit::from_xml(&changed.to_xml()).unwrap();
+            assert_eq!(saved.nodes, changed.nodes);
+            assert_eq!(saved.wires, changed.wires);
+            master.sim = master.sim.after_edit(&circuit, &saved);
+            circuit = saved;
+            assert_eq!(master.sim.at(miso), Signal::Z);
+            master.drive(3, false);
+            assert_eq!(master.command(58, 0, 1), 0, "{kernel:?} {layout:?}");
+            assert_eq!(
+                (0..4).map(|_| master.byte(0xff)).collect::<Vec<_>>(),
+                [0xc0, 0xff, 0x80, 0]
+            );
+        }
+        assert_eq!(master.command(17, 2048, 1), 0x20);
+
+        assert_eq!(master.command(17, 1, 1), 0);
+        assert_eq!(master.read_sector(), vec![0; 512]);
+        let pattern: Vec<_> = (0..512).map(|i| (i * 43) as u8).collect();
+        let other = vec![0x69; 512];
+
+        assert_eq!(master.command(24, 1, 1), 0);
+        master.byte(0xfe);
+        for &byte in &pattern[..100] {
+            master.byte(byte);
+        }
+        master.drive(3, true);
+        master.drive(3, false);
+        assert_eq!(master.command(17, 1, 1), 0);
+        assert_eq!(master.read_sector(), vec![0; 512]);
+
+        assert_eq!(master.command(24, 1, 1), 0);
+        master.write_sector(0xfe, &pattern);
+        assert_eq!(master.command(25, 2, 1), 0);
+        master.write_sector(0xfc, &other);
+        master.byte(0xfd);
+        assert_eq!(master.byte(0xff), 0);
+        assert_eq!(master.byte(0xff), 0xff);
+
+        let mut edited = circuit.clone();
+        edited
+            .nodes
+            .push(Node::new(Kind::Note, Point(0, 500), "Unrelated edit"));
+        master.sim = master.sim.after_edit(&circuit, &edited);
+        assert_eq!(master.command(18, 1, 1), 0);
+        assert_eq!(master.read_sector(), pattern);
+        assert_eq!(master.read_sector(), other);
+        assert_eq!(master.command(12, 0, 1), 0);
+        assert_eq!(master.byte(0xff), 0);
+        assert_eq!(master.byte(0xff), 0xff);
+        assert!(master.sim.sd_card_error(0, 0).is_none());
+        drop(master);
+
+        let mut file = std::fs::File::open(image).unwrap();
+        file.seek(SeekFrom::Start(512)).unwrap();
+        let mut disk = vec![0; 1024];
+        file.read_exact(&mut disk).unwrap();
+        assert_eq!(&disk[..512], pattern);
+        assert_eq!(&disk[512..], other);
+    }
 }

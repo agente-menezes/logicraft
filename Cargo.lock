@@ -599,6 +599,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "emu198x-mos-6502"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21810616766246b0478d12c88547c6fca3553cf69c675fdf7278566251b41ca2"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "epaint"
 version = "0.36.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1319,6 +1328,7 @@ name = "logic-workbench"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "emu198x-mos-6502",
  "image",
  "rfd",
  "roxmltree",

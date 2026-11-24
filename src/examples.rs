@@ -16,6 +16,7 @@ pub enum Example {
     BusSwap,
     TunnelDisplay,
     ClockedRom,
+    Mos6502System,
     Nand,
     Equality,
     Inverter,
@@ -103,6 +104,7 @@ impl Example {
             ],
         ),
         ("Chips", &[Self::InverterChip]),
+        ("Processors", &[Self::Mos6502System]),
     ];
 
     pub fn title(self) -> &'static str {
@@ -124,6 +126,7 @@ impl Example {
             Self::BusSwap => "Bus splitter and joiner",
             Self::TunnelDisplay => "Hex display through a tunnel",
             Self::ClockedRom => "Clocked ROM display",
+            Self::Mos6502System => "MOS 6502 with RAM and ROM",
             Self::Nand => "NAND gate",
             Self::InverterChip => "7404 inverter chip",
             Self::Equality => "XNOR equality",
@@ -180,6 +183,9 @@ impl Example {
             Self::TunnelDisplay => "Set HEX to send a digit through the two DIGIT tunnels.",
             Self::ClockedRom => {
                 "Click CLK twice per digit. Select ROM to edit the four stored digits."
+            }
+            Self::Mos6502System => {
+                "Run the clock and watch RAM $0200 count. Press RESET to restart the firmware."
             }
             Self::InverterChip => {
                 "Toggle IN to test the gate. Double-click the chip to see all six inverters."
@@ -281,6 +287,7 @@ impl Example {
             Self::BusSwap => bus_swap(),
             Self::TunnelDisplay => tunnel_display(),
             Self::ClockedRom => clocked_rom(),
+            Self::Mos6502System => mos6502_system(),
             Self::InverterChip => inverter_chip(),
             Self::Nand => logic_demo(Kind::Nand),
             Self::Equality => logic_demo(Kind::Xnor),
@@ -528,6 +535,101 @@ fn clocked_rom() -> Circuit {
     );
     connect(&mut circuit, &[(340, 20), (540, 20)]);
     connect(&mut circuit, &[(400, 100), (560, 100), (560, 20)]);
+    circuit
+}
+
+fn mos6502_system() -> Circuit {
+    let mut clock = part(Kind::Clock, "CLK", 40, 40, 1, 0);
+    clock.realtime = true;
+    clock.frequency = 200;
+    let mut split = part(Kind::Splitter, "", 660, 40, 1, 0);
+    split.splitter = Some(Box::new(Splitter::new("16".into(), "15,1".into(), 1)));
+    let mut rom = part(Kind::Rom, "Firmware ROM", 660, 180, 8, 0);
+    rom.address_bits = 15;
+    // LDX #$FF; TXS; loop: JSR $8009; JMP loop; INC $0200; LDA $0200; RTS.
+    rom.rom = Some(Arc::new(
+        RomImage::from_text("a2,ff,9a,20,09,80,4c,03,80,ee,00,02,ad,00,02,60,32748*0,00,80")
+            .unwrap(),
+    ));
+    let mut ram = part(Kind::RegisterBank, "32 KiB RAM", 660, 340, 8, 0);
+    ram.address_bits = 15;
+    let mut driver = part(Kind::Driver, "RAM bus driver", 1040, 340, 8, 0);
+    driver.flip_selector = true;
+    let mut count = part(Kind::Output, "RAM $0200", 1040, 460, 8, 0);
+    count.number_format = NumberFormat::Hexadecimal;
+
+    let mut circuit = Circuit::default();
+    let parts: &[(Node, &[&str])] = &[
+        (clock, &["PHI2"]),
+        (part(Kind::ResetButton, "RESET", 40, 120, 1, 0), &["RESET#"]),
+        (
+            part(Kind::Mos6502, "", 280, 40, 1, 0),
+            &[
+                "PHI2", "RESET#", "", "", "", "", "DATA", "ADDR", "R/W", "", "DATA",
+            ],
+        ),
+        (split, &["ADDR", "A0–14", "A15"]),
+        (rom, &["A0–14", "ROM READ", "DATA"]),
+        (
+            ram,
+            &[
+                "DATA",
+                "RAM WRITE",
+                "A0–14",
+                "PHI2",
+                "A0–14",
+                "$0200",
+                "RAM DATA",
+                "COUNT",
+            ],
+        ),
+        (driver, &["RAM DATA", "RAM READ", "DATA"]),
+        (
+            part(Kind::Not, "RAM region", 280, 230, 1, 0),
+            &["A15", "LOW MEM"],
+        ),
+        (
+            part(Kind::Not, "Write cycle", 280, 310, 1, 0),
+            &["R/W", "WRITE"],
+        ),
+        (
+            part(Kind::And, "", 280, 390, 1, 0),
+            &["A15", "R/W", "ROM READ"],
+        ),
+        (
+            part(Kind::And, "", 280, 490, 1, 0),
+            &["LOW MEM", "R/W", "RAM READ"],
+        ),
+        (
+            part(Kind::And, "", 280, 590, 1, 0),
+            &["LOW MEM", "WRITE", "RAM WRITE"],
+        ),
+        (part(Kind::Constant, "", 660, 520, 15, 0x0200), &["$0200"]),
+        (count, &["COUNT"]),
+    ];
+    for (node, nets) in parts {
+        circuit.nodes.push(node.clone());
+        for (pin, &net) in node
+            .pins()
+            .iter()
+            .zip(*nets)
+            .filter(|(_, net)| !net.is_empty())
+        {
+            let point = node.transform(pin.offset);
+            let (end, rotation) = if node.kind == Kind::Driver && pin.name == "Select" {
+                (Point(point.0, point.1 + 40), 3)
+            } else if pin.output {
+                (Point(point.0 + 60, point.1), 0)
+            } else {
+                (Point(point.0 - 60, point.1), 2)
+            };
+            let mut tunnel = Node::new(Kind::Tunnel, end, net);
+            tunnel.rotation = rotation;
+            circuit.nodes.push(tunnel);
+            circuit.wire_path(&[point, end]);
+        }
+    }
+
     circuit
 }
 

@@ -191,7 +191,53 @@ fn outward_label(
     painter.galley(align.anchor_size(anchor, text.size()).min, text, color);
 }
 
+fn side_pin_caption(
+    painter: &Painter,
+    view: &View,
+    node: &Node,
+    Point(x, y): Point,
+    (left, right): (i32, i32),
+    caption: &str,
+    font: FontId,
+) {
+    let right_side = x > right;
+    let anchor_x = if right_side { right - 4 } else { left + 4 };
+    let anchor = view.at(node.transform(Point(anchor_x, y)));
+    let align = if (node.rotation >= 2) == right_side {
+        Align2::LEFT_CENTER
+    } else {
+        Align2::RIGHT_CENTER
+    };
+    let available = ((right - left) as f32 * 0.5 - 5.0) * view.zoom;
+    let galley = one_line(painter, caption, font, MUTED, available);
+    let pos = align.anchor_size(anchor, galley.size()).min;
+    let text = egui::epaint::TextShape::new(pos, galley, MUTED);
+    if node.rotation % 2 == 0 {
+        painter.add(text);
+    } else {
+        painter.add(text.with_angle_and_anchor(-std::f32::consts::FRAC_PI_2, align));
+    }
+}
+
 pub fn local_bounds(node: &Node) -> (Point, Point) {
+    let (min, max) = default_local_bounds(node);
+    if let Some((left, right)) = node.pin_layout_columns() {
+        let last_row = node
+            .pins()
+            .iter()
+            .map(|pin| pin.offset.1)
+            .max()
+            .unwrap_or(0);
+        let pin_margin = if node.kind.register_view() { 32 } else { 14 };
+        return (
+            Point(left + 8, min.1.min(-12)),
+            Point(right - 8, max.1.max(last_row + pin_margin)),
+        );
+    }
+    (min, max)
+}
+
+fn default_local_bounds(node: &Node) -> (Point, Point) {
     if let Some(package) = node.package() {
         return package.body();
     }
@@ -247,13 +293,7 @@ pub fn local_bounds(node: &Node) -> (Point, Point) {
         return (Point(8, -12), Point(60 + width, (height + 4).max(72)));
     }
     if node.kind == Kind::Terminal {
-        return (
-            Point(8, -12),
-            Point(
-                (i32::from(node.terminal.columns) * 6 + 48).clamp(186, 440),
-                (i32::from(node.terminal.rows) * 11 + 8).clamp(72, 330),
-            ),
-        );
+        return (Point(8, -12), node.terminal_box_size());
     }
     if node.kind == Kind::DigitKeypad {
         return if node.keypad_mode == KeypadMode::Pins {
@@ -299,7 +339,7 @@ pub fn local_bounds(node: &Node) -> (Point, Point) {
         return (Point(-25, -9), Point(-4, 9));
     }
     if node.kind == Kind::Subcircuit {
-        let pins = node.pins();
+        let pins = node.schematic_pins();
         let x = pins
             .iter()
             .map(|pin| pin.offset.0)
@@ -390,6 +430,10 @@ pub fn local_bounds(node: &Node) -> (Point, Point) {
         (Point(8, -12), Point(52, 71))
     } else if node.kind == Kind::CounterPreset {
         (Point(8, -12), Point(52, 111))
+    } else if node.kind == Kind::SdCard {
+        (Point(8, -22), Point(92, 56))
+    } else if node.kind == Kind::Mos6502 {
+        (Point(8, -12), Point(152, 132))
     } else if matches!(
         node.kind,
         Kind::Dff
@@ -452,7 +496,7 @@ pub fn keypad_digit_at(view: &View, node: &Node, pointer: Pos2) -> Option<u8> {
 }
 
 fn terminal_rect(view: &View, node: &Node) -> Rect {
-    let (_, Point(right, bottom)) = local_bounds(node);
+    let Point(right, bottom) = node.terminal_box_size();
     Rect::from_two_pos(
         view.at(node.transform(Point(38, -5))),
         view.at(node.transform(Point(right - 7, bottom - 7))),
@@ -557,13 +601,8 @@ fn terminal_color(index: u8, depth: u8) -> Color32 {
 }
 
 fn matrix_screen_size(node: &Node) -> Point {
-    let width = i32::from(node.matrix.width);
-    let height = i32::from(node.matrix.height);
-    let longest = width.max(height);
-    Point(
-        (176 * width / longest).max(12),
-        (176 * height / longest).max(12),
-    )
+    let (width, height) = node.matrix.screen_size();
+    Point(width, height)
 }
 
 pub fn matrix_screen(painter: &Painter, view: &View, node: &Node, texture: egui::TextureId) {
@@ -602,7 +641,10 @@ pub fn register_badge(painter: &Painter, view: &View, node: &Node, value: &str) 
         Kind::ShiftRegister => 28,
         _ => 30,
     };
-    let anchor = if node.rotation % 2 == 0 {
+    let anchor = if node.pin_layout_columns().is_some() {
+        let (Point(left, _), Point(right, bottom)) = local_bounds(node);
+        view.at(node.transform(Point((left + right) / 2, bottom - 10)))
+    } else if node.rotation % 2 == 0 {
         view.at(node.transform(Point(
             if node.kind == Kind::RegisterBank {
                 45
@@ -794,15 +836,14 @@ pub fn node(
             };
             let corners = [1, package.count / 2, package.count / 2 + 1, package.count];
             for number in corners {
-                let Point(x, y) = package.offset(number);
-                let inside = if x == 0 { left + 11 } else { right - 11 };
-                mono(
+                side_pin_caption(
                     painter,
-                    map(inside, y),
-                    Align2::CENTER_CENTER,
+                    view,
+                    node,
+                    package.offset(number),
+                    (left, right),
                     &caption(number),
-                    scale_font(6.6),
-                    MUTED,
+                    FontId::monospace(scale_font(6.6)),
                 );
             }
         }
@@ -926,28 +967,19 @@ pub fn node(
                 );
             }
         }
+        let (Point(left, _), Point(right, _)) = local_bounds(node);
         for pin in node.pins() {
             let Point(x, y) = pin.offset;
-            let lead = if node.keypad_mode == KeypadMode::Pins {
-                8
-            } else {
-                9
-            };
-            painter.line_segment([map(x, y), map(x - lead, y)], outline);
+            painter.line_segment([map(x, y), map(x.clamp(left, right), y)], outline);
             if z >= 0.55 {
-                let align = match node.rotation {
-                    1 => Align2::CENTER_TOP,
-                    2 => Align2::LEFT_CENTER,
-                    3 => Align2::CENTER_BOTTOM,
-                    _ => Align2::RIGHT_CENTER,
-                };
-                label(
+                side_pin_caption(
                     painter,
-                    map(x - lead - 3, y),
-                    align,
+                    view,
+                    node,
+                    pin.offset,
+                    (left, right),
                     pin.name,
-                    scale_font(7.5),
-                    MUTED,
+                    FontId::proportional(scale_font(7.5)),
                 );
             }
         }
@@ -983,45 +1015,19 @@ pub fn node(
             );
             painter.galley(area.center() - caption.size() / 2.0, caption, TEXT);
         }
+        let (Point(left, _), Point(right, _)) = local_bounds(node);
         for pin in node.pins() {
             let Point(x, y) = pin.offset;
-            let direction = if x == 0 { 1 } else { -1 };
-            painter.line_segment([map(x, y), map(x + direction * 8, y)], outline);
-            if z >= 0.55 && kind == Kind::Keyboard {
-                let align = match node.rotation {
-                    1 => Align2::CENTER_TOP,
-                    2 => Align2::LEFT_CENTER,
-                    3 => Align2::CENTER_BOTTOM,
-                    _ => Align2::RIGHT_CENTER,
-                };
-                let stagger = if node.rotation % 2 != 0 && y != 0 {
-                    GRID
-                } else {
-                    0
-                };
-                let padding = (4.0 / z).ceil().max(4.0) as i32 + stagger;
-                let bounds = bbox.shrink(2.0);
-                let caption = one_line(
+            painter.line_segment([map(x, y), map(x.clamp(left, right), y)], outline);
+            if z >= 0.55 {
+                side_pin_caption(
                     painter,
+                    view,
+                    node,
+                    pin.offset,
+                    (left, right),
                     pin.name,
                     FontId::proportional((7.5 * z).clamp(6.0, 14.0)),
-                    MUTED,
-                    bounds.width(),
-                );
-                let size = caption.size();
-                let mut origin = align.anchor_size(map(x - 8 - padding, y), size).min;
-                origin.x = origin
-                    .x
-                    .clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
-                painter.galley(origin, caption, MUTED);
-            } else if z >= 0.55 {
-                label(
-                    painter,
-                    map(x + direction * 20, y),
-                    Align2::CENTER_CENTER,
-                    pin.name,
-                    (7.5 * z).clamp(6.0, 14.0),
-                    MUTED,
                 );
             }
         }
@@ -1041,16 +1047,27 @@ pub fn node(
             0.0,
             Color32::BLACK,
         );
-        for (index, name) in node.matrix.inputs().iter().enumerate() {
-            let y = index as i32 * GRID;
-            painter.line_segment([map(0, y), map(8, y)], outline);
-            if z >= 0.55 {
-                let position = map(29, y);
+        let configured = node.pin_layout_columns().is_some();
+        let (Point(left, _), Point(right, _)) = local_bounds(node);
+        for pin in node.pins() {
+            let Point(x, y) = pin.offset;
+            painter.line_segment([map(x, y), map(x.clamp(left, right), y)], outline);
+            if z >= 0.55 && configured {
+                side_pin_caption(
+                    painter,
+                    view,
+                    node,
+                    pin.offset,
+                    (left, right),
+                    pin.name,
+                    FontId::proportional((8.5 * z).clamp(6.0, 15.0)),
+                );
+            } else if z >= 0.55 {
                 label(
                     painter,
-                    position,
+                    map(29, y),
                     Align2::CENTER_CENTER,
-                    name,
+                    pin.name,
                     (8.5 * z).clamp(6.0, 15.0),
                     MUTED,
                 );
@@ -1135,24 +1152,15 @@ pub fn node(
             let Point(x, y) = pin.offset;
             let center = map(x.clamp(left, right), y.clamp(top, bottom));
             painter.line_segment([map(x, y), center], Stroke::new(1.25, tint));
-            if node.rotation % 2 == 0 && z > 0.75 && (x < left || x > right) {
-                let caption = node.pin_name(&pin);
-                let x = if pin.output {
-                    center.x - 4.0
-                } else {
-                    center.x + 4.0
-                };
-                label(
+            if z > 0.75 && (x < left || x > right) {
+                side_pin_caption(
                     painter,
-                    pos2(x, center.y),
-                    if pin.output {
-                        Align2::RIGHT_CENTER
-                    } else {
-                        Align2::LEFT_CENTER
-                    },
-                    &caption,
-                    scale_font(8.0),
-                    MUTED,
+                    view,
+                    node,
+                    pin.offset,
+                    (left, right),
+                    &node.pin_name(&pin),
+                    FontId::proportional(scale_font(8.0)),
                 );
             }
         }
@@ -1498,6 +1506,8 @@ pub fn node(
             Kind::Counter => "COUNTER",
             Kind::CounterPreset => "PRESET COUNTER",
             Kind::Rom => "ROM",
+            Kind::SdCard => "SD CARD",
+            Kind::Mos6502 => "MOS 6502",
             Kind::Register => "REG",
             Kind::DelayedBuffer => "DELAY",
             Kind::ShiftRegister => "SHIFT REG",
@@ -1508,13 +1518,40 @@ pub fn node(
             Kind::TFlipFlop => "T FF",
             _ => "D FF",
         };
-        painter.rect(bbox, 4.0, gate_fill, outline, StrokeKind::Inside);
+        let (Point(left, top), Point(right, bottom)) = local_bounds(node);
+        if kind == Kind::SdCard {
+            let rim = [
+                (left + 3, top),
+                (right - 15, top),
+                (right, top + 15),
+                (right, bottom - 3),
+                (right - 3, bottom),
+                (left + 3, bottom),
+                (left, bottom - 3),
+                (left, top + 3),
+            ];
+            painter.add(Shape::convex_polygon(
+                rim.map(|(x, y)| map(x, y)).to_vec(),
+                gate_fill,
+                outline,
+            ));
+            if z >= 0.55 {
+                let contact =
+                    Stroke::new((1.4 * z).clamp(1.0, 3.5), Color32::from_rgb(168, 143, 98));
+                for x in [35, 43, 51, 59, 67] {
+                    painter.line_segment([map(x, top + 5), map(x, top + 11)], contact);
+                }
+            }
+        } else {
+            painter.rect(bbox, 4.0, gate_fill, outline, StrokeKind::Inside);
+        }
         let display_name = if node.label.is_empty() {
             caption
         } else {
             &node.label
         };
-        let (caption_pos, caption_align) = if kind == Kind::Decoder {
+        let configured = node.pin_layout_columns().is_some();
+        let (caption_pos, caption_align) = if kind == Kind::Decoder && !configured {
             let align = match node.rotation {
                 1 => Align2::CENTER_TOP,
                 2 => Align2::LEFT_CENTER,
@@ -1533,19 +1570,28 @@ pub fn node(
             scale_font(11.0),
             TEXT,
         );
-        for pin in node.pins() {
+        let inverted_inputs = if kind.inverted_pin_names().is_empty() {
+            Vec::new()
+        } else {
+            node.schematic_pins()
+        };
+        for (index, pin) in node.pins().into_iter().enumerate() {
             let Point(x, y) = pin.offset;
-            if kind.has_selector() && pin.name == "Select" {
+            if !configured && kind.has_selector() && pin.name == "Select" {
                 continue;
             }
-            if kind == Kind::BitSelect && pin.name == "Select" {
+            if !configured && kind == Kind::BitSelect && pin.name == "Select" {
                 painter.line_segment([map(x, y), map(x, y.signum() * 10)], outline);
                 continue;
             }
-            let inner_x = if pin.output { x - 8 } else { x.max(0) + 8 };
+            let inner_x = x.clamp(left, right);
             painter.line_segment([map(x, y), map(inner_x, y)], outline);
-            if !kind.inverted_pin_names().is_empty() && x < 0 {
-                painter.circle(map(-4, y), 3.3 * z, gate_fill, outline);
+            if inverted_inputs
+                .get(index)
+                .is_some_and(|pin| pin.offset.0 < 0)
+            {
+                let bubble = if configured { (x + inner_x) / 2 } else { -4 };
+                painter.circle(map(bubble, y), 3.3 * z, gate_fill, outline);
             }
             let caption = match pin.name {
                 "Data in" => "D",
@@ -1574,24 +1620,18 @@ pub fn node(
                 "Data" if pin.output => "D",
                 name => name,
             };
-            if z >= 0.7 && (!kind.has_selector() || pin.channel.is_some()) {
+            if z >= 0.7 && (configured || !kind.has_selector() || pin.channel.is_some()) {
                 let caption = pin
                     .channel
                     .map_or_else(|| caption.to_owned(), |c| c.to_string());
-                let text_x = if kind.has_selector() {
-                    if pin.output { 30 } else { 10 }
-                } else if pin.output {
-                    inner_x - 7
-                } else {
-                    inner_x + 7
-                };
-                mono(
+                side_pin_caption(
                     painter,
-                    map(text_x, y),
-                    Align2::CENTER_CENTER,
+                    view,
+                    node,
+                    pin.offset,
+                    (left, right),
                     &caption,
-                    scale_font(7.0),
-                    MUTED,
+                    FontId::monospace(scale_font(7.0)),
                 );
             }
         }
@@ -2329,6 +2369,19 @@ pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
                 p.circle_stroke(at(8., 0.), 1.8, s);
             }
         }
+        Kind::SdCard => {
+            line(&[
+                (-5.0, -8.0),
+                (2.0, -8.0),
+                (6.0, -4.0),
+                (6.0, 7.0),
+                (-5.0, 7.0),
+                (-5.0, -8.0),
+            ]);
+            for x in [-2.0, 0.0, 2.0] {
+                line(&[(x, -5.0), (x, -2.0)]);
+            }
+        }
         _ => {
             p.rect_stroke(
                 Rect::from_center_size(center, vec2(15.0, 13.0)),
@@ -2366,6 +2419,7 @@ pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
                     Kind::Counter => "#",
                     Kind::CounterPreset => "#↓",
                     Kind::Rom => "M",
+                    Kind::Mos6502 => "65",
                     Kind::Driver => "▷",
                     Kind::Decoder => "1:n",
                     Kind::Rectangle => "▭",
@@ -2477,6 +2531,88 @@ mod tests {
                         assert!(
                             labels[..index].iter().all(|label| !rect.intersects(*label)),
                             "{mode:?} rotation {rotation} zoom {zoom} {labels:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn side_pin_captions_stay_inside_the_body_and_follow_their_pin_rows() {
+        let ctx = egui::Context::default();
+        use crate::circuit::PinLayout;
+        for (kind, layout) in [
+            (Kind::Mos6502, PinLayout::Default),
+            (Kind::Mos6502, PinLayout::AllRight),
+            (Kind::SdCard, PinLayout::Default),
+            (Kind::SdCard, PinLayout::Split),
+            (Kind::SdCard, PinLayout::AllLeft),
+            (Kind::SdCard, PinLayout::AllRight),
+            (Kind::RegisterBank, PinLayout::Default),
+            (Kind::RegisterBank, PinLayout::AllLeft),
+            (Kind::CounterPreset, PinLayout::Default),
+            (Kind::Mux, PinLayout::AllLeft),
+            (Kind::Terminal, PinLayout::AllRight),
+            (Kind::MatrixDisplay, PinLayout::AllRight),
+        ] {
+            let mut component = Node::new(kind, Point(0, 0), "");
+            component.pin_layout = layout;
+            let pins = component.pins();
+            for rotation in 0..4 {
+                component.rotation = rotation;
+                for zoom in [0.7, 1.0, 6.0] {
+                    let view = View {
+                        origin: pos2(100.0, 100.0),
+                        zoom,
+                    };
+                    let frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        node(
+                            ui.painter(),
+                            &view,
+                            &component,
+                            Signal::Z,
+                            false,
+                            false,
+                            |_| Signal::Z,
+                        );
+                    });
+                    let captions: Vec<_> = frame
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            Shape::Text(text) if text.fallback_color == MUTED => {
+                                Some(text.visual_bounding_rect())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(captions.len(), pins.len(), "{kind:?}");
+                    let body = node_rect(&view, &component);
+                    for (index, (rect, pin)) in captions.iter().zip(&pins).enumerate() {
+                        assert!(
+                            body.shrink(1.0).contains_rect(*rect),
+                            "{kind:?} rotation {rotation} zoom {zoom} pin {}",
+                            pin.name
+                        );
+                        let pin_pos = view.at(component.transform(pin.offset));
+                        let offset = rect.center() - pin_pos;
+                        let row_error = if rotation % 2 == 0 {
+                            offset.y
+                        } else {
+                            offset.x
+                        };
+                        assert!(
+                            row_error.abs() < 2.0 * zoom + 1.0,
+                            "{kind:?} pin {} offset {offset:?}",
+                            pin.name
+                        );
+                        assert!(
+                            captions[..index]
+                                .iter()
+                                .all(|other| !rect.intersects(*other)),
+                            "{kind:?} rotation {rotation} zoom {zoom} pin {}",
+                            pin.name
                         );
                     }
                 }

@@ -4,6 +4,8 @@ mod chips;
 mod circuit;
 mod displays;
 mod examples;
+#[allow(dead_code)] // Reusable transport for future I²C components.
+mod i2c;
 mod keycapture;
 mod keypad;
 mod matrix;
@@ -13,11 +15,14 @@ mod peripherals;
 mod rom;
 mod runtime;
 mod scene;
+mod sdcard;
 mod sim;
 mod snapshot;
+mod spi;
 mod subcircuit;
 mod terminal;
 mod timing;
+mod uart;
 mod workbench;
 
 use eframe::egui;

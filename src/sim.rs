@@ -4,15 +4,19 @@ use crate::circuit::{
 };
 use crate::keypad::{KEY_BITS, KeypadMode};
 use crate::matrix::{MatrixEffect, MatrixProtocol, MatrixState};
+use crate::sdcard::Card;
 use crate::terminal::{KeyboardMode, Screen, TelnetStatus, TerminalSettings};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 #[path = "sim/dirty.rs"]
 mod dirty;
+#[path = "sim/mos6502.rs"]
+mod mos6502;
 #[path = "sim/plan.rs"]
 mod plan;
 use dirty::DirtyScheduler;
+use mos6502::Cpu;
 
 type NetPoint = (usize, Point);
 type ScopedNode = (usize, usize);
@@ -330,6 +334,8 @@ pub struct SignalView {
     banks: Arc<BTreeMap<ScopedNode, Arc<RegisterWords>>>,
     matrices: Arc<HashMap<ScopedNode, MatrixFrame>>,
     terminals: Arc<HashMap<ScopedNode, TerminalView>>,
+    mounted_sd_images: Arc<HashSet<String>>,
+    sd_errors: Arc<HashMap<ScopedNode, Arc<str>>>,
     pub oscillating: bool,
     // A deletion can be displayed before the worker publishes the new topology.
     root_nodes: Option<Vec<usize>>,
@@ -356,6 +362,8 @@ pub struct Simulator {
     pending_delays: HashMap<usize, VecDeque<Signal>>,
     button_pulses: HashMap<usize, u16>,
     matrices: HashMap<usize, MatrixState>,
+    sd_cards: HashMap<usize, Card>,
+    cpus: HashMap<usize, Cpu>,
     next_nets: Vec<Signal>,
     scheduler: Scheduler,
 }
@@ -380,6 +388,8 @@ struct Evaluator<'a> {
     pending_delays: &'a mut HashMap<usize, VecDeque<Signal>>,
     button_pulses: &'a mut HashMap<usize, u16>,
     matrices: &'a mut HashMap<usize, MatrixState>,
+    sd_cards: &'a mut HashMap<usize, Card>,
+    cpus: &'a mut HashMap<usize, Cpu>,
 }
 
 impl std::ops::Deref for Simulator {
@@ -534,6 +544,8 @@ impl Simulator {
                 banks: Arc::new(banks),
                 matrices: Arc::default(),
                 terminals: Arc::default(),
+                mounted_sd_images: Arc::default(),
+                sd_errors: Arc::default(),
                 oscillating: false,
                 root_nodes: None,
             },
@@ -547,6 +559,8 @@ impl Simulator {
             pending_delays: HashMap::new(),
             button_pulses: HashMap::new(),
             matrices: HashMap::new(),
+            sd_cards: HashMap::new(),
+            cpus: HashMap::new(),
             nodes: expanded.nodes,
         };
         sim.set_kernel(kernel);
@@ -576,6 +590,7 @@ impl Simulator {
 
     pub fn after_edit(&self, before: &Circuit, after: &Circuit) -> Self {
         let mut sim = Self::unsettled(after, self.kernel());
+        sim.view.mounted_sd_images = Arc::clone(&self.view.mounted_sd_images);
         let prefix = before
             .nodes
             .iter()
@@ -627,7 +642,6 @@ impl Simulator {
                 continue;
             }
             if new.kind == Kind::MatrixDisplay && old.matrix == new.matrix {
-                sim.last_clock[new_index] = self.last_clock[old_index];
                 if let Some(state) = self.matrices.get(&old_index) {
                     sim.matrices.insert(new_index, state.clone());
                 }
@@ -636,6 +650,17 @@ impl Simulator {
                     Arc::make_mut(&mut sim.view.matrices)
                         .insert(entry.scoped_index(), frame.clone());
                 }
+            }
+            if new.kind == Kind::SdCard
+                && old.sd_card == new.sd_card
+                && let Some(card) = self.sd_cards.get(&old_index)
+            {
+                sim.sd_cards.insert(new_index, card.clone());
+            }
+            if new.kind == Kind::Mos6502
+                && let Some(cpu) = self.cpus.get(&old_index)
+            {
+                sim.cpus.insert(new_index, cpu.reconnect());
             }
             if new.kind == Kind::Terminal
                 && old.terminal.columns == new.terminal.columns
@@ -698,6 +723,20 @@ impl Simulator {
             dirty.queue(index);
         }
         self.view.sources[index] = value;
+    }
+
+    pub fn mount_sd_image(&mut self, image: String) {
+        if image.is_empty() || self.view.mounted_sd_images.contains(&image) {
+            return;
+        }
+        if let Scheduler::Dirty(scheduler) = &mut self.scheduler {
+            for (index, entry) in self.nodes.iter().enumerate() {
+                if entry.node.kind == Kind::SdCard && entry.node.sd_card.image == image {
+                    scheduler.queue(index);
+                }
+            }
+        }
+        Arc::make_mut(&mut self.view.mounted_sd_images).insert(image);
     }
 
     pub fn press_button(&mut self, index: usize, pressed: bool) {
@@ -872,6 +911,8 @@ impl Simulator {
                 pending_delays: &mut self.pending_delays,
                 button_pulses: &mut self.button_pulses,
                 matrices: &mut self.matrices,
+                sd_cards: &mut self.sd_cards,
+                cpus: &mut self.cpus,
             },
             &self.nodes,
             &mut self.outputs,
@@ -890,17 +931,11 @@ impl Evaluator<'_> {
                 _ => None,
             };
             let settings = node.matrix;
-            let clock = if settings.protocol == MatrixProtocol::Parallel {
-                3
-            } else {
-                0
-            };
-            let rising = rising_edge(&mut self.last_clock[index], read(clock));
             let state = self
                 .matrices
                 .entry(index)
                 .or_insert_with(|| MatrixState::new(settings));
-            if let Some(effect) = state.tick(settings, rising, read) {
+            if let Some(effect) = state.tick(settings, read) {
                 let key = entry.scoped_index();
                 let frame = Arc::make_mut(&mut self.view.matrices)
                     .entry(key)
@@ -1200,6 +1235,15 @@ impl Evaluator<'_> {
                     _ => Signal::Unknown,
                 };
             }
+            Kind::SdCard => {
+                let [clock, mosi, select] = [known(0), known(1), known(2)];
+                outputs[0] = self.sd_card_output(index, entry, clock, mosi, select);
+            }
+            Kind::Mos6502 => {
+                let control = std::array::from_fn(known);
+                outputs
+                    .copy_from_slice(&self.cpus.entry(index).or_default().cycle(control, read(6)));
+            }
             Kind::Driver => {
                 outputs[0] = match known(1) {
                     Some(select) if (select == 1) != node.active_low_driver() => match read(0) {
@@ -1337,9 +1381,54 @@ impl Evaluator<'_> {
             _ => {}
         }
     }
+
+    #[cold]
+    fn sd_card_output(
+        &mut self,
+        index: usize,
+        entry: &RuntimeNode,
+        clock: Option<u64>,
+        mosi: Option<u64>,
+        select: Option<u64>,
+    ) -> Signal {
+        let node = &entry.node;
+        if !self.view.mounted_sd_images.contains(&node.sd_card.image) {
+            return Signal::Z;
+        }
+        let card = self.sd_cards.entry(index).or_default();
+        let miso = card.update(
+            &node.sd_card,
+            select == Some(0),
+            clock.map(|bit| bit != 0),
+            mosi.map(|bit| bit != 0),
+        );
+        let key = entry.scoped_index();
+        if self.view.sd_errors.get(&key) != card.error() {
+            let errors = Arc::make_mut(&mut self.view.sd_errors);
+            if let Some(error) = card.error() {
+                errors.insert(key, Arc::clone(error));
+            } else {
+                errors.remove(&key);
+            }
+        }
+        miso.map_or(Signal::Z, |high| bits(u64::from(high), 1))
+    }
 }
 
 impl SignalView {
+    pub fn sd_image_mounted(&self, image: &str) -> bool {
+        self.mounted_sd_images.contains(image)
+    }
+
+    pub fn sd_card_error(&self, scope: usize, index: usize) -> Option<&str> {
+        let index = if scope == 0 {
+            self.root_index(index)?
+        } else {
+            index
+        };
+        self.sd_errors.get(&(scope, index)).map(AsRef::as_ref)
+    }
+
     pub fn terminal(&self, scope: usize, index: usize) -> Option<&TerminalView> {
         let index = if scope == 0 {
             self.root_index(index)?

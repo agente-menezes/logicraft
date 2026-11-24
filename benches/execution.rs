@@ -24,12 +24,18 @@ mod package;
 mod peripherals;
 #[path = "../src/rom.rs"]
 mod rom;
+#[path = "../src/sdcard.rs"]
+mod sdcard;
 #[path = "../src/sim.rs"]
 mod sim;
+#[path = "../src/spi.rs"]
+mod spi;
 #[path = "../src/subcircuit.rs"]
 mod subcircuit;
 #[path = "../src/terminal.rs"]
 mod terminal;
+#[path = "../src/uart.rs"]
+mod uart;
 
 use circuit::{Circuit, Kind, Node, Point, Signal, Wire};
 use examples::Example;

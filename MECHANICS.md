@@ -56,6 +56,8 @@ Craft Anything evidence covers grid snapping `ev_430d6d480978ccdac338c7cfac97b84
 
 ## Advanced components
 
+Boxed components have a **Pin layout** setting in the inspector. Choose **Default** for the component's standard positions, **In left, out right**, **All left**, or **All right**. Wires follow their signals when the layout changes, and the circuit saves the selection. Chip packages keep their numbered pins. Standalone schematic symbols keep their standard geometry.
+
 | Rule | Original source | Port behavior |
 | --- | --- | --- |
 | Routing selector default width | `Keys.<clinit> PC 0x0342–0x034a` | Multiplexers and demultiplexers start with 2 channels. |
@@ -121,6 +123,8 @@ LEDs are passive indicators. A driven nonzero bus lights the lamp, while a zero 
 
 ROM simulation supports data embedded in the circuit. The original automatic reload from an external file is preserved on save and marked unsupported in simulation. See `ROM.init` at 0x14e2.
 
+Select a ROM or register bank and click **Browse memory…** to open its hex grid. Enter a hexadecimal address and click **Go** or press Return to jump to a word. Byte-wide memories also show an ASCII column. Click a word to select and copy its value. In a running register bank, the grid highlights the most recent write and **Last write** jumps to it. The floating window can stay open while you pause or step a clock. For memories larger than 65,536 words, use the block buttons or jump directly to any address. Edit embedded ROM contents from the inspector.
+
 ## Chip packages
 
 | Rule | Original source | Port behavior |
@@ -174,6 +178,60 @@ The configurable switch bank and one-dimensional LED array are Workbench compone
 The clock defaults to equal high and low durations. In automatic mode the high percentage is configurable from 1 to 99. The existing complete cycle length is split between those intervals. Pausing preserves the time left to the next edge.
 
 The speaker reads a one-bit net. The simulation worker integrates the settled high and low intervals into 48,000 PCM samples per second. Two low-pass stages filter the PWM carrier and AC coupling removes steady levels. A volume setting of zero mutes the speaker. On macOS the samples go to the default audio output. Screenshot mode disables playback.
+
+## SD card and serial interfaces
+
+1. Place **SD card** from **Processors & Memory**. Connect the SPI host to `SCK`, `MOSI`, `CS#`, and `MISO`. Configure the host for mode 0 and send the most significant bit first. Keep `CS#` low during a command and its response. The SPI transport samples MOSI on rising edges and updates MISO on falling edges. When deselected, the card releases MISO and discards incomplete transfers.
+2. Set **Capacity** in the inspector. The range is 1 MiB to 32 GiB, with a default of 32 MiB. Use **Choose image…** for an existing raw image of exactly that size or **New image…** to set the path for a new image.
+3. The saved circuit retains the image path and capacity. After reopening the circuit, select the card and click **Insert image** to allow the simulation to read and write the file for that session. The inspector reports file and locking errors.
+
+The card uses 512-byte sectors and SDHC block addressing. Command arguments for reads and writes are sector numbers. A host normally starts with `CMD0` and `CMD8`, sends `CMD55` followed by `ACMD41` with the HCS bit set until the card reports ready, then reads the OCR with `CMD58`. The card supports identification, capacity queries, single and multiple block reads and writes, and optional CRC checking. [SD Physical Layer Simplified Specification](https://www.sdcard.org/cms/wp-content/themes/sdcard-org/dl.php?f=Part1_Physical_Layer_Simplified_Specification_Ver5.10.pdf)
+
+The image opens on the first initialization command that accesses it, normally a valid `CMD0`. The card takes an exclusive file lock and sizes a new image with `File::set_len` (`ftruncate` on Unix). On a sparse filesystem such as APFS, unwritten sectors read as zero and occupy no data blocks. Existing images keep their size. Sector writes go directly to the image, and the card syncs changed data before returning the accepted-write token. [SD card implementation](src/sdcard.rs)
+
+The ILI9341 LCD and SD card share the [SPI mode 0 transport](src/spi.rs). The terminal and keyboard use the [deadline-driven UART and PS/2 framing](src/uart.rs). The [I²C target transport](src/i2c.rs) handles seven-bit addresses, open-drain SDA, repeated starts, acknowledgments, and sequential bytes for future I²C devices. [NXP I²C specification](https://www.nxp.com/docs/en/user-guide/UM10204.pdf)
+
+## MOS 6502
+
+Find **MOS 6502** under **Processors & Memory** in the component library. The processor fetches its program and accesses memory and peripherals through the circuit bus.
+
+| Pin | Width | Behavior |
+| --- | ---: | --- |
+| `PHI2` | 1 | The falling edge completes the current bus cycle and publishes the next cycle's pins. |
+| `RESET#` | 1 | Low holds the processor in reset. The seven-cycle reset sequence runs on startup and after release. It reads the little-endian start address from `$FFFC` and `$FFFD`. |
+| `RDY` | 1 | Low stalls reads. Writes continue. |
+| `IRQ#`, `NMI#`, `SO#` | 1 each | Active-low maskable interrupt, non-maskable interrupt, and set-overflow inputs. |
+| `A` | 16 | Address of the current bus cycle. |
+| `D IN`, `D OUT` | 8 each | Join these pins on a shared data bus. `D OUT` floats on reads and drives for the full simulated write cycle. A floating read returns `$FF`. An unknown or conflicting value stalls a read. |
+| `R/W` | 1 | High for reads, low for writes. |
+| `SYNC` | 1 | High during an opcode fetch. |
+
+The control inputs other than `PHI2` can be left unwired. Unwired reset, interrupt, and set-overflow inputs are deasserted, and unwired `RDY` allows reads to proceed.
+
+### Run the RAM and ROM example
+
+Open **Browse examples → Processors → MOS 6502 with RAM and ROM** and run the clock. The **RAM $0200** output shows the firmware's counter in hexadecimal. Press **RESET** to restart the CPU and reload the reset vector. The counter lives in RAM, so resetting the CPU preserves its value.
+
+| CPU address range | Device | Bus control |
+| --- | --- | --- |
+| `$0000–$7FFF` | 32 KiB RAM, including zero page and the stack | `A15 = 0` selects RAM. During reads a tri-state driver connects the RAM output to the bus. During writes RAM captures the byte on the rising edge of `PHI2`. |
+| `$8000–$FFFF` | 32 KiB firmware ROM | `A15 = 1` and `R/W = 1` enable the ROM output. The reset vector at CPU addresses `$FFFC–$FFFD` sits at offsets `$7FFC–$7FFD` in the ROM. |
+
+A splitter sends address bits 0 through 14 to both memories and bit 15 to the decode gates. The CPU completes each transaction on the falling edge of `PHI2`, giving the gates and memory time to settle before the next rising edge. The RAM uses a register bank with one read port for the CPU and a second read port fixed at `$0200` for the display. The firmware calls a subroutine, increments and reads back `$0200`, then returns through the stack in page one. [Built-in example](src/examples.rs)
+
+### Boot a ROM-only smoke test
+
+1. Place a **Clock**, **MOS 6502**, and **ROM**. Connect the clock to `PHI2` and set it to **Manual** to inspect one edge at a time.
+2. Set the ROM's **Bit width** to 8 and **Address width** to 16. Connect CPU `A` to the ROM's **Address** pin and `R/W` to **Select** so the ROM drives only during reads. Join both CPU data pins and the ROM's **Data** pin on one bus.
+3. In **Edit ROM contents**, paste the following hex words and click **Write ROM**.
+
+```text
+32768*0,a9,42,8d,00,20,4c,05,80,32756*0,00,80
+```
+
+Use **Step edge** on the clock to advance the program. Each high-to-low transition completes one CPU cycle. After seven cycles, `SYNC` goes high at `$8000` for the first opcode fetch. On the store cycle, `A` shows `$2000`, `R/W` goes low, and the CPU drives `$42` on the data bus. Add probes to see those values. The program then loops at `$8005`. To run it again, pull `RESET#` low and release it.
+
+All three kernels use the same adapter and NMOS core. The dependency is `emu198x-mos-6502` version 0.6.0, licensed GPL-2.0-or-later. [Logicraft adapter](src/sim/mos6502.rs) · [Upstream crate](https://docs.rs/crate/emu198x-mos-6502/0.6.0)
 
 ## Pull resistors and additional storage
 

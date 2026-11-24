@@ -20,6 +20,14 @@ before any component can sample them again. A delta advances propagation and
 can produce a derived clock edge within a single runtime update. All deltas in
 an update share its simulation timestamp.
 
+The MOS 6502 and the SPI SD card use the shared component evaluator. A 6502
+falling clock edge completes the current bus transaction and publishes the
+next cycle's pins. The SD card samples MOSI on rising edges and updates MISO
+on falling edges. The planned kernel keeps the gate paths that feed these
+components on the dirty scheduler so they receive the same ordered signal
+transitions as under full scan.
+[MOS 6502](../MECHANICS.md#mos-6502) · [SD card](../MECHANICS.md#sd-card-and-serial-interfaces)
+
 The resolver handles known bit vectors, high impedance, unknown values, and
 conflicts. It seeds width mismatches as conflicts, folds drivers in circuit
 order, then applies pulls. Driver order matters. Folding `0, 1, Unknown`
@@ -81,3 +89,8 @@ startup separately, and includes a deadline-driven UART replay. Simulator tests
 also compare settled nets and state across kernels and exercise a derived clock
 pulse alongside a planned branch.
 [Benchmark harness](../benches/execution.rs) · [Measured baseline](../benches/baseline.txt) · [Kernel tests](../src/sim/dirty.rs)
+
+The component integration tests replay a 6502 ROM boot and bus write and an
+SD card SPI session under each kernel. The SD test also checks the sectors
+written to the host file.
+[Component integration tests](../tests/core.rs)

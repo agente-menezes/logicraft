@@ -229,6 +229,12 @@ impl Loader {
             let mut circuit = Circuit::from_xml(&xml)?;
             let parent = canonical.parent().unwrap_or(Path::new("."));
             for node in &mut circuit.nodes {
+                if node.kind == Kind::SdCard && !node.sd_card.image.is_empty() {
+                    let image = Path::new(&node.sd_card.image);
+                    if image.is_relative() {
+                        node.sd_card.image = parent.join(image).to_string_lossy().into_owned();
+                    }
+                }
                 if node.kind != Kind::Subcircuit || node.module.is_some() {
                     continue;
                 }
