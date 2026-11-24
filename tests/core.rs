@@ -899,17 +899,18 @@ fn built_in_examples_round_trip_and_react_to_inputs() {
                     sim::Kernel::Planned,
                 ] {
                     let mut sim = Simulator::with_kernel(&circuit, kernel);
-                    assert_eq!(read(&sim, "RAM $0200"), Signal::Bits(0, 8));
+                    let counter = |sim: &Simulator| {
+                        sim.register_words(0, index("32 KiB RAM"))
+                            .unwrap()
+                            .get(0x0200)
+                    };
+                    assert_eq!(counter(&sim), Signal::Bits(0, 8));
                     for cycle in 1..=48 {
                         put(&mut sim, "CLK", 1);
                         put(&mut sim, "CLK", 0);
                         if cycle == 23 || cycle == 48 {
                             let expected = if cycle == 23 { 1 } else { 2 };
-                            assert_eq!(
-                                read(&sim, "RAM $0200"),
-                                Signal::Bits(expected, 8),
-                                "{kernel:?}"
-                            );
+                            assert_eq!(counter(&sim), Signal::Bits(expected, 8), "{kernel:?}");
                         }
                         assert!(!sim.oscillating);
                     }
@@ -2184,6 +2185,42 @@ fn mos6502_executes_a_rom_program_on_the_circuit_bus_under_every_kernel() {
         }
         assert_eq!(sim.at(address), Signal::Bits(0x8000, 16));
         assert_eq!(sim.at(sync), bit(1));
+    }
+}
+
+#[test]
+fn asynchronous_sram_releases_the_bus_and_commits_qualified_writes() {
+    let mut chip = Node::new(Kind::Sram, Point(0, 0), "");
+    chip.bits = 8;
+    let output = chip.pins()[5].offset;
+    let mut circuit = circuit_with_sources(chip);
+    circuit.wire_path(&[Point(0, 20), output]);
+    for kernel in [
+        sim::Kernel::FullScan,
+        sim::Kernel::Dirty,
+        sim::Kernel::Planned,
+    ] {
+        let mut sim = Simulator::with_kernel(&circuit, kernel);
+        let drive = |sim: &mut Simulator, pin, value| {
+            sim.set_source(pin, value);
+            sim.settle();
+        };
+        let words = |sim: &Simulator| sim.register_words(0, 5).unwrap().get(0);
+        drive(&mut sim, 1, Signal::Bits(0xa5, 8));
+        assert_eq!(sim.at(output), Signal::Bits(0xa5, 8));
+        assert_eq!(words(&sim), Signal::Bits(0, 8));
+        drive(&mut sim, 4, bit(1));
+        drive(&mut sim, 1, Signal::Z);
+        assert_eq!(sim.at(output), Signal::Bits(0xa5, 8));
+        drive(&mut sim, 1, Signal::Bits(0x5a, 8));
+        assert_eq!(sim.at(output), Signal::Conflict);
+        drive(&mut sim, 3, bit(1));
+        assert_eq!(sim.at(output), Signal::Bits(0x5a, 8));
+        drive(&mut sim, 4, bit(0));
+        drive(&mut sim, 2, bit(1));
+        assert_eq!(words(&sim), Signal::Bits(0x5a, 8));
+        drive(&mut sim, 1, Signal::Z);
+        assert_eq!(sim.at(output), Signal::Z);
     }
 }
 

@@ -430,6 +430,8 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
         (Point(8, -12), Point(52, 71))
     } else if node.kind == Kind::CounterPreset {
         (Point(8, -12), Point(52, 111))
+    } else if node.kind == Kind::Sram {
+        (Point(8, -12), Point(92, 114))
     } else if node.kind == Kind::SdCard {
         (Point(8, -22), Point(92, 56))
     } else if node.kind == Kind::Mos6502 {
@@ -638,6 +640,7 @@ pub fn register_badge(painter: &Painter, view: &View, node: &Node, value: &str) 
     let z = view.zoom;
     let y = match node.kind {
         Kind::RegisterBank => 51,
+        Kind::Sram => 105,
         Kind::ShiftRegister => 28,
         _ => 30,
     };
@@ -646,7 +649,9 @@ pub fn register_badge(painter: &Painter, view: &View, node: &Node, value: &str) 
         view.at(node.transform(Point((left + right) / 2, bottom - 10)))
     } else if node.rotation % 2 == 0 {
         view.at(node.transform(Point(
-            if node.kind == Kind::RegisterBank {
+            if node.kind == Kind::Sram {
+                50
+            } else if node.kind == Kind::RegisterBank {
                 45
             } else {
                 30
@@ -1512,6 +1517,7 @@ pub fn node(
             Kind::DelayedBuffer => "DELAY",
             Kind::ShiftRegister => "SHIFT REG",
             Kind::RegisterBank => "REGISTER BANK",
+            Kind::Sram => "SRAM",
             Kind::DLatch => "D LATCH",
             Kind::SrLatch => "SR LATCH",
             Kind::JkFlipFlop => "JK FF",
@@ -2400,6 +2406,7 @@ pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
                     Kind::Register => "R",
                     Kind::ShiftRegister => "R›",
                     Kind::RegisterBank => "RF",
+                    Kind::Sram => "M",
                     Kind::DLatch => "DL",
                     Kind::SrLatch => "SR",
                     Kind::JkFlipFlop => "JK",

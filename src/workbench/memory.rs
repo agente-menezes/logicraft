@@ -110,7 +110,7 @@ impl Viewer {
         ram: Option<&RegisterWords>,
         editable: bool,
     ) -> bool {
-        if !matches!(node.kind, Kind::RegisterBank | Kind::Rom) {
+        if !node.kind.writable_memory() && node.kind != Kind::Rom {
             return false;
         }
         let memory = Memory { node, ram };
@@ -154,7 +154,7 @@ impl Viewer {
                 ui.add_space(6.0);
                 self.toolbar(ui, &memory);
                 ui.add_space(6.0);
-                if node.kind == Kind::RegisterBank && ram.is_none() {
+                if node.kind.writable_memory() && ram.is_none() {
                     text(ui, "Waiting for live memory…", 13.0, MUTED);
                     return;
                 }
@@ -173,10 +173,10 @@ impl Viewer {
         ui.collapsing("Memory image", |ui| {
             let start = self.selected as u32;
             let remaining = memory.len() - self.selected;
-            let writable = editable || memory.node.kind == Kind::RegisterBank;
+            let writable = editable || memory.node.kind.writable_memory();
             let mut candidate = None;
             if writable {
-                if memory.node.kind == Kind::RegisterBank && editable {
+                if memory.node.kind.writable_memory() && editable {
                     ui.checkbox(&mut self.startup, "Save as startup data");
                 }
                 ui.add(
@@ -288,7 +288,7 @@ impl Viewer {
                     self.invalid_address = true;
                 }
             }
-            if memory.node.kind == Kind::RegisterBank {
+            if memory.node.kind.writable_memory() {
                 let last = memory.last_write();
                 let button = ui.add_enabled(last.is_some(), egui::Button::new("Last write"));
                 if let Some(last) = last

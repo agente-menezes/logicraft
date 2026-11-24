@@ -78,6 +78,7 @@ pub enum Kind {
     SrLatch,
     ShiftRegister,
     RegisterBank,
+    Sram,
     Buffer,
     DelayedBuffer,
     Mux,
@@ -171,6 +172,7 @@ impl Kind {
         Self::SrLatch,
         Self::ShiftRegister,
         Self::RegisterBank,
+        Self::Sram,
         Self::Buffer,
         Self::DelayedBuffer,
     ];
@@ -197,6 +199,7 @@ impl Kind {
             Self::SrLatch => "SR latch",
             Self::ShiftRegister => "Shift register",
             Self::RegisterBank => "Register bank",
+            Self::Sram => "SRAM",
             Self::DipSwitch => "DIP switch bank",
             Self::LedArray => "LED array",
             Self::MatrixDisplay => "LCD matrix display",
@@ -266,6 +269,7 @@ impl Kind {
             Self::SrLatch => "RS_FF_AS",
             Self::ShiftRegister => "LogicraftShiftRegister",
             Self::RegisterBank => "RegisterFile",
+            Self::Sram => "LogicraftSram",
             Self::DipSwitch => "LogicraftDipBank",
             Self::LedArray => "LogicraftLedArray",
             Self::MatrixDisplay => "LogicraftMatrix",
@@ -381,10 +385,14 @@ impl Kind {
     pub fn pull(self) -> bool {
         matches!(self, Self::PullUp | Self::PullDown)
     }
+    pub fn writable_memory(self) -> bool {
+        matches!(self, Self::RegisterBank | Self::Sram)
+    }
+
     pub fn register_view(self) -> bool {
         matches!(
             self,
-            Self::Register | Self::ShiftRegister | Self::RegisterBank
+            Self::Register | Self::ShiftRegister | Self::RegisterBank | Self::Sram
         )
     }
     pub fn initial_storage_value(self) -> bool {
@@ -444,6 +452,7 @@ impl Kind {
                 | Self::SrLatch
                 | Self::ShiftRegister
                 | Self::RegisterBank
+                | Self::Sram
                 | Self::DelayedBuffer
                 | Self::Register
                 | Self::Counter
@@ -505,6 +514,9 @@ impl Kind {
             Self::SrLatch => "Set or reset Q without a clock.",
             Self::ShiftRegister => {
                 "Shift one bit in on a rising edge while enabled. Clear resets the word on the next edge."
+            }
+            Self::Sram => {
+                "Asynchronous static RAM with active-low chip, output, and write enables."
             }
             Self::RegisterBank => {
                 "Write one addressed word on a rising edge. Two read ports update immediately."
@@ -1548,6 +1560,16 @@ impl Node {
                     output(right, GRID, "Out"),
                 ];
             }
+            Kind::Sram => {
+                return vec![
+                    input(0, 0, "Address", Some(self.address_bits)),
+                    input(0, GRID, "D IN", data),
+                    input(0, 2 * GRID, "CS#", flag),
+                    input(0, 3 * GRID, "OE#", flag),
+                    input(0, 4 * GRID, "WE#", flag),
+                    output(5 * GRID, GRID, "D OUT"),
+                ];
+            }
             Kind::SdCard => {
                 return vec![
                     input(0, 0, "SCK", flag),
@@ -1986,7 +2008,7 @@ impl Circuit {
                                         "AddrBits"
                                             if matches!(
                                                 node.kind,
-                                                Kind::Rom | Kind::RegisterBank
+                                                Kind::Rom | Kind::RegisterBank | Kind::Sram
                                             ) =>
                                         {
                                             node.address_bits = value_text
@@ -2021,7 +2043,7 @@ impl Circuit {
                                                 }
                                             }
                                         }
-                                        "logicraftRamData" if node.kind == Kind::RegisterBank => {
+                                        "logicraftRamData" if node.kind.writable_memory() => {
                                             match RomImage::from_xml(value) {
                                                 Ok(image) => node.ram_image = Some(Arc::new(image)),
                                                 Err(_) => {
@@ -2443,7 +2465,7 @@ impl Circuit {
             if node.kind == Kind::TFlipFlop && !node.with_enable {
                 attribute("withEnable", "<boolean>false</boolean>");
             }
-            if node.kind == Kind::RegisterBank && node.address_bits != 2 {
+            if node.kind.writable_memory() && node.address_bits != 2 {
                 attribute("AddrBits", &format!("<int>{}</int>", node.address_bits));
             }
             if let Some(image) = &node.ram_image {

@@ -185,7 +185,7 @@ impl Example {
                 "Click CLK twice per digit. Select ROM to edit the four stored digits."
             }
             Self::Mos6502System => {
-                "Run the clock and watch RAM $0200 count. Press RESET to restart the firmware."
+                "Run the clock and browse RAM at $0200. Press RESET to restart the firmware."
             }
             Self::InverterChip => {
                 "Toggle IN to test the gate. Double-click the chip to see all six inverters."
@@ -551,12 +551,8 @@ fn mos6502_system() -> Circuit {
         RomImage::from_text("a2,ff,9a,20,09,80,4c,03,80,ee,00,02,ad,00,02,60,32748*0,00,80")
             .unwrap(),
     ));
-    let mut ram = part(Kind::RegisterBank, "32 KiB RAM", 660, 340, 8, 0);
+    let mut ram = part(Kind::Sram, "32 KiB RAM", 660, 340, 8, 0);
     ram.address_bits = 15;
-    let mut driver = part(Kind::Driver, "RAM bus driver", 1040, 340, 8, 0);
-    driver.flip_selector = true;
-    let mut count = part(Kind::Output, "RAM $0200", 1040, 460, 8, 0);
-    count.number_format = NumberFormat::Hexadecimal;
 
     let mut circuit = Circuit::default();
     let parts: &[(Node, &[&str])] = &[
@@ -570,42 +566,19 @@ fn mos6502_system() -> Circuit {
         ),
         (split, &["ADDR", "A0–14", "A15"]),
         (rom, &["A0–14", "ROM READ", "DATA"]),
+        (ram, &["A0–14", "DATA", "A15", "WRITE", "WE#", "DATA"]),
         (
-            ram,
-            &[
-                "DATA",
-                "RAM WRITE",
-                "A0–14",
-                "PHI2",
-                "A0–14",
-                "$0200",
-                "RAM DATA",
-                "COUNT",
-            ],
-        ),
-        (driver, &["RAM DATA", "RAM READ", "DATA"]),
-        (
-            part(Kind::Not, "RAM region", 280, 230, 1, 0),
-            &["A15", "LOW MEM"],
-        ),
-        (
-            part(Kind::Not, "Write cycle", 280, 310, 1, 0),
+            part(Kind::Not, "Write cycle", 280, 230, 1, 0),
             &["R/W", "WRITE"],
         ),
         (
-            part(Kind::And, "", 280, 390, 1, 0),
+            part(Kind::Nand, "Write strobe", 280, 310, 1, 0),
+            &["PHI2", "WRITE", "WE#"],
+        ),
+        (
+            part(Kind::And, "", 280, 410, 1, 0),
             &["A15", "R/W", "ROM READ"],
         ),
-        (
-            part(Kind::And, "", 280, 490, 1, 0),
-            &["LOW MEM", "R/W", "RAM READ"],
-        ),
-        (
-            part(Kind::And, "", 280, 590, 1, 0),
-            &["LOW MEM", "WRITE", "RAM WRITE"],
-        ),
-        (part(Kind::Constant, "", 660, 520, 15, 0x0200), &["$0200"]),
-        (count, &["COUNT"]),
     ];
     for (node, nets) in parts {
         circuit.nodes.push(node.clone());
@@ -616,9 +589,7 @@ fn mos6502_system() -> Circuit {
             .filter(|(_, net)| !net.is_empty())
         {
             let point = node.transform(pin.offset);
-            let (end, rotation) = if node.kind == Kind::Driver && pin.name == "Select" {
-                (Point(point.0, point.1 + 40), 3)
-            } else if pin.output {
+            let (end, rotation) = if pin.output {
                 (Point(point.0 + 60, point.1), 0)
             } else {
                 (Point(point.0 - 60, point.1), 2)

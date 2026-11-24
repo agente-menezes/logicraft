@@ -14,6 +14,7 @@ mod dirty;
 #[path = "sim/memory.rs"]
 mod memory;
 pub use memory::RegisterWords;
+use memory::SramWrite;
 #[path = "sim/mos6502.rs"]
 mod mos6502;
 #[path = "sim/plan.rs"]
@@ -318,6 +319,7 @@ pub struct Simulator {
     matrices: HashMap<usize, MatrixState>,
     sd_cards: HashMap<usize, Card>,
     cpus: HashMap<usize, Cpu>,
+    sram_writes: HashMap<usize, SramWrite>,
     next_nets: Vec<Signal>,
     scheduler: Scheduler,
 }
@@ -344,6 +346,7 @@ struct Evaluator<'a> {
     matrices: &'a mut HashMap<usize, MatrixState>,
     sd_cards: &'a mut HashMap<usize, Card>,
     cpus: &'a mut HashMap<usize, Cpu>,
+    sram_writes: &'a mut HashMap<usize, SramWrite>,
 }
 
 impl std::ops::Deref for Simulator {
@@ -478,7 +481,7 @@ impl Simulator {
         let banks = expanded
             .nodes
             .iter()
-            .filter(|entry| entry.node.kind == Kind::RegisterBank)
+            .filter(|entry| entry.node.kind.writable_memory())
             .map(|entry| {
                 (
                     entry.scoped_index(),
@@ -515,6 +518,7 @@ impl Simulator {
             matrices: HashMap::new(),
             sd_cards: HashMap::new(),
             cpus: HashMap::new(),
+            sram_writes: HashMap::new(),
             nodes: expanded.nodes,
         };
         sim.set_kernel(kernel);
@@ -657,7 +661,7 @@ impl Simulator {
             } else if new.kind.stores_data() && old.bits == new.bits {
                 sim.memory[new_index] = self.memory[old_index];
                 sim.last_clock[new_index] = self.last_clock[old_index];
-                if new.kind == Kind::RegisterBank
+                if new.kind.writable_memory()
                     && old.address_bits == new.address_bits
                     && old.ram_image == new.ram_image
                 {
@@ -897,6 +901,7 @@ impl Simulator {
                 matrices: &mut self.matrices,
                 sd_cards: &mut self.sd_cards,
                 cpus: &mut self.cpus,
+                sram_writes: &mut self.sram_writes,
             },
             &self.nodes,
             &mut self.outputs,
@@ -1054,6 +1059,27 @@ impl Evaluator<'_> {
                     };
                 }
                 outputs[0] = self.memory[index];
+            }
+            Kind::Sram => {
+                let controls = [known(2), known(3), known(4)];
+                let address = known(0).map(|value| value as usize);
+                let key = entry.scoped_index();
+                let written = self.sram_writes.entry(index).or_default().update(
+                    controls,
+                    address,
+                    sampled(1),
+                );
+                if let Some((address, data)) = written {
+                    let bank = Arc::make_mut(&mut self.view.banks).get_mut(&key).unwrap();
+                    Arc::make_mut(bank).write(address, data);
+                }
+                outputs[0] = match controls {
+                    [Some(1), _, _] | [_, Some(1), _] | [_, _, Some(0)] => Signal::Z,
+                    [Some(0), Some(0), Some(1)] => address.map_or(Signal::Unknown, |address| {
+                        self.view.banks[&key].get(address)
+                    }),
+                    _ => Signal::Unknown,
+                };
             }
             Kind::RegisterBank => {
                 let key = entry.scoped_index();

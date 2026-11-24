@@ -2518,6 +2518,7 @@ impl Workbench {
                             Register,
                             ShiftRegister,
                             RegisterBank,
+                            Sram,
                             Counter,
                             CounterPreset,
                             Rom,
@@ -2846,7 +2847,7 @@ impl Workbench {
                                 node.number_format,
                             );
                         }
-                        if matches!(node.kind, Kind::RegisterBank | Kind::Rom) {
+                        if node.kind.writable_memory() || node.kind == Kind::Rom {
                             self.memory_button(ui, node, index);
                         } else if node.kind.register_view() && self.view_scope().is_some() {
                             let value = node
@@ -3526,7 +3527,7 @@ impl Workbench {
                 draft.set_number_format(format);
             }
         }
-        if draft.kind == Kind::RegisterBank {
+        if draft.kind.writable_memory() {
             property_row(ui, "Address bits", |ui| {
                 ui.add(egui::DragValue::new(&mut draft.address_bits).range(1..=MAX_ADDRESS_BITS));
             });
@@ -3770,7 +3771,7 @@ impl Workbench {
             self.inspect_module_tab(index);
             ui.ctx().request_repaint();
         }
-        if matches!(original.kind, Kind::RegisterBank | Kind::Rom) {
+        if original.kind.writable_memory() || original.kind == Kind::Rom {
             self.memory_button(ui, &original, index);
         }
         if matches!(original.kind, Kind::Register | Kind::ShiftRegister) {
@@ -3783,6 +3784,7 @@ impl Workbench {
                 | Kind::Keyboard
                 | Kind::DigitKeypad
                 | Kind::RegisterBank
+                | Kind::Sram
         ) && original.module.is_none()
         {
             ui.separator();
@@ -5657,7 +5659,7 @@ impl Workbench {
                     self.paint_matrix(painter, view, node, scope, index);
                 }
                 if node.kind.register_view() && node.package().is_none() && view.zoom >= 0.65 {
-                    let value = if node.kind == Kind::RegisterBank {
+                    let value = if node.kind.writable_memory() {
                         scope
                             .and_then(|scope| self.sample.signals.register_words(scope, index))
                             .map(|words| {

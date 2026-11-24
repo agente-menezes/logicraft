@@ -76,3 +76,36 @@ impl RegisterWords {
         self.last_write = last_write;
     }
 }
+
+#[derive(Default)]
+pub(super) struct SramWrite {
+    sample: Option<(usize, Signal)>,
+}
+
+impl SramWrite {
+    pub(super) fn update(
+        &mut self,
+        [cs, _, we]: [Option<u64>; 3],
+        address: Option<usize>,
+        data: Signal,
+    ) -> Option<(usize, Signal)> {
+        match (cs, we) {
+            (Some(0), Some(0)) => {
+                if let (Some(address), Signal::Bits(..)) = (address, data) {
+                    self.sample = Some((address, data));
+                } else if self
+                    .sample
+                    .is_some_and(|(previous, _)| Some(previous) != address)
+                {
+                    self.sample = None;
+                }
+                None
+            }
+            (Some(1), _) | (_, Some(1)) => self.sample.take(),
+            _ => {
+                self.sample = None;
+                None
+            }
+        }
+    }
+}

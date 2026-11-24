@@ -212,14 +212,14 @@ The control inputs other than `PHI2` can be left unwired. Unwired reset, interru
 
 ### Run the RAM and ROM example
 
-Open **Browse examples → Processors → MOS 6502 with RAM and ROM** and run the clock. The **RAM $0200** output shows the firmware's counter in hexadecimal. Press **RESET** to restart the CPU and reload the reset vector. The counter lives in RAM, so resetting the CPU preserves its value.
+Open **Browse examples → Processors → MOS 6502 with RAM and ROM** and run the clock. The **32 KiB RAM** stores the firmware’s counter at `$0200`. Open **Browse memory…** to watch it. Press **RESET** to restart the CPU and reload the reset vector. The counter lives in RAM, so resetting the CPU preserves its value.
 
 | CPU address range | Device | Bus control |
 | --- | --- | --- |
-| `$0000–$7FFF` | 32 KiB RAM, including zero page and the stack | `A15 = 0` selects RAM. During reads a tri-state driver connects the RAM output to the bus. During writes RAM captures the byte on the rising edge of `PHI2`. |
+| `$0000–$7FFF` | 32 KiB RAM, including zero page and the stack | `A15 = 0` selects SRAM. `OE#` is low on reads. A NAND gate asserts `WE#` during the high phase of each write cycle, including consecutive writes. |
 | `$8000–$FFFF` | 32 KiB firmware ROM | `A15 = 1` and `R/W = 1` enable the ROM output. The reset vector at CPU addresses `$FFFC–$FFFD` sits at offsets `$7FFC–$7FFD` in the ROM. |
 
-A splitter sends address bits 0 through 14 to both memories and bit 15 to the decode gates. The CPU completes each transaction on the falling edge of `PHI2`, giving the gates and memory time to settle before the next rising edge. The RAM uses a register bank with one read port for the CPU and a second read port fixed at `$0200` for the display. The firmware calls a subroutine, increments and reads back `$0200`, then returns through the stack in page one. [Built-in example](src/examples.rs)
+A splitter sends address bits 0 through 14 to both memories and bit 15 to the decode gates. The CPU completes each transaction on the falling edge of `PHI2`, giving the gates and memory time to settle before the next rising edge. The SRAM releases the data bus while `CS#` and `WE#` are low. It commits the last known sample in a write window when either control rises. The chip exposes separate data input and output pins for wiring to the same data net. The firmware calls a subroutine, increments and reads back `$0200`, then returns through the stack in page one. [Built-in example](src/examples.rs)
 
 ### Boot a ROM-only smoke test
 
