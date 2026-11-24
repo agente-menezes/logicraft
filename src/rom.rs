@@ -10,6 +10,52 @@ pub struct RomImage {
 }
 
 impl RomImage {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
+        let mut image = Self::default();
+        for &byte in bytes {
+            image.push(1, u64::from(byte))?;
+        }
+        Ok(image)
+    }
+
+    pub fn fits(&self, start: u32, capacity: u32, max_word: u64) -> bool {
+        start <= capacity
+            && self.len() <= capacity - start
+            && self.runs.iter().all(|&(_, word)| word <= max_word)
+    }
+
+    pub fn patched(&self, start: u32, patch: &Self) -> Result<Self, &'static str> {
+        let end = start
+            .checked_add(patch.len())
+            .filter(|&end| end <= CAPACITY)
+            .ok_or("Memory patch exceeds the address limit.")?;
+        if patch.len() == 0 {
+            return Ok(self.clone());
+        }
+        let mut image = Self::default();
+        self.copy_range(&mut image, 0, start)?;
+        patch.copy_range(&mut image, 0, patch.len())?;
+        self.copy_range(&mut image, end, self.len().max(end))?;
+        Ok(image)
+    }
+
+    fn copy_range(&self, target: &mut Self, start: u32, end: u32) -> Result<(), &'static str> {
+        let mut address = start;
+        let first = self.runs.partition_point(|&(end, _)| end <= address);
+        for &(stop, word) in &self.runs[first..] {
+            if address >= end {
+                break;
+            }
+            let stop = stop.min(end);
+            target.push(stop - address, word)?;
+            address = stop;
+        }
+        if address < end {
+            target.push(end - address, 0)?;
+        }
+        Ok(())
+    }
+
     pub fn from_text(text: &str) -> Result<Self, &'static str> {
         let mut image = Self::default();
         for word in text
@@ -106,4 +152,23 @@ impl RomImage {
         }
         text
     }
+}
+
+pub fn export_words(
+    mut output: impl std::io::Write,
+    width: u8,
+    addresses: std::ops::Range<usize>,
+    mut read: impl FnMut(usize) -> Option<u64>,
+) -> std::io::Result<()> {
+    for address in addresses {
+        let word = read(address).ok_or_else(|| {
+            std::io::Error::other(format!("Address 0x{address:X} has no known value."))
+        })?;
+        if width == 8 {
+            output.write_all(&[word as u8])?;
+        } else {
+            writeln!(output, "{word:X}")?;
+        }
+    }
+    output.flush()
 }

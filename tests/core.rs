@@ -2075,9 +2075,19 @@ fn mos6502_executes_a_rom_program_on_the_circuit_bus_under_every_kernel() {
     let mut rom = Node::new(Kind::Rom, Point(240, 0), "");
     rom.bits = 8;
     rom.address_bits = 16;
-    rom.rom = Some(std::sync::Arc::new(
-        rom::RomImage::from_text("32768*0,a9,42,8d,00,20,4c,05,80,32756*0,00,80").unwrap(),
-    ));
+    let firmware = [0xa9, 0x42, 0x8d, 0x00, 0x20, 0x4c, 0x05, 0x80];
+    let image = rom::RomImage::default()
+        .patched(0x8000, &rom::RomImage::from_bytes(&firmware).unwrap())
+        .unwrap()
+        .patched(0xfffc, &rom::RomImage::from_bytes(&[0, 0x80]).unwrap())
+        .unwrap();
+    let mut exported = Vec::new();
+    rom::export_words(&mut exported, 8, 0x8000..0x8008, |address| {
+        Some(image.word(address as u32))
+    })
+    .unwrap();
+    assert_eq!(exported, firmware);
+    rom.rom = Some(std::sync::Arc::new(image));
     let rom_pins = rom.pins();
     let rom_pin = |index: usize| rom.transform(rom_pins[index].offset);
     let [address, rw, sync, data] = [cpu_pin(7), cpu_pin(8), cpu_pin(9), cpu_pin(6)];
@@ -2174,6 +2184,46 @@ fn mos6502_executes_a_rom_program_on_the_circuit_bus_under_every_kernel() {
         }
         assert_eq!(sim.at(address), Signal::Bits(0x8000, 16));
         assert_eq!(sim.at(sync), bit(1));
+    }
+}
+
+#[test]
+fn memory_images_patch_ranges_and_update_live_banks_across_kernels() {
+    use rom::RomImage;
+    let bytes = RomImage::from_bytes(&[0x12, 0x34, 0x56]).unwrap();
+    let patched = RomImage::from_text("16777216*0")
+        .unwrap()
+        .patched(0x123400, &bytes)
+        .unwrap();
+    assert_eq!(patched.to_text(), "1192960*0,12,34,56,15584253*0");
+    assert!(!bytes.fits(2, 4, 0xff));
+    assert!(!RomImage::from_text("12,100").unwrap().fits(0, 4, 0xff));
+
+    let mut circuit = Example::LiveRegisterBank.circuit();
+    circuit.nodes[0].ram_image = Some(std::sync::Arc::new(RomImage::from_text("0,21").unwrap()));
+    let restored = Circuit::from_xml(&circuit.to_xml()).unwrap();
+    assert_eq!(restored.nodes, circuit.nodes);
+    for kernel in [
+        sim::Kernel::FullScan,
+        sim::Kernel::Dirty,
+        sim::Kernel::Planned,
+    ] {
+        let mut sim = Simulator::with_kernel(&restored, kernel);
+        let output = circuit.nodes[0].transform(circuit.nodes[0].pins()[6].offset);
+        assert_eq!(sim.at(output), Signal::Bits(0x21, 8));
+        let snapshot = sim.signal_view();
+        sim.patch_ram(0, 0, 1, &bytes);
+        sim.settle();
+        assert_eq!(sim.at(output), Signal::Bits(0x12, 8));
+        assert_eq!(
+            snapshot.register_words(0, 0).unwrap().get(1),
+            Signal::Bits(0x21, 8)
+        );
+        sim.patch_ram(0, 0, 3, &bytes);
+        assert_eq!(
+            sim.register_words(0, 0).unwrap().get(3),
+            Signal::Bits(0x56, 8)
+        );
     }
 }
 

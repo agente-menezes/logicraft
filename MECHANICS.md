@@ -125,6 +125,8 @@ ROM simulation supports data embedded in the circuit. The original automatic rel
 
 Select a ROM or register bank and click **Browse memory…** to open its hex grid. Enter a hexadecimal address and click **Go** or press Return to jump to a word. Byte-wide memories also show an ASCII column. Click a word to select and copy its value. In a running register bank, the grid highlights the most recent write and **Last write** jumps to it. The floating window can stay open while you pause or step a clock. For memories larger than 65,536 words, use the block buttons or jump directly to any address. Edit embedded ROM contents from the inspector.
 
+Expand **Memory image** to paste hex words, import a binary file into byte-wide memory, or export a range. Operations start at the selected chip address. For example, import the 6502 example's firmware at ROM offset `$0000` and its reset vector at `$7FFC`. ROM edits update the circuit. RAM edits apply to the live instance by default. Choose **Save as startup data** to edit the circuit's initial RAM contents and reinitialize that bank.
+
 ## Chip packages
 
 | Rule | Original source | Port behavior |

@@ -767,6 +767,7 @@ pub struct Node {
     pub shift_right: bool,
     pub shift_mode: ShiftMode,
     pub rom: Option<Arc<RomImage>>,
+    pub ram_image: Option<Arc<RomImage>>,
     pub sd_card: SdSettings,
     pub pin_layout: PinLayout,
     pub invert_output: bool,
@@ -877,6 +878,7 @@ impl Node {
             shift_right: false,
             shift_mode: ShiftMode::Logical,
             rom: None,
+            ram_image: None,
             sd_card: SdSettings::default(),
             pin_layout: PinLayout::Default,
             invert_output: false,
@@ -2019,6 +2021,18 @@ impl Circuit {
                                                 }
                                             }
                                         }
+                                        "logicraftRamData" if node.kind == Kind::RegisterBank => {
+                                            match RomImage::from_xml(value) {
+                                                Ok(image) => node.ram_image = Some(Arc::new(image)),
+                                                Err(_) => {
+                                                    node.unsupported_options = true;
+                                                    node.raw_attributes.insert(
+                                                        key.into(),
+                                                        xml[value.range()].into(),
+                                                    );
+                                                }
+                                            }
+                                        }
                                         "autoReload" if node.kind == Kind::Rom => {
                                             node.unsupported_options |= value_text == "true";
                                             node.raw_attributes
@@ -2431,6 +2445,12 @@ impl Circuit {
             }
             if node.kind == Kind::RegisterBank && node.address_bits != 2 {
                 attribute("AddrBits", &format!("<int>{}</int>", node.address_bits));
+            }
+            if let Some(image) = &node.ram_image {
+                attribute(
+                    "logicraftRamData",
+                    &format!("<data>{}</data>", image.to_text()),
+                );
             }
             if node.kind == Kind::SdCard {
                 attribute(

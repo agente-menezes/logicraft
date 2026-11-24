@@ -48,11 +48,20 @@ impl SimulationFrame {
 }
 
 pub enum Command {
-    Replace { circuit: Circuit, preserve: bool },
+    Replace {
+        circuit: Circuit,
+        preserve: bool,
+    },
     UpdateRectangle(usize, Box<Node>),
     Run(bool),
     SetKernel(Kernel),
     MountSdImage(String),
+    PatchRam {
+        scope: usize,
+        node: usize,
+        start: u32,
+        image: crate::rom::RomImage,
+    },
     Step,
     Pulse(usize),
     ToggleInput(usize),
@@ -294,6 +303,15 @@ impl Engine {
         match request.command {
             Command::Replace { circuit, preserve } => self.replace(circuit, preserve, now),
             Command::SetKernel(kernel) => self.sim.set_kernel(kernel),
+            Command::PatchRam {
+                scope,
+                node,
+                start,
+                image,
+            } => {
+                self.sim.patch_ram(scope, node, start, &image);
+                self.settle(now);
+            }
             Command::MountSdImage(image) => {
                 self.sim.mount_sd_image(image);
                 self.settle(now);

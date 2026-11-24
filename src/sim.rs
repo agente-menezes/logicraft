@@ -11,6 +11,9 @@ use std::sync::Arc;
 
 #[path = "sim/dirty.rs"]
 mod dirty;
+#[path = "sim/memory.rs"]
+mod memory;
+pub use memory::RegisterWords;
 #[path = "sim/mos6502.rs"]
 mod mos6502;
 #[path = "sim/plan.rs"]
@@ -31,55 +34,6 @@ struct RuntimeNode {
 impl RuntimeNode {
     fn scoped_index(&self) -> ScopedNode {
         (self.scope, *self.path.last().unwrap())
-    }
-}
-
-const BANK_PAGE_WORDS: usize = 64;
-
-#[derive(Clone)]
-pub struct RegisterWords {
-    count: usize,
-    zero: Signal,
-    pages: BTreeMap<usize, Arc<[Signal; BANK_PAGE_WORDS]>>,
-    pub last_write: Option<usize>,
-}
-
-impl RegisterWords {
-    fn new(node: &Node) -> Self {
-        Self {
-            count: 1 << node.address_bits,
-            zero: Signal::Bits(0, node.bits),
-            pages: BTreeMap::new(),
-            last_write: None,
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        self.count
-    }
-
-    pub fn get(&self, address: usize) -> Signal {
-        if address >= self.count {
-            return Signal::Unknown;
-        }
-        self.pages
-            .get(&(address / BANK_PAGE_WORDS))
-            .map_or(self.zero, |page| page[address % BANK_PAGE_WORDS])
-    }
-
-    fn write(&mut self, address: usize, value: Signal) {
-        if address >= self.count {
-            return;
-        }
-        self.last_write = Some(address);
-        if self.get(address) == value {
-            return;
-        }
-        let page = self
-            .pages
-            .entry(address / BANK_PAGE_WORDS)
-            .or_insert_with(|| Arc::new([self.zero; BANK_PAGE_WORDS]));
-        Arc::make_mut(page)[address % BANK_PAGE_WORDS] = value;
     }
 }
 
@@ -703,7 +657,10 @@ impl Simulator {
             } else if new.kind.stores_data() && old.bits == new.bits {
                 sim.memory[new_index] = self.memory[old_index];
                 sim.last_clock[new_index] = self.last_clock[old_index];
-                if new.kind == Kind::RegisterBank && old.address_bits == new.address_bits {
+                if new.kind == Kind::RegisterBank
+                    && old.address_bits == new.address_bits
+                    && old.ram_image == new.ram_image
+                {
                     let old_key = self.nodes[old_index].scoped_index();
                     let new_key = entry.scoped_index();
                     if let Some(words) = self.view.banks.get(&old_key) {
@@ -723,6 +680,33 @@ impl Simulator {
             dirty.queue(index);
         }
         self.view.sources[index] = value;
+    }
+
+    pub fn patch_ram(
+        &mut self,
+        scope: usize,
+        node: usize,
+        start: u32,
+        image: &crate::rom::RomImage,
+    ) {
+        let key = (scope, node);
+        let Some((index, entry)) = self
+            .nodes
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.scoped_index() == key)
+        else {
+            return;
+        };
+        if !image.fits(start, 1 << entry.node.address_bits, mask(entry.node.bits)) {
+            return;
+        }
+        if let Some(words) = Arc::make_mut(&mut self.view.banks).get_mut(&key) {
+            Arc::make_mut(words).patch(start as usize, image);
+            if let Scheduler::Dirty(scheduler) = &mut self.scheduler {
+                scheduler.queue(index);
+            }
+        }
     }
 
     pub fn mount_sd_image(&mut self, image: String) {

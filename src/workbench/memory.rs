@@ -16,6 +16,11 @@ pub(super) struct Viewer {
     address_entry: String,
     reveal: bool,
     invalid_address: bool,
+    edit_words: String,
+    startup: bool,
+    export_count: usize,
+    error: Option<String>,
+    pub(super) patch: Option<(u32, crate::rom::RomImage, bool)>,
 }
 
 struct Memory<'a> {
@@ -83,6 +88,11 @@ impl Viewer {
             address_entry: format!("{:0digits$X}", 0),
             reveal: true,
             invalid_address: false,
+            edit_words: String::new(),
+            startup: false,
+            export_count: 1,
+            error: None,
+            patch: None,
         }
     }
 
@@ -93,7 +103,13 @@ impl Viewer {
         self.invalid_address = false;
     }
 
-    pub(super) fn show(&mut self, ctx: &Context, node: &Node, ram: Option<&RegisterWords>) -> bool {
+    pub(super) fn show(
+        &mut self,
+        ctx: &Context,
+        node: &Node,
+        ram: Option<&RegisterWords>,
+        editable: bool,
+    ) -> bool {
         if !matches!(node.kind, Kind::RegisterBank | Kind::Rom) {
             return false;
         }
@@ -145,8 +161,108 @@ impl Viewer {
                 self.grid(ui, &memory, height);
                 ui.add_space(8.0);
                 self.selection(ui, &memory);
+                self.image_tools(ui, &memory, editable);
             });
         open
+    }
+
+    fn image_tools(&mut self, ui: &mut Ui, memory: &Memory<'_>, editable: bool) {
+        use crate::rom::RomImage;
+        use std::io::Read;
+
+        ui.collapsing("Memory image", |ui| {
+            let start = self.selected as u32;
+            let remaining = memory.len() - self.selected;
+            let writable = editable || memory.node.kind == Kind::RegisterBank;
+            let mut candidate = None;
+            if writable {
+                if memory.node.kind == Kind::RegisterBank && editable {
+                    ui.checkbox(&mut self.startup, "Save as startup data");
+                }
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.edit_words)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text("Hex words, starting at the selected address")
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(2),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Apply words").clicked() {
+                        candidate =
+                            Some(RomImage::from_text(&self.edit_words).map_err(str::to_owned));
+                    }
+                    if memory.node.bits == 8
+                        && ui.button("Import binary…").clicked()
+                        && let Some(path) = rfd::FileDialog::new().pick_file()
+                    {
+                        candidate = Some((|| {
+                            let mut bytes = Vec::new();
+                            std::fs::File::open(path)
+                                .and_then(|file| {
+                                    file.take(remaining as u64 + 1).read_to_end(&mut bytes)
+                                })
+                                .map_err(|error| error.to_string())?;
+                            RomImage::from_bytes(&bytes).map_err(str::to_owned)
+                        })());
+                    }
+                });
+            }
+            if let Some(candidate) = candidate {
+                match candidate {
+                    Ok(image)
+                        if image.len() != 0
+                            && image.fits(start, memory.len() as u32, mask(memory.node.bits)) =>
+                    {
+                        self.patch = Some((start, image, editable && self.startup));
+                        self.error = None;
+                    }
+                    Ok(_) => {
+                        self.error = Some(
+                            "The data is empty, too wide, or exceeds memory at this address."
+                                .into(),
+                        )
+                    }
+                    Err(error) => self.error = Some(error),
+                }
+            }
+            ui.horizontal(|ui| {
+                text(ui, "Export words", 12.0, MUTED);
+                self.export_count = self.export_count.clamp(1, remaining);
+                ui.add(egui::DragValue::new(&mut self.export_count).range(1..=remaining));
+                if ui.button("Export range…").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .set_file_name(if memory.node.bits == 8 {
+                            "memory.bin"
+                        } else {
+                            "memory.hex"
+                        })
+                        .save_file()
+                {
+                    let result = (|| -> Result<(), String> {
+                        let parent = path.parent().ok_or("Choose an output directory.")?;
+                        let mut output =
+                            tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+                        let buffer = std::io::BufWriter::new(output.as_file_mut());
+                        crate::rom::export_words(
+                            buffer,
+                            memory.node.bits,
+                            self.selected..self.selected + self.export_count,
+                            |address| match memory.read(address) {
+                                Signal::Bits(word, _) => Some(word),
+                                _ => None,
+                            },
+                        )
+                        .map_err(|e| e.to_string())?;
+                        output.persist(path).map_err(|e| e.to_string())?;
+                        Ok(())
+                    })();
+                    self.error = result.err();
+                }
+            });
+            if let Some(error) = &self.error {
+                text(ui, error, 12.0, ORANGE);
+            }
+        });
     }
 
     fn toolbar(&mut self, ui: &mut Ui, memory: &Memory<'_>) {
@@ -426,7 +542,7 @@ mod tests {
                     screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0))),
                     ..Default::default()
                 },
-                |_| assert!(viewer.show(&ctx, &node, None)),
+                |_| assert!(viewer.show(&ctx, &node, None, true)),
             );
             labels.extend(
                 output

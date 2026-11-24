@@ -3867,7 +3867,36 @@ impl Workbench {
         let words = self
             .view_scope()
             .and_then(|scope| self.sample.signals.register_words(scope, viewer.index));
-        if viewer.show(ctx, node, words) {
+        let editable = self.module_view().is_none() && !node.library_options_unsupported();
+        let kind = node.kind;
+        if viewer.show(ctx, node, words, editable) {
+            if let Some((start, image, startup)) = viewer.patch.take() {
+                if editable && (kind == Kind::Rom || startup) {
+                    let mut draft = self.circuit.nodes[viewer.index].clone();
+                    let stored = if kind == Kind::Rom {
+                        &mut draft.rom
+                    } else {
+                        &mut draft.ram_image
+                    };
+                    let patched = stored
+                        .as_deref()
+                        .cloned()
+                        .unwrap_or_default()
+                        .patched(start, &image)
+                        .expect("validated memory range");
+                    *stored = Some(Arc::new(patched));
+                    self.edit(|circuit| circuit.set_node(viewer.index, draft));
+                    self.property = None;
+                    viewer.revision = self.runtime.revision();
+                } else if let Some(scope) = self.view_scope() {
+                    self.command(Command::PatchRam {
+                        scope,
+                        node: viewer.index,
+                        start,
+                        image,
+                    });
+                }
+            }
             self.memory_viewer = Some(viewer);
         }
     }
