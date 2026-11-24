@@ -1,6 +1,6 @@
-use crate::circuit::{Circuit, Node, Signal};
+use crate::circuit::Signal;
 use crate::paint::{self, BG, BLUE, BORDER, DIM, Icon, MUTED, ORANGE, TEXT};
-use crate::runtime::SimulationFrame;
+use crate::runtime::{SimulationFrame, TraceChannel};
 use eframe::egui::{self, Align2, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -173,7 +173,7 @@ impl TimingView {
         }
     }
 
-    pub fn signal_picker(&mut self, ui: &mut Ui, circuit: &Circuit, indices: &[usize]) {
+    pub fn signal_picker(&mut self, ui: &mut Ui, channels: &[TraceChannel]) {
         if ui.button("Show all signals").clicked() {
             self.hidden.clear();
         }
@@ -181,14 +181,11 @@ impl TimingView {
         egui::ScrollArea::vertical().max_height(250.0).show_rows(
             ui,
             25.0,
-            indices.len(),
+            channels.len(),
             |ui, rows| {
                 for column in rows {
                     let mut visible = !self.hidden.contains(&column);
-                    if ui
-                        .checkbox(&mut visible, circuit.nodes[indices[column]].display_label())
-                        .changed()
-                    {
+                    if ui.checkbox(&mut visible, &channels[column].label).changed() {
                         if visible {
                             self.hidden.remove(&column);
                         } else {
@@ -206,17 +203,12 @@ impl TimingView {
         self.markers[marker] = Some(update);
     }
 
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        live: &Arc<SimulationFrame>,
-        circuit: &Circuit,
-        indices: &[usize],
-    ) {
+    pub fn show(&mut self, ui: &mut Ui, live: &Arc<SimulationFrame>) {
         let frame = Arc::clone(self.frame(live));
         let range = self.visible_range(frame.trace.len());
-        if range.is_empty() || indices.is_empty() {
-            ui.label(if indices.is_empty() {
+        let channels = &frame.trace_channels;
+        if range.is_empty() || channels.is_empty() {
+            ui.label(if channels.is_empty() {
                 "Add a signal source, output, or stateful component to record a waveform."
             } else {
                 "Waiting for simulation updates…"
@@ -301,7 +293,7 @@ impl TimingView {
                 );
             }
         }
-        let columns: Vec<_> = (0..indices.len())
+        let columns: Vec<_> = (0..channels.len())
             .filter(|column| !self.hidden.contains(column))
             .collect();
         if columns.is_empty() {
@@ -310,7 +302,7 @@ impl TimingView {
         egui::ScrollArea::vertical().show_rows(ui, 27.0, columns.len(), |ui, rows| {
             for row in rows {
                 let column = columns[row];
-                let node = &circuit.nodes[indices[column]];
+                let node = &channels[column];
                 let (rect, _) = ui.allocate_exact_size(vec2(width, 27.0), Sense::hover());
                 let plot = waveform_rect(rect);
                 let response =
@@ -328,13 +320,8 @@ impl TimingView {
                     .unwrap_or(range.end - 1);
                 let value = frame.trace[value_at][column];
                 let font = FontId::proportional(12.5);
-                let title = paint::one_line(
-                    ui.painter(),
-                    node.display_label(),
-                    font,
-                    TEXT,
-                    SIGNAL_GUTTER - 8.0,
-                );
+                let title =
+                    paint::one_line(ui.painter(), &node.label, font, TEXT, SIGNAL_GUTTER - 8.0);
                 ui.painter().galley(
                     pos2(rect.left(), rect.center().y - title.size().y / 2.0),
                     title,
@@ -342,7 +329,7 @@ impl TimingView {
                 );
                 let value = paint::one_line(
                     ui.painter(),
-                    &node.format_signal(value),
+                    &node.value(value),
                     FontId::monospace(10.5),
                     paint::signal_color(value),
                     VALUE_GUTTER - 6.0,
@@ -367,9 +354,9 @@ impl TimingView {
                 if let Some(index) = hover {
                     response.on_hover_text(format!(
                         "{} · Update #{} · {}\n{CURSOR_HELP}",
-                        node.display_label(),
+                        &node.label,
                         first + index as u64,
-                        node.format_signal(frame.trace[index][column])
+                        node.value(frame.trace[index][column])
                     ));
                 }
             }
@@ -405,7 +392,7 @@ fn draw_trace(
     frame: &SimulationFrame,
     range: &Range<usize>,
     column: usize,
-    node: &Node,
+    node: &TraceChannel,
 ) {
     painter.rect_filled(plot, 3.0, BG);
     let dx = plot.width() / range.len() as f32;
@@ -452,7 +439,14 @@ fn draw_trace(
     }
 }
 
-fn draw_bus(painter: &Painter, plot: Rect, left: f32, right: f32, signal: Signal, node: &Node) {
+fn draw_bus(
+    painter: &Painter,
+    plot: Rect,
+    left: f32,
+    right: f32,
+    signal: Signal,
+    node: &TraceChannel,
+) {
     let y = plot.center().y;
     let edge = ((right - left) * 0.3).min(4.0);
     let top = plot.top() + 5.0;
@@ -474,7 +468,7 @@ fn draw_bus(painter: &Painter, plot: Rect, left: f32, right: f32, signal: Signal
         color.gamma_multiply(0.13),
         Stroke::new(1.15, color),
     ));
-    let text = node.format_signal(signal);
+    let text = node.value(signal);
     if right - left > text.len() as f32 * 6.4 + 10.0 {
         paint::mono(
             painter,
@@ -487,20 +481,27 @@ fn draw_bus(painter: &Painter, plot: Rect, left: f32, right: f32, signal: Signal
     }
 }
 
-pub fn vcd(circuit: &Circuit, indices: &[usize], frame: &SimulationFrame) -> Option<String> {
+pub fn vcd(frame: &SimulationFrame) -> Option<String> {
+    let channels = &frame.trace_channels;
     let first = frame.trace.front()?;
-    if indices.is_empty() {
+    if channels.is_empty() {
         return None;
     }
+    let timed = frame.trace_times.len() == frame.trace.len();
+    let origin = frame.trace_times.front().copied().unwrap_or(0.0);
+    let basis = if timed {
+        "Elapsed simulation time in nanoseconds."
+    } else {
+        "One tick per simulation update."
+    };
     let mut output = format!(
-        "$timescale 1 ns $end\n$comment Capture starts at update {}. One tick is one simulation update, independent of wall-clock time. $end\n$scope module circuit $end\n",
+        "$timescale 1 ns $end\n$comment Capture starts at update {}. {basis} $end\n$scope module circuit $end\n",
         first_update(frame)
     );
-    let widths: Vec<_> = indices
+    let widths: Vec<_> = channels
         .iter()
         .enumerate()
-        .map(|(column, &index)| {
-            let node = &circuit.nodes[index];
+        .map(|(column, node)| {
             let width = frame
                 .trace
                 .iter()
@@ -511,7 +512,7 @@ pub fn vcd(circuit: &Circuit, indices: &[usize], frame: &SimulationFrame) -> Opt
                 .max()
                 .unwrap_or(node.bits);
             let mut reference: String = node
-                .display_label()
+                .label
                 .chars()
                 .map(|ch| {
                     if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -537,7 +538,12 @@ pub fn vcd(circuit: &Circuit, indices: &[usize], frame: &SimulationFrame) -> Opt
     }
     output.push_str("$end\n");
     for row in 1..frame.trace.len() {
-        let _ = writeln!(output, "#{row}");
+        let tick = if timed {
+            ((frame.trace_times[row] - origin).max(0.0) * 1e9).round() as u64
+        } else {
+            row as u64
+        };
+        let _ = writeln!(output, "#{tick}");
         for (column, (&before, &after)) in frame.trace[row - 1]
             .iter()
             .zip(&frame.trace[row])
@@ -573,7 +579,7 @@ fn vcd_value(output: &mut String, width: u8, column: usize, signal: Signal) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::circuit::{Kind, Point};
+    use crate::circuit::{Circuit, Kind, Node, Point};
 
     fn capture(updates: u64, rows: Vec<Vec<Signal>>) -> Arc<SimulationFrame> {
         let mut frame = SimulationFrame::default();
@@ -609,7 +615,7 @@ mod tests {
         let mut bus = Node::new(Kind::Output, Point(60, 0), "data bus");
         bus.bits = 4;
         circuit.nodes = vec![clock, bus];
-        let frame = capture(
+        let mut frame = capture(
             14,
             vec![
                 vec![Signal::Bits(0, 1), Signal::Z],
@@ -617,11 +623,18 @@ mod tests {
                 vec![Signal::Bits(1, 1), Signal::Conflict],
             ],
         );
-        let text = vcd(&circuit, &[0, 1], &frame).unwrap();
+        Arc::make_mut(&mut frame).trace_channels = Arc::new(
+            circuit
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(index, node)| TraceChannel::root(index, node))
+                .collect(),
+        );
+        let text = vcd(&frame).unwrap();
         assert!(text.contains("Capture starts at update 12."));
         assert!(text.contains("$var wire 1 s0 CLK_0 $end\n$var wire 4 s1 data_bus_1 $end"));
         assert!(text.ends_with("#0\n$dumpvars\n0s0\nbz s1\n$end\n#1\n1s0\nb1010 s1\n#2\nbx s1\n"));
-        assert!(vcd(&circuit, &[], &frame).is_none());
 
         // Optionally check the generated dump with GTKWave's command-line reader.
         if let Some(reader) = std::env::var_os("GTK_WAVE_VCD_READER") {

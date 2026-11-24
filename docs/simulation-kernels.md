@@ -33,6 +33,13 @@ conflicts. It seeds width mismatches as conflicts, folds drivers in circuit
 order, then applies pulls. Driver order matters. Folding `0, 1, Unknown`
 produces `Conflict`, while folding `Unknown, 0, 1` produces `Unknown`.
 
+The Timing view captures settled simulation updates while it is open. Right-click a
+pin or wire and choose **Add to timing view** to capture that instance's net,
+including inside subcircuits. Adding channels starts a fresh live capture. Circuit
+edits clear custom channels because their points may refer to different nets
+after rebuilding. Frozen captures carry their own labels. VCD uses elapsed
+simulation time; the timeline and CSV retain their update indices.
+
 ## Full scan
 
 Each delta visits the expanded components in circuit order. It rebuilds a

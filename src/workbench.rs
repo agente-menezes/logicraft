@@ -1812,7 +1812,7 @@ impl Workbench {
                 });
         }
         if let Some(analysis) = self.analysis
-            && self.module_view().is_none()
+            && (analysis == Analysis::Timing || self.module_view().is_none())
         {
             egui::Panel::bottom("analysis")
                 .default_size(if analysis == Analysis::Timing {
@@ -5239,7 +5239,60 @@ impl Workbench {
             }
         }
         if self.tool == Tool::Select {
+            let trace_point = response
+                .interact_pointer_pos()
+                .filter(|_| response.secondary_clicked())
+                .and_then(|pointer| {
+                    self.pin_at_pointer(&view, pointer)
+                        .map(|(node, pin, point)| {
+                            (
+                                point,
+                                format!("{} {}", node.display_label(), node.pin_name(&pin)),
+                            )
+                        })
+                        .or_else(|| {
+                            self.hit_wire(&view, pointer).map(|index| {
+                                let point = self.visible_circuit().wires[index].0;
+                                (point, format!("Wire {},{}", point.0, point.1))
+                            })
+                        })
+                });
+            let trace_id = response.id.with("timing target");
+            if response.secondary_clicked() {
+                ui.data_mut(|data| {
+                    if let Some(point) = trace_point {
+                        data.insert_temp(trace_id, point);
+                    } else {
+                        data.remove::<(Point, String)>(trace_id);
+                    }
+                });
+            }
             response.context_menu(|ui| {
+                let trace_point = ui.data_mut(|data| data.get_temp::<(Point, String)>(trace_id));
+                if let Some((point, label)) = trace_point
+                    && ui.button("Add to timing view").clicked()
+                {
+                    let (instance, label) = if let Some(view) = self.module_view() {
+                        (
+                            view.path.clone(),
+                            format!(
+                                "{} {:?} · {label}",
+                                self.tabs[self.active_tab].label(),
+                                view.path
+                            ),
+                        )
+                    } else {
+                        (Vec::new(), label)
+                    };
+                    self.timing_view = TimingView::default();
+                    self.set_analysis_mode(Some(Analysis::Timing));
+                    self.command(Command::TraceNet {
+                        instance,
+                        point,
+                        label,
+                    });
+                    ui.close();
+                }
                 if let Some(Selected::Node(i)) = self.selected {
                     if self
                         .visible_circuit()
@@ -5887,13 +5940,6 @@ impl Workbench {
         }
     }
 
-    fn timing_nodes(&self) -> impl Iterator<Item = &Node> {
-        self.scene
-            .timing
-            .iter()
-            .map(|&index| &self.circuit.nodes[index])
-    }
-
     fn analysis_csv(&self, analysis: Analysis) -> Option<String> {
         let mut csv = String::new();
         match analysis {
@@ -5908,14 +5954,18 @@ impl Workbench {
                 }
             }
             Analysis::Timing => {
-                let nodes: Vec<_> = self.timing_nodes().collect();
                 let frame = self.timing_view.frame(&self.sample);
-                if nodes.is_empty() || frame.trace.is_empty() {
+                if frame.trace_channels.is_empty() || frame.trace.is_empty() {
                     return None;
                 }
                 csv_row(
                     &mut csv,
-                    std::iter::once("Update").chain(nodes.iter().map(|node| node.display_label())),
+                    std::iter::once("Update").chain(
+                        frame
+                            .trace_channels
+                            .iter()
+                            .map(|channel| channel.label.as_str()),
+                    ),
                 );
                 let first_update = timing::first_update(frame);
                 for (row, sample) in frame.trace.iter().enumerate() {
@@ -5943,11 +5993,7 @@ impl Workbench {
     }
 
     fn save_timing_vcd(&mut self) {
-        if let Some(contents) = timing::vcd(
-            &self.circuit,
-            &self.scene.timing,
-            self.timing_view.frame(&self.sample),
-        ) {
+        if let Some(contents) = timing::vcd(self.timing_view.frame(&self.sample)) {
             self.save_analysis_file(contents, "timing", "VCD waveform", "vcd");
         }
     }
@@ -6071,13 +6117,13 @@ impl Workbench {
                         export = Some(false);
                         ui.close();
                     }
-                    if ui.button("Export VCD…").on_hover_text("Open this capture in a waveform viewer. Each tick represents one simulation update.").clicked() {
+                    if ui.button("Export VCD…").on_hover_text("Open this capture in a waveform viewer. Time is measured from the start of the capture.").clicked() {
                         export = Some(true);
                         ui.close();
                     }
                 });
                 ui.menu_button("Signals", |ui| {
-                    self.timing_view.signal_picker(ui, &self.circuit, &self.scene.timing);
+                    self.timing_view.signal_picker(ui, &self.timing_view.frame(&self.sample).trace_channels.clone());
                 });
             });
         });
@@ -6089,8 +6135,7 @@ impl Workbench {
             }
         }
         ui.separator();
-        self.timing_view
-            .show(ui, &self.sample, &self.circuit, &self.scene.timing);
+        self.timing_view.show(ui, &self.sample);
     }
 }
 
@@ -6761,7 +6806,9 @@ mod tests {
     fn csv_exports_quote_labels_and_keep_the_retained_update_numbers() {
         let ctx = Context::default();
         let mut editor = Workbench::new(&ctx, None, None);
-        editor.circuit.nodes[0].label = r#"A,"left""#.into();
+        let mut circuit = editor.circuit.clone();
+        circuit.nodes[0].label = r#"A,"left""#.into();
+        editor.load(circuit, "CSV test".into(), None);
         editor.table = Some(TruthTable::analyze(&editor.circuit));
         let mut header = String::new();
         csv_row(&mut header, [r#"A,"left""#, "B", "SUM", "CARRY"]);
