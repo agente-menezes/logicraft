@@ -1,4 +1,4 @@
-use super::{Signal, bits};
+use super::{Signal, bits, instructions::InstructionTrace};
 use emu198x_mos_6502::M6502;
 
 #[derive(Clone)]
@@ -29,7 +29,12 @@ impl Cpu {
         }
     }
 
-    pub(super) fn cycle(&mut self, control: [Option<u64>; 6], data: Signal) -> [Signal; 4] {
+    pub(super) fn cycle(
+        &mut self,
+        control: [Option<u64>; 6],
+        data: Signal,
+        trace: Option<&mut InstructionTrace>,
+    ) -> [Signal; 4] {
         let [clock, reset, rdy, irq, nmi, so] = control;
         let falling = self.clock == Some(1) && clock == Some(0);
         self.clock = clock;
@@ -39,6 +44,9 @@ impl Cpu {
                 core.reset();
             }
             self.reset_held = true;
+            if let Some(trace) = trace {
+                trace.cancel();
+            }
         } else {
             self.reset_held = false;
             if falling {
@@ -53,7 +61,19 @@ impl Cpu {
                 };
                 core.rdy = rdy != Some(0) && read_byte.is_some();
                 core.data_in = read_byte.unwrap_or(0xff);
+                let sample = trace
+                    .as_ref()
+                    .filter(|_| core.rdy && core.rw && core.reset_phase == 0 && !core.halted)
+                    .map(|_| (core.addr, core.data_in, core.sync, core.regs.pc));
                 core.tick();
+                if let (Some(trace), Some((address, byte, sync, pc))) = (trace, sample) {
+                    // An interrupt can discard a SYNC read without advancing PC.
+                    trace.read(
+                        address,
+                        byte,
+                        sync.then(|| core.regs.pc == pc.wrapping_add(1)),
+                    );
+                }
             }
         }
         [

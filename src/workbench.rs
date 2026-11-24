@@ -462,6 +462,7 @@ pub struct Workbench {
     pending: Option<Action>,
     live_input: Option<LiveInput>,
     memory_viewer: Option<memory::Viewer>,
+    instruction_window: Option<(u64, String)>,
     chip_editor: Option<ChipEditor>,
     allow_close: bool,
     shot: Option<Snapshot>,
@@ -565,6 +566,7 @@ impl Workbench {
             pending: None,
             live_input: None,
             memory_viewer: None,
+            instruction_window: None,
             chip_editor: None,
             allow_close: false,
             shot: screenshot.map(|path| Snapshot {
@@ -596,6 +598,7 @@ impl Workbench {
         self.path = path;
         self.live_input = None;
         self.memory_viewer = None;
+        self.instruction_window = None;
         self.chip_editor = None;
         self.finder = None;
         self.tabs = vec![CanvasTab::new(1, "Circuit", None)];
@@ -1858,6 +1861,7 @@ impl Workbench {
             self.chip_layout_dialog(&ctx);
             self.finder_dialog(&ctx);
             self.memory_dialog(&ctx);
+            self.instruction_dialog(&ctx);
         }
         if self.sample.io_active
             || self.running && self.automatic_clocks
@@ -2847,6 +2851,9 @@ impl Workbench {
                                 node.number_format,
                             );
                         }
+                        if node.kind == Kind::Mos6502 {
+                            self.instruction_button(ui, node, index);
+                        }
                         if node.kind.writable_memory() || node.kind == Kind::Rom {
                             self.memory_button(ui, node, index);
                         } else if node.kind.register_view() && self.view_scope().is_some() {
@@ -3771,6 +3778,9 @@ impl Workbench {
             self.inspect_module_tab(index);
             ui.ctx().request_repaint();
         }
+        if original.kind == Kind::Mos6502 {
+            self.instruction_button(ui, &original, index);
+        }
         if original.kind.writable_memory() || original.kind == Kind::Rom {
             self.memory_button(ui, &original, index);
         }
@@ -3840,6 +3850,88 @@ impl Workbench {
                 .color(signal_color(signal))
                 .size(20.0),
         );
+    }
+
+    fn instruction_button(&mut self, ui: &mut Ui, node: &Node, index: usize) {
+        if ui.button("Instruction trace…").clicked() {
+            let path = self
+                .module_view()
+                .map_or_else(Vec::new, |view| view.path.clone());
+            self.instruction_window =
+                Some((self.runtime.revision(), node.display_label().to_owned()));
+            self.command(Command::TraceCpu(Some((path, index))));
+        }
+    }
+
+    fn instruction_dialog(&mut self, ctx: &Context) {
+        let Some((revision, label)) = &self.instruction_window else {
+            return;
+        };
+        if *revision != self.runtime.revision() {
+            self.instruction_window = None;
+            self.command(Command::TraceCpu(None));
+            return;
+        }
+        let mut open = true;
+        egui::Window::new(format!("{label} · Instruction trace"))
+            .id(egui::Id::new("6502 instruction trace"))
+            .open(&mut open)
+            .default_width(400.0)
+            .show(ctx, |ui| {
+                let Some(trace) = self.sample.instructions.as_ref() else {
+                    text(ui, "Waiting for the selected processor…", 12.0, MUTED);
+                    return;
+                };
+                if trace.is_empty() {
+                    text(
+                        ui,
+                        "Run or step the clock to capture instructions.",
+                        12.0,
+                        MUTED,
+                    );
+                    return;
+                }
+                section(ui, "ADDRESS     BYTES        INSTRUCTION");
+                ui.spacing_mut().item_spacing.y = 0.0;
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .max_height(320.0)
+                    .show_rows(ui, 20.0, trace.len(), |ui, visible| {
+                        for row in visible {
+                            let instruction = trace[row];
+                            let bytes = instruction
+                                .bytes()
+                                .iter()
+                                .map(|byte| format!("{byte:02X}"))
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            let (rect, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 20.0),
+                                Sense::hover(),
+                            );
+                            if row % 2 == 0 {
+                                ui.painter().rect_filled(rect, 3.0, TOP);
+                            }
+                            let line = format!(
+                                "{:04X}        {bytes:<8}     {}",
+                                instruction.address,
+                                instruction.disassemble()
+                            );
+                            mono(
+                                ui.painter(),
+                                rect.left_center(),
+                                Align2::LEFT_CENTER,
+                                &line,
+                                12.0,
+                                TEXT,
+                            );
+                        }
+                    });
+            });
+        if !open {
+            self.instruction_window = None;
+            self.command(Command::TraceCpu(None));
+        }
     }
 
     fn memory_button(&mut self, ui: &mut Ui, node: &Node, index: usize) {

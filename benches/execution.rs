@@ -445,6 +445,48 @@ fn uart_loopback(kernel: Kernel) {
     measure("uart-loopback", circuit.nodes.len(), setup, replay);
 }
 
+fn mos6502_replay(kernel: Kernel, capture: bool) {
+    let circuit = Example::Mos6502System.circuit();
+    let index = |kind| {
+        circuit
+            .nodes
+            .iter()
+            .position(|node| node.kind == kind)
+            .unwrap()
+    };
+    let clock = index(Kind::Clock);
+    let cpu = index(Kind::Mos6502);
+    let ram = index(Kind::Sram);
+    let name = if capture {
+        "6502-traced"
+    } else {
+        "6502-untraced"
+    };
+    measure(
+        name,
+        circuit.nodes.len(),
+        || {
+            let mut sim = Simulator::with_kernel(&circuit, kernel);
+            if capture {
+                sim.trace_cpu(Some((Vec::new(), cpu)));
+            }
+            sim
+        },
+        |sim| {
+            for step in 0..UPDATES {
+                sim.set_source(clock, bits((step as u64 + 1) & 1, 1));
+                sim.settle();
+            }
+            let counter = sim.register_words(0, ram).unwrap().get(0x200);
+            assert_eq!(counter, bits(82, 8));
+            if capture {
+                assert!(sim.instructions().unwrap().len() > 300);
+            }
+            UPDATES
+        },
+    );
+}
+
 fn main() {
     println!("{} · {SAMPLES} samples per fixture", std::env::consts::ARCH);
     let workloads = [
@@ -466,5 +508,7 @@ fn main() {
             workload.measure(kernel);
         }
         uart_loopback(kernel);
+        mos6502_replay(kernel, false);
+        mos6502_replay(kernel, true);
     }
 }

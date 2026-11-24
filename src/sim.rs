@@ -11,8 +11,12 @@ use std::sync::Arc;
 
 #[path = "sim/dirty.rs"]
 mod dirty;
+#[path = "sim/instructions.rs"]
+pub(crate) mod instructions;
 #[path = "sim/memory.rs"]
 mod memory;
+pub use instructions::Instruction;
+use instructions::InstructionTrace;
 pub use memory::RegisterWords;
 use memory::SramWrite;
 #[path = "sim/mos6502.rs"]
@@ -320,6 +324,7 @@ pub struct Simulator {
     sd_cards: HashMap<usize, Card>,
     cpus: HashMap<usize, Cpu>,
     sram_writes: HashMap<usize, SramWrite>,
+    instructions: Option<(usize, InstructionTrace)>,
     next_nets: Vec<Signal>,
     scheduler: Scheduler,
 }
@@ -347,6 +352,7 @@ struct Evaluator<'a> {
     sd_cards: &'a mut HashMap<usize, Card>,
     cpus: &'a mut HashMap<usize, Cpu>,
     sram_writes: &'a mut HashMap<usize, SramWrite>,
+    instructions: &'a mut Option<(usize, InstructionTrace)>,
 }
 
 impl std::ops::Deref for Simulator {
@@ -519,6 +525,7 @@ impl Simulator {
             sd_cards: HashMap::new(),
             cpus: HashMap::new(),
             sram_writes: HashMap::new(),
+            instructions: None,
             nodes: expanded.nodes,
         };
         sim.set_kernel(kernel);
@@ -684,6 +691,24 @@ impl Simulator {
             dirty.queue(index);
         }
         self.view.sources[index] = value;
+    }
+
+    pub fn trace_cpu(&mut self, target: Option<(Vec<usize>, usize)>) {
+        self.instructions = target.and_then(|(instance, node)| {
+            let scope = if instance.is_empty() {
+                0
+            } else {
+                self.scope(&instance)?
+            };
+            let index = self.nodes.iter().position(|entry| {
+                entry.node.kind == Kind::Mos6502 && entry.scoped_index() == (scope, node)
+            })?;
+            Some((index, InstructionTrace::default()))
+        });
+    }
+
+    pub fn instructions(&self) -> Option<&VecDeque<Instruction>> {
+        self.instructions.as_ref().map(|(_, trace)| &trace.rows)
     }
 
     pub fn patch_ram(
@@ -902,6 +927,7 @@ impl Simulator {
                 sd_cards: &mut self.sd_cards,
                 cpus: &mut self.cpus,
                 sram_writes: &mut self.sram_writes,
+                instructions: &mut self.instructions,
             },
             &self.nodes,
             &mut self.outputs,
@@ -1251,8 +1277,16 @@ impl Evaluator<'_> {
             }
             Kind::Mos6502 => {
                 let control = std::array::from_fn(known);
-                outputs
-                    .copy_from_slice(&self.cpus.entry(index).or_default().cycle(control, read(6)));
+                let trace = self
+                    .instructions
+                    .as_mut()
+                    .filter(|(cpu, _)| *cpu == index)
+                    .map(|(_, trace)| trace);
+                outputs.copy_from_slice(&self.cpus.entry(index).or_default().cycle(
+                    control,
+                    read(6),
+                    trace,
+                ));
             }
             Kind::Driver => {
                 outputs[0] = match known(1) {

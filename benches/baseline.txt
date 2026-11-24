@@ -119,3 +119,25 @@ e5fc8d8b30b5eef54ea327f1f5c5c4ffce0935272b0d1e4b331c488aee4e8fb4  benches/execut
 82681f25b3f60807e2e1de4e20cf4a66fc758878d12b73fe5e00baa7ef3cbd8d  src/sim/dirty.rs
 c757963b50a6a411cd901e7c34def03382ce1bbb20a476f8f8ea7c6fa7d45dbc  src/sim/plan.rs
 dc60edcc49a0840af528b317ede236c76d049b160e96814f26699e7f7f8d6642  Cargo.lock
+
+Memory and capture milestones, 2026-11-24 (aarch64, optimized bench, 9 samples)
+Median ns/update for the shared ROM bus fixture
+
+Snapshot                      FullScan     Dirty   Planned
+Pre-milestone working tree       219.6     139.6     113.9
+Editable memory images           185.3     100.2     103.4
+Asynchronous SRAM                190.4      98.7     100.8
+Scoped timing capture            191.3     100.2     100.9
+6502 instruction trace           201.6     104.4     104.5
+
+The instruction-trace milestone adds paired 6502 system fixtures. Each
+replays 4,096 clock edges and checks the firmware counter in SRAM. The
+traced fixture additionally checks that the instruction buffer filled.
+
+Kernel                        Untraced    Traced
+FullScan                         859.4    1588.3
+Dirty                            244.6     233.0
+Planned                          235.9     238.1
+
+FullScan and Dirty had wide sample ranges during this run. The medians are
+measurements of these runs with normal host activity, not regression limits.

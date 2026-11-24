@@ -2,7 +2,8 @@ use crate::audio::{AudioMonitor, AudioStatus, REFILL_INTERVAL, SpeakerOutput};
 use crate::circuit::{Circuit, Kind, Node, NumberFormat, Point, Signal};
 use crate::keypad::KeypadMode;
 use crate::peripherals::Peripherals;
-use crate::sim::{Kernel, SignalView, Simulator, TruthTable};
+use crate::sim::instructions::push_bounded;
+use crate::sim::{Instruction, Kernel, SignalView, Simulator, TruthTable};
 use std::collections::VecDeque;
 use std::sync::{
     Arc, Mutex,
@@ -52,6 +53,7 @@ pub struct SimulationFrame {
     pub trace: VecDeque<Vec<Signal>>,
     pub trace_channels: Arc<Vec<TraceChannel>>,
     pub trace_times: VecDeque<f64>,
+    pub instructions: Option<VecDeque<Instruction>>,
     pub updates: u64,
     pub clock_limited: bool,
     pub audio_status: AudioStatus,
@@ -105,6 +107,7 @@ pub enum Command {
     SetInput(usize, Signal),
     PeripheralBytes(usize, Vec<u8>),
     ShowTrace(bool),
+    TraceCpu(Option<(Vec<usize>, usize)>),
     TraceNet {
         instance: Vec<usize>,
         point: Point,
@@ -343,6 +346,7 @@ impl Engine {
         match request.command {
             Command::Replace { circuit, preserve } => self.replace(circuit, preserve, now),
             Command::SetKernel(kernel) => self.sim.set_kernel(kernel),
+            Command::TraceCpu(target) => self.sim.trace_cpu(target),
             Command::PatchRam {
                 scope,
                 node,
@@ -558,7 +562,6 @@ impl Engine {
             return;
         }
         let mut sample = if self.trace.len() == HISTORY_LENGTH {
-            self.trace_times.pop_front();
             self.trace.pop_front().unwrap()
         } else {
             Vec::with_capacity(self.timing.len())
@@ -574,7 +577,7 @@ impl Engine {
             .back()
             .copied()
             .map_or(now, |last| now.max(last));
-        self.trace_times.push_back(now);
+        push_bounded(&mut self.trace_times, HISTORY_LENGTH, now);
     }
 
     fn advance(&mut self, now: f64, stop: Option<Instant>) -> Option<f64> {
@@ -660,6 +663,7 @@ impl Engine {
                 VecDeque::new()
             },
             trace_channels: Arc::clone(&self.timing),
+            instructions: self.sim.instructions().cloned(),
             trace_times: if self.capture_trace {
                 self.trace_times.clone()
             } else {

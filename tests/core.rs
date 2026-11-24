@@ -2189,6 +2189,98 @@ fn mos6502_executes_a_rom_program_on_the_circuit_bus_under_every_kernel() {
 }
 
 #[test]
+fn mos6502_trace_records_accepted_bus_reads_and_skips_rdy_stalls() {
+    use rom::RomImage;
+    use sim::Kernel;
+    let mut circuit = Example::Mos6502System.circuit();
+    let find = |circuit: &Circuit, kind| {
+        circuit
+            .nodes
+            .iter()
+            .position(|node| node.kind == kind)
+            .unwrap()
+    };
+    let cpu = find(&circuit, Kind::Mos6502);
+    let clock = find(&circuit, Kind::Clock);
+    let reset = find(&circuit, Kind::ResetButton);
+    let rom = find(&circuit, Kind::Rom);
+    let image = circuit.nodes[rom]
+        .rom
+        .as_ref()
+        .unwrap()
+        .patched(0x10, &RomImage::from_bytes(&[0x40]).unwrap())
+        .unwrap()
+        .patched(0x7ffa, &RomImage::from_bytes(&[0x10, 0x80]).unwrap())
+        .unwrap();
+    circuit.nodes[rom].rom = Some(std::sync::Arc::new(image));
+    let pins = circuit.nodes[cpu].pins();
+    let ready = circuit.nodes.len();
+    for pin in [2, 4] {
+        let mut source = Node::new(
+            Kind::Input,
+            circuit.nodes[cpu].transform(pins[pin].offset),
+            pins[pin].name,
+        );
+        source.initial = 1;
+        circuit.nodes.push(source);
+    }
+    let drive = |sim: &mut Simulator, index, state| {
+        sim.set_source(index, bit(state));
+        sim.settle();
+    };
+    let cycles = |sim: &mut Simulator, count| {
+        for _ in 0..count {
+            drive(sim, clock, 1);
+            drive(sim, clock, 0);
+        }
+    };
+    for kernel in [Kernel::FullScan, Kernel::Dirty, Kernel::Planned] {
+        let mut sim = Simulator::with_kernel(&circuit, kernel);
+        sim.trace_cpu(Some((Vec::new(), cpu)));
+        cycles(&mut sim, 7);
+        drive(&mut sim, ready, 0);
+        cycles(&mut sim, 4);
+        assert!(sim.instructions().unwrap().is_empty());
+        drive(&mut sim, ready, 1);
+        cycles(&mut sim, 22);
+        let trace = sim.instructions().unwrap();
+        assert_eq!(
+            trace
+                .iter()
+                .take(4)
+                .map(|row| row.disassemble())
+                .collect::<Vec<_>>(),
+            ["LDX #$FF", "TXS", "JSR $8009", "INC $0200"]
+        );
+        sim.set_kernel(if kernel == Kernel::Planned {
+            Kernel::Dirty
+        } else {
+            Kernel::Planned
+        });
+        drive(&mut sim, ready + 1, 0);
+        cycles(&mut sim, 20);
+        drive(&mut sim, ready + 1, 1);
+        assert!(
+            sim.instructions()
+                .unwrap()
+                .iter()
+                .any(|row| row.address == 0x8010 && row.disassemble() == "RTI")
+        );
+        let before = sim.instructions().unwrap().len();
+        sim.press_button(reset, true);
+        sim.settle();
+        cycles(&mut sim, 10);
+        assert_eq!(sim.instructions().unwrap().len(), before);
+        sim.press_button(reset, false);
+        sim.settle();
+        cycles(&mut sim, 8);
+        assert_eq!(sim.instructions().unwrap().back().unwrap().address, 0x8000);
+        sim.trace_cpu(None);
+        assert!(sim.instructions().is_none());
+    }
+}
+
+#[test]
 fn asynchronous_sram_releases_the_bus_and_commits_qualified_writes() {
     let mut chip = Node::new(Kind::Sram, Point(0, 0), "");
     chip.bits = 8;

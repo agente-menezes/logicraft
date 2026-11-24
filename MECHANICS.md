@@ -210,6 +210,11 @@ Find **MOS 6502** under **Processors & Memory** in the component library. The pr
 
 The control inputs other than `PHI2` can be left unwired. Unwired reset, interrupt, and set-overflow inputs are deasserted, and unwired `RDY` allows reads to proceed.
 
+Select a MOS 6502 and open **Instruction trace…** to follow its last 512
+accepted opcode fetches. The trace shows the bus address, instruction bytes
+read by the processor, and disassembly. It stays open while you step the clock.
+An incomplete instruction displays its mnemonic while operand bytes arrive.
+
 ### Run the RAM and ROM example
 
 Open **Browse examples → Processors → MOS 6502 with RAM and ROM** and run the clock. The **32 KiB RAM** stores the firmware’s counter at `$0200`. Open **Browse memory…** to watch it. Press **RESET** to restart the CPU and reload the reset vector. The counter lives in RAM, so resetting the CPU preserves its value.
