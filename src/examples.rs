@@ -17,6 +17,9 @@ pub enum Example {
     TunnelDisplay,
     ClockedRom,
     Mos6502System,
+    PriorityEncoder,
+    Divider,
+    SerialLatch,
     Nand,
     Equality,
     Inverter,
@@ -58,6 +61,7 @@ impl Example {
                 Self::BusAdder,
                 Self::Subtractor,
                 Self::Multiplier,
+                Self::Divider,
                 Self::SignedCompare,
                 Self::Negate,
                 Self::CountOnes,
@@ -74,6 +78,7 @@ impl Example {
                 Self::BusSwap,
                 Self::BitSelector,
                 Self::Decoder,
+                Self::PriorityEncoder,
                 Self::TriState,
                 Self::PulledBus,
             ],
@@ -103,7 +108,7 @@ impl Example {
                 Self::TerminalKeyboard,
             ],
         ),
-        ("Chips", &[Self::InverterChip]),
+        ("Chips", &[Self::InverterChip, Self::SerialLatch]),
         ("Processors", &[Self::Mos6502System]),
     ];
 
@@ -126,6 +131,9 @@ impl Example {
             Self::BusSwap => "Bus splitter and joiner",
             Self::TunnelDisplay => "Hex display through a tunnel",
             Self::ClockedRom => "Clocked ROM display",
+            Self::PriorityEncoder => "Priority encoder",
+            Self::Divider => "Quotient and remainder",
+            Self::SerialLatch => "74HC595 serial-to-parallel register",
             Self::Mos6502System => "MOS 6502 with RAM and ROM",
             Self::Nand => "NAND gate",
             Self::InverterChip => "7404 inverter chip",
@@ -183,6 +191,13 @@ impl Example {
             Self::TunnelDisplay => "Set HEX to send a digit through the two DIGIT tunnels.",
             Self::ClockedRom => {
                 "Click CLK twice per digit. Select ROM to edit the four stored digits."
+            }
+            Self::PriorityEncoder => {
+                "Change DATA to see the index of its highest set bit. VALID goes low when disabled."
+            }
+            Self::Divider => "Set the dividend and divisor. A zero divisor raises DIV 0.",
+            Self::SerialLatch => {
+                "Set SER, pulse SRCLK to shift, then pulse RCLK to update the parallel outputs."
             }
             Self::Mos6502System => {
                 "Run the clock and browse RAM at $0200. Press RESET to restart the firmware."
@@ -287,6 +302,21 @@ impl Example {
             Self::BusSwap => bus_swap(),
             Self::TunnelDisplay => tunnel_display(),
             Self::ClockedRom => clocked_rom(),
+            Self::PriorityEncoder => demo(
+                Kind::PriorityEncoder,
+                8,
+                &[("DATA", 0x43), ("EN", 1)],
+                &["INDEX", "VALID"],
+                |_| {},
+            ),
+            Self::Divider => demo(
+                Kind::Divide,
+                8,
+                &[("DIVIDEND", 35), ("DIVISOR", 6)],
+                &["QUOTIENT", "REMAINDER", "DIV 0"],
+                |_| {},
+            ),
+            Self::SerialLatch => serial_latch_demo(),
             Self::Mos6502System => mos6502_system(),
             Self::InverterChip => inverter_chip(),
             Self::Nand => logic_demo(Kind::Nand),
@@ -698,6 +728,44 @@ fn demo(
         ));
         connect(&mut circuit, &[(x, y), (bend, y), (bend, row), (460, row)]);
     }
+    circuit
+}
+
+fn serial_latch_demo() -> Circuit {
+    let definition =
+        chips::definition(chips::find("74HC595.dig").expect("74HC595 in chip catalog"));
+    let mut device = subcircuit::component(definition.clone(), Point(200, 0));
+    device.rotation = 0;
+    let pins = device.pins();
+    let pin = |number| {
+        let index = definition
+            .ports
+            .iter()
+            .position(|port| port.number == number)
+            .unwrap();
+        device.transform(pins[index].offset)
+    };
+    let mut circuit = Circuit::default();
+    for (number, name, kind, initial) in [
+        (14, "SER", Kind::Input, 1),
+        (11, "SRCLK", Kind::Clock, 0),
+        (12, "RCLK", Kind::Clock, 0),
+        (10, "SRCLR#", Kind::Input, 1),
+        (13, "OE#", Kind::Input, 0),
+        (15, "QA", Kind::Output, 0),
+        (7, "QH", Kind::Output, 0),
+        (9, "QH′", Kind::Output, 0),
+    ] {
+        let point = pin(number);
+        let left = point.0 == device.pos.0;
+        let mut port = part(kind, name, if left { 40 } else { 480 }, point.1, 1, initial);
+        if left == (kind == Kind::Output) {
+            port.rotation = 2;
+        }
+        circuit.wire_path(&[point, port.pos]);
+        circuit.nodes.push(port);
+    }
+    circuit.nodes.push(device);
     circuit
 }
 

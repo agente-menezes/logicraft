@@ -2492,6 +2492,7 @@ impl Workbench {
                         "BUSES & ROUTING",
                         &[
                             Mux,
+                            PriorityEncoder,
                             Demux,
                             Decoder,
                             Buffer,
@@ -2506,7 +2507,8 @@ impl Workbench {
                     (
                         "ARITHMETIC",
                         &[
-                            Add, Subtract, Multiply, Compare, Negate, BitCount, BitExtend, Shift,
+                            Add, Subtract, Multiply, Divide, Compare, Negate, BitCount, BitExtend,
+                            Shift,
                         ],
                         Library::More,
                     ),

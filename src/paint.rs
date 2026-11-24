@@ -430,6 +430,8 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
         (Point(8, -12), Point(52, 71))
     } else if node.kind == Kind::CounterPreset {
         (Point(8, -12), Point(52, 111))
+    } else if matches!(node.kind, Kind::PriorityEncoder | Kind::Divide) {
+        (Point(8, -12), Point(92, 52))
     } else if node.kind == Kind::Sram {
         (Point(8, -12), Point(92, 114))
     } else if node.kind == Kind::SdCard {
@@ -1511,6 +1513,8 @@ pub fn node(
             Kind::Counter => "COUNTER",
             Kind::CounterPreset => "PRESET COUNTER",
             Kind::Rom => "ROM",
+            Kind::PriorityEncoder => "PRIORITY ENCODER",
+            Kind::Divide => "DIVIDER",
             Kind::SdCard => "SD CARD",
             Kind::Mos6502 => "MOS 6502",
             Kind::Register => "REG",
@@ -2406,6 +2410,8 @@ pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
                     Kind::Register => "R",
                     Kind::ShiftRegister => "R›",
                     Kind::RegisterBank => "RF",
+                    Kind::PriorityEncoder => "PE",
+                    Kind::Divide => "÷",
                     Kind::Sram => "M",
                     Kind::DLatch => "DL",
                     Kind::SrLatch => "SR",

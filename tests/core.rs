@@ -919,6 +919,34 @@ fn built_in_examples_round_trip_and_react_to_inputs() {
                     assert_eq!(ram.get(0x01fe), Signal::Bits(0x05, 8));
                 }
             }
+            Example::PriorityEncoder => {
+                assert_eq!(read(&sim, "INDEX"), Signal::Bits(6, 3));
+                assert_eq!(read(&sim, "VALID"), bit(1));
+                put(&mut sim, "DATA", 0);
+                assert_eq!(read(&sim, "VALID"), bit(0));
+                put(&mut sim, "DATA", 0x80);
+                assert_eq!(read(&sim, "INDEX"), Signal::Bits(7, 3));
+                put(&mut sim, "EN", 0);
+                assert_eq!(read(&sim, "INDEX"), Signal::Bits(0, 3));
+                assert_eq!(read(&sim, "VALID"), bit(0));
+            }
+            Example::Divider => {
+                assert_eq!(read(&sim, "QUOTIENT"), Signal::Bits(5, 8));
+                assert_eq!(read(&sim, "REMAINDER"), Signal::Bits(5, 8));
+                put(&mut sim, "DIVISOR", 0);
+                assert_eq!(read(&sim, "DIV 0"), bit(1));
+                assert_eq!(read(&sim, "QUOTIENT"), Signal::Unknown);
+                assert_eq!(read(&sim, "REMAINDER"), Signal::Unknown);
+            }
+            Example::SerialLatch => {
+                assert_eq!(read(&sim, "QA"), bit(0));
+                put(&mut sim, "SRCLK", 1);
+                assert_eq!(read(&sim, "QA"), bit(0));
+                put(&mut sim, "RCLK", 1);
+                assert_eq!(read(&sim, "QA"), bit(1));
+                put(&mut sim, "OE#", 1);
+                assert_eq!(read(&sim, "QA"), Signal::Z);
+            }
         }
     }
 }
@@ -1519,6 +1547,60 @@ fn package_harness(
     }
     circuit.nodes.push(device);
     (circuit, sources, outputs)
+}
+
+#[test]
+fn serial_latch_preserves_separate_clock_and_enable_semantics() {
+    let (circuit, inputs, outputs) = package_harness("74HC595");
+    let qa_through_qh = [15, 1, 2, 3, 4, 5, 6, 7];
+    for kernel in [
+        sim::Kernel::FullScan,
+        sim::Kernel::Dirty,
+        sim::Kernel::Planned,
+    ] {
+        let mut sim = Simulator::with_kernel(&circuit, kernel);
+        let put = |sim: &mut Simulator, pin, value| {
+            sim.set_source(inputs[&pin], bit(value));
+            sim.settle();
+        };
+        let read = |sim: &Simulator, pin| sim.at(outputs[&pin]);
+        put(&mut sim, 10, 1);
+        for shift in (0..8).rev() {
+            put(&mut sim, 14, (0xa5 >> shift) & 1);
+            put(&mut sim, 11, 1);
+            put(&mut sim, 11, 0);
+        }
+        assert_eq!(read(&sim, 9), bit(1));
+        assert!(qa_through_qh.iter().all(|&pin| read(&sim, pin) == bit(0)));
+        put(&mut sim, 12, 1);
+        put(&mut sim, 12, 0);
+        for (bit_index, pin) in qa_through_qh.into_iter().enumerate() {
+            assert_eq!(read(&sim, pin), bit((0xa5 >> bit_index) & 1));
+        }
+        put(&mut sim, 13, 1);
+        assert!(
+            qa_through_qh
+                .iter()
+                .all(|&pin| read(&sim, pin) == Signal::Z)
+        );
+        assert_eq!(read(&sim, 9), bit(1));
+        put(&mut sim, 10, 0);
+        assert_eq!(read(&sim, 9), bit(0));
+        put(&mut sim, 13, 0);
+        assert_eq!(read(&sim, 15), bit(1));
+        put(&mut sim, 12, 1);
+        assert!(qa_through_qh.iter().all(|&pin| read(&sim, pin) == bit(0)));
+        put(&mut sim, 10, 1);
+        put(&mut sim, 12, 0);
+        put(&mut sim, 14, 1);
+        sim.set_source(inputs[&11], bit(1));
+        sim.set_source(inputs[&12], bit(1));
+        sim.settle();
+        assert_eq!(read(&sim, 15), bit(0));
+        put(&mut sim, 12, 0);
+        put(&mut sim, 12, 1);
+        assert_eq!(read(&sim, 15), bit(1));
+    }
 }
 
 #[test]

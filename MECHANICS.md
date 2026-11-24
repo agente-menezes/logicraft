@@ -127,6 +127,11 @@ Select a ROM or register bank and click **Browse memory…** to open its hex gri
 
 Expand **Memory image** to paste hex words, import a binary file into byte-wide memory, or export a range. Operations start at the selected chip address. For example, import the 6502 example's firmware at ROM offset `$0000` and its reset vector at `$7FFC`. ROM edits update the circuit. RAM edits apply to the live instance by default. Choose **Save as startup data** to edit the circuit's initial RAM contents and reinitialize that bank.
 
+The **Priority encoder** reports the zero-based index of the highest asserted bit.
+**Valid** is low when its input is zero or the encoder is disabled. The unsigned
+**Divider** emits quotient and remainder, with **Div 0** high and both numeric
+outputs unknown on division by zero. Both have built-in examples.
+
 ## Chip packages
 
 | Rule | Original source | Port behavior |
@@ -140,6 +145,10 @@ Expand **Memory image** to paste hex words, import a binary file into byte-wide 
 Custom subcircuits save their package layout as Digital’s DIL shape, with pin numbers attached to the associated inputs, outputs, and clocks. The chip display setting for individual primitives is specific to Logic Workbench. The built-in chips are ideal digital models with VCC and GND shown for reference. The original PowerSupply node checks the rail values at runtime (readInputs at 0x9e4).
 
 Pin spacing can be changed for a placed chip or set as the default for a custom package. The setting is a Logic Workbench extension to the Digital format. Standard two-step layouts retain the original pin positions.
+
+The **74HC595** has separate rising-edge shift and storage clocks. Active-low
+`SRCLR#` clears the shift stages, and `OE#` disables only the parallel bus.
+`QH′` stays driven for cascading. [TI 74HC595 datasheet](https://www.ti.com/lit/ds/symlink/sn74hc595.pdf)
 
 ## Bidirectional bus chips
 

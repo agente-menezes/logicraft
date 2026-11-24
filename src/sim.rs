@@ -1086,6 +1086,29 @@ impl Evaluator<'_> {
                 }
                 outputs[0] = self.memory[index];
             }
+            Kind::PriorityEncoder => {
+                let width = node.priority_width();
+                match (known(1), known(0)) {
+                    (Some(0), _) | (Some(1), Some(0)) => {
+                        outputs.copy_from_slice(&[bits(0, width), bits(0, 1)]);
+                    }
+                    (Some(1), Some(data)) => {
+                        outputs
+                            .copy_from_slice(&[bits(u64::from(data.ilog2()), width), bits(1, 1)]);
+                    }
+                    _ => outputs.fill(Signal::Unknown),
+                }
+            }
+            Kind::Divide => {
+                let divisor = known(1);
+                outputs[2] = divisor.map_or(Signal::Unknown, |d| bits(u64::from(d == 0), 1));
+                if let (Some(a), Some(b)) = (known(0), divisor.filter(|&b| b != 0)) {
+                    outputs[0] = bits(a / b, node.bits);
+                    outputs[1] = bits(a % b, node.bits);
+                } else {
+                    outputs[..2].fill(Signal::Unknown);
+                }
+            }
             Kind::Sram => {
                 let controls = [known(2), known(3), known(4)];
                 let address = known(0).map(|value| value as usize);

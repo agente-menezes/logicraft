@@ -27,6 +27,7 @@ enum Function {
     Decoder,
     Mux,
     Register,
+    SerialLatch,
     Buffer,
     Transceiver { invert: bool },
     Adder,
@@ -82,11 +83,14 @@ impl Chip {
                 Self::CATEGORIES[1]
             }
             Function::Adder => Self::CATEGORIES[2],
-            Function::Register => Self::CATEGORIES[3],
+            Function::Register | Function::SerialLatch => Self::CATEGORIES[3],
         }
     }
 
     pub fn datasheet(&self) -> String {
+        if matches!(self.function, Function::SerialLatch) {
+            return "https://www.ti.com/lit/ds/symlink/sn74hc595.pdf".into();
+        }
         let suffix = self.number.strip_prefix("74").expect("74xx catalog part");
         let suffix = if suffix == "86" { "86a" } else { suffix };
         format!("https://www.ti.com/lit/ds/symlink/sn74ls{suffix}.pdf")
@@ -112,6 +116,9 @@ impl Chip {
             Function::Register => {
                 "A rising clock edge stores all four D inputs. Each channel provides Q and its inverse. Driving the shared clear low resets Q immediately."
             }
+            Function::SerialLatch => {
+                "SRCLK shifts SER into the eight-bit register. RCLK copies it to the storage register. SRCLR low clears the shift register. OE high disconnects QA–QH and QH′ remains driven."
+            }
             Function::Buffer => {
                 "Each active-low enable controls four channels. With the enable low, each output follows its input. With it high, those outputs disconnect from the bus."
             }
@@ -134,6 +141,7 @@ impl Chip {
             Function::Decoder => builder.decoder(),
             Function::Mux => builder.multiplexer(),
             Function::Register => builder.register(),
+            Function::SerialLatch => builder.serial_latch(),
             Function::Buffer => builder.buffer(),
             Function::Transceiver { invert } => builder.transceiver(invert),
             Function::Adder => builder.adder(),
@@ -186,6 +194,12 @@ pub const CATALOG: &[Chip] = &[
         16,
         Function::Register,
     ),
+    Chip::new(
+        "74HC595",
+        "8-bit shift and storage register with tri-state outputs",
+        16,
+        Function::SerialLatch,
+    ),
     Chip::new("74244", "Octal tri-state buffer", 20, Function::Buffer),
     Chip::new(
         "74245",
@@ -204,7 +218,9 @@ pub const CATALOG: &[Chip] = &[
 
 pub fn find(reference: &str) -> Option<usize> {
     let number = reference.strip_suffix(".dig")?;
-    CATALOG.iter().position(|chip| chip.number == number)
+    CATALOG
+        .iter()
+        .position(|chip| chip.number.eq_ignore_ascii_case(number))
 }
 
 pub fn definition(index: usize) -> Arc<Module> {
@@ -358,6 +374,33 @@ impl ChipBuilder {
         }
     }
 
+    fn tri_state(&mut self, data: Point, enable: Point, active_low: bool, invert: bool) -> Point {
+        let mut driver = Node::new(Kind::Driver, Point::default(), "");
+        if active_low {
+            driver.original_id = "DriverInvSel".into();
+        }
+        driver.invert_output = invert;
+        self.place(driver, &[data, enable])[0]
+    }
+
+    fn serial_latch(&mut self) {
+        let mut serial = self.input(14, "SER");
+        let shift = self.input(11, "SRCLK");
+        let latch = self.input(12, "RCLK");
+        let clear = self.input(10, "~SRCLR");
+        let disable = self.input(13, "~OE");
+        let ground = self.part(Kind::Ground, 1, &[])[0];
+        for (pin, bit) in [15, 1, 2, 3, 4, 5, 6, 7].into_iter().zip('A'..='H') {
+            let mut shift_bit = Node::new(Kind::DffAsync, Point::default(), "");
+            shift_bit.async_invert = 8;
+            serial = self.place(shift_bit, &[ground, serial, shift, clear])[0];
+            let value = self.part(Kind::Dff, 1, &[serial, latch])[0];
+            let driven = self.tri_state(value, disable, true, false);
+            self.output(pin, format!("Q{bit}"), driven);
+        }
+        self.output(9, "QH′", serial);
+    }
+
     fn buffer(&mut self) {
         for (group, (enable_pin, channels)) in [
             (1, [(2, 18), (4, 16), (6, 14), (8, 12)]),
@@ -371,9 +414,7 @@ impl ChipBuilder {
             for (index, (a, y)) in channels.into_iter().enumerate() {
                 let name = index + 1;
                 let a = self.input(a, format!("{prefix}A{name}"));
-                let mut driver = Node::new(Kind::Driver, Point::default(), "");
-                driver.original_id = "DriverInvSel".into();
-                let out = self.place(driver, &[a, select])[0];
+                let out = self.tri_state(a, select, true, false);
                 self.output(y, format!("{prefix}Y{name}"), out);
             }
         }
@@ -391,9 +432,7 @@ impl ChipBuilder {
             let a = self.inout(channel + 1, format!("A{channel}"));
             let b = self.inout(19 - channel, format!("B{channel}"));
             for (source, target, enable) in [(b, a, enables[0]), (a, b, enables[1])] {
-                let mut driver = Node::new(Kind::Driver, Point::default(), "");
-                driver.invert_output = invert;
-                let output = self.place(driver, &[source, enable])[0];
+                let output = self.tri_state(source, enable, false, invert);
                 self.circuit.wires.push(Wire(output, target));
             }
         }

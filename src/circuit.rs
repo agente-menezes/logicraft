@@ -84,9 +84,11 @@ pub enum Kind {
     Mux,
     Demux,
     Decoder,
+    PriorityEncoder,
     Add,
     Subtract,
     Multiply,
+    Divide,
     Compare,
     Negate,
     BitCount,
@@ -146,9 +148,11 @@ impl Kind {
         Self::Mux,
         Self::Demux,
         Self::Decoder,
+        Self::PriorityEncoder,
         Self::Add,
         Self::Subtract,
         Self::Multiply,
+        Self::Divide,
         Self::Compare,
         Self::Negate,
         Self::BitCount,
@@ -225,9 +229,11 @@ impl Kind {
             Self::DffAsync => "D flip-flop with set and clear",
             Self::Mux => "Multiplexer",
             Self::Demux => "Demultiplexer",
+            Self::PriorityEncoder => "Priority encoder",
             Self::Decoder => "Decoder",
             Self::Add => "Adder",
             Self::Subtract => "Subtractor",
+            Self::Divide => "Divider",
             Self::Multiply => "Multiplier",
             Self::Compare => "Comparator",
             Self::Negate => "Negate",
@@ -295,9 +301,11 @@ impl Kind {
             Self::DffAsync => "D_FF_AS",
             Self::Mux => "Multiplexer",
             Self::Demux => "Demultiplexer",
+            Self::PriorityEncoder => "LogicraftPriorityEncoder",
             Self::Decoder => "Decoder",
             Self::Add => "Add",
             Self::Subtract => "Sub",
+            Self::Divide => "LogicraftDivider",
             Self::Multiply => "Mul",
             Self::Compare => "Comparator",
             Self::Negate => "Neg",
@@ -556,6 +564,10 @@ impl Kind {
             Self::Demux => {
                 "Send the input to the selected output. Other outputs use the default value."
             }
+            Self::PriorityEncoder => {
+                "Encode the highest asserted input bit and indicate whether any input is set."
+            }
+            Self::Divide => "Divide unsigned integers into quotient and remainder.",
             Self::Decoder => "Turn on one output for the value on the selector.",
             Self::Add => "Add two values and carry-in. The second output reports carry.",
             Self::Subtract => "Subtract B and borrow-in from A. The second output reports borrow.",
@@ -1158,6 +1170,10 @@ impl Node {
         )
     }
 
+    pub fn priority_width(&self) -> u8 {
+        (u8::BITS - self.bits.saturating_sub(1).leading_zeros()).max(1) as u8
+    }
+
     pub fn pin_layout_columns(&self) -> Option<(i32, i32)> {
         if self.pin_layout == PinLayout::Default || !self.supports_pin_layout() {
             return None;
@@ -1558,6 +1574,26 @@ impl Node {
                     input(0, 0, "Data", data),
                     input(0, 2 * GRID, "Shift", Some(self.shift_width())),
                     output(right, GRID, "Out"),
+                ];
+            }
+            Kind::PriorityEncoder => {
+                return vec![
+                    input(0, 0, "Data", data),
+                    input(0, 2 * GRID, "Enable", flag),
+                    Pin {
+                        bits: Some(self.priority_width()),
+                        ..output(5 * GRID, 0, "Index")
+                    },
+                    one_bit(5 * GRID, 2 * GRID, "Valid"),
+                ];
+            }
+            Kind::Divide => {
+                return vec![
+                    input(0, 0, "Dividend", data),
+                    input(0, 2 * GRID, "Divisor", data),
+                    output(5 * GRID, 0, "Quotient"),
+                    output(5 * GRID, GRID, "Remainder"),
+                    one_bit(5 * GRID, 2 * GRID, "Div 0"),
                 ];
             }
             Kind::Sram => {
