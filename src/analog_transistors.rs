@@ -1,0 +1,197 @@
+//! Three-terminal DC device models for the analog kernel.
+use super::{Branch, Matrix, Part, THERMAL_VOLTAGE, exponential, limit_forward};
+
+const BODY_SATURATION: f64 = 1.7143528192808883e-7;
+const JUNCTION_LEAKAGE: f64 = 1e-12;
+const CHANNEL_LEAKAGE: f64 = 1e-8;
+
+#[derive(Default)]
+pub(super) struct Linearization {
+    current: [f64; 3],
+    slopes: [[f64; 3]; 3],
+}
+
+impl Linearization {
+    fn add(&mut self, from: usize, to: usize, current: f64, slopes: [f64; 3]) {
+        self.current[from] += current;
+        self.current[to] -= current;
+        for (i, slope) in slopes.into_iter().enumerate() {
+            self.slopes[from][i] += slope;
+            self.slopes[to][i] -= slope;
+        }
+    }
+
+    fn junction(&mut self, [a, b]: [usize; 2], current: f64, slope: f64) {
+        let mut slopes = [0.0; 3];
+        slopes[a] = slope;
+        slopes[b] = -slope;
+        self.add(a, b, current, slopes);
+    }
+
+    pub(super) fn stamp(
+        self,
+        pins: [Option<usize>; 3],
+        voltages: [f64; 3],
+        matrix: &mut Matrix,
+        rhs: &mut [f64],
+    ) {
+        for (i, row) in pins.iter().copied().enumerate() {
+            let Some(row) = row else {
+                continue;
+            };
+            let mut offset = self.current[i];
+            for (j, column) in pins.iter().copied().enumerate() {
+                let slope = self.slopes[i][j];
+                matrix.add(Some(row), column, slope);
+                offset -= slope * voltages[j];
+            }
+            rhs[row] -= offset;
+        }
+    }
+
+    pub(super) fn terminal_currents(&self) -> [f64; 3] {
+        self.current
+    }
+
+    pub(super) fn main_current(&self) -> f64 {
+        self.current[1]
+    }
+
+    fn agrees_with(&self, other: &Self) -> bool {
+        self.current
+            .iter()
+            .zip(other.current)
+            .all(|(&a, b)| (a - b).abs() <= 1e-11 + a.abs().max(b.abs()) * 1e-7)
+    }
+}
+
+impl Branch {
+    pub(super) fn transistor_pins(self) -> [Option<usize>; 3] {
+        [self.controls[0], self.terminals[0], self.terminals[1]]
+    }
+
+    pub(super) fn transistor_voltages(self, x: &[f64]) -> [f64; 3] {
+        self.transistor_pins().map(|pin| pin.map_or(0.0, |i| x[i]))
+    }
+
+    fn polarity(self) -> f64 {
+        if matches!(self.kind, Part::Pnp | Part::Pmos) {
+            -1.0
+        } else {
+            1.0
+        }
+    }
+
+    fn body_diode(self) -> Option<[usize; 2]> {
+        if !self.kind.bipolar() && self.extra[2] != 0.0 {
+            Some(if self.kind == Part::Nmos {
+                [2, 1]
+            } else {
+                [1, 2]
+            })
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn limit_transistor(self, target: [f64; 3], old: [f64; 3]) -> [f64; 3] {
+        let mut next = target;
+        if self.kind.bipolar() {
+            let p = self.polarity();
+            for terminal in [1, 2] {
+                let next_v = p * (target[0] - target[terminal]);
+                let old_v = p * (old[0] - old[terminal]);
+                next[terminal] =
+                    target[0] - p * limit_forward(next_v, old_v, self.extra[0], THERMAL_VOLTAGE);
+            }
+        } else if let Some([anode, cathode]) = self.body_diode() {
+            let v = limit_forward(
+                target[anode] - target[cathode],
+                old[anode] - old[cathode],
+                BODY_SATURATION,
+                2.0 * THERMAL_VOLTAGE,
+            );
+            next[1] = if anode == 1 {
+                target[2] + v
+            } else {
+                target[2] - v
+            };
+        }
+        next
+    }
+
+    pub(super) fn transistor_converged(self, actual: [f64; 3], tangent: [f64; 3]) -> bool {
+        let close = |i: usize, j: usize| {
+            ((actual[i] - actual[j]) - (tangent[i] - tangent[j])).abs() <= 1e-3
+        };
+        close(0, 2)
+            && close(1, 2)
+            && self
+                .transistor_model(actual)
+                .agrees_with(&self.transistor_model(tangent))
+    }
+
+    pub(super) fn transistor_model(self, v: [f64; 3]) -> Linearization {
+        let mut model = Linearization::default();
+        let p = self.polarity();
+        if self.kind.bipolar() {
+            let saturation = self.extra[0];
+            let junction = |end: usize| {
+                let vn = p * (v[0] - v[end]);
+                let (i, g) = if vn > -5.0 * THERMAL_VOLTAGE {
+                    exponential(vn, saturation, THERMAL_VOLTAGE)
+                } else {
+                    (-saturation, -saturation / vn)
+                };
+                (i + vn * JUNCTION_LEAKAGE, g + JUNCTION_LEAKAGE)
+            };
+            let (forward, gf) = junction(2);
+            let (reverse, gr) = junction(1);
+            let beta_forward = self.value;
+            let beta_reverse = self.extra[1];
+            model.junction([0, 2], p * forward / beta_forward, gf / beta_forward);
+            model.junction([0, 1], p * reverse / beta_reverse, gr / beta_reverse);
+            // Forward and reverse transport share the collector–emitter path.
+            model.add(1, 2, p * (forward - reverse), [gf - gr, gr, -gf]);
+        } else {
+            let (source, drain) = if p * (v[2] - v[1]) > 0.0 {
+                (1, 2)
+            } else {
+                (2, 1)
+            };
+            let overdrive = p * (v[0] - v[source]) - self.extra[0];
+            let vds = p * (v[drain] - v[source]);
+            let beta = self.value;
+            let lambda = self.extra[1];
+            let modulation = 1.0 + lambda * vds;
+            let (current, gm, gds) = if overdrive <= 0.0 {
+                (vds * CHANNEL_LEAKAGE, 0.0, CHANNEL_LEAKAGE)
+            } else if vds < overdrive {
+                let intrinsic = beta * vds * (overdrive - 0.5 * vds);
+                (
+                    intrinsic * modulation,
+                    beta * vds * modulation,
+                    beta * (overdrive - vds) * modulation + intrinsic * lambda,
+                )
+            } else {
+                let intrinsic = 0.5 * beta * overdrive.powi(2);
+                let channel = intrinsic * lambda;
+                let floor = (CHANNEL_LEAKAGE - channel).max(0.0);
+                (
+                    intrinsic * modulation + (vds - overdrive) * floor,
+                    beta * overdrive * modulation - floor,
+                    channel + floor,
+                )
+            };
+            let mut slopes = [gm, 0.0, 0.0];
+            slopes[drain] = gds;
+            slopes[source] = -gm - gds;
+            model.add(drain, source, p * current, slopes);
+            if let Some([a, b]) = self.body_diode() {
+                let (i, g) = exponential(v[a] - v[b], BODY_SATURATION, 2.0 * THERMAL_VOLTAGE);
+                model.junction([a, b], i, g);
+            }
+        }
+        model
+    }
+}

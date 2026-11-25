@@ -1,3 +1,4 @@
+use crate::circuit::connections::NetPoints;
 use crate::circuit::{
     ButtonMode, Circuit, Kind, MAX_DELAY_CYCLES, Node, OSCILLATION_LIMIT, Point, ShiftMode, Signal,
     mask,
@@ -99,9 +100,8 @@ impl ExpandedCircuit {
             }
             self.next_scope += 1;
             let child_scope = self.next_scope;
-            for (port, pin) in module.ports.iter().zip(node.pins()) {
+            for (port, (_, outer)) in module.ports.iter().zip(node.positioned_pins()) {
                 let inner = module.circuit.nodes[port.node].pos;
-                let outer = node.transform(pin.offset);
                 self.links.push(((scope, outer), (child_scope, inner)));
             }
             let mut child_path = path.to_vec();
@@ -109,14 +109,6 @@ impl ExpandedCircuit {
             self.append(&module.circuit, child_scope, &child_path, &module.ports);
         }
     }
-}
-
-fn find_root(parents: &mut [usize], mut index: usize) -> usize {
-    while parents[index] != index {
-        parents[index] = parents[parents[index]];
-        index = parents[index];
-    }
-    index
 }
 
 #[derive(Default)]
@@ -133,19 +125,11 @@ struct Connections {
 
 impl Connections {
     fn new(circuit: &ExpandedCircuit) -> Self {
-        let mut indices = HashMap::new();
-        let mut parents = Vec::new();
-        let mut index = |point| {
-            *indices.entry(point).or_insert_with(|| {
-                let next = parents.len();
-                parents.push(next);
-                next
-            })
-        };
+        let mut points = NetPoints::new(0);
         let wires: Vec<_> = circuit
             .links
             .iter()
-            .map(|&(a, b)| (index(a), index(b)))
+            .map(|&(a, b)| (points.intern(a), points.intern(b)))
             .collect();
         let mut input_counts = Vec::with_capacity(circuit.nodes.len());
         let mut primary_pins = Vec::with_capacity(circuit.nodes.len());
@@ -168,26 +152,23 @@ impl Connections {
                 });
                 pins.into_iter()
                     .map(|pin| {
-                        (
-                            index((entry.scope, entry.node.transform(pin.offset))),
-                            pin.bits,
-                        )
+                        let point = entry.node.transform(pin.offset);
+                        (points.intern((entry.scope, point)), pin.bits)
                     })
                     .collect()
             })
             .collect();
+        let (indices, mut groups) = points.finish();
         for (a, b) in wires {
-            let first = find_root(&mut parents, a);
-            let second = find_root(&mut parents, b);
-            parents[first] = second;
+            groups.join_into(a, b);
         }
-        let mut width_masks = vec![0_u64; parents.len()];
+        let mut width_masks = vec![0_u64; groups.len()];
         let pins: Vec<Vec<usize>> = raw_pins
             .iter()
             .map(|pins| {
                 pins.iter()
                     .map(|&(index, bits)| {
-                        let net = find_root(&mut parents, index);
+                        let net = groups.root(index);
                         if let Some(bits) = bits {
                             width_masks[net] |= 1 << (bits - 1);
                         }
@@ -228,7 +209,7 @@ impl Connections {
             .collect();
         let points = indices
             .into_iter()
-            .map(|(point, n)| (point, find_root(&mut parents, n)))
+            .map(|(point, n)| (point, groups.root(n)))
             .collect();
         Self {
             points,
@@ -860,6 +841,42 @@ impl Simulator {
         self.view.nets[net]
     }
 
+    pub fn isolated_speaker_clock(&self, net: usize) -> Option<(usize, [f64; 2])> {
+        let connections = &self.view.connections;
+        if connections.mismatched_nets.binary_search(&net).is_ok()
+            || connections
+                .pulls
+                .binary_search_by_key(&net, |&(net, _)| net)
+                .is_ok()
+        {
+            return None;
+        }
+        let mut clock = None;
+        for (index, (entry, pins)) in self.nodes.iter().zip(&connections.pins).enumerate() {
+            if !pins.contains(&net) {
+                continue;
+            }
+            let node = &entry.node;
+            match node.kind {
+                Kind::Speaker => {}
+                Kind::Clock
+                    if clock.is_none()
+                        && entry.scope == 0
+                        && node.realtime
+                        && node.bits == 1
+                        && !node.high_z
+                        && !node.library_options_unsupported()
+                        && connections.input_counts[index] == 0
+                        && pins.as_slice() == [net] =>
+                {
+                    clock = Some((index, node.clock_durations()));
+                }
+                _ => return None,
+            }
+        }
+        clock
+    }
+
     pub fn signal_view(&self) -> SignalView {
         self.view.clone()
     }
@@ -1401,11 +1418,6 @@ impl Evaluator<'_> {
                     KeypadMode::Bus => outputs[0] = bits(keys, KEY_BITS),
                     KeypadMode::Tone => {
                         outputs[0] = bits(u64::from(self.memory[index] == bits(1, 1)), 1)
-                    }
-                    KeypadMode::Pins => {
-                        for (digit, pin) in outputs.iter_mut().enumerate() {
-                            *pin = bits(keys >> digit, 1);
-                        }
                     }
                 }
             }

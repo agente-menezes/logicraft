@@ -715,6 +715,281 @@
       "group": "controls",
       "value": "pressed XOR activeLow",
       "source": "Button.setPressed at 0xdaa PC 0x000d–0x002a"
+    },
+    {
+      "name": "Default resistor",
+      "group": "analog",
+      "value": 1000,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/ResistorElm.ts constructor"
+    },
+    {
+      "name": "Default capacitor",
+      "group": "analog",
+      "value": 1e-05,
+      "unit": "F",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CapacitorElm.ts constructor"
+    },
+    {
+      "name": "Default inductor",
+      "group": "analog",
+      "value": 1,
+      "unit": "H",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/InductorElm.ts constructor"
+    },
+    {
+      "name": "Default inductor series resistance",
+      "group": "analog",
+      "value": 1,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/InductorElm.ts constructor"
+    },
+    {
+      "name": "Default voltage source amplitude",
+      "group": "analog",
+      "value": 5,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/VoltageElm.ts constructor"
+    },
+    {
+      "name": "Default AC source frequency",
+      "group": "analog",
+      "value": 40,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/VoltageElm.ts waveform constructor"
+    },
+    {
+      "name": "Default current source",
+      "group": "analog",
+      "value": 0.01,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CurrentElm.ts constructor and stamp"
+    },
+    {
+      "name": "Floating network reference resistance",
+      "group": "analog",
+      "value": 100000000,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SimulationManager.ts findUnconnectedNodes"
+    },
+    {
+      "name": "Capacitor companion conductance",
+      "group": "analog",
+      "value": "2C/Δt for trapezoidal, C/Δt for backward Euler before series resistance",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CapacitorElm.ts stamp"
+    },
+    {
+      "name": "Inductor companion conductance",
+      "group": "analog",
+      "value": "Δt/(2L) for trapezoidal, Δt/L for backward Euler before series resistance",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/Inductor.ts stamp"
+    },
+    {
+      "name": "Standard diode saturation current",
+      "group": "analog",
+      "value": 1.7143528192808883e-07,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts addDefaultModels"
+    },
+    {
+      "name": "Standard diode ideality factor",
+      "group": "analog",
+      "value": 2,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts addDefaultModels"
+    },
+    {
+      "name": "Diode thermal voltage",
+      "group": "analog",
+      "value": 0.025865,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts vt"
+    },
+    {
+      "name": "Closed ideal switch voltage drop",
+      "group": "analog",
+      "value": 0,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SwitchElm.ts stamp"
+    },
+    {
+      "name": "Square, triangle, sawtooth and pulse source laws",
+      "group": "analog",
+      "value": "Square switches between ±amplitude at the duty boundary, triangle runs from −amplitude to +amplitude and back, sawtooth ramps from −amplitude to +amplitude, and pulse switches between zero and amplitude. Each adds its DC offset.",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/VoltageElm.ts getVoltage and triangleFunc"
+    },
+    {
+      "name": "Frequency sweep start",
+      "group": "analog",
+      "value": 20,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SweepElm.ts constructor"
+    },
+    {
+      "name": "Frequency sweep end",
+      "group": "analog",
+      "value": 4000,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SweepElm.ts constructor"
+    },
+    {
+      "name": "Frequency sweep duration",
+      "group": "analog",
+      "value": 0.1,
+      "unit": "s",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SweepElm.ts constructor and setParams"
+    },
+    {
+      "name": "Frequency sweep bidirectional default",
+      "group": "analog",
+      "value": true,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SweepElm.ts FLAG_BIDIR"
+    },
+    {
+      "name": "Potentiometer resistance split",
+      "group": "analog",
+      "value": "Total resistance multiplied by wiper position and its complement",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/PotElm.ts stamp"
+    },
+    {
+      "name": "Photoresistor law",
+      "group": "analog",
+      "value": "Round 10 × (10001 − illuminance in lux)",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/LDRElm.ts calcResistance"
+    },
+    {
+      "name": "NTC thermistor calibration at 25 °C",
+      "group": "analog",
+      "value": 10000,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/ThermistorNTCElm.ts r25"
+    },
+    {
+      "name": "NTC thermistor calibration at 50 °C",
+      "group": "analog",
+      "value": 3605,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/ThermistorNTCElm.ts r50 and calcResistance"
+    },
+    {
+      "name": "LED saturation current",
+      "group": "analog",
+      "value": 9.32e-11,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts default-led"
+    },
+    {
+      "name": "LED ideality factor",
+      "group": "analog",
+      "value": 3.73,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts default-led"
+    },
+    {
+      "name": "LED series resistance",
+      "group": "analog",
+      "value": 0.042,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts default-led"
+    },
+    {
+      "name": "Zener default breakdown voltage",
+      "group": "analog",
+      "value": 5.6,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts default-zener"
+    },
+    {
+      "name": "Voltage-controlled switch on resistance",
+      "group": "analog",
+      "value": 20,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/AnalogSwitchElm.ts constructor"
+    },
+    {
+      "name": "Voltage-controlled switch off resistance",
+      "group": "analog",
+      "value": 10000000000.0,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/AnalogSwitchElm.ts constructor"
+    },
+    {
+      "name": "Voltage-controlled switch threshold",
+      "group": "analog",
+      "value": 2.5,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/AnalogSwitchElm.ts doStep"
+    },
+    {
+      "name": "Op-amp default gain",
+      "group": "analog",
+      "value": 100000,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/OpAmpElm.ts constructor and doStep"
+    },
+    {
+      "name": "Op-amp default output limits",
+      "group": "analog",
+      "value": "−15 to +15",
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/OpAmpElm.ts constructor and doStep"
+    },
+    {
+      "name": "Ideal ammeter voltage drop",
+      "group": "analog",
+      "value": 0,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/AmmeterElm.ts stamp"
+    },
+    {
+      "name": "Bipolar transistor forward current gain",
+      "group": "analog",
+      "value": 100,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TransistorElm.ts constructor"
+    },
+    {
+      "name": "Bipolar transistor reverse current gain",
+      "group": "analog",
+      "value": 1,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TransistorModel.ts default"
+    },
+    {
+      "name": "Bipolar transistor saturation current",
+      "group": "analog",
+      "value": 1e-13,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TransistorModel.ts createModelMap"
+    },
+    {
+      "name": "MOSFET default threshold magnitude",
+      "group": "analog",
+      "value": 1.5,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MosfetModel.ts default"
+    },
+    {
+      "name": "MOSFET default channel coefficient",
+      "group": "analog",
+      "value": 0.02,
+      "unit": "A/V²",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MosfetModel.ts default"
+    },
+    {
+      "name": "MOSFET default channel-length modulation",
+      "group": "analog",
+      "value": 0,
+      "unit": "1/V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MosfetModel.ts lambda"
+    },
+    {
+      "name": "MOSFET cutoff conductance",
+      "group": "analog",
+      "value": 1e-08,
+      "unit": "S",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MosfetElm.ts calculate"
+    },
+    {
+      "name": "MOSFET default intrinsic body diode",
+      "group": "analog",
+      "value": true,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MosfetModel.ts default and MosfetElm.ts stamp"
     }
   ]
 }

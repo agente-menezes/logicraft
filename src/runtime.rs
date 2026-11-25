@@ -1,3 +1,4 @@
+use crate::analog::{self, Part as AnalogPart};
 use crate::audio::{AudioMonitor, AudioStatus, REFILL_INTERVAL, SpeakerOutput};
 use crate::circuit::{Circuit, Kind, Node, NumberFormat, Point, Signal};
 use crate::keypad::KeypadMode;
@@ -49,6 +50,7 @@ impl TraceChannel {
 
 #[derive(Clone, Default)]
 pub struct SimulationFrame {
+    pub analog: Option<Arc<analog::Sample>>,
     pub signals: SignalView,
     pub trace: VecDeque<Vec<Signal>>,
     pub trace_channels: Arc<Vec<TraceChannel>>,
@@ -99,6 +101,12 @@ pub enum Command {
         image: crate::rom::RomImage,
     },
     Step,
+    ToggleAnalogSwitch(usize),
+    AnalogSwitchPressed(usize, bool),
+    AddAnalogTrace(analog::TraceChannel),
+    RemoveAnalogTrace(usize),
+    ClearAnalogTraces,
+    ShowAnalogFlow(bool),
     Pulse(usize),
     ToggleInput(usize),
     ToggleBit(usize, u8),
@@ -293,6 +301,9 @@ impl Clock {
 }
 
 struct Engine {
+    analog_flow: bool,
+    analog: Option<analog::Solver>,
+    next_analog_batch: f64,
     circuit: Circuit,
     sim: Simulator,
     audio: Option<SpeakerOutput>,
@@ -315,9 +326,22 @@ struct Engine {
 
 impl Engine {
     fn new(circuit: Circuit, network: bool) -> Self {
-        let mut sim = Simulator::new(&circuit);
+        let mut analog = circuit
+            .analog
+            .map(|settings| analog::Solver::new(&circuit, settings));
+        if let Some(solver) = &mut analog {
+            solver.advance();
+        }
+        let mut sim = if analog.is_some() {
+            Simulator::new(&Circuit::default())
+        } else {
+            Simulator::new(&circuit)
+        };
         let peripherals = Peripherals::build(&mut sim, Peripherals::default(), network, false);
         let engine = Self {
+            analog_flow: false,
+            analog,
+            next_analog_batch: 0.0,
             clocks: automatic_clocks(&circuit),
             timing: Arc::new(timing_channels(&circuit)),
             trace_times: VecDeque::with_capacity(HISTORY_LENGTH),
@@ -376,13 +400,59 @@ impl Engine {
                     }
                     self.peripherals.shift((now - pause).max(0.0));
                 }
-                if self.running != running
-                    && let Some(audio) = &mut self.audio
-                {
-                    audio.restart(&self.sim, now);
+                if self.running != running {
+                    self.running = running;
+                    self.restart_audio(now);
                 }
-                self.running = running;
                 self.clock_limited = false;
+            }
+            Command::ToggleAnalogSwitch(index) => {
+                let Some(node) = self.circuit.nodes.get(index) else {
+                    return;
+                };
+                let position = match node.kind {
+                    Kind::Analog(AnalogPart::Spdt) => {
+                        if node.initial == 0 {
+                            1
+                        } else {
+                            0
+                        }
+                    }
+                    Kind::Analog(AnalogPart::Switch) => node.initial ^ 1,
+                    _ => return,
+                };
+                self.set_analog_switch(index, position);
+            }
+            Command::AnalogSwitchPressed(index, pressed) => {
+                if let Some(node) = self.circuit.nodes.get(index)
+                    && node.kind == Kind::Analog(AnalogPart::PushSwitch)
+                {
+                    self.set_analog_switch(index, u64::from(pressed));
+                }
+            }
+            Command::AddAnalogTrace(channel) => {
+                if let Some(solver) = &mut self.analog {
+                    solver.add_trace(channel);
+                }
+            }
+            Command::RemoveAnalogTrace(slot) => {
+                if let Some(solver) = &mut self.analog {
+                    solver.remove_trace(slot);
+                }
+            }
+            Command::ShowAnalogFlow(show) => self.analog_flow = show,
+            Command::ClearAnalogTraces => {
+                if let Some(solver) = &mut self.analog {
+                    solver.set_traces(Default::default());
+                }
+            }
+            Command::Step if self.analog.is_some() => {
+                self.running = false;
+                if let Some(solver) = &mut self.analog
+                    && solver.advance()
+                {
+                    self.updates += 1;
+                }
             }
             Command::Step => {
                 if self.running {
@@ -402,9 +472,7 @@ impl Engine {
                     }
                 }
                 self.settle(now);
-                if let Some(audio) = &mut self.audio {
-                    audio.restart(&self.sim, now);
-                }
+                self.restart_audio(now);
             }
             Command::Pulse(index) => {
                 self.toggle_input(index);
@@ -414,10 +482,12 @@ impl Engine {
                         .then(|| now + clock.duration(self.sim.source_value(index)));
                 }
                 self.settle(now);
+                self.restart_clock_audio(now, index);
             }
             Command::ToggleInput(index) => {
                 self.toggle_input(index);
                 self.settle(now);
+                self.restart_clock_audio(now, index);
             }
             Command::ToggleBit(index, bit) => {
                 let node = &self.circuit.nodes[index];
@@ -437,6 +507,7 @@ impl Engine {
             Command::SetInput(index, signal) => {
                 self.sim.set_source(index, signal);
                 self.settle(now);
+                self.restart_clock_audio(now, index);
             }
             Command::ButtonPressed(index, pressed) => {
                 self.sim.press_button(index, pressed);
@@ -496,7 +567,59 @@ impl Engine {
         }
     }
 
+    fn set_analog_switch(&mut self, index: usize, position: u64) {
+        if let Some(solver) = &self.analog
+            && self.circuit.nodes[index].initial != position
+        {
+            self.circuit.nodes[index].initial = position;
+            let mut next = solver.after_switch(&self.circuit);
+            next.advance();
+            self.analog = Some(next);
+            self.updates += 1;
+        }
+    }
+
     fn replace(&mut self, circuit: Circuit, preserve: bool, now: f64) {
+        let was_analog = self.analog.is_some();
+        let traces = self.analog.as_ref().map(|solver| {
+            solver.trace_channels().clone().map(|channel| {
+                let mut channel = channel?;
+                if let analog::TraceTarget::Current(index) = channel.target {
+                    let old = self.circuit.nodes.get(index)?;
+                    let matches_node = |node: &Node| node.kind == old.kind && node.pos == old.pos;
+                    if self
+                        .circuit
+                        .nodes
+                        .iter()
+                        .filter(|node| matches_node(node))
+                        .count()
+                        != 1
+                    {
+                        return None;
+                    }
+                    let mut candidates = circuit
+                        .nodes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, node)| matches_node(node));
+                    let (index, _) = candidates.next()?;
+                    if candidates.next().is_some() {
+                        return None;
+                    }
+                    channel.target = analog::TraceTarget::Current(index);
+                }
+                Some(channel)
+            })
+        });
+        self.analog = circuit.analog.map(|settings| {
+            let mut solver = analog::Solver::new(&circuit, settings);
+            solver.advance();
+            if let Some(traces) = traces {
+                solver.set_traces(traces);
+            }
+            solver
+        });
+        self.next_analog_batch = now + SAMPLE_INTERVAL.as_secs_f64();
         let mut clocks = automatic_clocks(&circuit);
         if preserve && self.circuit.nodes.len() == circuit.nodes.len() {
             let mut previous = self.clocks.iter().peekable();
@@ -516,7 +639,9 @@ impl Engine {
         }
         self.clocks = clocks;
         self.timing = Arc::new(timing_channels(&circuit));
-        self.sim = if preserve {
+        self.sim = if self.analog.is_some() {
+            Simulator::with_kernel(&Circuit::default(), self.sim.kernel())
+        } else if preserve && !was_analog {
             self.sim.after_edit(&self.circuit, &circuit)
         } else {
             Simulator::with_kernel(&circuit, self.sim.kernel())
@@ -527,9 +652,7 @@ impl Engine {
             self.network,
             preserve,
         );
-        if let Some(audio) = &mut self.audio {
-            audio.configure(&self.sim, now);
-        }
+        self.configure_audio(now);
         self.circuit = circuit;
         self.updates = 0;
         self.clock_limited = false;
@@ -546,9 +669,36 @@ impl Engine {
         self.peripherals.observe(&self.sim, now);
         if let Some(audio) = &mut self.audio {
             audio.update_level(&self.sim);
+            if self.running && audio.can_resume_oscillator(&self.sim) {
+                audio.restart(&self.sim, now, true, |index| {
+                    clock_deadline(&self.clocks, index)
+                });
+            }
         }
         self.updates += 1;
         self.record(now);
+    }
+
+    fn configure_audio(&mut self, now: f64) {
+        if let Some(audio) = &mut self.audio {
+            audio.configure(&self.sim, now, self.running, |index| {
+                clock_deadline(&self.clocks, index)
+            });
+        }
+    }
+
+    fn restart_audio(&mut self, now: f64) {
+        if let Some(audio) = &mut self.audio {
+            audio.restart(&self.sim, now, self.running, |index| {
+                clock_deadline(&self.clocks, index)
+            });
+        }
+    }
+
+    fn restart_clock_audio(&mut self, now: f64, index: usize) {
+        if self.audio.as_ref().and_then(SpeakerOutput::clock_index) == Some(index) {
+            self.restart_audio(now);
+        }
     }
 
     fn reset_trace(&mut self, now: f64) {
@@ -584,6 +734,25 @@ impl Engine {
         const EDGE_BUDGET: usize = 512;
         if !self.running {
             return None;
+        }
+        if let Some(solver) = &mut self.analog {
+            if !solver.active() {
+                return None;
+            }
+            if now >= self.next_analog_batch {
+                self.next_analog_batch = now + SAMPLE_INTERVAL.as_secs_f64();
+                for _ in 0..128 {
+                    if !solver.advance() {
+                        self.updates += 1; // Publish the solver error even on the first step.
+                        return None;
+                    }
+                    self.updates += 1;
+                    if stop.is_some_and(|deadline| Instant::now() >= deadline) {
+                        break;
+                    }
+                }
+            }
+            return Some((self.next_analog_batch - now).max(0.0));
         }
         self.peripherals.arm(now);
         for clock in &mut self.clocks {
@@ -656,6 +825,10 @@ impl Engine {
 
     fn frame(&self) -> SimulationFrame {
         SimulationFrame {
+            analog: self
+                .analog
+                .as_ref()
+                .map(|solver| Arc::new(solver.sample_with_flow(self.analog_flow))),
             signals: self.sim.signal_view(),
             trace: if self.capture_trace {
                 self.trace.clone()
@@ -699,9 +872,8 @@ fn run_worker(
 ) {
     let mut engine = Engine::new(circuit, audio_enabled);
     if audio_enabled {
-        let mut audio = SpeakerOutput::with_monitor(monitor);
-        audio.configure(&engine.sim, 0.0);
-        engine.audio = Some(audio);
+        engine.audio = Some(SpeakerOutput::with_monitor(monitor));
+        engine.configure_audio(0.0);
     }
     let origin = Instant::now();
     let mut published_at = origin;
@@ -777,23 +949,20 @@ fn automatic_clocks(circuit: &Circuit) -> Vec<Clock> {
         .iter()
         .enumerate()
         .filter_map(|(index, node)| {
-            (node.kind == Kind::Clock && node.realtime).then(|| {
-                let frequency = node.frequency.max(1);
-                let micros = 500_000 / frequency;
-                let period = if micros == 0 {
-                    0.5 / f64::from(frequency)
-                } else {
-                    f64::from(micros) / 1_000_000.0
-                };
-                let high = f64::from(node.duty.clamp(1, 99)) / 100.0;
-                Clock {
-                    index,
-                    durations: [2.0 * period * (1.0 - high), 2.0 * period * high],
-                    deadline: None,
-                }
+            (node.kind == Kind::Clock && node.realtime).then(|| Clock {
+                index,
+                durations: node.clock_durations(),
+                deadline: None,
             })
         })
         .collect()
+}
+
+fn clock_deadline(clocks: &[Clock], index: usize) -> Option<f64> {
+    clocks
+        .binary_search_by_key(&index, |clock| clock.index)
+        .ok()
+        .and_then(|i| clocks[i].deadline)
 }
 
 fn timing_channels(circuit: &Circuit) -> Vec<TraceChannel> {
@@ -841,9 +1010,11 @@ mod tests {
                 .sample()
                 .is_some_and(|frame| frame.audio_status == AudioStatus::Playing)
         );
-        runtime
+        let (oscillator_frames, underruns, discarded_samples) = runtime
             .audio_monitor()
             .capture_diagnostics(std::path::Path::new(&folder));
+        assert!(oscillator_frames >= 48_000);
+        assert_eq!((underruns, discarded_samples), (0, 0));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use crate::circuit::{DEFAULT_SPEAKER_BUFFER_MS, Signal};
 use crate::sim::Simulator;
 use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 const SAMPLE_RATE: f64 = 48_000.0;
@@ -10,6 +10,8 @@ const OUTPUT_GAIN: f32 = 0.20;
 const HISTORY_FRAMES: usize = 30 * SAMPLE_RATE as usize;
 const HISTORY_MARGIN: usize = 4_096;
 const HISTORY_WRITE_BATCH: usize = 256;
+#[cfg(any(test, target_os = "macos"))]
+const FADE_FRAMES: usize = 64;
 pub const REFILL_INTERVAL: Duration = Duration::from_millis(4);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -41,7 +43,7 @@ impl PcmHistory {
         let mut start = self.written.load(Ordering::Relaxed);
         for block in data.chunks(HISTORY_WRITE_BATCH) {
             for (index, &sample) in block.iter().enumerate() {
-                let pcm = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
+                let pcm = pcm16(sample);
                 self.samples[(start + index) % self.samples.len()].store(pcm, Ordering::Relaxed);
             }
             start += block.len();
@@ -71,15 +73,18 @@ pub struct AudioMonitor {
     generated: OnceLock<PcmHistory>,
     delivered: OnceLock<PcmHistory>,
     uses_device: AtomicBool,
+    oscillator_frames: AtomicUsize,
     underflows: AtomicUsize,
     dropped: AtomicUsize,
 }
 
 impl AudioMonitor {
     pub fn has_audio(&self) -> bool {
-        self.generated
-            .get()
-            .is_some_and(|history| history.written.load(Ordering::Acquire) > 0)
+        self.oscillator_frames.load(Ordering::Acquire) > 0
+            || self
+                .generated
+                .get()
+                .is_some_and(|history| history.written.load(Ordering::Acquire) > 0)
     }
 
     pub fn recent_wav(&self) -> Option<Vec<u8>> {
@@ -89,26 +94,49 @@ impl AudioMonitor {
             self.generated.get()
         }?;
         let samples = history.snapshot();
-        (!samples.is_empty()).then(|| wav(&samples))
+        (!samples.is_empty()).then(|| listening_wav(samples))
     }
 
     #[cfg(test)]
-    pub fn capture_diagnostics(&self, folder: &std::path::Path) {
+    pub fn capture_diagnostics(&self, folder: &std::path::Path) -> (usize, usize, usize) {
         for (name, history) in [
             ("generated.wav", &self.generated),
             ("played.wav", &self.delivered),
         ] {
             let samples = history.get().unwrap().snapshot();
-            assert!(!samples.is_empty());
-            std::fs::write(folder.join(name), wav(&samples)).unwrap();
+            if !samples.is_empty() {
+                std::fs::write(folder.join(name), wav(&samples)).unwrap();
+            }
         }
+        let oscillator_frames = self.oscillator_frames.load(Ordering::Relaxed);
+        let underflows = self.underflows.load(Ordering::Relaxed);
+        let dropped = self.dropped.load(Ordering::Relaxed);
         eprintln!(
-            "device={} underruns={} discarded_samples={}",
+            "device={} oscillator_frames={} underruns={} discarded_samples={}",
             self.uses_device.load(Ordering::Acquire),
-            self.underflows.load(Ordering::Relaxed),
-            self.dropped.load(Ordering::Relaxed)
+            oscillator_frames,
+            underflows,
+            dropped,
         );
+        (oscillator_frames, underflows, dropped)
     }
+}
+
+fn pcm16(sample: f32) -> i16 {
+    (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
+}
+
+fn listening_wav(mut samples: Vec<i16>) -> Vec<u8> {
+    // A saved excerpt may begin or end at any phase of the running signal.
+    let fade_frames = (SAMPLE_RATE as usize / 200).min(samples.len().div_ceil(2));
+    for offset in 0..fade_frames {
+        let fraction = offset as f32 / fade_frames as f32;
+        let gain = fraction * fraction * (3.0 - 2.0 * fraction);
+        for index in [offset, samples.len() - 1 - offset] {
+            samples[index] = (f32::from(samples[index]) * gain).round() as i16;
+        }
+    }
+    wav(&samples)
 }
 
 fn wav(samples: &[i16]) -> Vec<u8> {
@@ -133,14 +161,36 @@ fn wav(samples: &[i16]) -> Vec<u8> {
 }
 
 #[derive(Default)]
+struct PcmFilter {
+    low_a: f32,
+    low_b: f32,
+    dc: f32,
+}
+
+impl PcmFilter {
+    fn at_level(level: f32) -> Self {
+        Self {
+            low_a: level,
+            low_b: level,
+            dc: level,
+        }
+    }
+
+    fn sample(&mut self, amplitude: f32) -> f32 {
+        self.low_a += 0.48 * (amplitude - self.low_a);
+        self.low_b += 0.48 * (self.low_a - self.low_b);
+        self.dc += 0.0026 * (self.low_b - self.dc);
+        ((self.low_b - self.dc) * OUTPUT_GAIN).clamp(-OUTPUT_GAIN, OUTPUT_GAIN)
+    }
+}
+
+#[derive(Default)]
 struct PwmDac {
     time: f64,
     next_sample: f64,
     level: f32,
     integral: f64,
-    low_a: f32,
-    low_b: f32,
-    dc: f32,
+    filter: PcmFilter,
 }
 
 impl PwmDac {
@@ -149,9 +199,7 @@ impl PwmDac {
             time,
             next_sample: time + SAMPLE_PERIOD,
             level,
-            low_a: level,
-            low_b: level,
-            dc: level,
+            filter: PcmFilter::at_level(level),
             ..Self::default()
         };
     }
@@ -171,11 +219,7 @@ impl PwmDac {
             // Integrate the fraction of the sample occupied by each logic level.
             // The two low-pass stages suppress the PWM carrier. AC coupling
             // prevents a constant high or low from producing a steady output.
-            let amplitude = (self.integral / SAMPLE_PERIOD) as f32;
-            self.low_a += 0.48 * (amplitude - self.low_a);
-            self.low_b += 0.48 * (self.low_a - self.low_b);
-            self.dc += 0.0026 * (self.low_b - self.dc);
-            output.push(((self.low_b - self.dc) * OUTPUT_GAIN).clamp(-OUTPUT_GAIN, OUTPUT_GAIN));
+            output.push(self.filter.sample((self.integral / SAMPLE_PERIOD) as f32));
             self.integral = 0.0;
             self.time = self.next_sample;
             self.next_sample += SAMPLE_PERIOD;
@@ -185,16 +229,66 @@ impl PwmDac {
     }
 }
 
-// Only the simulator produces samples. Only the audio callback advances the read cursor.
+#[derive(Clone, Copy)]
+struct Oscillator {
+    phase: f64,
+    cycles_per_sample: f64,
+    duty: f64,
+    gain: f32,
+}
+
+impl Oscillator {
+    fn new(durations: [f64; 2], remaining: f64, high: bool, gain: f32) -> Self {
+        let period = durations.iter().sum::<f64>();
+        let remaining = remaining.clamp(0.0, durations[usize::from(high)]);
+        let phase = (if high {
+            durations[1] - remaining
+        } else {
+            period - remaining
+        }) / period;
+        Self {
+            phase: phase.fract(),
+            cycles_per_sample: SAMPLE_PERIOD / period,
+            duty: durations[1] / period,
+            gain,
+        }
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    fn sample(&mut self) -> f32 {
+        // Integrate the high interval, including any complete cycles within the sample.
+        let end = self.phase + self.cycles_per_sample;
+        let next = end.fract();
+        let high = end.floor() * self.duty + next.min(self.duty) - self.phase.min(self.duty);
+        self.phase = next;
+        (2.0 * high / self.cycles_per_sample - 1.0).clamp(-1.0, 1.0) as f32 * self.gain
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum PlaybackMode {
+    #[default]
+    Buffered,
+    Oscillator(Oscillator),
+    Silent,
+}
+
+#[derive(Clone, Copy, Default)]
+struct PlaybackControl {
+    mode: PlaybackMode,
+    reset_to: usize,
+    generation: usize,
+    target: usize,
+}
+
+// The simulator writes the fallback ring. The callback owns the read cursor and oscillator.
 const PLAYBACK_CAPACITY: usize = 16_384;
 
 struct PlaybackBuffer {
     queue: Box<[AtomicU32]>,
     head: AtomicUsize,
     tail: AtomicUsize,
-    reset_to: AtomicUsize,
-    generation: AtomicUsize,
-    target: AtomicUsize,
+    control: Mutex<PlaybackControl>,
 }
 
 impl Default for PlaybackBuffer {
@@ -203,9 +297,7 @@ impl Default for PlaybackBuffer {
             queue: (0..PLAYBACK_CAPACITY).map(|_| AtomicU32::new(0)).collect(),
             head: AtomicUsize::new(0),
             tail: AtomicUsize::new(0),
-            reset_to: AtomicUsize::new(0),
-            generation: AtomicUsize::new(0),
-            target: AtomicUsize::new(0),
+            control: Mutex::default(),
         }
     }
 }
@@ -216,14 +308,22 @@ struct PlaybackCursor {
     ready: bool,
     last: f32,
     generation: usize,
+    target: usize,
+    mode: PlaybackMode,
+    filter: PcmFilter,
+    fade_from: f32,
+    fade_remaining: usize,
 }
 
 impl PlaybackBuffer {
-    fn reset(&self, target: usize) {
-        self.target.store(target, Ordering::Relaxed);
-        self.reset_to
-            .store(self.tail.load(Ordering::Relaxed), Ordering::Release);
-        self.generation.fetch_add(1, Ordering::Release);
+    fn reset(&self, target: usize, mode: PlaybackMode) {
+        let mut control = self.control.lock().unwrap();
+        *control = PlaybackControl {
+            mode,
+            reset_to: self.tail.load(Ordering::Relaxed),
+            generation: control.generation.wrapping_add(1),
+            target,
+        };
     }
 
     fn push(&self, pending: &[f32]) -> usize {
@@ -241,35 +341,51 @@ impl PlaybackBuffer {
     #[cfg(any(test, target_os = "macos"))]
     fn read(&self, output: &mut [f32], reader: &mut PlaybackCursor) -> bool {
         let mut head = self.head.load(Ordering::Relaxed);
-        let generation = self.generation.load(Ordering::Acquire);
-        if generation != reader.generation {
-            head = head.max(self.reset_to.load(Ordering::Acquire));
-            reader.generation = generation;
-            reader.ready = false;
+        // Keep rendering with the last complete control message if the worker is publishing one.
+        if let Ok(control) = self.control.try_lock()
+            && control.generation != reader.generation
+        {
+            head = head.max(control.reset_to);
+            reader.reconfigure(*control);
         }
         let available = self.tail.load(Ordering::Acquire) - head;
-        let underflow = reader.ready && available < output.len();
-        if underflow {
-            reader.ready = false;
-        }
-        let starting = !reader.ready;
-        if available >= self.target.load(Ordering::Relaxed).max(output.len()) {
-            reader.ready = true;
-        }
-        if reader.ready {
-            for (index, slot) in output.iter_mut().enumerate() {
-                let sample = f32::from_bits(
-                    self.queue[(head + index) % PLAYBACK_CAPACITY].load(Ordering::Relaxed),
-                );
-                *slot = if starting {
-                    sample * ((index + 1) as f32 / 64.0).min(1.0)
-                } else {
-                    sample
-                };
+        let mut underflow = false;
+        match &mut reader.mode {
+            PlaybackMode::Oscillator(oscillator) => {
+                for slot in output.iter_mut() {
+                    *slot = reader.filter.sample(oscillator.sample());
+                }
+                reader.apply_fade(output);
+                reader.ready = true;
             }
-            head += output.len();
-        } else {
-            fade_to_silence(output, reader.last);
+            PlaybackMode::Silent => {
+                output.fill(0.0);
+                reader.apply_fade(output);
+            }
+            PlaybackMode::Buffered => {
+                underflow = reader.ready && available < output.len();
+                if underflow {
+                    reader.ready = false;
+                }
+                let starting = !reader.ready;
+                if available >= reader.target.max(output.len()) {
+                    reader.ready = true;
+                }
+                if reader.ready {
+                    if starting {
+                        reader.begin_fade();
+                    }
+                    for (index, slot) in output.iter_mut().enumerate() {
+                        *slot = f32::from_bits(
+                            self.queue[(head + index) % PLAYBACK_CAPACITY].load(Ordering::Relaxed),
+                        );
+                    }
+                    reader.apply_fade(output);
+                    head += output.len();
+                } else {
+                    fade_to_silence(output, reader.last);
+                }
+            }
         }
         self.head.store(head, Ordering::Release);
         reader.last = output.last().copied().unwrap_or_default();
@@ -278,9 +394,42 @@ impl PlaybackBuffer {
 }
 
 #[cfg(any(test, target_os = "macos"))]
+impl PlaybackCursor {
+    fn reconfigure(&mut self, control: PlaybackControl) {
+        self.generation = control.generation;
+        self.target = control.target;
+        self.mode = control.mode;
+        self.ready = false;
+        self.begin_fade();
+        if let PlaybackMode::Oscillator(oscillator) = self.mode {
+            let high = oscillator.phase < oscillator.duty;
+            self.filter = PcmFilter::at_level(if high {
+                oscillator.gain
+            } else {
+                -oscillator.gain
+            });
+        }
+    }
+
+    fn begin_fade(&mut self) {
+        self.fade_from = self.last;
+        self.fade_remaining = FADE_FRAMES;
+    }
+
+    fn apply_fade(&mut self, output: &mut [f32]) {
+        let count = output.len().min(self.fade_remaining);
+        for slot in &mut output[..count] {
+            let weight = self.fade_remaining as f32 / FADE_FRAMES as f32;
+            *slot = self.fade_from * weight + *slot * (1.0 - weight);
+            self.fade_remaining -= 1;
+        }
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
 fn fade_to_silence(output: &mut [f32], last: f32) {
     for (index, slot) in output.iter_mut().enumerate() {
-        *slot = last * (1.0 - (index as f32 / 64.0).min(1.0));
+        *slot = last * (1.0 - (index as f32 / FADE_FRAMES as f32).min(1.0));
     }
 }
 
@@ -289,6 +438,8 @@ type Samples = Arc<PlaybackBuffer>;
 #[derive(Default)]
 pub struct SpeakerOutput {
     taps: Vec<(usize, f32, u16)>,
+    clock: Option<(usize, [f64; 2])>,
+    mode: PlaybackMode,
     dac: PwmDac,
     pending: Vec<f32>,
     samples: Samples,
@@ -304,8 +455,19 @@ impl SpeakerOutput {
         }
     }
 
-    pub fn configure(&mut self, sim: &Simulator, now: f64) {
+    pub fn configure(
+        &mut self,
+        sim: &Simulator,
+        now: f64,
+        running: bool,
+        deadline: impl FnOnce(usize) -> Option<f64>,
+    ) {
         self.taps = sim.speaker_taps();
+        self.clock = match self.taps.as_slice() {
+            [(net, _, _)] => sim.isolated_speaker_clock(*net),
+            _ => None,
+        };
+        self.restart(sim, now, running, deadline);
         if self.taps.is_empty() {
             self.device = None;
         } else if self.device.is_none() {
@@ -319,7 +481,6 @@ impl SpeakerOutput {
                 self.monitor.uses_device.store(true, Ordering::Release);
             }
         }
-        self.restart(sim, now);
     }
 
     pub fn status(&self, running: bool) -> AudioStatus {
@@ -335,10 +496,27 @@ impl SpeakerOutput {
     }
 
     pub fn producing(&self) -> bool {
-        !self.taps.is_empty()
+        !self.taps.is_empty() && (!self.available() || matches!(self.mode, PlaybackMode::Buffered))
     }
 
-    pub fn restart(&mut self, sim: &Simulator, now: f64) {
+    pub fn clock_index(&self) -> Option<usize> {
+        self.clock.map(|(index, _)| index)
+    }
+
+    pub fn can_resume_oscillator(&self, sim: &Simulator) -> bool {
+        matches!(self.mode, PlaybackMode::Buffered)
+            && self
+                .clock_index()
+                .is_some_and(|index| matches!(sim.source_value(index), Signal::Bits(0 | 1, 1)))
+    }
+
+    pub fn restart(
+        &mut self,
+        sim: &Simulator,
+        now: f64,
+        running: bool,
+        deadline: impl FnOnce(usize) -> Option<f64>,
+    ) {
         self.pending.clear();
         let buffer_ms = self
             .taps
@@ -346,7 +524,22 @@ impl SpeakerOutput {
             .map(|&(_, _, ms)| ms)
             .max()
             .unwrap_or(DEFAULT_SPEAKER_BUFFER_MS);
-        self.samples.reset(usize::from(buffer_ms) * 48);
+        self.mode = if !running || self.taps.is_empty() {
+            PlaybackMode::Silent
+        } else if let Some((index, durations)) = self.clock
+            && let Signal::Bits(level @ (0 | 1), 1) = sim.source_value(index)
+        {
+            let remaining = deadline(index).map_or(durations[level as usize], |end| end - now);
+            PlaybackMode::Oscillator(Oscillator::new(
+                durations,
+                remaining,
+                level == 1,
+                self.taps[0].1,
+            ))
+        } else {
+            PlaybackMode::Buffered
+        };
+        self.samples.reset(usize::from(buffer_ms) * 48, self.mode);
         self.dac.reset(now, self.level(sim));
     }
 
@@ -390,7 +583,7 @@ impl SpeakerOutput {
 
 #[cfg(target_os = "macos")]
 mod host {
-    use super::{AudioMonitor, PlaybackCursor, SAMPLE_RATE, Samples};
+    use super::{AudioMonitor, PlaybackCursor, PlaybackMode, SAMPLE_RATE, Samples};
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use std::sync::atomic::Ordering;
@@ -530,6 +723,12 @@ mod host {
             if state.samples.read(data, &mut cursor) {
                 state.monitor.underflows.fetch_add(1, Ordering::Relaxed);
             }
+            if matches!(cursor.mode, PlaybackMode::Oscillator(_)) {
+                state
+                    .monitor
+                    .oscillator_frames
+                    .fetch_add(frames, Ordering::Release);
+            }
             if let Some(history) = state.monitor.delivered.get() {
                 history.extend(data);
             }
@@ -604,7 +803,7 @@ mod tests {
         assert!(!buffer.read(&mut output, &mut cursor));
         assert_eq!(output[100], 0.1);
 
-        buffer.reset(512);
+        buffer.reset(512, PlaybackMode::Buffered);
         assert_eq!(buffer.push(&[0.2; 256]), 0);
         assert!(!buffer.read(&mut output, &mut cursor));
         assert!(!cursor.ready);
@@ -612,6 +811,93 @@ mod tests {
         assert_eq!(buffer.push(&[0.2; 256]), 0);
         assert!(!buffer.read(&mut output, &mut cursor));
         assert_eq!(output[100], 0.2);
+    }
+
+    #[test]
+    fn playback_pulls_556_hz_without_any_simulator_samples() {
+        let reference = waveform(556.0, 0.5);
+        let half = 0.5 / 556.0;
+        let oscillator = Oscillator::new([half, half], half, false, 1.0);
+        let buffer = PlaybackBuffer::default();
+        buffer.reset(2_880, PlaybackMode::Oscillator(oscillator));
+        let mut reader = PlaybackCursor::default();
+        let mut actual = vec![0.0; 4 * SAMPLE_RATE as usize];
+        for block in actual.chunks_mut(257) {
+            assert!(!buffer.read(block, &mut reader));
+            assert!(reader.ready);
+        }
+        assert!(
+            actual[FADE_FRAMES..]
+                .iter()
+                .zip(&reference[FADE_FRAMES..])
+                .all(|(a, b)| (a - b).abs() < 1e-5)
+        );
+        assert_eq!(buffer.tail.load(Ordering::Relaxed), 0);
+        let crossings: Vec<_> = actual[4_800..]
+            .windows(2)
+            .enumerate()
+            .filter_map(|(index, pair)| (pair[0] < 0.0 && pair[1] >= 0.0).then_some(index))
+            .collect();
+        assert!((2167..=2169).contains(&crossings.len()));
+        assert!(
+            crossings
+                .windows(2)
+                .all(|pair| matches!(pair[1] - pair[0], 86 | 87))
+        );
+        if let Some(path) = std::env::var_os("LOGICRAFT_556_RENDER_CAPTURE") {
+            let pcm: Vec<_> = actual.iter().map(|sample| pcm16(*sample)).collect();
+            std::fs::write(path, listening_wav(pcm)).unwrap();
+        }
+
+        let last = reader.last;
+        buffer.reset(0, PlaybackMode::Silent);
+        let mut first = [0.0; 17];
+        let mut rest = [0.0; FADE_FRAMES];
+        assert!(!buffer.read(&mut first, &mut reader));
+        assert!(!buffer.read(&mut rest, &mut reader));
+        assert_eq!(first[0], last);
+        assert_eq!(
+            rest[0],
+            last * ((FADE_FRAMES - first.len()) as f32 / FADE_FRAMES as f32)
+        );
+        assert_eq!(rest[rest.len() - 1], 0.0);
+    }
+
+    #[test]
+    fn only_an_isolated_automatic_clock_supplies_an_oscillator() {
+        use crate::circuit::{Kind, Node, Point, Wire};
+        use crate::examples::Example;
+        let mut circuit = Example::PwmTone.circuit();
+        let route = |sim: Simulator| sim.isolated_speaker_clock(sim.speaker_taps()[0].0);
+        assert_eq!(
+            route(Simulator::new(&circuit)),
+            Some((0, circuit.nodes[0].clock_durations()))
+        );
+
+        circuit.nodes[0].realtime = false;
+        assert_eq!(route(Simulator::new(&circuit)), None);
+        circuit.nodes[0].realtime = true;
+
+        let load = Point(220, 80);
+        circuit.nodes.push(Node::new(Kind::Not, load, ""));
+        circuit.wires.push(Wire(circuit.nodes[0].pos, load));
+        assert_eq!(route(Simulator::new(&circuit)), None);
+    }
+
+    #[test]
+    fn listening_wav_fades_clip_edges_and_preserves_interior_samples() {
+        let source: Vec<_> = (1..=600).collect();
+        let wav = listening_wav(source.clone());
+        let samples: Vec<_> = wav[44..]
+            .chunks_exact(2)
+            .map(|bytes| i16::from_le_bytes(bytes.try_into().unwrap()))
+            .collect();
+        assert_eq!(samples.len(), source.len());
+        assert_eq!(samples[0], 0);
+        assert_eq!(samples.last(), Some(&0));
+        assert_eq!(samples[240..360], source[240..360]);
+        assert!(samples[100] < source[100]);
+        assert!(samples[500] < source[500]);
     }
 
     #[test]
@@ -652,7 +938,7 @@ mod tests {
     fn buffered_556_hz_audio_tolerates_bursty_production_and_reprimes_after_underflow() {
         let tone = waveform(556.0, 0.5);
         let buffer = PlaybackBuffer::default();
-        buffer.reset(2_880);
+        buffer.reset(2_880, PlaybackMode::Buffered);
         let mut reader = PlaybackCursor::default();
         let mut output = [0.0; 256];
         let mut produced = 0;

@@ -188,7 +188,7 @@ The configurable switch bank and one-dimensional LED array are Workbench compone
 
 The clock defaults to equal high and low durations. In automatic mode the high percentage is configurable from 1 to 99. The existing complete cycle length is split between those intervals. Pausing preserves the time left to the next edge.
 
-The speaker reads a one-bit net. The simulation worker integrates the settled high and low intervals into 48,000 PCM samples per second. Two low-pass stages filter the PWM carrier and AC coupling removes steady levels. A volume setting of zero mutes the speaker. On macOS the samples go to the default audio output. Screenshot mode disables playback.
+The speaker reads a one-bit net. For a single audible speaker on an isolated automatic clock, the macOS audio callback renders the oscillator at 48,000 samples per second using the clock's period and duty cycle. It carries phase across audio buffers. Other circuits buffer PCM produced by integrating their settled high and low intervals. Both paths use two low-pass stages and AC coupling. A volume setting of zero mutes the speaker. On macOS the samples go to the default audio output. Screenshot mode disables playback.
 
 ## SD card and serial interfaces
 
@@ -267,3 +267,9 @@ The D latch, ordinary buffer, and shift register are Workbench components. The D
 ## Push buttons and manual reset
 
 Digital's `Button.setPressed at 0xdaa, PC 0x000d–0x002a` drives the pressed state XOR the `activeLow` setting. Its output pin is at the component origin. The Workbench also supports toggling on each press and holding a pulse through the chosen number of rising edges. A new press restarts the count. The manual reset button uses the same modes and defaults to active low. Digital's separate automatic reset releases at initialization through `Reset.clearReset at 0xaa9`.
+
+## Analog simulation
+
+The separate analog kernel follows CircuitJS1's modified nodal analysis, linear companion models and diode tangent stamping. [The analog notes](docs/analog.md) list the pinned upstream functions, equations and supported components.
+
+The transistor models add NPN and PNP forward and reverse transport with configurable gain and saturation current. The N- and P-channel MOSFETs add square-law channel behavior, configurable channel-length modulation, and an optional source-tied body diode. The analog notes link the upstream models and list the reference voltage and current comparisons.

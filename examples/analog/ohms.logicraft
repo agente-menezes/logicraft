@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<circuit>
+  <version>1</version>
+  <logicraftAnalog stepNs="5000" integration="trapezoidal" />
+  <visualElements>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>100.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,160</string>
+        </entry>
+      </elementAttributes>
+      <pos x="320" y="220" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogVariableRail</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>5.0</double>
+        </entry>
+        <entry>
+          <string>rotation</string>
+          <rotation rotation="2" />
+        </entry>
+      </elementAttributes>
+      <pos x="380" y="220" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogGround</elementName>
+      <elementAttributes />
+      <pos x="320" y="420" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>1000.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,160</string>
+        </entry>
+      </elementAttributes>
+      <pos x="440" y="220" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogGround</elementName>
+      <elementAttributes />
+      <pos x="440" y="420" />
+    </visualElement>
+  </visualElements>
+  <wires>
+    <wire>
+      <p1 x="320" y="380" />
+      <p2 x="320" y="420" />
+    </wire>
+    <wire>
+      <p1 x="440" y="380" />
+      <p2 x="440" y="420" />
+    </wire>
+    <wire>
+      <p1 x="380" y="220" />
+      <p2 x="440" y="220" />
+    </wire>
+    <wire>
+      <p1 x="320" y="220" />
+      <p2 x="380" y="220" />
+    </wire>
+  </wires>
+</circuit>

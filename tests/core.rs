@@ -1,3 +1,6 @@
+#[path = "../src/analog.rs"]
+#[allow(dead_code)]
+mod analog;
 #[path = "../src/bus.rs"]
 #[allow(dead_code)]
 mod bus;

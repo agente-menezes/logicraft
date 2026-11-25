@@ -1,3 +1,4 @@
+mod analog;
 mod audio;
 mod bus;
 mod chips;

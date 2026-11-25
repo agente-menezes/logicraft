@@ -5,17 +5,15 @@ pub const KEY_BITS: u8 = KEYS.len() as u8;
 pub enum KeypadMode {
     #[default]
     Bus,
-    Pins,
     Tone,
 }
 
 impl KeypadMode {
-    pub const ALL: [Self; 3] = [Self::Bus, Self::Tone, Self::Pins];
+    pub const ALL: [Self; 2] = [Self::Bus, Self::Tone];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Bus => "12-bit key bus",
-            Self::Pins => "Individual pins",
             Self::Tone => "Telephone tone (PWM)",
         }
     }

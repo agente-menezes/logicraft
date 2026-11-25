@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<circuit>
+  <version>1</version>
+  <logicraftAnalog stepNs="5000" integration="trapezoidal" />
+  <visualElements>
+    <visualElement>
+      <elementName>AnalogProbe</elementName>
+      <elementAttributes>
+        <entry>
+          <string>rotation</string>
+          <rotation rotation="1" />
+        </entry>
+        <entry>
+          <string>Label</string>
+          <string>V1</string>
+        </entry>
+      </elementAttributes>
+      <pos x="500" y="200" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogGround</elementName>
+      <elementAttributes />
+      <pos x="500" y="360" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>187.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 200,0</string>
+        </entry>
+      </elementAttributes>
+      <pos x="300" y="200" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogInductor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>0.06545</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogSeriesResistance</string>
+          <double>0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogExtra0</string>
+          <double>0.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,160</string>
+        </entry>
+      </elementAttributes>
+      <pos x="500" y="200" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogSweep</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>5.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogExtra0</string>
+          <double>20.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogExtra1</string>
+          <double>1000.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogExtra2</string>
+          <double>0.1</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogExtra3</string>
+          <double>1</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogExtra4</string>
+          <double>1</double>
+        </entry>
+        <entry>
+          <string>rotation</string>
+          <rotation rotation="3" />
+        </entry>
+      </elementAttributes>
+      <pos x="300" y="200" />
+    </visualElement>
+  </visualElements>
+  <wires />
+</circuit>

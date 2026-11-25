@@ -1,0 +1,221 @@
+<?xml version="1.0" encoding="utf-8"?>
+<circuit>
+  <version>1</version>
+  <logicraftAnalog stepNs="5000" integration="trapezoidal" />
+  <visualElements>
+    <visualElement>
+      <elementName>AnalogDcVoltage</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>5.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,400</string>
+        </entry>
+      </elementAttributes>
+      <pos x="120" y="60" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogSwitch</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogPosition</string>
+          <int>1</int>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,100</string>
+        </entry>
+      </elementAttributes>
+      <pos x="240" y="60" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogSwitch</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogPosition</string>
+          <int>0</int>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,100</string>
+        </entry>
+      </elementAttributes>
+      <pos x="360" y="60" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogSwitch</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogPosition</string>
+          <int>1</int>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,100</string>
+        </entry>
+      </elementAttributes>
+      <pos x="480" y="60" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>100.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,80</string>
+        </entry>
+      </elementAttributes>
+      <pos x="240" y="160" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>400.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,80</string>
+        </entry>
+      </elementAttributes>
+      <pos x="360" y="160" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>800.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,80</string>
+        </entry>
+      </elementAttributes>
+      <pos x="480" y="160" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogSwitch</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogPosition</string>
+          <int>1</int>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,100</string>
+        </entry>
+      </elementAttributes>
+      <pos x="360" y="280" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogSwitch</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogPosition</string>
+          <int>0</int>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,100</string>
+        </entry>
+      </elementAttributes>
+      <pos x="240" y="280" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>600.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,80</string>
+        </entry>
+      </elementAttributes>
+      <pos x="240" y="380" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>200.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,80</string>
+        </entry>
+      </elementAttributes>
+      <pos x="360" y="380" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogSwitch</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogPosition</string>
+          <int>0</int>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,180</string>
+        </entry>
+      </elementAttributes>
+      <pos x="480" y="280" />
+    </visualElement>
+  </visualElements>
+  <wires>
+    <wire>
+      <p1 x="120" y="60" />
+      <p2 x="240" y="60" />
+    </wire>
+    <wire>
+      <p1 x="240" y="60" />
+      <p2 x="360" y="60" />
+    </wire>
+    <wire>
+      <p1 x="360" y="60" />
+      <p2 x="480" y="60" />
+    </wire>
+    <wire>
+      <p1 x="240" y="240" />
+      <p2 x="360" y="240" />
+    </wire>
+    <wire>
+      <p1 x="360" y="240" />
+      <p2 x="480" y="240" />
+    </wire>
+    <wire>
+      <p1 x="360" y="280" />
+      <p2 x="360" y="240" />
+    </wire>
+    <wire>
+      <p1 x="360" y="280" />
+      <p2 x="480" y="280" />
+    </wire>
+    <wire>
+      <p1 x="360" y="280" />
+      <p2 x="240" y="280" />
+    </wire>
+    <wire>
+      <p1 x="120" y="460" />
+      <p2 x="240" y="460" />
+    </wire>
+    <wire>
+      <p1 x="240" y="460" />
+      <p2 x="360" y="460" />
+    </wire>
+    <wire>
+      <p1 x="360" y="460" />
+      <p2 x="480" y="460" />
+    </wire>
+  </wires>
+</circuit>

@@ -4,6 +4,9 @@
 
 #![allow(dead_code, unused_imports)] // The benchmark uses a subset of the application modules.
 
+#[path = "../src/analog.rs"]
+#[allow(dead_code)]
+mod analog;
 #[path = "../src/bus.rs"]
 mod bus;
 #[path = "../src/chips.rs"]

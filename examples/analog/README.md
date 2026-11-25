@@ -1,0 +1,3 @@
+# CircuitJS1 example ports
+
+These Logicraft schematics adapt the circuit topologies, geometry and parameters from the corresponding files under `ts/public/circuits` in [CircuitJS1 revision 602b43a](https://github.com/pfalstad/circuitjs1/tree/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/public/circuits). The original CircuitJS1 data is credited to Paul Falstad, Iain Sharp, and contributors and is distributed under the terms in [COPYING.txt](COPYING.txt). The Logicraft app draws its own symbols and interactive controls. The [analog documentation](../../docs/analog.md) describes the electrical comparisons.

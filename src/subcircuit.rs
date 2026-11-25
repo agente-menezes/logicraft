@@ -55,6 +55,9 @@ impl Module {
     }
 
     pub(crate) fn from_circuit(path: PathBuf, circuit: Circuit, xml: &str) -> Result<Self, String> {
+        if circuit.analog.is_some() {
+            return Err("Analog circuits cannot be inserted as digital subcircuits.".into());
+        }
         let document = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
         let attributes = document
             .root_element()

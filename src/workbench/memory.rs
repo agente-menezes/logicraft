@@ -537,13 +537,14 @@ mod tests {
         let mut labels = Vec::new();
         for _ in 0..3 {
             viewer.select(len - 1, 6, true);
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0))),
                     ..Default::default()
                 },
                 |_| assert!(viewer.show(&ctx, &node, None, true)),
             );
+            output.textures_delta.clear();
             labels.extend(
                 output
                     .shapes

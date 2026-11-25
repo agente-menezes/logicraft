@@ -1,0 +1,1744 @@
+//! Rust implementation of CircuitJS1's modified nodal analysis and transient
+//! companion models. See docs/analog.md for upstream references.
+
+use crate::circuit::connections::{NetGroups, NetPoints};
+use crate::circuit::{Circuit, Kind, Point, Wire};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+const MAX_UNKNOWNS: usize = 512;
+const TRACE_SAMPLES: usize = 2048;
+pub const TRACE_CHANNELS: usize = 4;
+const FLOATING_CONDUCTANCE: f64 = 1.0 / 1e8;
+const THERMAL_VOLTAGE: f64 = 0.025865;
+
+#[path = "analog_examples.rs"]
+pub mod examples;
+#[path = "analog_geometry.rs"]
+pub(crate) mod geometry;
+#[path = "analog_parts.rs"]
+mod parts;
+#[path = "analog_transistors.rs"]
+mod transistors;
+#[path = "analog_wire_flow.rs"]
+pub mod wire_flow;
+pub use parts::{PORTS, Part};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Parameters {
+    value: u64,
+    frequency: u64,
+    series_resistance: u64,
+    extra: [u64; parts::EXTRA_FIELDS],
+    geometry: Option<[Point; PORTS]>,
+}
+
+impl Parameters {
+    pub fn new(kind: Kind) -> Self {
+        let value = match kind {
+            Kind::Analog(part) => part.parameter().map_or(0.0, |(_, value, _)| value),
+            _ => 0.0,
+        };
+        let mut extra = [0; parts::EXTRA_FIELDS];
+        if let Kind::Analog(part) = kind {
+            for (slot, field) in extra.iter_mut().zip(part.extras()) {
+                *slot = field.default.to_bits();
+            }
+        }
+        Self {
+            extra,
+            geometry: None,
+            value: value.to_bits(),
+            frequency: 40.0_f64.to_bits(),
+            series_resistance: match kind {
+                Kind::Analog(Part::Inductor) => 1.0_f64,
+                Kind::Analog(Part::Led) => 0.042_f64,
+                _ => 0.0_f64,
+            }
+            .to_bits(),
+        }
+    }
+
+    pub fn value(self) -> f64 {
+        f64::from_bits(self.value)
+    }
+
+    pub fn set_value(&mut self, part: Part, value: f64) {
+        if let Some((_, _, range)) = part.parameter()
+            && range.contains(&value)
+        {
+            self.value = value.to_bits();
+        }
+    }
+
+    pub fn extra(self, index: usize) -> f64 {
+        f64::from_bits(self.extra[index])
+    }
+
+    pub fn set_extra(&mut self, part: Part, index: usize, value: f64) {
+        if let Some(field) = part.extras().get(index)
+            && (field.min..=field.max).contains(&value)
+        {
+            self.extra[index] = value.to_bits();
+        }
+    }
+
+    pub fn geometry(self) -> Option<[Point; PORTS]> {
+        self.geometry
+    }
+
+    pub fn clear_geometry(&mut self) {
+        self.geometry = None;
+    }
+
+    pub fn set_geometry(&mut self, part: Part, pins: &[Point]) {
+        if pins.len() == part.terminals()
+            && pins
+                .iter()
+                .all(|p| p.0.abs_diff(0) <= 10000 && p.1.abs_diff(0) <= 10000)
+        {
+            let mut geometry = [Point(0, 0); PORTS];
+            geometry[..pins.len()].copy_from_slice(pins);
+            self.geometry = Some(geometry);
+        }
+    }
+
+    pub fn series_resistance(self) -> f64 {
+        f64::from_bits(self.series_resistance)
+    }
+
+    pub fn set_series_resistance(&mut self, value: f64) {
+        if (0.0..=1e9).contains(&value) {
+            self.series_resistance = value.to_bits();
+        }
+    }
+
+    pub fn frequency(self) -> f64 {
+        f64::from_bits(self.frequency)
+    }
+
+    pub fn set_frequency(&mut self, value: f64) {
+        if (0.01..=1e6).contains(&value) {
+            self.frequency = value.to_bits();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Settings {
+    pub step_ns: u32,
+    pub trapezoidal: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            step_ns: 5000,
+            trapezoidal: true,
+        }
+    }
+}
+
+impl Settings {
+    pub const STEP_RANGE: std::ops::RangeInclusive<u32> = 100..=10_000_000;
+
+    pub fn step(self) -> f64 {
+        self.step_ns as f64 * 1e-9
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraceTarget {
+    Voltage(Point),
+    VoltageBetween(Point, Point),
+    Current(usize),
+}
+
+impl TraceTarget {
+    pub fn unit(self) -> &'static str {
+        match self {
+            Self::Voltage(_) | Self::VoltageBetween(_, _) => "V",
+            Self::Current(_) => "A",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraceChannel {
+    pub target: TraceTarget,
+    pub label: String,
+}
+
+pub type TraceChannels = [Option<TraceChannel>; TRACE_CHANNELS];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TraceRow {
+    pub time: f64,
+    pub values: [Option<f64>; TRACE_CHANNELS],
+}
+
+#[derive(Clone, Default)]
+pub struct Sample {
+    pub time: f64,
+    pub active: bool,
+    pub switches: Vec<Option<u64>>,
+    pub(crate) voltage_nodes: Arc<HashMap<Point, Option<usize>>>,
+    pub(crate) node_values: Vec<f64>,
+    pub currents: Vec<Option<f64>>,
+    pub error: Option<&'static str>,
+    pub floating: usize,
+    pub wire_flow: Vec<wire_flow::Segment>,
+    pub pin_currents: Vec<[f64; PORTS]>,
+    pub trace_channels: TraceChannels,
+    pub trace: VecDeque<TraceRow>,
+}
+
+impl Sample {
+    pub fn measurement(&self, target: TraceTarget) -> Option<f64> {
+        match target {
+            TraceTarget::Voltage(point) => self.voltage(point),
+            TraceTarget::VoltageBetween(a, b) => Some(self.voltage(a)? - self.voltage(b)?),
+            TraceTarget::Current(index) => self.currents.get(index).copied().flatten(),
+        }
+    }
+
+    pub fn wire_current(&self, wire: Wire, coordinate: f32) -> Option<f64> {
+        let Point(dx, dy) = wire.1.sub(wire.0);
+        let axis = |Point(x, y)| if dx.abs() >= dy.abs() { x } else { y };
+        self.wire_flow
+            .iter()
+            .filter_map(|segment| {
+                if !wire.contains(segment.start) || !wire.contains(segment.end) {
+                    return None;
+                }
+                let a = axis(segment.start);
+                let b = axis(segment.end);
+                let (low, high) = (a.min(b), a.max(b));
+                ((low as f32..=high as f32).contains(&coordinate)).then_some((low, segment.current))
+            })
+            .max_by_key(|&(low, _)| low)
+            .map(|(_, current)| current)
+    }
+
+    pub fn voltage(&self, point: Point) -> Option<f64> {
+        if self.error.is_some() {
+            return None;
+        }
+        node_voltage(&self.voltage_nodes, &self.node_values, point)
+    }
+}
+
+fn node_voltage(
+    nodes: &HashMap<Point, Option<usize>>,
+    values: &[f64],
+    point: Point,
+) -> Option<f64> {
+    nodes
+        .get(&point)
+        .map(|index| index.map_or(0.0, |i| values[i]))
+}
+
+#[derive(Clone, Copy)]
+struct Branch {
+    kind: Part,
+    terminals: [Option<usize>; 2],
+    controls: [Option<usize>; 2],
+    secondary: Option<([Option<usize>; 2], f64)>,
+    internal: Option<([Option<usize>; 2], f64)>,
+    source: Option<usize>,
+    conductance: f64,
+    series_resistance: f64,
+    history_scale: f64,
+    position: Option<u64>,
+    closed: bool,
+    value: f64,
+    frequency: f64,
+    extra: [f64; parts::EXTRA_FIELDS],
+    sweep_phase: f64,
+    sweep_frequency: f64,
+    sweep_direction: f64,
+    last_voltage: f64,
+    last_current: f64,
+}
+
+impl Branch {
+    fn voltage(self, x: &[f64]) -> f64 {
+        let [a, b] = self.terminals.map(|pin| pin.map_or(0.0, |i| x[i]));
+        a - b
+    }
+
+    fn history(self, trapezoidal: bool) -> f64 {
+        match self.kind {
+            Part::Capacitor => {
+                -self.conductance * self.last_voltage
+                    - if trapezoidal {
+                        self.history_scale * self.last_current
+                    } else {
+                        0.0
+                    }
+            }
+            Part::Inductor => {
+                self.history_scale * self.last_current
+                    + if trapezoidal {
+                        self.conductance * self.last_voltage
+                    } else {
+                        0.0
+                    }
+            }
+            Part::Current => self.value * 1e-3,
+            _ => 0.0,
+        }
+    }
+    fn nonlinear(self) -> bool {
+        self.kind.junction()
+            || self.kind.transistor()
+            || matches!(self.kind, Part::OpAmp | Part::AnalogSwitch)
+    }
+
+    fn source_voltage(self, time: f64) -> f64 {
+        use std::f64::consts::TAU;
+        if !self.kind.is_voltage_source() {
+            return 0.0;
+        }
+        if self.kind == Part::Sweep {
+            return self.value * self.sweep_phase.sin();
+        }
+        if !self.kind.periodic() {
+            return self.value;
+        }
+        let phase = (self.frequency * time + self.extra[1] / 360.0).rem_euclid(1.0);
+        let waveform = match self.kind {
+            Part::AcVoltage | Part::AcRail => (TAU * phase).sin(),
+            Part::SawVoltage => 2.0 * phase - 1.0,
+            Part::TriangleVoltage => 1.0 - 4.0 * (phase - 0.5).abs(),
+            Part::SquareVoltage | Part::SquareRail | Part::PulseVoltage => {
+                let duty = self.extra[2] / 100.0;
+                let edge = (self.extra[3] * 1e-6 * self.frequency).min(2.0 * duty.min(1.0 - duty));
+                let high = if duty <= 0.0 || duty >= 1.0 {
+                    duty
+                } else if edge == 0.0 {
+                    f64::from(phase <= duty)
+                } else {
+                    let half = edge / 2.0;
+                    if phase < half {
+                        0.5 + phase / edge
+                    } else if phase < duty - half {
+                        1.0
+                    } else if phase < duty + half {
+                        0.5 - (phase - duty) / edge
+                    } else if phase < 1.0 - half {
+                        0.0
+                    } else {
+                        0.5 + (phase - 1.0) / edge
+                    }
+                };
+                if self.kind == Part::PulseVoltage {
+                    high
+                } else {
+                    2.0 * high - 1.0
+                }
+            }
+            _ => unreachable!("periodic source without a waveform"),
+        };
+        waveform * self.value + self.extra[0]
+    }
+
+    fn advance_sweep(&mut self, dt: f64) {
+        let [start, end, duration, logarithmic, bidirectional] = self.extra;
+        self.sweep_phase = (self.sweep_phase + std::f64::consts::TAU * self.sweep_frequency * dt)
+            .rem_euclid(std::f64::consts::TAU);
+        if start >= end {
+            return;
+        }
+        let fraction = self.sweep_direction * dt / duration;
+        self.sweep_frequency = if logarithmic == 0.0 {
+            self.sweep_frequency + (end - start) * fraction
+        } else {
+            self.sweep_frequency * (end / start).powf(fraction)
+        };
+        if self.sweep_direction > 0.0 && self.sweep_frequency >= end {
+            if bidirectional != 0.0 {
+                self.sweep_direction = -1.0;
+            } else {
+                self.sweep_frequency = start;
+            }
+        } else if self.sweep_direction < 0.0 && self.sweep_frequency <= start {
+            self.sweep_direction = 1.0;
+        }
+    }
+
+    fn diode(self, voltage: f64) -> (f64, f64) {
+        let leakage = self.extra[0];
+        let scale = self.extra[1] * THERMAL_VOLTAGE;
+        let (mut current, mut slope) = exponential(voltage, leakage, scale);
+        if self.kind == Part::Zener && voltage < 0.0 {
+            let reverse = ((-voltage - self.zener_offset()) / THERMAL_VOLTAGE)
+                .min(80.0)
+                .exp();
+            current -= leakage * reverse;
+            slope += leakage * reverse / THERMAL_VOLTAGE;
+        }
+        (current, slope)
+    }
+
+    fn zener_offset(self) -> f64 {
+        self.value - THERMAL_VOLTAGE * (0.005 / self.extra[0] - 1.0).ln()
+    }
+
+    fn limit_diode(self, target: f64, previous: f64) -> f64 {
+        if self.kind == Part::Zener && target < 0.0 {
+            let offset = self.zener_offset();
+            -(limit_forward(
+                -target - offset,
+                -previous - offset,
+                self.extra[0],
+                THERMAL_VOLTAGE,
+            ) + offset)
+        } else {
+            limit_forward(
+                target,
+                previous,
+                self.extra[0],
+                self.extra[1] * THERMAL_VOLTAGE,
+            )
+        }
+    }
+
+    fn opamp_tangent(self, input: f64) -> (f64, f64) {
+        let lower = self.extra[0].min(self.extra[1]);
+        let upper = self.extra[0].max(self.extra[1]);
+        let midpoint = (lower + upper) * 0.5;
+        let projected = midpoint + self.value * input;
+        if projected < lower || projected > upper {
+            let limit = projected.clamp(lower, upper);
+            let slope = 1e-4;
+            (slope, limit - slope * (limit - midpoint) / self.value)
+        } else {
+            (self.value, midpoint)
+        }
+    }
+
+    fn switch_conductance(self, solution: &[f64]) -> f64 {
+        let closed =
+            (difference(self.controls, solution) >= self.extra[1]) ^ (self.extra[2] != 0.0);
+        if closed {
+            self.value.recip()
+        } else if self.extra[3] != 0.0 {
+            0.0
+        } else {
+            self.extra[0].recip()
+        }
+    }
+}
+
+fn exponential(voltage: f64, saturation: f64, scale: f64) -> (f64, f64) {
+    let exponent = (voltage / scale).min(80.0);
+    (
+        saturation * exponent.exp_m1(),
+        saturation * exponent.exp() / scale,
+    )
+}
+
+fn limit_forward(target: f64, old: f64, saturation: f64, scale: f64) -> f64 {
+    let critical = scale * (scale / (std::f64::consts::SQRT_2 * saturation)).ln();
+    if target > critical && target - old > 2.0 * scale {
+        let old = old.max(0.0);
+        old + scale * ((target - old) / scale).ln_1p()
+    } else {
+        target
+    }
+}
+
+fn difference(terminals: [Option<usize>; 2], vector: &[f64]) -> f64 {
+    let [a, b] = terminals.map(|terminal| terminal.map_or(0.0, |index| vector[index]));
+    a - b
+}
+
+#[derive(Clone)]
+struct Matrix {
+    size: usize,
+    cells: Vec<f64>,
+}
+
+impl Matrix {
+    fn zero(size: usize) -> Self {
+        Self {
+            size,
+            cells: vec![0.0; size * size],
+        }
+    }
+
+    fn add(&mut self, row: Option<usize>, column: Option<usize>, value: f64) {
+        if let (Some(row), Some(column)) = (row, column) {
+            self.cells[row * self.size + column] += value;
+        }
+    }
+
+    fn conductance(&mut self, [a, b]: [Option<usize>; 2], g: f64) {
+        self.add(a, a, g);
+        self.add(b, b, g);
+        self.add(a, b, -g);
+        self.add(b, a, -g);
+    }
+
+    fn voltage_source(&mut self, [a, b]: [Option<usize>; 2], source: usize) {
+        self.add(a, Some(source), 1.0);
+        self.add(b, Some(source), -1.0);
+        self.add(Some(source), a, 1.0);
+        self.add(Some(source), b, -1.0);
+    }
+
+    fn factor(mut self) -> Option<Lu> {
+        let n = self.size;
+        let mut swaps = Vec::with_capacity(n);
+        for k in 0..n {
+            let pivot = (k..n).max_by(|&a, &b| {
+                self.cells[a * n + k]
+                    .abs()
+                    .total_cmp(&self.cells[b * n + k].abs())
+            })?;
+            let diagonal = self.cells[pivot * n + k];
+            if !diagonal.is_finite() || diagonal.abs() < 1e-24 {
+                return None;
+            }
+            swaps.push(pivot);
+            if pivot != k {
+                for j in 0..n {
+                    self.cells.swap(k * n + j, pivot * n + j);
+                }
+            }
+            for i in k + 1..n {
+                let index = i * n + k;
+                if self.cells[index] == 0.0 {
+                    continue;
+                }
+                self.cells[index] /= diagonal;
+                let scale = self.cells[index];
+                for j in k + 1..n {
+                    self.cells[i * n + j] -= scale * self.cells[k * n + j];
+                }
+            }
+        }
+        Some(Lu {
+            matrix: self,
+            swaps,
+        })
+    }
+}
+
+struct Lu {
+    matrix: Matrix,
+    swaps: Vec<usize>,
+}
+
+impl Lu {
+    fn solve(&self, x: &mut [f64]) {
+        let n = self.matrix.size;
+        for (k, &pivot) in self.swaps.iter().enumerate() {
+            x.swap(k, pivot);
+        }
+        for i in 0..n {
+            for j in 0..i {
+                x[i] -= self.matrix.cells[i * n + j] * x[j];
+            }
+        }
+        for i in (0..n).rev() {
+            for j in i + 1..n {
+                x[i] -= self.matrix.cells[i * n + j] * x[j];
+            }
+            x[i] /= self.matrix.cells[i * n + i];
+        }
+    }
+}
+
+fn stamp_current(rhs: &mut [f64], [a, b]: [Option<usize>; 2], current: f64) {
+    if let Some(a) = a {
+        rhs[a] -= current;
+    }
+    if let Some(b) = b {
+        rhs[b] += current;
+    }
+}
+
+pub struct Solver {
+    flow_topology: wire_flow::Topology,
+    flow_shunts: Vec<(usize, usize)>,
+    settings: Settings,
+    branches: Vec<Option<Branch>>,
+    points: Arc<HashMap<Point, Option<usize>>>,
+    base: Matrix,
+    factor: Option<Lu>,
+    nonlinear: bool,
+    solution: Vec<f64>,
+    rhs: Vec<f64>,
+    candidate: Vec<f64>,
+
+    time: f64,
+    error: Option<&'static str>,
+    floating: usize,
+    trace_channels: TraceChannels,
+    trace: VecDeque<TraceRow>,
+    trace_stride: u32,
+    trace_count: u32,
+}
+
+impl Solver {
+    pub fn new(circuit: &Circuit, settings: Settings) -> Self {
+        let mut solver = Self {
+            flow_topology: wire_flow::Topology::default(),
+            flow_shunts: Vec::new(),
+            settings,
+            branches: Vec::new(),
+            points: Arc::default(),
+            base: Matrix::zero(0),
+            factor: None,
+            nonlinear: false,
+            solution: Vec::new(),
+            rhs: Vec::new(),
+            candidate: Vec::new(),
+
+            time: 0.0,
+            error: None,
+            floating: 0,
+            trace_channels: TraceChannels::default(),
+            trace: VecDeque::new(),
+            trace_stride: (20e-6 / settings.step()).ceil().max(1.0) as u32,
+            trace_count: 0,
+        };
+        solver.error = solver.compile(circuit).err();
+        solver
+    }
+
+    fn compile(&mut self, circuit: &Circuit) -> Result<(), &'static str> {
+        let mut points = NetPoints::new(1); // ID zero represents ground.
+        for wire in &circuit.wires {
+            points.intern(wire.0);
+            points.intern(wire.1);
+        }
+        let pins: Vec<[usize; PORTS]> = circuit
+            .nodes
+            .iter()
+            .map(|node| {
+                let mut ids = [0; PORTS];
+                for (id, (_, point)) in ids.iter_mut().zip(node.positioned_pins()) {
+                    *id = points.intern(point);
+                }
+                ids
+            })
+            .collect();
+        let (points, mut closure) = points.finish();
+        let mut ordered: Vec<_> = points.into_iter().collect();
+        ordered.sort_unstable_by_key(|&(point, _)| point);
+        let mut segments = HashSet::new();
+        for wire in &circuit.wires {
+            let (start, end) = (wire.0.min(wire.1), wire.0.max(wire.1));
+            let low = ordered.partition_point(|&(point, _)| point < start);
+            let high = ordered.partition_point(|&(point, _)| point <= end);
+            let mut previous: Option<usize> = None;
+            // Sorted points follow the segment in order, including vertical wires.
+            for &(point, id) in &ordered[low..high] {
+                if wire.contains(point) {
+                    if let Some(a) = previous {
+                        closure.join_lowest(a, id);
+                        segments.insert((a.min(id), a.max(id)));
+                    }
+                    previous = Some(id);
+                }
+            }
+        }
+        let mut grounds = HashSet::new();
+        let mut explicit_ground = false;
+        let mut rail = false;
+        let mut fallback = None;
+        for (node, pins) in circuit.nodes.iter().zip(&pins) {
+            let Kind::Analog(kind) = node.kind else {
+                continue;
+            };
+            explicit_ground |= kind == Part::Ground;
+            rail |= kind.is_voltage_source() && kind.terminals() == 1;
+            if kind == Part::Ground {
+                grounds.insert(pins[0]);
+                closure.join_lowest(0, pins[0]);
+            } else if kind.is_voltage_source() && kind.terminals() == 2 {
+                fallback.get_or_insert(pins[1]);
+            }
+        }
+        if !explicit_ground
+            && !rail
+            && let Some(fallback) = fallback
+        {
+            closure.join_lowest(0, fallback);
+        }
+
+        let mut indices = HashMap::new();
+        let mut physical_points = vec![Point(0, 0); closure.len()];
+        for &(point, id) in &ordered {
+            physical_points[id] = point;
+        }
+        self.flow_topology =
+            wire_flow::Topology::new(physical_points, pins.clone(), segments, grounds);
+        let mut flow_vertices = Vec::new();
+        let mut resolve = |id| {
+            let root = closure.root(id);
+            let next = indices.len();
+            (root != 0).then(|| *indices.entry(root).or_insert(next))
+        };
+        let points = ordered
+            .into_iter()
+            .map(|(point, id)| {
+                let net = resolve(id);
+                if let Some(index) = net {
+                    if index == flow_vertices.len() {
+                        flow_vertices.push(id);
+                    }
+                }
+                (point, net)
+            })
+            .collect();
+        self.points = Arc::new(points);
+        let pins = pins
+            .into_iter()
+            .map(|row| row.map(&mut resolve))
+            .collect::<Vec<_>>();
+        let node_count = indices.len();
+        let mut branches = Vec::with_capacity(circuit.nodes.len());
+        let mut next_index = node_count;
+        for (node, pins) in circuit.nodes.iter().zip(pins) {
+            let Kind::Analog(kind) = node.kind else {
+                branches.push(None);
+                continue;
+            };
+            let analog = node.analog;
+            let extra = std::array::from_fn(|i| analog.extra(i));
+            let value = analog.value();
+            let dt = self.settings.step();
+            let integration = if self.settings.trapezoidal { 2.0 } else { 1.0 };
+            let series_resistance = analog.series_resistance();
+            let mut terminals = [pins[0], pins[1]];
+            let mut controls = [None; 2];
+            let mut secondary = None;
+            let mut internal = None;
+            let position = kind.mechanical().then_some(node.initial);
+            let closed = match kind {
+                Part::Spdt => node.initial < 2,
+                Part::PushSwitch | Part::Switch => node.initial != 0,
+                _ => false,
+            };
+            let companion = match kind {
+                Part::Resistor => 1.0 / value,
+                Part::Capacitor => integration * value * 1e-6 / dt,
+                Part::Inductor => dt / (integration * value),
+                Part::Photoresistor => 1.0 / ((10001.0 - value) * 10.0).round().max(1.0),
+                Part::Thermistor => {
+                    let [r25, r50, ..]: [f64; parts::EXTRA_FIELDS] = extra;
+                    let k25 = 298.15_f64.recip();
+                    let beta = (r25.ln() - r50.ln()) / (k25 - 323.15_f64.recip());
+                    (r25 * (beta * ((273.15 + value).recip() - k25)).exp())
+                        .round()
+                        .max(1.0)
+                        .recip()
+                }
+                Part::DifferentialProbe if value > 0.0 => value.recip(),
+                Part::Potentiometer => {
+                    let position = extra[0] / 100.0;
+                    terminals = [pins[0], pins[2]];
+                    secondary = Some(([pins[1], pins[2]], (value * (1.0 - position)).recip()));
+                    (value * position).recip()
+                }
+                Part::AnalogSwitch => {
+                    controls = [pins[2], None];
+                    0.0
+                }
+                Part::Vcvs | Part::Vccs => {
+                    terminals = [pins[2], pins[3]];
+                    controls = [pins[0], pins[1]];
+                    0.0
+                }
+                part if part.transistor() => {
+                    terminals = [pins[1], pins[2]];
+                    controls = [pins[0], None];
+                    0.0
+                }
+                Part::OpAmp => {
+                    terminals = [pins[2], None];
+                    controls = [pins[1], pins[0]];
+                    0.0
+                }
+                part if part.mechanical() => {
+                    if kind == Part::Spdt && closed {
+                        terminals[1] = pins[1 + node.initial as usize];
+                    }
+                    if closed && value > 0.0 {
+                        value.recip()
+                    } else {
+                        0.0
+                    }
+                }
+                part if part.junction() && series_resistance > 0.0 => {
+                    let pin = Some(next_index);
+                    next_index += 1;
+                    internal = Some(([pin, terminals[1]], series_resistance.recip()));
+                    terminals[1] = pin;
+                    0.0
+                }
+                _ => 0.0,
+            };
+            let source = (kind.is_voltage_source()
+                || matches!(kind, Part::Vcvs | Part::OpAmp)
+                || (closed && value == 0.0 || kind == Part::Ammeter)
+                    && terminals[0] != terminals[1])
+                .then(|| {
+                    let index = next_index;
+                    next_index += 1;
+                    index
+                });
+            let dynamic_resistance = matches!(kind, Part::Capacitor | Part::Inductor)
+                .then_some(series_resistance)
+                .unwrap_or(0.0);
+            let history_scale = 1.0 / (1.0 + companion * dynamic_resistance);
+            branches.push(Some(Branch {
+                kind,
+                terminals,
+                controls,
+                source,
+                conductance: companion * history_scale,
+                secondary,
+                internal,
+                series_resistance: dynamic_resistance,
+                history_scale,
+                position,
+                closed,
+                value,
+                extra,
+                frequency: analog.frequency(),
+                sweep_phase: 0.0,
+                sweep_frequency: extra[0],
+                sweep_direction: 1.0,
+                last_voltage: if kind == Part::Capacitor {
+                    extra[0]
+                } else {
+                    0.0
+                },
+                last_current: if kind == Part::Inductor {
+                    extra[0]
+                } else {
+                    0.0
+                },
+            }));
+        }
+        let size = next_index;
+        if size > MAX_UNKNOWNS {
+            return Err("Analog matrix exceeds 512 unknowns.");
+        }
+        let mut connected = NetGroups::new(size + 1);
+        let mut matrix = Matrix::zero(size);
+        for branch in branches.iter().flatten() {
+            let node_index = |pin: Option<usize>| pin.map_or(0, |i| i + 1);
+            let mut connect =
+                |[a, b]: [Option<usize>; 2]| connected.join_lowest(node_index(a), node_index(b));
+            if branch.conductance > 0.0 {
+                matrix.conductance(branch.terminals, branch.conductance);
+                connect(branch.terminals);
+            }
+            for (pins, g) in [branch.secondary, branch.internal].into_iter().flatten() {
+                matrix.conductance(pins, g);
+                connect(pins);
+            }
+            if let Some(source) = branch.source {
+                matrix.voltage_source(branch.terminals, source);
+                if branch.kind == Part::Vcvs {
+                    let [plus, minus] = branch.controls;
+                    matrix.add(Some(source), plus, -branch.value);
+                    matrix.add(Some(source), minus, branch.value);
+                }
+                connect(branch.terminals);
+            }
+            if branch.kind == Part::Vccs {
+                let [a, b] = branch.terminals;
+                let [plus, minus] = branch.controls;
+                matrix.add(a, plus, branch.value);
+                matrix.add(a, minus, -branch.value);
+                matrix.add(b, plus, -branch.value);
+                matrix.add(b, minus, branch.value);
+            }
+            if branch.kind.junction()
+                || branch.kind == Part::AnalogSwitch
+                || branch.kind.transistor()
+            {
+                if branch.kind.bipolar() {
+                    connect([branch.controls[0], branch.terminals[0]]);
+                }
+                connect(branch.terminals);
+            }
+            if branch.kind == Part::AnalogSwitch && branch.extra[3] != 0.0 {
+                for pin in branch.terminals {
+                    matrix.conductance([pin, None], branch.extra[0].recip());
+                    connect([pin, None]);
+                }
+            }
+            self.nonlinear |= branch.nonlinear();
+        }
+        let internal_pins = branches
+            .iter()
+            .flatten()
+            .filter_map(|branch| branch.internal.and_then(|(pins, _)| pins[0]));
+        for i in (0..node_count).chain(internal_pins) {
+            if connected.root(i + 1) == i + 1 {
+                matrix.conductance([Some(i), None], FLOATING_CONDUCTANCE);
+                if let Some(&point) = flow_vertices.get(i) {
+                    self.flow_shunts.push((point, i));
+                }
+                self.floating += 1;
+            }
+        }
+        self.branches = branches;
+        self.solution.resize(size, 0.0);
+        self.rhs.resize(size, 0.0);
+        self.candidate.resize(size, 0.0);
+        if !self.nonlinear {
+            self.factor = Some(
+                matrix
+                    .clone()
+                    .factor()
+                    .ok_or("Singular circuit matrix. Check voltage source loops and shorts.")?,
+            );
+        }
+        self.base = matrix;
+        Ok(())
+    }
+
+    pub fn after_switch(&self, circuit: &Circuit) -> Self {
+        let mut next = Self::new(circuit, self.settings);
+        for (old, new) in self.branches.iter().zip(&mut next.branches) {
+            if let (Some(old), Some(new)) = (old, new) {
+                new.last_current = old.last_current;
+                new.last_voltage = old.last_voltage;
+                new.sweep_phase = old.sweep_phase;
+                new.sweep_frequency = old.sweep_frequency;
+                new.sweep_direction = old.sweep_direction;
+            }
+        }
+        next.time = self.time;
+        next.trace_channels.clone_from(&self.trace_channels);
+        next.trace.clone_from(&self.trace);
+        next.trace_count = self.trace_count;
+        next
+    }
+
+    pub fn active(&self) -> bool {
+        self.error.is_none()
+            && (self.trace_channels.iter().any(Option::is_some)
+                || self.branches.iter().flatten().any(|branch| {
+                    branch.kind.periodic()
+                        || matches!(branch.kind, Part::Sweep | Part::Capacitor | Part::Inductor)
+                }))
+    }
+
+    pub fn advance(&mut self) -> bool {
+        if self.error.is_some() {
+            return false;
+        }
+        let time = self.time + self.settings.step();
+        self.rhs.fill(0.0);
+        for branch in self.branches.iter().flatten() {
+            if let Some(source) = branch.source {
+                self.rhs[source] = branch.source_voltage(self.time);
+            }
+            stamp_current(
+                &mut self.rhs,
+                branch.terminals,
+                branch.history(self.settings.trapezoidal),
+            );
+        }
+        if let Some(factor) = &self.factor {
+            self.candidate.copy_from_slice(&self.rhs);
+            factor.solve(&mut self.candidate);
+        } else if !self.solve_nonlinear() {
+            self.error = Some(
+                "Analog solution did not converge. Check the circuit or reduce the time step.",
+            );
+            return false;
+        }
+        if self.candidate.iter().any(|v| !v.is_finite()) {
+            self.error = Some("Analog solution exceeded the numeric range.");
+            return false;
+        }
+        std::mem::swap(&mut self.solution, &mut self.candidate);
+        for branch in self.branches.iter_mut().flatten() {
+            let v = branch.voltage(&self.solution);
+            branch.last_current = if let Some(source) = branch.source {
+                self.solution[source]
+            } else if branch.kind.junction() {
+                branch.diode(v).0
+            } else if branch.kind.transistor() {
+                branch
+                    .transistor_model(branch.transistor_voltages(&self.solution))
+                    .main_current()
+            } else if branch.kind == Part::AnalogSwitch {
+                branch.switch_conductance(&self.solution) * v
+            } else if branch.kind == Part::Vccs {
+                branch.value * difference(branch.controls, &self.solution)
+            } else {
+                branch.conductance * v + branch.history(self.settings.trapezoidal)
+            };
+            branch.last_voltage = v - branch.series_resistance * branch.last_current;
+            if branch.kind == Part::Sweep {
+                branch.advance_sweep(self.settings.step());
+            }
+        }
+        self.time = time;
+        self.trace_count += 1;
+        if self.trace_count >= self.trace_stride {
+            self.trace_count = 0;
+            self.record();
+        }
+        true
+    }
+
+    fn solve_nonlinear(&mut self) -> bool {
+        self.candidate.copy_from_slice(&self.solution);
+        let mut junction_voltage = self
+            .branches
+            .iter()
+            .map(|branch| branch.map_or(0.0, |b| b.last_voltage))
+            .collect::<Vec<_>>();
+        let mut transistor_voltages = self
+            .branches
+            .iter()
+            .map(|branch| {
+                branch
+                    .filter(|b| b.kind.transistor())
+                    .map_or([0.0; 3], |b| b.transistor_voltages(&self.solution))
+            })
+            .collect::<Vec<_>>();
+        for _ in 0..100 {
+            let mut matrix = self.base.clone();
+            let mut rhs = self.rhs.clone();
+            for ((branch, guess), transistor_bias) in self
+                .branches
+                .iter()
+                .zip(&mut junction_voltage)
+                .zip(&mut transistor_voltages)
+            {
+                let Some(branch) = branch else {
+                    continue;
+                };
+                if branch.kind.junction() {
+                    let voltage = branch.limit_diode(branch.voltage(&self.candidate), *guess);
+                    *guess = voltage;
+                    let (current, slope) = branch.diode(voltage);
+                    let slope = slope + branch.extra[0] * 0.01;
+                    matrix.conductance(branch.terminals, slope);
+                    stamp_current(&mut rhs, branch.terminals, current - slope * voltage);
+                } else if branch.kind.transistor() {
+                    let target = branch.transistor_voltages(&self.candidate);
+                    *transistor_bias = branch.limit_transistor(target, *transistor_bias);
+                    branch.transistor_model(*transistor_bias).stamp(
+                        branch.transistor_pins(),
+                        *transistor_bias,
+                        &mut matrix,
+                        &mut rhs,
+                    );
+                } else if branch.kind == Part::AnalogSwitch {
+                    matrix
+                        .conductance(branch.terminals, branch.switch_conductance(&self.candidate));
+                } else if branch.kind == Part::OpAmp {
+                    let (gain, offset) =
+                        branch.opamp_tangent(difference(branch.controls, &self.candidate));
+                    let [plus, minus] = branch.controls;
+                    matrix.add(branch.source, plus, -gain);
+                    matrix.add(branch.source, minus, gain);
+                    rhs[branch.source.unwrap()] = offset;
+                }
+            }
+            let Some(factor) = matrix.factor() else {
+                return false;
+            };
+            factor.solve(&mut rhs);
+            let converged = self
+                .branches
+                .iter()
+                .zip(&junction_voltage)
+                .zip(&transistor_voltages)
+                .all(|((branch, guess), transistor_bias)| {
+                    let Some(branch) = branch else {
+                        return true;
+                    };
+                    if branch.kind.junction() {
+                        let actual = branch.voltage(&rhs);
+                        // A reverse-biased junction can be effectively open. In that region,
+                        // bound its current error as well as its Newton voltage update.
+                        (actual - guess).abs() <= 1e-8
+                            || (actual - guess).abs() <= 0.01
+                                && (branch.diode(actual).0 - branch.diode(*guess).0).abs() <= 1e-12
+                    } else if branch.kind.transistor() {
+                        branch.transistor_converged(
+                            branch.transistor_voltages(&rhs),
+                            *transistor_bias,
+                        )
+                    } else if branch.kind == Part::AnalogSwitch {
+                        branch.switch_conductance(&rhs)
+                            == branch.switch_conductance(&self.candidate)
+                    } else if branch.kind == Part::OpAmp {
+                        branch.opamp_tangent(difference(branch.controls, &rhs))
+                            == branch.opamp_tangent(difference(branch.controls, &self.candidate))
+                    } else {
+                        true
+                    }
+                });
+            self.candidate.copy_from_slice(&rhs);
+            if converged {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn trace_channels(&self) -> &TraceChannels {
+        &self.trace_channels
+    }
+
+    pub fn add_trace(&mut self, channel: TraceChannel) {
+        if !self.traceable(channel.target)
+            || self
+                .trace_channels
+                .iter()
+                .flatten()
+                .any(|existing| existing.target == channel.target)
+        {
+            return;
+        }
+        if let Some(slot) = self.trace_channels.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(channel);
+            self.record();
+        }
+    }
+
+    pub fn remove_trace(&mut self, slot: usize) {
+        if let Some(channel) = self.trace_channels.get_mut(slot) {
+            *channel = None;
+            for row in &mut self.trace {
+                row.values[slot] = None;
+            }
+            if self.trace_channels.iter().all(Option::is_none) {
+                self.trace.clear();
+            }
+        }
+    }
+
+    pub fn set_traces(&mut self, channels: TraceChannels) {
+        self.trace_channels =
+            channels.map(|channel| channel.filter(|channel| self.traceable(channel.target)));
+        self.trace.clear();
+        self.trace_count = 0;
+        self.record();
+    }
+
+    fn traceable(&self, target: TraceTarget) -> bool {
+        match target {
+            TraceTarget::Voltage(point) => self.points.contains_key(&point),
+            TraceTarget::VoltageBetween(a, b) => {
+                self.points.contains_key(&a) && self.points.contains_key(&b)
+            }
+            TraceTarget::Current(index) => self
+                .branches
+                .get(index)
+                .copied()
+                .flatten()
+                .is_some_and(|branch| branch.kind.current_direction().is_some()),
+        }
+    }
+
+    fn branch_current(&self, index: usize) -> Option<f64> {
+        self.branches
+            .get(index)
+            .copied()
+            .flatten()
+            .filter(|branch| {
+                branch.kind.current_direction().is_some()
+                    && !(branch.closed && branch.source.is_none() && branch.conductance == 0.0)
+            })
+            .map(|branch| branch.last_current)
+    }
+
+    fn record(&mut self) {
+        if self.error.is_some() || self.trace_channels.iter().all(Option::is_none) {
+            return;
+        }
+        let voltage = |point| node_voltage(&self.points, &self.solution, point);
+        let values = std::array::from_fn(|i| match self.trace_channels[i].as_ref()?.target {
+            TraceTarget::Voltage(point) => voltage(point),
+            TraceTarget::VoltageBetween(a, b) => Some(voltage(a)? - voltage(b)?),
+            TraceTarget::Current(index) => self.branch_current(index),
+        });
+        if let Some(row) = self.trace.back_mut()
+            && row.time == self.time
+        {
+            row.values = values;
+        } else {
+            if self.trace.len() == TRACE_SAMPLES {
+                self.trace.pop_front();
+            }
+            self.trace.push_back(TraceRow {
+                time: self.time,
+                values,
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub fn sample(&self) -> Sample {
+        self.sample_with_flow(false)
+    }
+
+    pub fn sample_with_flow(&self, flow: bool) -> Sample {
+        let available = self.error.is_none();
+        let (wire_flow, pin_currents) = if available && flow {
+            self.flow_topology.measure(
+                &self.branches,
+                &self.solution,
+                &self.flow_shunts,
+                FLOATING_CONDUCTANCE,
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        Sample {
+            wire_flow,
+            pin_currents,
+            time: self.time,
+            active: self.active(),
+            switches: self
+                .branches
+                .iter()
+                .map(|branch| branch.and_then(|branch| branch.position))
+                .collect(),
+            voltage_nodes: Arc::clone(&self.points),
+            node_values: if available {
+                self.solution.clone()
+            } else {
+                Vec::new()
+            },
+            currents: (0..self.branches.len())
+                .map(|index| {
+                    if available {
+                        self.branch_current(index)
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+            error: self.error,
+            floating: self.floating,
+            trace_channels: self.trace_channels.clone(),
+            trace: self.trace.clone(),
+        }
+    }
+}
+
+pub fn format_quantity(value: f64, unit: &str) -> String {
+    let (scale, prefix) = match value.abs() {
+        v if v >= 1e3 => (1e3, "k"),
+        v if v >= 1.0 || v == 0.0 => (1.0, ""),
+        v if v >= 1e-3 => (1e-3, "m"),
+        v if v >= 1e-6 => (1e-6, "µ"),
+        v if v >= 1e-9 => (1e-9, "n"),
+        _ => (1e-12, "p"),
+    };
+    format!("{:.3} {prefix}{unit}", value / scale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::circuit::{Node, Wire};
+
+    const A: Point = Point(0, 0);
+    const B: Point = Point(80, 0);
+    const C: Point = Point(160, 0);
+
+    fn node(part: Part, point: Point) -> Node {
+        Node::new(Kind::Analog(part), point, "")
+    }
+
+    fn series(part: Part, load: Part) -> Circuit {
+        let mut circuit = Circuit::analog_circuit();
+        let mut source = node(part, A);
+        source.rotation = 3;
+        circuit.nodes = vec![
+            source,
+            node(Part::Resistor, A),
+            node(load, B),
+            node(Part::Ground, C),
+            node(Part::Ground, Point(0, 80)),
+        ];
+        circuit
+    }
+
+    fn solve(circuit: &Circuit) -> Solver {
+        Solver::new(circuit, circuit.analog.unwrap())
+    }
+
+    fn approx(actual: f64, expected: f64, tolerance: f64) {
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "{actual} vs {expected}"
+        );
+    }
+
+    #[test]
+    fn solves_dc_divider_and_tracks_current_direction() {
+        let mut circuit = series(Part::DcVoltage, Part::Resistor);
+        let probe = Point(40, 20);
+        circuit.nodes.push(node(Part::Probe, probe));
+        circuit.wires = vec![Wire(Point(0, 20), B), Wire(Point(0, 20), probe)];
+        let mut solver = solve(&circuit);
+        assert!(solver.advance());
+        let sample = solver.sample();
+        approx(sample.voltage(B).unwrap(), 2.5, 1e-9);
+        approx(sample.voltage(probe).unwrap(), 2.5, 1e-9);
+        approx(sample.currents[0].unwrap(), -2.5e-3, 1e-12);
+        approx(sample.currents[1].unwrap(), 2.5e-3, 1e-12);
+        approx(sample.currents[2].unwrap(), 2.5e-3, 1e-12);
+    }
+
+    #[test]
+    fn matches_rc_charge_and_rl_current_under_both_integrators() {
+        for trapezoidal in [false, true] {
+            for part in [Part::Capacitor, Part::Inductor] {
+                let mut circuit = series(Part::DcVoltage, part);
+                circuit.analog.as_mut().unwrap().trapezoidal = trapezoidal;
+                if part == Part::Inductor {
+                    circuit.nodes[2].analog.set_series_resistance(250.0);
+                }
+                let mut solver = solve(&circuit);
+                for _ in 0..200 {
+                    assert!(solver.advance());
+                }
+                let sample = solver.sample();
+                if part == Part::Capacitor {
+                    let expected = 5.0 * (1.0 - (-sample.time / 0.01).exp());
+                    approx(sample.voltage(B).unwrap(), expected, 0.002);
+                } else {
+                    let expected = 5.0 / 1250.0 * (1.0 - (-sample.time * 1250.0).exp());
+                    approx(sample.currents[2].unwrap(), expected, 1e-5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn solves_current_source_and_nonlinear_diode() {
+        let mut circuit = series(Part::DcVoltage, Part::Diode);
+        let mut solver = solve(&circuit);
+        assert!(solver.advance(), "{:?}", solver.sample().error);
+        let sample = solver.sample();
+        let voltage = sample.voltage(B).unwrap();
+        assert!((0.50..0.55).contains(&voltage), "{voltage}");
+        approx(sample.currents[2].unwrap(), (5.0 - voltage) / 1000.0, 1e-9);
+
+        circuit.nodes[0] = node(Part::Current, B);
+        circuit.nodes.remove(1);
+        circuit.nodes[1] = node(Part::Resistor, B);
+        let mut solver = solve(&circuit);
+        assert!(solver.advance());
+        approx(solver.sample().voltage(B).unwrap(), -10.0, 1e-9);
+    }
+
+    #[test]
+    fn switch_keeps_transient_time_and_scope_history() {
+        let mut circuit = series(Part::DcVoltage, Part::Capacitor);
+        circuit.nodes[1] = node(Part::Switch, A);
+        let mut solver = solve(&circuit);
+        solver.add_trace(TraceChannel {
+            target: TraceTarget::Voltage(B),
+            label: "B".into(),
+        });
+        for _ in 0..8 {
+            assert!(solver.advance());
+        }
+        let open = solver.sample();
+        assert_eq!(open.voltage(B), Some(0.0));
+        circuit.nodes[1].initial = 1;
+        let mut closed = solver.after_switch(&circuit);
+        assert!(closed.advance());
+        let closed = closed.sample();
+        assert!(closed.time > open.time);
+        assert_eq!(closed.trace, open.trace);
+        approx(closed.voltage(B).unwrap(), 5.0, 1e-9);
+        assert_eq!(closed.switches[1], Some(1));
+    }
+
+    #[test]
+    fn scope_aligns_channels_without_backfilling_and_reuses_empty_slots() {
+        let circuit = series(Part::DcVoltage, Part::Resistor);
+        let mut solver = solve(&circuit);
+        assert!(solver.advance());
+        let channel = |target| TraceChannel {
+            target,
+            label: String::new(),
+        };
+        solver.add_trace(channel(TraceTarget::Voltage(B)));
+        for _ in 0..8 {
+            assert!(solver.advance());
+        }
+        solver.add_trace(channel(TraceTarget::Current(2)));
+        solver.add_trace(channel(TraceTarget::Current(2)));
+        let before = solver.sample();
+        assert_eq!(before.trace_channels.iter().flatten().count(), 2);
+        assert_eq!(
+            before.trace.front().unwrap().values,
+            [Some(2.5), None, None, None]
+        );
+        let last = before.trace.back().unwrap();
+        approx(last.values[0].unwrap(), 2.5, 1e-9);
+        approx(last.values[1].unwrap(), 0.0025, 1e-12);
+        assert_eq!(last.time, before.time);
+
+        solver.remove_trace(0);
+        solver.add_trace(channel(TraceTarget::Voltage(A)));
+        let after = solver.sample();
+        assert_eq!(after.trace.front().unwrap().values[0], None);
+        assert_eq!(after.trace.back().unwrap().values[0], Some(5.0));
+        for _ in 0..(TRACE_SAMPLES * 5) {
+            assert!(solver.advance());
+        }
+        let bounded = solver.sample();
+        assert_eq!(bounded.trace.len(), TRACE_SAMPLES);
+        assert!(bounded.trace[1].time > bounded.trace[0].time);
+    }
+
+    #[test]
+    fn generator_waveforms_have_expected_phase_levels_and_ground_reference() {
+        let cases = [
+            (Part::DcRail, [5.0; 4]),
+            (Part::VariableRail, [5.0; 4]),
+            (Part::AcRail, [0.0, 5.0, 0.0, -5.0]),
+            (Part::SquareVoltage, [5.0, 5.0, -5.0, -5.0]),
+            (Part::SquareRail, [5.0, 5.0, -5.0, -5.0]),
+            (Part::TriangleVoltage, [-5.0, 0.0, 5.0, 0.0]),
+            (Part::SawVoltage, [-5.0, -2.5, 0.0, 2.5]),
+            (Part::PulseVoltage, [5.0, 5.0, 0.0, 0.0]),
+        ];
+        for (kind, expected) in cases {
+            let mut circuit = Circuit::analog_circuit();
+            circuit.analog.as_mut().unwrap().step_ns = 2_500_000;
+            let mut supply = node(kind, A);
+            if kind.periodic() {
+                supply.analog.set_frequency(100.0);
+                supply.analog.set_extra(kind, 2, 40.0);
+            }
+            circuit.nodes = vec![supply, node(Part::Resistor, A), node(Part::Ground, B)];
+            let mut solver = solve(&circuit);
+            for voltage in expected {
+                assert!(solver.advance(), "{kind:?} {:?}", solver.sample().error);
+                let sample = solver.sample();
+                approx(sample.voltage(A).unwrap(), voltage, 1e-9);
+                approx(sample.currents[1].unwrap(), voltage / 1000.0, 1e-10);
+            }
+        }
+        let mut circuit = Circuit::analog_circuit();
+        circuit.analog.as_mut().unwrap().step_ns = 1_000_000;
+        let mut sweep = node(Part::Sweep, A);
+        for (i, value) in [10.0, 20.0, 0.01, 0.0, 1.0].into_iter().enumerate() {
+            sweep.analog.set_extra(Part::Sweep, i, value);
+        }
+        circuit.nodes.push(sweep);
+        let mut solver = solve(&circuit);
+        for step in 0..24 {
+            assert!(solver.advance());
+            let integrated_frequency = (0..step)
+                .map(|elapsed| {
+                    let segment = elapsed % 20;
+                    if segment < 10 {
+                        10 + segment
+                    } else {
+                        30 - segment
+                    }
+                })
+                .sum::<i32>();
+            let expected =
+                5.0 * (std::f64::consts::TAU * 0.001 * f64::from(integrated_frequency)).sin();
+            approx(solver.sample().voltage(A).unwrap(), expected, 1e-10);
+        }
+    }
+
+    #[test]
+    fn sensors_meters_and_junctions_match_their_electrical_models() {
+        for (kind, configured, ohms) in [
+            (Part::Photoresistor, 100.0, 99_010.0),
+            (Part::Photoresistor, 10_000.1, 9.0),
+            (Part::Thermistor, 25.0, 10_000.0),
+            (Part::Thermistor, 50.0, 3605.0),
+            (Part::DifferentialProbe, 1000.0, 1000.0),
+        ] {
+            let mut circuit = series(Part::DcVoltage, kind);
+            circuit.nodes[2].analog.set_value(kind, configured);
+            let mut solver = solve(&circuit);
+            assert!(solver.advance());
+            let sample = solver.sample();
+            approx(
+                sample.voltage(B).unwrap(),
+                5.0 * ohms / (1000.0 + ohms),
+                1e-9,
+            );
+            approx(sample.currents[2].unwrap(), 5.0 / (1000.0 + ohms), 1e-10);
+        }
+
+        for kind in [Part::Ammeter, Part::Led, Part::Zener] {
+            let mut circuit = series(Part::DcVoltage, kind);
+            if kind == Part::Zener {
+                circuit.nodes[0].analog.set_value(Part::DcVoltage, -10.6);
+            }
+            let mut solver = solve(&circuit);
+            assert!(solver.advance(), "{kind:?}: {:?}", solver.sample().error);
+            let sample = solver.sample();
+            let v = sample.voltage(B).unwrap();
+            let current = sample.currents[2].unwrap();
+            match kind {
+                Part::Ammeter => {
+                    approx(v, 0.0, 1e-10);
+                    approx(current, 5e-3, 1e-10);
+                }
+                Part::Led => {
+                    let drop = v - current * 0.042;
+                    let shockley = 93.2e-12 * (drop / (3.73 * 0.025865)).exp_m1();
+                    approx(current, shockley, 1e-10);
+                    approx(current, (5.0 - v) / 1000.0, 1e-10);
+                }
+                Part::Zener => {
+                    approx(v, -5.6, 1e-5);
+                    approx(current, -0.005, 1e-7);
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn controlled_sources_obey_gain_polarity_and_output_limits() {
+        for (kind, expected_voltage, expected_current) in [
+            (Part::Vcvs, 6.0, -0.06),
+            (Part::Vccs, -4.0, 0.04),
+            (Part::OpAmp, 15.0002, -0.150002),
+        ] {
+            let mut circuit = Circuit::analog_circuit();
+            let mut source = node(Part::DcRail, A);
+            source.analog.set_value(Part::DcRail, 2.0);
+            let mut device = node(kind, A);
+            let pins = if kind == Part::OpAmp {
+                vec![B, A, C]
+            } else {
+                vec![A, B, C, Point(240, 0)]
+            };
+            device.analog.set_geometry(kind, &pins);
+            if kind == Part::Vcvs {
+                device.analog.set_value(kind, 3.0);
+            }
+            let mut load = node(Part::Resistor, C);
+            load.analog.set_value(Part::Resistor, 100.0);
+            circuit.nodes = vec![
+                source,
+                device,
+                load,
+                node(Part::Ground, B),
+                node(Part::Ground, Point(240, 0)),
+            ];
+            let mut solver = solve(&circuit);
+            assert!(solver.advance());
+            let sample = solver.sample();
+            approx(sample.voltage(C).unwrap(), expected_voltage, 1e-6);
+            approx(sample.currents[1].unwrap(), expected_current, 1e-7);
+        }
+    }
+
+    #[test]
+    fn analog_switch_meets_its_threshold_and_momentary_switch_releases() {
+        let mut circuit = series(Part::DcVoltage, Part::Resistor);
+        let control = Point(80, 80);
+        let mut switch = node(Part::AnalogSwitch, A);
+        switch
+            .analog
+            .set_geometry(Part::AnalogSwitch, &[A, B, control]);
+        circuit.nodes[1] = switch;
+        let mut drive = node(Part::DcRail, control);
+        for (control_voltage, on) in [(0.0, false), (2.4999, false), (2.5, true), (5.0, true)] {
+            drive.analog.set_value(Part::DcRail, control_voltage);
+            circuit.nodes.truncate(5);
+            circuit.nodes.push(drive.clone());
+            let mut solver = solve(&circuit);
+            assert!(solver.advance());
+            let sample = solver.sample();
+            let expected = if on {
+                5.0 / (1.0 + 20.0 * (1.0 / 1000.0 + 1e-10))
+            } else {
+                0.0
+            };
+            approx(sample.voltage(B).unwrap(), expected, 1e-9);
+        }
+
+        circuit.nodes[1] = node(Part::PushSwitch, A);
+        for position in [0, 1, 0] {
+            circuit.nodes[1].initial = position;
+            let mut solver = solve(&circuit);
+            assert!(solver.advance());
+            approx(
+                solver.sample().voltage(B).unwrap(),
+                5.0 * position as f64,
+                1e-9,
+            );
+        }
+    }
+
+    #[test]
+    fn mosfet_channel_and_body_diode_follow_their_bias() {
+        let cases = [
+            (5.0, 1.0, false, 0.066),
+            (5.0, 5.0, false, 0.18375),
+            (0.0, 5.0, false, 5e-8),
+            (
+                0.0,
+                -0.6,
+                true,
+                -6e-9 - 1.7143528192808883e-7 * (0.6 / (2.0 * THERMAL_VOLTAGE)).exp_m1(),
+            ),
+        ];
+        for (gate, drain, body, expected) in cases {
+            let mut circuit = Circuit::analog_circuit();
+            let mut mos = node(Part::Nmos, A);
+            mos.analog.set_geometry(Part::Nmos, &[A, B, C]);
+            mos.analog.set_extra(Part::Nmos, 1, 0.1);
+            mos.analog.set_extra(Part::Nmos, 2, f64::from(body));
+            let mut gate_bias = node(Part::DcRail, A);
+            let mut drain_bias = node(Part::DcRail, B);
+            gate_bias.analog.set_value(Part::DcRail, gate);
+            drain_bias.analog.set_value(Part::DcRail, drain);
+            circuit.nodes = vec![mos, gate_bias, drain_bias, node(Part::Ground, C)];
+            let mut solver = solve(&circuit);
+            assert!(solver.advance(), "{gate} V gate, {drain} V drain");
+            let measured = solver.sample().currents[0].unwrap();
+            approx(measured, expected, 1e-8);
+        }
+    }
+
+    #[test]
+    fn ideal_wire_currents_split_at_junctions_and_reverse_with_the_supply() {
+        let mut circuit = Circuit::analog_circuit();
+        let tee = Point(80, 0);
+        let end = Point(200, 0);
+        let mut load_a = node(Part::Resistor, tee);
+        load_a.rotation = 3;
+        let mut load_b = node(Part::Resistor, end);
+        load_b.rotation = 3;
+        circuit.nodes = vec![
+            node(Part::DcRail, A),
+            load_a,
+            load_b,
+            node(Part::Ground, Point(80, 80)),
+            node(Part::Ground, Point(200, 80)),
+        ];
+        circuit.wires = vec![Wire(A, end)];
+        for sign in [1.0, -1.0] {
+            circuit.nodes[0].analog.set_value(Part::DcRail, sign * 5.0);
+            let mut solver = solve(&circuit);
+            assert!(solver.advance());
+            let frame = solver.sample_with_flow(true);
+            let measured = |a, b| {
+                frame
+                    .wire_flow
+                    .iter()
+                    .find(|wire| wire.start == a && wire.end == b)
+                    .unwrap()
+                    .current
+            };
+            assert_eq!(frame.wire_flow.len(), 2);
+            approx(measured(A, tee), sign * 0.01, 1e-12);
+            approx(measured(tee, end), sign * 0.005, 1e-12);
+            approx(frame.pin_currents[0][0], -sign * 0.01, 1e-12);
+            approx(frame.pin_currents[1][0], sign * 0.005, 1e-12);
+            approx(frame.pin_currents[3][0], sign * 0.005, 1e-12);
+            assert!(solver.sample().wire_flow.is_empty());
+        }
+    }
+
+    #[test]
+    fn crossing_wires_stay_separate_until_a_junction_is_added() {
+        let mut circuit = Circuit::analog_circuit();
+        let (rail, end) = (Point(-80, 80), Point(80, -80));
+        let (top, bottom) = (Point(0, -80), Point(0, 80));
+        let junction = Point(0, 0);
+        circuit.nodes = vec![node(Part::DcRail, rail)];
+        circuit.wires = vec![Wire(end, rail), Wire(bottom, top)];
+
+        let mut solver = solve(&circuit);
+        assert!(solver.advance());
+        let before = solver.sample();
+        approx(before.voltage(end).unwrap(), 5.0, 1e-12);
+        approx(before.voltage(top).unwrap(), 0.0, 1e-12);
+        assert_eq!(before.voltage(junction), None);
+
+        // An imported wire can end at a junction without explicitly splitting either wire.
+        circuit.wires.push(Wire(Point(80, 0), junction));
+        let mut solver = solve(&circuit);
+        assert!(solver.advance());
+        let after = solver.sample();
+        for point in [top, bottom, junction, Point(80, 0)] {
+            approx(after.voltage(point).unwrap(), 5.0, 1e-12);
+        }
+        assert_eq!(before.voltage(junction), None);
+        approx(before.voltage(top).unwrap(), 0.0, 1e-12);
+    }
+
+    #[test]
+    fn ideal_wire_loops_animate_the_feeder_with_a_unique_current() {
+        let mut circuit = Circuit::analog_circuit();
+        let (a, b, c, d) = (Point(60, 0), Point(60, -40), Point(140, -40), Point(140, 0));
+        let mut load = node(Part::Resistor, d);
+        load.rotation = 3;
+        circuit.nodes = vec![
+            node(Part::DcRail, A),
+            load,
+            node(Part::Ground, Point(140, 80)),
+        ];
+        circuit.wires = vec![Wire(A, a), Wire(a, b), Wire(b, c), Wire(c, d), Wire(d, a)];
+        let mut solver = solve(&circuit);
+        assert!(solver.advance());
+        let frame = solver.sample_with_flow(true);
+        assert_eq!(frame.wire_flow.len(), 1);
+        let feeder = frame.wire_flow[0];
+        assert_eq!((feeder.start, feeder.end), (A, a));
+        approx(feeder.current, 0.005, 1e-12);
+    }
+
+    #[test]
+    fn reports_shorted_sources_and_round_trips_the_analog_document() {
+        let mut circuit = series(Part::AcVoltage, Part::Inductor);
+        circuit.analog = Some(Settings {
+            step_ns: 400,
+            trapezoidal: false,
+        });
+        circuit.nodes[0].analog.set_frequency(120.125);
+        circuit.nodes[0].analog.set_value(Part::AcVoltage, 3.75);
+        circuit.nodes[2].analog.set_value(Part::Inductor, 0.0125);
+        circuit.nodes[2].analog.set_series_resistance(345.0);
+        let mut switch = node(Part::Switch, Point(0, 200));
+        switch.initial = 1;
+        circuit.nodes.push(switch);
+        let xml = circuit.to_xml();
+        let loaded = Circuit::from_xml(&xml).unwrap();
+        assert_eq!(loaded.analog, circuit.analog);
+        assert_eq!(loaded.nodes, circuit.nodes);
+        assert_eq!(loaded.wires, circuit.wires);
+        assert_eq!(loaded.to_xml(), xml);
+
+        circuit.wires.push(Wire(A, Point(0, 80)));
+        let mut solver = solve(&circuit);
+        solver.add_trace(TraceChannel {
+            target: TraceTarget::Voltage(A),
+            label: "A".into(),
+        });
+        assert!(!solver.advance());
+        assert!(solver.sample().error.unwrap().contains("Singular"));
+        assert_eq!(solver.sample().voltage(A), None);
+    }
+}

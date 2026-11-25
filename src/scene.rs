@@ -60,12 +60,9 @@ impl Scene {
                 bounds = bounds.union(body);
                 let mut extent = body;
                 let pins: Vec<_> = node
-                    .pins()
-                    .into_iter()
-                    .map(|pin| {
-                        let point = node.transform(pin.offset);
+                    .positioned_pins()
+                    .inspect(|&(_, point)| {
                         extent.extend_with(world_pos(point));
-                        (pin, point)
                     })
                     .collect();
                 let primary_pin = pins

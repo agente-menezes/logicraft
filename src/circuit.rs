@@ -1,6 +1,12 @@
+#[path = "circuit_connections.rs"]
+pub(crate) mod connections;
+
+use crate::analog::{
+    Parameters as AnalogParameters, Part as AnalogPart, Settings as AnalogSettings,
+};
 use crate::bus::{BitRange, Splitter};
 use crate::displays::DisplaySettings;
-use crate::keypad::{KEY_BITS, KEYS, KeypadMode};
+use crate::keypad::{KEY_BITS, KeypadMode};
 use crate::matrix::{MAX_MATRIX_SIZE, MatrixProtocol, MatrixSettings};
 use crate::package::{
     DEFAULT_PIN_SPACING, MAX_PACKAGE_PINS, PIN_SPACING_KEY, Package,
@@ -44,6 +50,7 @@ impl Point {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    Analog(AnalogPart),
     Input,
     Button,
     ResetButton,
@@ -257,6 +264,7 @@ impl Kind {
             Self::Note => "Text note",
             Self::Rectangle => "Rectangle",
             Self::Test => "Test case",
+            Self::Analog(part) => part.name(),
             Self::Other => "Unsupported part",
         }
     }
@@ -329,10 +337,14 @@ impl Kind {
             Self::Note => "Text",
             Self::Rectangle => "Rectangle",
             Self::Test => "Testcase",
+            Self::Analog(part) => part.id(),
             Self::Other => "",
         }
     }
     fn from_id(id: &str) -> Self {
+        if let Some(part) = AnalogPart::ALL.iter().copied().find(|part| part.id() == id) {
+            return Self::Analog(part);
+        }
         if id == "DipSwitch" {
             return Self::DipSwitch;
         }
@@ -475,7 +487,7 @@ impl Kind {
     pub fn passive(self) -> bool {
         matches!(
             self,
-            Self::Note | Self::Rectangle | Self::Test | Self::Other
+            Self::Note | Self::Rectangle | Self::Test | Self::Other | Self::Analog(_)
         )
     }
     pub fn width_editable(self) -> bool {
@@ -538,7 +550,7 @@ impl Kind {
                 "Display incoming UART text. Enable TX to send keyboard input and terminal replies."
             }
             Self::DigitKeypad => {
-                "Use the twelve keys to drive a bus, individual outputs, or telephone tones."
+                "Use the twelve keys to drive a key bus or generate telephone tones."
             }
             Self::Keyboard => {
                 "Click to capture your keyboard. Press Shift+Esc or click outside to release it."
@@ -610,6 +622,7 @@ impl Kind {
             Self::Note => "Place a text label on the canvas.",
             Self::Rectangle => "Outline a group of components.",
             Self::Test => "Test data from the original circuit.",
+            Self::Analog(_) => "Place this part and connect its terminals.",
             Self::Other => "This part is preserved when saving. Its behavior is unavailable here.",
         }
     }
@@ -762,6 +775,7 @@ impl PinLayout {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
+    pub analog: AnalogParameters,
     pub kind: Kind,
     pub original_id: String,
     pub label: String,
@@ -870,6 +884,7 @@ impl Node {
         Self {
             kind,
             original_id: kind.id().into(),
+            analog: AnalogParameters::new(kind),
             label: label.into(),
             pos,
             rotation: 0,
@@ -991,6 +1006,18 @@ impl Node {
             };
         }
         Signal::Bits(u64::from(signal != Signal::Bits(1, 1)), 1)
+    }
+
+    pub fn clock_durations(&self) -> [f64; 2] {
+        let frequency = self.frequency.max(1);
+        let micros = 500_000 / frequency;
+        let half_period = if micros == 0 {
+            0.5 / f64::from(frequency)
+        } else {
+            f64::from(micros) / 1_000_000.0
+        };
+        let duty = f64::from(self.duty.clamp(1, 99)) / 100.0;
+        [2.0 * half_period * (1.0 - duty), 2.0 * half_period * duty]
     }
 
     pub fn count_limit(&self) -> u64 {
@@ -1142,6 +1169,13 @@ impl Node {
         pins
     }
 
+    pub fn positioned_pins(&self) -> impl Iterator<Item = (Pin, Point)> + '_ {
+        self.pins().into_iter().map(|pin| {
+            let point = self.transform(pin.offset);
+            (pin, point)
+        })
+    }
+
     pub fn supports_pin_layout(&self) -> bool {
         if self.kind == Kind::Subcircuit {
             return self
@@ -1240,6 +1274,18 @@ impl Node {
                 })
                 .collect();
         }
+        if let Kind::Analog(part) = self.kind {
+            let geometry = self.analog.geometry();
+            return part
+                .pins()
+                .iter()
+                .enumerate()
+                .map(|(i, &(default, name))| {
+                    let Point(x, y) = geometry.map_or(default, |pins| pins[i]);
+                    input(x, y, name, None)
+                })
+                .collect();
+        }
         if self.kind == Kind::Tunnel {
             return vec![input(0, 0, "Net", None)];
         }
@@ -1315,11 +1361,6 @@ impl Node {
                         ..output(7 * GRID, 0, "Keys")
                     }],
                     KeypadMode::Tone => vec![one_bit(7 * GRID, 0, "PWM")],
-                    KeypadMode::Pins => KEYS
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, name)| one_bit(5 * GRID, i as i32 * GRID, name))
-                        .collect(),
                 };
             }
             _ => {}
@@ -1736,6 +1777,7 @@ impl Wire {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Circuit {
+    pub analog: Option<AnalogSettings>,
     pub nodes: Vec<Node>,
     pub wires: Vec<Wire>,
     raw_children: Vec<String>,
@@ -1769,6 +1811,7 @@ impl Circuit {
         Self {
             nodes,
             wires,
+            analog: None,
             raw_children: Vec::new(),
         }
     }
@@ -1868,10 +1911,6 @@ impl Circuit {
                         node.original_id = id.into();
                         if id == "DipSwitch" {
                             node.bits = 1;
-                        }
-                        if node.kind == Kind::DigitKeypad {
-                            // Older files use one pin per key and have no mode field.
-                            node.keypad_mode = KeypadMode::Pins;
                         }
                         let mut splitter = node.splitter.take();
                         if let Some(attrs) = child(element, "elementAttributes") {
@@ -2231,8 +2270,7 @@ impl Circuit {
                                         "logicraftKeypadMode" if node.kind == Kind::DigitKeypad => {
                                             node.keypad_mode = match value_text {
                                                 "tone" => KeypadMode::Tone,
-                                                "bus" => KeypadMode::Bus,
-                                                _ => KeypadMode::Pins,
+                                                _ => KeypadMode::Bus,
                                             };
                                         }
                                         "activeLow" if node.kind.button() => {
@@ -2287,6 +2325,83 @@ impl Circuit {
                                             node.rectangle.fill =
                                                 parse_rgba(value_text).unwrap_or_default();
                                         }
+                                        "logicraftAnalogValue"
+                                            if matches!(node.kind, Kind::Analog(_)) =>
+                                        {
+                                            if let (Kind::Analog(part), Ok(value)) =
+                                                (node.kind, value_text.parse())
+                                            {
+                                                node.analog.set_value(part, value);
+                                            }
+                                        }
+                                        "logicraftAnalogFrequency" if matches!(node.kind, Kind::Analog(part) if part.periodic()) => {
+                                            if let Ok(value) = value_text.parse() {
+                                                node.analog.set_frequency(value);
+                                            }
+                                        }
+                                        "logicraftAnalogSeriesResistance"
+                                            if matches!(
+                                                node.kind,
+                                                Kind::Analog(
+                                                    AnalogPart::Inductor
+                                                        | AnalogPart::Capacitor
+                                                        | AnalogPart::Led
+                                                        | AnalogPart::Zener
+                                                        | AnalogPart::Diode
+                                                )
+                                            ) =>
+                                        {
+                                            if let Ok(value) = value_text.parse() {
+                                                node.analog.set_series_resistance(value);
+                                            }
+                                        }
+                                        "logicraftAnalogPosition" if matches!(node.kind, Kind::Analog(part) if part.mechanical()) => {
+                                            if let Ok(position) = value_text.parse::<u64>() {
+                                                let limit = if node.kind
+                                                    == Kind::Analog(AnalogPart::Spdt)
+                                                {
+                                                    2
+                                                } else {
+                                                    1
+                                                };
+                                                node.initial = position.min(limit);
+                                            }
+                                        }
+                                        "logicraftAnalogGeometry"
+                                            if matches!(node.kind, Kind::Analog(_)) =>
+                                        {
+                                            if let Kind::Analog(part) = node.kind {
+                                                let pins: Option<Vec<_>> = value_text
+                                                    .split_whitespace()
+                                                    .map(|pair| {
+                                                        let (x, y) = pair.split_once(',')?;
+                                                        Some(Point(
+                                                            x.parse().ok()?,
+                                                            y.parse().ok()?,
+                                                        ))
+                                                    })
+                                                    .collect();
+                                                if let Some(pins) = pins {
+                                                    node.analog.set_geometry(part, &pins);
+                                                }
+                                            }
+                                        }
+                                        key if key.starts_with("logicraftAnalogExtra")
+                                            && matches!(node.kind, Kind::Analog(_)) =>
+                                        {
+                                            if let (Kind::Analog(part), Ok(index), Ok(value)) = (
+                                                node.kind,
+                                                key["logicraftAnalogExtra".len()..].parse(),
+                                                value_text.parse(),
+                                            ) {
+                                                node.analog.set_extra(part, index, value);
+                                            }
+                                        }
+                                        "logicraftAnalogClosed"
+                                            if node.kind == Kind::Analog(AnalogPart::Switch) =>
+                                        {
+                                            node.initial = u64::from(value_text == "true");
+                                        }
                                         "mirror" => node.mirrored = value_text == "true",
                                         _ => {
                                             if key == "inverterConfig"
@@ -2330,6 +2445,17 @@ impl Circuit {
                         }
                     }
                 }
+                "logicraftAnalog" => {
+                    let defaults = AnalogSettings::default();
+                    circuit.analog = Some(AnalogSettings {
+                        step_ns: item
+                            .attribute("stepNs")
+                            .and_then(|value| value.parse().ok())
+                            .filter(|ns| AnalogSettings::STEP_RANGE.contains(ns))
+                            .unwrap_or(defaults.step_ns),
+                        trapezoidal: item.attribute("integration") != Some("backwardEuler"),
+                    });
+                }
                 "version" => {
                     if item
                         .text()
@@ -2342,7 +2468,27 @@ impl Circuit {
                 _ => circuit.raw_children.push(xml[item.range()].into()),
             }
         }
+        for node in &circuit.nodes {
+            match (circuit.analog, node.kind) {
+                (Some(_), Kind::Analog(_) | Kind::Note | Kind::Rectangle)
+                | (None, Kind::Note | Kind::Rectangle) => {}
+                (Some(_), _) | (None, Kind::Analog(_)) => {
+                    return Err("The circuit contains a part from another execution kernel.".into());
+                }
+                (None, _) => {}
+            }
+        }
+        if circuit.analog.is_some() {
+            crate::analog::geometry::separate_legacy_leads(&mut circuit);
+        }
         Ok(circuit)
+    }
+
+    pub fn analog_circuit() -> Self {
+        Self {
+            analog: Some(AnalogSettings::default()),
+            ..Self::default()
+        }
     }
 
     pub fn to_xml(&self) -> String {
@@ -2353,6 +2499,18 @@ impl Circuit {
         let mut xml = String::from(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<circuit>\n  <version>1</version>\n",
         );
+        if let Some(settings) = self.analog {
+            let integration = if settings.trapezoidal {
+                "trapezoidal"
+            } else {
+                "backwardEuler"
+            };
+            let _ = writeln!(
+                xml,
+                "  <logicraftAnalog stepNs=\"{}\" integration=\"{integration}\"/>",
+                settings.step_ns
+            );
+        }
         let root_elements: Vec<_> = self
             .raw_children
             .iter()
@@ -2394,6 +2552,49 @@ impl Circuit {
             };
             for (key, value) in &node.raw_attributes {
                 attribute(key, value);
+            }
+            if let Kind::Analog(part) = node.kind {
+                if part.parameter().is_some() {
+                    attribute(
+                        "logicraftAnalogValue",
+                        &format!("<double>{}</double>", node.analog.value()),
+                    );
+                }
+                if part.periodic() {
+                    attribute(
+                        "logicraftAnalogFrequency",
+                        &format!("<double>{}</double>", node.analog.frequency()),
+                    );
+                }
+                if part.junction() || matches!(part, AnalogPart::Inductor | AnalogPart::Capacitor) {
+                    attribute(
+                        "logicraftAnalogSeriesResistance",
+                        &format!("<double>{}</double>", node.analog.series_resistance()),
+                    );
+                }
+                if part.mechanical() {
+                    attribute(
+                        "logicraftAnalogPosition",
+                        &format!("<int>{}</int>", node.initial),
+                    );
+                }
+                if let Some(pins) = node.analog.geometry() {
+                    let positions = pins[..part.terminals()]
+                        .iter()
+                        .map(|Point(x, y)| format!("{x},{y}"))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    attribute(
+                        "logicraftAnalogGeometry",
+                        &format!("<string>{positions}</string>"),
+                    );
+                }
+                for i in 0..part.extras().len() {
+                    attribute(
+                        &format!("logicraftAnalogExtra{i}"),
+                        &format!("<double>{}</double>", node.analog.extra(i)),
+                    );
+                }
             }
             if let Some(layout) = &node.module_layout {
                 attribute(
@@ -2651,7 +2852,6 @@ impl Circuit {
             if node.kind == Kind::DigitKeypad {
                 let mode = match node.keypad_mode {
                     KeypadMode::Bus => "bus",
-                    KeypadMode::Pins => "pins",
                     KeypadMode::Tone => "tone",
                 };
                 attribute("logicraftKeypadMode", &format!("<string>{mode}</string>"));

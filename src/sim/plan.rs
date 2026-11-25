@@ -1,4 +1,5 @@
-use super::{OSCILLATION_LIMIT, Simulator, dirty::Net, find_root, gate};
+use super::{OSCILLATION_LIMIT, Simulator, dirty::Net, gate};
+use crate::circuit::connections::NetGroups;
 use crate::circuit::{Kind, OSCILLATION_GRACE};
 
 struct Operation {
@@ -138,15 +139,13 @@ impl Plan {
         if !compiled.contains(&true) {
             return Self::default();
         }
-        let mut parents: Vec<_> = (0..count).collect();
+        let mut groups = NetGroups::new(count);
         for &index in ordered.iter().filter(|&&index| compiled[index]) {
             for &input in operations[index].as_ref().unwrap().inputs() {
                 if let [(driver, _)] = nets[input].drivers.as_slice()
                     && compiled[*driver]
                 {
-                    let left = find_root(&mut parents, index);
-                    let right = find_root(&mut parents, *driver);
-                    parents[left] = right;
+                    groups.join_into(index, *driver);
                 }
             }
         }
@@ -155,7 +154,7 @@ impl Plan {
         let mut readers = vec![Vec::new(); nets.len()];
         let mut region_for_root = vec![None; count];
         for index in ordered.into_iter().filter(|&index| compiled[index]) {
-            let root = find_root(&mut parents, index);
+            let root = groups.root(index);
             let region = *region_for_root[root].get_or_insert_with(|| {
                 regions.push(Vec::new());
                 regions.len() - 1
