@@ -1,117 +1,31 @@
-<?xml version="1.0" encoding="utf-8"?>
-<circuit>
-  <version>1</version>
-  <logicraftAnalog stepNs="5000" integration="trapezoidal" />
-  <visualElements>
-    <visualElement>
-      <elementName>AnalogAcVoltage</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>5.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogFrequency</string>
-          <double>40.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra0</string>
-          <double>0.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra1</string>
-          <double>0.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,360</string>
-        </entry>
-      </elementAttributes>
-      <pos x="200" y="80" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogDiode</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 80,80</string>
-        </entry>
-      </elementAttributes>
-      <pos x="380" y="160" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogDiode</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 80,-80</string>
-        </entry>
-      </elementAttributes>
-      <pos x="380" y="320" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogDiode</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 80,-80</string>
-        </entry>
-      </elementAttributes>
-      <pos x="300" y="240" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogDiode</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 80,80</string>
-        </entry>
-      </elementAttributes>
-      <pos x="300" y="240" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogResistor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>100.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,120</string>
-        </entry>
-      </elementAttributes>
-      <pos x="520" y="240" />
-    </visualElement>
-  </visualElements>
-  <wires>
-    <wire>
-      <p1 x="200" y="80" />
-      <p2 x="380" y="80" />
-    </wire>
-    <wire>
-      <p1 x="380" y="80" />
-      <p2 x="380" y="160" />
-    </wire>
-    <wire>
-      <p1 x="380" y="320" />
-      <p2 x="380" y="440" />
-    </wire>
-    <wire>
-      <p1 x="380" y="440" />
-      <p2 x="200" y="440" />
-    </wire>
-    <wire>
-      <p1 x="300" y="240" />
-      <p2 x="300" y="360" />
-    </wire>
-    <wire>
-      <p1 x="460" y="240" />
-      <p2 x="520" y="240" />
-    </wire>
-    <wire>
-      <p1 x="300" y="360" />
-      <p2 x="520" y="360" />
-    </wire>
-  </wires>
-</circuit>
+{
+  "format": "logicraft",
+  "version": 1,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.acVoltage", "at": [200, 220], "rotation": 3 },
+    { "kind": "analog.diode", "at": [400, 180], "geometry": [[0, 0], [60, 60]] },
+    { "kind": "analog.diode", "at": [400, 300], "geometry": [[0, 0], [60, -60]] },
+    { "kind": "analog.diode", "at": [320, 220], "geometry": [[0, 0], [60, -60]] },
+    { "kind": "analog.diode", "at": [320, 260], "geometry": [[0, 0], [60, 60]] },
+    { "kind": "analog.resistor", "at": [520, 260], "rotation": 3, "value": 100.0 }
+  ],
+  "wires": [
+    [200, 80, 380, 80],
+    [380, 80, 380, 160],
+    [380, 320, 380, 440],
+    [380, 440, 200, 440],
+    [300, 240, 300, 360],
+    [460, 240, 520, 240],
+    [300, 360, 520, 360],
+    [200, 80, 200, 220],
+    [200, 440, 200, 300],
+    [380, 160, 400, 180],
+    [380, 320, 400, 300],
+    [300, 240, 320, 220],
+    [300, 240, 320, 260],
+    [520, 240, 520, 260],
+    [520, 360, 520, 340]
+  ]
+}

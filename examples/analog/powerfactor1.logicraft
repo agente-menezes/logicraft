@@ -1,93 +1,24 @@
-<?xml version="1.0" encoding="utf-8"?>
-<circuit>
-  <version>1</version>
-  <logicraftAnalog stepNs="5000" integration="trapezoidal" />
-  <visualElements>
-    <visualElement>
-      <elementName>AnalogAcVoltage</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>169.7056274847714</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogFrequency</string>
-          <double>60.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra0</string>
-          <double>0.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra1</string>
-          <double>90.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,220</string>
-        </entry>
-      </elementAttributes>
-      <pos x="220" y="160" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogResistor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>10.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 180,0</string>
-        </entry>
-      </elementAttributes>
-      <pos x="380" y="160" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogInductor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>5.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogSeriesResistance</string>
-          <double>0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra0</string>
-          <double>0.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,220</string>
-        </entry>
-      </elementAttributes>
-      <pos x="560" y="160" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogResistor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>50.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 160,0</string>
-        </entry>
-      </elementAttributes>
-      <pos x="220" y="160" />
-    </visualElement>
-  </visualElements>
-  <wires>
-    <wire>
-      <p1 x="220" y="380" />
-      <p2 x="380" y="380" />
-    </wire>
-    <wire>
-      <p1 x="380" y="380" />
-      <p2 x="560" y="380" />
-    </wire>
-  </wires>
-</circuit>
+{
+  "format": "logicraft",
+  "version": 1,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.acVoltage", "at": [220, 240], "rotation": 3, "value": 169.7056274847714, "frequency": 60.0, "extra": [0.0, 90.0] },
+    { "kind": "analog.resistor", "at": [440, 160], "value": 10.0 },
+    { "kind": "analog.inductor", "at": [560, 240], "rotation": 3, "value": 5.0, "seriesResistance": 0.0 },
+    { "kind": "analog.resistor", "at": [260, 160], "value": 50.0 }
+  ],
+  "wires": [
+    [220, 380, 380, 380],
+    [380, 380, 560, 380],
+    [220, 160, 220, 240],
+    [220, 380, 220, 320],
+    [380, 160, 440, 160],
+    [560, 160, 520, 160],
+    [560, 160, 560, 240],
+    [560, 380, 560, 320],
+    [220, 160, 260, 160],
+    [380, 160, 340, 160]
+  ]
+}

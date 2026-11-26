@@ -1,63 +1,20 @@
-<?xml version="1.0" encoding="utf-8"?>
-<circuit>
-  <version>1</version>
-  <logicraftAnalog stepNs="5000" integration="trapezoidal" />
-  <visualElements>
-    <visualElement>
-      <elementName>AnalogAcVoltage</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>5.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogFrequency</string>
-          <double>40.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra0</string>
-          <double>0.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra1</string>
-          <double>0.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,280</string>
-        </entry>
-      </elementAttributes>
-      <pos x="140" y="120" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogResistor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>640.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,280</string>
-        </entry>
-      </elementAttributes>
-      <pos x="520" y="120" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogDiode</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 380,0</string>
-        </entry>
-      </elementAttributes>
-      <pos x="140" y="120" />
-    </visualElement>
-  </visualElements>
-  <wires>
-    <wire>
-      <p1 x="140" y="400" />
-      <p2 x="520" y="400" />
-    </wire>
-  </wires>
-</circuit>
+{
+  "format": "logicraft",
+  "version": 1,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.acVoltage", "at": [140, 220], "rotation": 3 },
+    { "kind": "analog.resistor", "at": [520, 220], "rotation": 3, "value": 640.0 },
+    { "kind": "analog.diode", "at": [300, 120] }
+  ],
+  "wires": [
+    [140, 400, 520, 400],
+    [140, 120, 140, 220],
+    [140, 400, 140, 300],
+    [520, 120, 520, 220],
+    [520, 400, 520, 300],
+    [140, 120, 300, 120],
+    [520, 120, 380, 120]
+  ]
+}

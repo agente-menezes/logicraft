@@ -5,7 +5,7 @@ use crate::circuit::{Circuit, Kind};
 pub struct Example {
     pub id: &'static str,
     pub title: &'static str,
-    xml: &'static str,
+    json: &'static str,
 }
 
 macro_rules! example {
@@ -13,7 +13,7 @@ macro_rules! example {
         Example {
             id: $id,
             title: $title,
-            xml: include_str!(concat!("../examples/analog/", $id, ".logicraft")),
+            json: include_str!(concat!("../examples/analog/", $id, ".logicraft")),
         }
     };
 }
@@ -158,7 +158,7 @@ impl Example {
     }
 
     pub fn circuit(self) -> Result<Circuit, String> {
-        crate::import::digital::from_xml(self.xml)
+        Circuit::from_json(self.json)
     }
 }
 
@@ -168,7 +168,7 @@ mod tests {
     use crate::analog::Solver;
 
     #[test]
-    fn legacy_examples_load_compact_and_keep_their_wiring_after_saving() {
+    fn examples_load_compact_and_keep_their_wiring_after_saving() {
         for example in Example::GROUPS.iter().flat_map(|(_, group)| *group) {
             let circuit = example.circuit().unwrap();
             for node in &circuit.nodes {
@@ -185,6 +185,7 @@ mod tests {
                     }
                 }
             }
+            assert_eq!(circuit.to_json(), example.json, "{} is not canonical", example.id);
             let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
             assert_eq!(circuit.nodes, reopened.nodes, "{}", example.id);
             assert_eq!(circuit.wires, reopened.wires, "{}", example.id);

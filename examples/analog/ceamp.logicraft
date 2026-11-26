@@ -1,209 +1,39 @@
-<?xml version="1.0" encoding="utf-8"?>
-<circuit>
-  <version>1</version>
-  <logicraftAnalog stepNs="5000" integration="trapezoidal" />
-  <visualElements>
-    <visualElement>
-      <elementName>AnalogResistor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>110000.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,200</string>
-        </entry>
-      </elementAttributes>
-      <pos x="300" y="60" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogResistor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>10000.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,180</string>
-        </entry>
-      </elementAttributes>
-      <pos x="300" y="260" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogNpn</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>100.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 120,-20 120,20</string>
-        </entry>
-      </elementAttributes>
-      <pos x="300" y="260" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogGround</elementName>
-      <elementAttributes />
-      <pos x="300" y="440" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogDcRail</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>20.0</double>
-        </entry>
-        <entry>
-          <string>rotation</string>
-          <rotation rotation="3" />
-        </entry>
-      </elementAttributes>
-      <pos x="300" y="60" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogResistor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>10000.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,180</string>
-        </entry>
-      </elementAttributes>
-      <pos x="420" y="60" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogResistor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>1000.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,160</string>
-        </entry>
-      </elementAttributes>
-      <pos x="420" y="280" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogCapacitor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>5.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogSeriesResistance</string>
-          <double>0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra0</string>
-          <double>1.5542375158881994</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 -100,0</string>
-        </entry>
-      </elementAttributes>
-      <pos x="300" y="260" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogAcRail</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>0.5</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogFrequency</string>
-          <double>80.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra0</string>
-          <double>0.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra1</string>
-          <double>0.0</double>
-        </entry>
-        <entry>
-          <string>rotation</string>
-          <rotation rotation="3" />
-        </entry>
-      </elementAttributes>
-      <pos x="200" y="260" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogCapacitor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>5.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogSeriesResistance</string>
-          <double>0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra0</string>
-          <double>10.088518798851988</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 100,0</string>
-        </entry>
-      </elementAttributes>
-      <pos x="420" y="240" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogProbe</elementName>
-      <elementAttributes>
-        <entry>
-          <string>rotation</string>
-          <rotation rotation="1" />
-        </entry>
-        <entry>
-          <string>Label</string>
-          <string>V1</string>
-        </entry>
-      </elementAttributes>
-      <pos x="520" y="240" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogResistor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>1000000.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,100</string>
-        </entry>
-      </elementAttributes>
-      <pos x="520" y="240" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogGround</elementName>
-      <elementAttributes />
-      <pos x="520" y="340" />
-    </visualElement>
-  </visualElements>
-  <wires>
-    <wire>
-      <p1 x="300" y="60" />
-      <p2 x="420" y="60" />
-    </wire>
-    <wire>
-      <p1 x="300" y="440" />
-      <p2 x="420" y="440" />
-    </wire>
-  </wires>
-</circuit>
+{
+  "format": "logicraft",
+  "version": 1,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.resistor", "at": [300, 120], "rotation": 3, "value": 110000.0 },
+    { "kind": "analog.resistor", "at": [300, 320], "rotation": 3, "value": 10000.0 },
+    { "kind": "analog.npn", "at": [340, 260] },
+    { "kind": "analog.ground", "at": [300, 440] },
+    { "kind": "analog.dcRail", "at": [300, 60], "rotation": 3, "value": 20.0 },
+    { "kind": "analog.resistor", "at": [420, 120], "rotation": 3, "value": 10000.0 },
+    { "kind": "analog.resistor", "at": [420, 320], "rotation": 3 },
+    { "kind": "analog.capacitor", "at": [280, 260], "rotation": 2, "value": 5.0, "extra": [1.5542375158881994] },
+    { "kind": "analog.acRail", "at": [200, 260], "rotation": 3, "value": 0.5, "frequency": 80.0 },
+    { "kind": "analog.capacitor", "at": [440, 240], "value": 5.0, "extra": [10.088518798851988] },
+    { "kind": "analog.probe", "at": [520, 240], "label": "V1", "rotation": 1 },
+    { "kind": "analog.resistor", "at": [520, 260], "rotation": 3, "value": 1000000.0 },
+    { "kind": "analog.ground", "at": [520, 340] }
+  ],
+  "wires": [
+    [300, 60, 420, 60],
+    [300, 440, 420, 440],
+    [300, 60, 300, 120],
+    [300, 260, 300, 200],
+    [300, 260, 300, 320],
+    [300, 440, 300, 400],
+    [300, 260, 340, 260],
+    [420, 240, 400, 240],
+    [420, 280, 400, 280],
+    [420, 60, 420, 120],
+    [420, 240, 420, 200],
+    [420, 280, 420, 320],
+    [420, 440, 420, 400],
+    [300, 260, 280, 260],
+    [420, 240, 440, 240],
+    [520, 240, 520, 260]
+  ]
+}

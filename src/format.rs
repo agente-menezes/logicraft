@@ -492,19 +492,19 @@ impl Writer<'_> {
             head.push(("domain", format!("\"{domain}\"")));
         }
         if let Some(settings) = circuit.analog {
-            let mut value = Map::new();
-            value.insert("stepNs".into(), settings.step_ns.into());
-            value.insert(
-                "integration".into(),
-                if settings.trapezoidal {
-                    "trapezoidal"
-                } else {
-                    "backwardEuler"
-                }
-                .into(),
-            );
+            let integration = if settings.trapezoidal {
+                "trapezoidal"
+            } else {
+                "backwardEuler"
+            };
             let mut text = String::new();
-            inline(&mut text, &Value::Object(value));
+            inline_object(
+                &mut text,
+                &vec![
+                    ("stepNs", settings.step_ns.into()),
+                    ("integration", integration.into()),
+                ],
+            );
             head.push(("simulation", text));
         }
         let fresh = Symbol::default();

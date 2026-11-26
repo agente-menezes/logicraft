@@ -1,93 +1,26 @@
-<?xml version="1.0" encoding="utf-8"?>
-<circuit>
-  <version>1</version>
-  <logicraftAnalog stepNs="5000" integration="trapezoidal" />
-  <visualElements>
-    <visualElement>
-      <elementName>AnalogDcVoltage</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>5.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,340</string>
-        </entry>
-      </elementAttributes>
-      <pos x="120" y="80" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogSpdt</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogPosition</string>
-          <int>0</int>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 -20,-100 20,-100</string>
-        </entry>
-      </elementAttributes>
-      <pos x="320" y="180" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogCapacitor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>199.99999999999997</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogSeriesResistance</string>
-          <double>0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra0</string>
-          <double>0.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,140</string>
-        </entry>
-      </elementAttributes>
-      <pos x="320" y="180" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogResistor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>100.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,100</string>
-        </entry>
-      </elementAttributes>
-      <pos x="320" y="320" />
-    </visualElement>
-  </visualElements>
-  <wires>
-    <wire>
-      <p1 x="120" y="80" />
-      <p2 x="300" y="80" />
-    </wire>
-    <wire>
-      <p1 x="340" y="80" />
-      <p2 x="500" y="80" />
-    </wire>
-    <wire>
-      <p1 x="500" y="80" />
-      <p2 x="500" y="420" />
-    </wire>
-    <wire>
-      <p1 x="120" y="420" />
-      <p2 x="320" y="420" />
-    </wire>
-    <wire>
-      <p1 x="320" y="420" />
-      <p2 x="500" y="420" />
-    </wire>
-  </wires>
-</circuit>
+{
+  "format": "logicraft",
+  "version": 1,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.dcVoltage", "at": [120, 220], "rotation": 3 },
+    { "kind": "analog.spdt", "at": [320, 180], "rotation": 1 },
+    { "kind": "analog.capacitor", "at": [320, 220], "rotation": 3, "value": 199.99999999999997 },
+    { "kind": "analog.resistor", "at": [320, 340], "rotation": 3, "value": 100.0 }
+  ],
+  "wires": [
+    [120, 80, 300, 80],
+    [340, 80, 500, 80],
+    [500, 80, 500, 420],
+    [120, 420, 320, 420],
+    [320, 420, 500, 420],
+    [120, 80, 120, 220],
+    [120, 420, 120, 300],
+    [300, 80, 300, 100],
+    [340, 80, 340, 100],
+    [320, 180, 320, 220],
+    [320, 320, 320, 300],
+    [320, 320, 320, 340]
+  ]
+}

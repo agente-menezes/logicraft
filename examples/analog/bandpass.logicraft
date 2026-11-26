@@ -1,144 +1,26 @@
-<?xml version="1.0" encoding="utf-8"?>
-<circuit>
-  <version>1</version>
-  <logicraftAnalog stepNs="5000" integration="trapezoidal" />
-  <visualElements>
-    <visualElement>
-      <elementName>AnalogInductor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>0.5</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogSeriesResistance</string>
-          <double>0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra0</string>
-          <double>0.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,100</string>
-        </entry>
-      </elementAttributes>
-      <pos x="380" y="260" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogCapacitor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>31.7</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogSeriesResistance</string>
-          <double>0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra0</string>
-          <double>0.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,100</string>
-        </entry>
-      </elementAttributes>
-      <pos x="500" y="260" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogResistor</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>250.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 140,0</string>
-        </entry>
-      </elementAttributes>
-      <pos x="300" y="180" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogProbe</elementName>
-      <elementAttributes>
-        <entry>
-          <string>rotation</string>
-          <rotation rotation="1" />
-        </entry>
-        <entry>
-          <string>Label</string>
-          <string>V1</string>
-        </entry>
-      </elementAttributes>
-      <pos x="440" y="180" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogGround</elementName>
-      <elementAttributes />
-      <pos x="440" y="420" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogSweep</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>5.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra0</string>
-          <double>10.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra1</string>
-          <double>150.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra2</string>
-          <double>0.5</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra3</string>
-          <double>1</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra4</string>
-          <double>1</double>
-        </entry>
-        <entry>
-          <string>rotation</string>
-          <rotation rotation="3" />
-        </entry>
-      </elementAttributes>
-      <pos x="300" y="180" />
-    </visualElement>
-  </visualElements>
-  <wires>
-    <wire>
-      <p1 x="440" y="180" />
-      <p2 x="440" y="260" />
-    </wire>
-    <wire>
-      <p1 x="440" y="360" />
-      <p2 x="440" y="420" />
-    </wire>
-    <wire>
-      <p1 x="380" y="360" />
-      <p2 x="440" y="360" />
-    </wire>
-    <wire>
-      <p1 x="440" y="360" />
-      <p2 x="500" y="360" />
-    </wire>
-    <wire>
-      <p1 x="380" y="260" />
-      <p2 x="440" y="260" />
-    </wire>
-    <wire>
-      <p1 x="440" y="260" />
-      <p2 x="500" y="260" />
-    </wire>
-  </wires>
-</circuit>
+{
+  "format": "logicraft",
+  "version": 1,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.inductor", "at": [380, 280], "rotation": 3, "value": 0.5, "seriesResistance": 0.0 },
+    { "kind": "analog.capacitor", "at": [500, 280], "rotation": 3, "value": 31.7 },
+    { "kind": "analog.resistor", "at": [340, 180], "value": 250.0 },
+    { "kind": "analog.probe", "at": [440, 180], "label": "V1", "rotation": 1 },
+    { "kind": "analog.ground", "at": [440, 420] },
+    { "kind": "analog.sweep", "at": [300, 180], "rotation": 3, "extra": [10.0, 150.0, 0.5, 1.0, 1.0] }
+  ],
+  "wires": [
+    [440, 180, 440, 260],
+    [440, 360, 440, 420],
+    [380, 360, 440, 360],
+    [440, 360, 500, 360],
+    [380, 260, 440, 260],
+    [440, 260, 500, 260],
+    [380, 260, 380, 280],
+    [500, 260, 500, 280],
+    [300, 180, 340, 180],
+    [440, 180, 420, 180]
+  ]
+}

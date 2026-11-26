@@ -153,3 +153,49 @@ pub fn open(path: &Path) -> Result<Opened, String> {
         format,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn documents_are_identified_by_content_before_extension() {
+        let detect = |name: &str, text: &str| detect(Path::new(name), text);
+        assert_eq!(detect("a.dig", "\u{feff} {\"format\":1}"), Some(Format::Native));
+        assert_eq!(
+            detect("a.logicraft", "<?xml version=\"1.0\"?>\n<!-- c -->\n<circuit>"),
+            Some(Format::Digital)
+        );
+        assert_eq!(detect("a.txt", "<fsm>"), Some(Format::StateMachine));
+        assert_eq!(detect("a.dig", "<html>"), None);
+        assert_eq!(detect("a.dig", ""), Some(Format::Digital));
+        assert_eq!(detect("a.FSM", "garbage"), Some(Format::StateMachine));
+        assert_eq!(detect("a.txt", "garbage"), None);
+        assert_eq!(detect("a", ""), None);
+    }
+
+    #[test]
+    fn a_file_in_the_previous_logicraft_encoding_opens_as_an_import() {
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/legacy/voltdivide.logicraft"
+        ));
+        let opened = open(path).unwrap();
+        assert_eq!(opened.format, Format::Digital);
+        assert!(opened.report.is_empty(), "{:?}", opened.report.lines());
+        let shipped = Circuit::from_json(include_str!("../examples/analog/voltdivide.logicraft"));
+        assert_eq!(opened.circuit, shipped.unwrap());
+    }
+
+    #[test]
+    fn report_counts_repeated_entries() {
+        let mut report = Report::default();
+        report.dropped("And", "small");
+        report.dropped("And", "small");
+        report.unsupported("Relay");
+        assert_eq!(
+            report.lines(),
+            ["Dropped “small” on And. (×2)", "Unsupported component Relay."]
+        );
+    }
+}

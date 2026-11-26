@@ -1,91 +1,22 @@
-<?xml version="1.0" encoding="utf-8"?>
-<circuit>
-  <version>1</version>
-  <logicraftAnalog stepNs="5000" integration="trapezoidal" />
-  <visualElements>
-    <visualElement>
-      <elementName>AnalogPotentiometer</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>1000.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogExtra0</string>
-          <double>50.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,-320 80,-160</string>
-        </entry>
-      </elementAttributes>
-      <pos x="400" y="440" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogDcVoltage</elementName>
-      <elementAttributes>
-        <entry>
-          <string>logicraftAnalogValue</string>
-          <double>5.0</double>
-        </entry>
-        <entry>
-          <string>logicraftAnalogGeometry</string>
-          <string>0,0 0,320</string>
-        </entry>
-      </elementAttributes>
-      <pos x="300" y="120" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogProbe</elementName>
-      <elementAttributes>
-        <entry>
-          <string>rotation</string>
-          <rotation rotation="1" />
-        </entry>
-        <entry>
-          <string>Label</string>
-          <string>V1</string>
-        </entry>
-      </elementAttributes>
-      <pos x="400" y="120" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogProbe</elementName>
-      <elementAttributes>
-        <entry>
-          <string>rotation</string>
-          <rotation rotation="1" />
-        </entry>
-        <entry>
-          <string>Label</string>
-          <string>V2</string>
-        </entry>
-      </elementAttributes>
-      <pos x="480" y="280" />
-    </visualElement>
-    <visualElement>
-      <elementName>AnalogProbe</elementName>
-      <elementAttributes>
-        <entry>
-          <string>rotation</string>
-          <rotation rotation="1" />
-        </entry>
-        <entry>
-          <string>Label</string>
-          <string>V3</string>
-        </entry>
-      </elementAttributes>
-      <pos x="400" y="440" />
-    </visualElement>
-  </visualElements>
-  <wires>
-    <wire>
-      <p1 x="300" y="120" />
-      <p2 x="400" y="120" />
-    </wire>
-    <wire>
-      <p1 x="300" y="440" />
-      <p2 x="400" y="440" />
-    </wire>
-  </wires>
-</circuit>
+{
+  "format": "logicraft",
+  "version": 1,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.potentiometer", "at": [400, 320], "rotation": 1 },
+    { "kind": "analog.dcVoltage", "at": [300, 240], "rotation": 3 },
+    { "kind": "analog.probe", "at": [400, 120], "label": "V1", "rotation": 1 },
+    { "kind": "analog.probe", "at": [480, 280], "label": "V2", "rotation": 1 },
+    { "kind": "analog.probe", "at": [400, 440], "label": "V3", "rotation": 1 }
+  ],
+  "wires": [
+    [300, 120, 400, 120],
+    [300, 440, 400, 440],
+    [400, 440, 400, 320],
+    [400, 120, 400, 240],
+    [480, 280, 440, 280],
+    [300, 120, 300, 240],
+    [300, 440, 300, 320]
+  ]
+}
