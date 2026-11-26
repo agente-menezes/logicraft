@@ -6,6 +6,8 @@ pub mod circuitjs;
 pub mod digital;
 #[path = "import/digital_fsm.rs"]
 pub mod digital_fsm;
+#[path = "import/logisim.rs"]
+pub mod logisim;
 
 pub use crate::format::read_text;
 use crate::circuit::Circuit;
@@ -64,6 +66,7 @@ pub enum Format {
     Digital,
     StateMachine,
     CircuitJs,
+    Logisim,
 }
 
 impl Format {
@@ -73,12 +76,13 @@ impl Format {
             Self::Digital => "Digital",
             Self::StateMachine => "Digital state machine",
             Self::CircuitJs => "CircuitJS1",
+            Self::Logisim => "Logisim-evolution",
         }
     }
 }
 
 /// File extensions offered when importing.
-pub const EXTENSIONS: &[&str] = &["dig", "fsm", "txt"];
+pub const EXTENSIONS: &[&str] = &["dig", "fsm", "circ", "txt"];
 
 /// Identifies a document by its content, using the extension only when the
 /// content is ambiguous.
@@ -103,6 +107,7 @@ pub fn detect(path: &Path, text: &str) -> Option<Format> {
                 "circuit" => Some(Format::Digital),
                 "fsm" => Some(Format::StateMachine),
                 "cir" => Some(Format::CircuitJs),
+                "project" => Some(Format::Logisim),
                 _ => None,
             };
         }
@@ -116,6 +121,7 @@ pub fn detect(path: &Path, text: &str) -> Option<Format> {
         "logicraft" => Some(Format::Native),
         "dig" => Some(Format::Digital),
         "fsm" => Some(Format::StateMachine),
+        "circ" => Some(Format::Logisim),
         _ => None,
     }
 }
@@ -139,6 +145,12 @@ pub fn module(path: &Path) -> Result<Arc<Module>, String> {
         }
         Format::CircuitJs => {
             Err("Analog circuits cannot be inserted as digital subcircuits.".into())
+        }
+        Format::Logisim => {
+            let name = path.file_stem().unwrap_or_default();
+            let mut module = Module::from_circuit(name.into(), logisim::parse(&text)?.0)?;
+            module.embedded = true;
+            Ok(Arc::new(module))
         }
     }
 }
@@ -164,6 +176,7 @@ pub fn open(path: &Path) -> Result<Opened, String> {
         Format::Digital => digital::load(path)?,
         Format::StateMachine => (digital_fsm::compile(&text)?, Report::default()),
         Format::CircuitJs => circuitjs::parse(&text)?,
+        Format::Logisim => logisim::parse(&text)?,
     };
     Ok(Opened {
         circuit,
