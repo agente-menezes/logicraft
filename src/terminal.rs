@@ -57,27 +57,6 @@ impl Default for TerminalSettings {
 }
 
 impl TerminalSettings {
-    pub fn encode(self) -> String {
-        let flags = u8::from(self.rx)
-            | (u8::from(self.tx) << 1)
-            | (u8::from(self.local_echo) << 2)
-            | (u8::from(self.telnet) << 3);
-        format!(
-            "{},{},{},{},{},{},{}",
-            self.columns,
-            self.rows,
-            self.depth,
-            self.baud,
-            flags,
-            self.port,
-            match self.keyboard_mode {
-                KeyboardMode::Uart => "uart",
-                KeyboardMode::Ps2 => "ps2",
-                KeyboardMode::Matrix => "matrix",
-            }
-        )
-    }
-
     pub fn decode(text: &str) -> Option<Self> {
         let mut fields = text.split(',');
         let columns = fields

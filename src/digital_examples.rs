@@ -1,4 +1,4 @@
-use crate::{circuit::Circuit, subcircuit::Loader};
+use crate::{circuit::Circuit, import::digital::Loader};
 #[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -272,7 +272,7 @@ impl Catalog {
 impl Entry {
     fn read(&self, loader: &mut Loader) -> Result<Circuit, String> {
         if self.state_machine {
-            super::digital_fsm::load(&self.path)
+            crate::import::digital_fsm::load(&self.path)
         } else {
             loader.circuit(&self.path)
         }
@@ -327,7 +327,7 @@ fn readable_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::circuit::{Kind, Node, Point};
+    use crate::circuit::Kind;
 
     #[test]
     fn discovers_nested_categories_and_imports_without_a_save_path() {
@@ -338,18 +338,22 @@ mod tests {
         let lib = root.join("lib/chips");
         fs::create_dir_all(&lib).unwrap();
 
-        let mut component = Circuit::default();
-        component
-            .nodes
-            .push(Node::new(Kind::Output, Point(0, 0), "Q"));
-        component.save(&lib.join("nested-device.dig")).unwrap();
-
-        let mut example = Circuit::default();
-        let mut node = Node::new(Kind::Subcircuit, Point(0, 0), "");
-        node.original_id = "nested-device.dig".into();
-        example.nodes.push(node);
+        fs::write(
+            lib.join("nested-device.dig"),
+            r#"<circuit><version>1</version><visualElements><visualElement>
+            <elementName>Out</elementName><elementAttributes>
+            <entry><string>Label</string><string>Q</string></entry>
+            </elementAttributes><pos x="0" y="0"/></visualElement></visualElements><wires/></circuit>"#,
+        )
+        .unwrap();
         let source = category.join("Counter.dig");
-        example.save(&source).unwrap();
+        fs::write(
+            &source,
+            r#"<circuit><version>1</version><visualElements><visualElement>
+            <elementName>nested-device.dig</elementName><elementAttributes/>
+            <pos x="0" y="0"/></visualElement></visualElements><wires/></circuit>"#,
+        )
+        .unwrap();
         let original = fs::read(&source).unwrap();
         fs::write(category.join("instructions.md"), "ignored").unwrap();
 
@@ -616,7 +620,7 @@ mod cpu_tests {
         };
         let root = Path::new(&root);
         let path = root.join("74xx/CrazySmallCPU.dig");
-        let original = Circuit::load(&path).unwrap();
+        let original = crate::import::load(&path).unwrap();
         assert_eq!(original.unsupported(), 0);
         let catalog = Catalog::curated(root).unwrap();
         let index = catalog
@@ -627,9 +631,9 @@ mod cpu_tests {
         let circuit = catalog.load(index).unwrap();
         assert_eq!(circuit.unsupported(), 0);
         let saved = tempfile::tempdir().unwrap();
-        let path = saved.path().join("Fibonacci.dig");
+        let path = saved.path().join("Fibonacci.logicraft");
         circuit.save(&path).unwrap();
-        let circuit = Circuit::load(&path).unwrap();
+        let circuit = crate::import::load(&path).unwrap();
         assert_eq!(circuit.unsupported(), 0);
         let clock = circuit
             .nodes

@@ -37,6 +37,10 @@ mod sdcard;
 mod sim;
 #[path = "../src/spi.rs"]
 mod spi;
+#[path = "../src/format.rs"]
+mod format;
+#[path = "../src/import.rs"]
+mod import;
 #[path = "../src/subcircuit.rs"]
 mod subcircuit;
 #[path = "../src/terminal.rs"]
@@ -766,7 +770,7 @@ fn main() {
 fn crazy_small_cpu() {
     let root = std::env::var_os("DIGITAL_EXAMPLES").expect("set DIGITAL_EXAMPLES");
     let path = std::path::PathBuf::from(root).join("74xx/CrazySmallCPU.dig");
-    let mut circuit = Circuit::load(&path).expect("load Crazy Small CPU");
+    let mut circuit = import::load(&path).expect("load Crazy Small CPU");
     assert_eq!(circuit.unsupported(), 0);
     let clock = circuit
         .nodes

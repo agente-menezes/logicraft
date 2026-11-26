@@ -234,7 +234,7 @@ fn imported_attributes_and_nondefault_pin_geometry_round_trip() {
           <entry><string>invertOutput</string><boolean>false</boolean></entry>
         </elementAttributes><pos x="0" y="0"/></visualElement>
         </visualElements></circuit>"#;
-    let circuit = Circuit::from_xml(xml).unwrap();
+    let circuit = crate::import::digital::from_xml(xml).unwrap();
     assert_eq!(circuit.unsupported(), 0);
     let lut: Vec<_> = circuit.nodes[0]
         .pins()
@@ -255,7 +255,7 @@ fn imported_attributes_and_nondefault_pin_geometry_round_trip() {
     assert_eq!(circuit.nodes[2].address_bits, 13);
     assert_eq!(circuit.nodes[2].pins()[1].offset, Point(-20, 20));
     assert!(!circuit.nodes[3].invert_output);
-    let reopened = Circuit::from_xml(&circuit.to_xml()).unwrap();
+    let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
     assert_eq!(circuit.nodes, reopened.nodes);
 }
 
@@ -265,7 +265,7 @@ fn pin_encoder_priority_and_signed_division_match_digital() {
         let mut encoder = Node::new(Kind::PinPriorityEncoder, Point(0, 0), "");
         encoder.selector_bits = 2;
         let circuit = fixture(encoder, &[1, 0, 1, 0]);
-        let circuit = Circuit::from_xml(&circuit.to_xml()).unwrap();
+        let circuit = Circuit::from_json(&circuit.to_json()).unwrap();
         assert_eq!(circuit.nodes[4].selector_bits, 2);
         let mut sim = Simulator::with_kernel(&circuit, kernel);
         assert_eq!(sim.at(Point(80, 0)), bits(2, 2));
@@ -295,7 +295,7 @@ fn installed_digital_lookup_table_import_settles() {
         return;
     };
     let original =
-        Circuit::load(&std::path::Path::new(&examples).join("sequential/conway/cellLUT.dig"))
+        crate::import::load(&std::path::Path::new(&examples).join("sequential/conway/cellLUT.dig"))
             .unwrap();
     assert_eq!(original.unsupported(), 0);
     let table = original

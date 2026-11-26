@@ -124,7 +124,7 @@ fn state_reference(node: Xml<'_, '_>, tag: &str, count: usize) -> Result<usize, 
         .ok_or_else(|| format!("Invalid state-machine reference for {tag}."))
 }
 
-fn compile(xml: &str) -> Result<Circuit, String> {
+pub fn compile(xml: &str) -> Result<Circuit, String> {
     let document = roxmltree::Document::parse(xml).map_err(|err| err.to_string())?;
     let root = document.root_element();
     if !root.has_tag_name("fsm") {
@@ -375,7 +375,7 @@ mod tests {
     </transitions>
 </fsm>"#;
         let circuit = compile(document).unwrap();
-        let circuit = Circuit::from_xml(&circuit.to_xml()).unwrap();
+        let circuit = Circuit::from_json(&circuit.to_json()).unwrap();
         let index = |label| {
             circuit
                 .nodes

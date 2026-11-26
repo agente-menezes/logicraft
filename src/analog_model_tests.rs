@@ -575,7 +575,7 @@ fn analog_catalog_settings_and_pin_positions_survive_save_and_reload() {
         }
         circuit.nodes.push(component);
     }
-    let reopened = Circuit::from_xml(&circuit.to_xml()).unwrap();
+    let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
     assert_eq!(reopened.nodes.len(), circuit.nodes.len());
     for (actual, expected) in reopened.nodes.iter().zip(&circuit.nodes) {
         assert_eq!(actual.kind, expected.kind);

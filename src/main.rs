@@ -4,11 +4,12 @@ mod bus;
 mod chips;
 mod circuit;
 mod digital_examples;
-mod digital_fsm;
 mod displays;
 mod examples;
+mod format;
 #[allow(dead_code)] // Reusable transport for future I²C components.
 mod i2c;
+mod import;
 mod keycapture;
 mod keypad;
 mod matrix;

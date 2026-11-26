@@ -1303,7 +1303,7 @@ mod tests {
         ];
         inner.wire_path(&[Point(0, 0), Point(100, 0)]);
         inner.save(&path).unwrap();
-        let module = subcircuit::Loader::new(&path).module(&path).unwrap();
+        let module = crate::import::module(&path).unwrap();
         let box_node = subcircuit::component(module, Point(170, 0));
         let mut circuit = Example::TerminalKeyboard.circuit();
         let keyboard = circuit.nodes[0].transform(circuit.nodes[0].pins()[0].offset);

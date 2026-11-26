@@ -23,7 +23,7 @@ use crate::runtime::{
 use crate::scene::{Scene, world_pos};
 use crate::sim::{Kernel, SignalView, TruthTable};
 use crate::snapshot;
-use crate::subcircuit::{self, Loader, Module};
+use crate::subcircuit::{self, Module};
 use crate::terminal::{self, KeyboardMode, TelnetStatus};
 use crate::timing::{self, TimingView};
 use crate::ui::{
@@ -877,25 +877,37 @@ impl Workbench {
     }
 
     fn open_path(&mut self, path: PathBuf) {
-        let state_machine = path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("fsm"));
-        let loaded = if state_machine {
-            crate::digital_fsm::load(&path)
-        } else {
-            Circuit::load(&path)
-        };
-        match loaded {
-            Ok(circuit) => {
+        match crate::import::open(&path) {
+            Ok(opened) => {
                 let title = path
                     .file_stem()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                self.load(circuit, title, (!state_machine).then_some(path));
+                let native = opened.format == crate::import::Format::Native;
+                self.load(opened.circuit, title, native.then_some(path));
+                if !native {
+                    self.imported(opened.format, opened.report);
+                }
             }
             Err(message) => self.notice = Some(format!("Could not open circuit. {message}")),
         }
+    }
+
+    /// Reports the outcome of an import. The circuit stays untitled so the
+    /// first save asks for a native file name.
+    fn imported(&mut self, format: crate::import::Format, report: crate::import::Report) {
+        let lines = report.lines();
+        self.notice = Some(if lines.is_empty() {
+            format!("Imported from {}. Save to keep it as a Logicraft circuit.", format.name())
+        } else {
+            format!(
+                "Imported from {} with {} items not carried over. First: {}",
+                format.name(),
+                lines.len(),
+                lines[0]
+            )
+        });
     }
 
     fn action(&mut self, action: Action, ctx: &Context) {
@@ -971,7 +983,7 @@ impl Workbench {
             }
             Action::Open => {
                 if let Some(file) = rfd::FileDialog::new()
-                    .add_filter("Circuits and state machines", &["dig", "logicraft", "fsm"])
+                    .add_filter("Circuits", &["logicraft", "dig", "fsm"])
                     .pick_file()
                 {
                     self.open_path(file);
@@ -985,11 +997,7 @@ impl Workbench {
     }
 
     fn save(&mut self, as_new: bool) -> bool {
-        let (format, extension) = if self.circuit.analog.is_some() {
-            ("Logicraft analog circuit", "logicraft")
-        } else {
-            ("Digital circuit", "dig")
-        };
+        let (format, extension) = ("Logicraft circuit", crate::format::EXTENSION);
         let path = if as_new || self.path.is_none() {
             rfd::FileDialog::new()
                 .add_filter(format, &[extension])
@@ -3109,14 +3117,14 @@ impl Workbench {
     }
 
     fn choose_subcircuit(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter("Digital circuit", &["dig"]);
+        let mut dialog = rfd::FileDialog::new().add_filter("Circuits", &["logicraft", "dig"]);
         if let Some(directory) = self.path.as_deref().and_then(std::path::Path::parent) {
             dialog = dialog.set_directory(directory);
         }
         let Some(path) = dialog.pick_file() else {
             return;
         };
-        match Loader::new(&path).module(&path) {
+        match crate::import::module(&path) {
             Ok(module) => {
                 if let Some(parent) = self.path.as_ref().and_then(|path| path.canonicalize().ok())
                     && module.depends_on(&parent)
@@ -7165,9 +7173,8 @@ mod tests {
         let mut editor = Workbench::new(&ctx, None, None);
         let assembly = Example::InverterChip.circuit();
         let wrapper = subcircuit::Module::from_circuit(
-            PathBuf::from("Wrapper.dig"),
+            PathBuf::from("Wrapper.logicraft"),
             assembly.clone(),
-            &assembly.to_xml(),
         )
         .unwrap();
         let mut circuit = Circuit::default();
@@ -8180,22 +8187,28 @@ mod tests {
         circuit
             .nodes
             .push(Node::new(Kind::DigitKeypad, Point(0, 0), ""));
-        let saved = circuit.to_xml();
-        let legacy = saved.replace(
-            "<entry><string>logicraftKeypadMode</string><string>bus</string></entry>",
-            "",
-        );
-        for legacy in [
-            legacy,
-            saved.replace("<string>bus</string>", "<string>pins</string>"),
-        ] {
-            let old_keypad = &Circuit::from_xml(&legacy).unwrap().nodes[0];
+        let keypad = |attributes: &str| {
+            format!(
+                "<circuit><visualElements><visualElement>\
+                 <elementName>LogicraftDigitKeypad</elementName>\
+                 <elementAttributes>{attributes}</elementAttributes>\
+                 <pos x=\"0\" y=\"0\"/></visualElement></visualElements><wires/></circuit>"
+            )
+        };
+        let mode = |mode: &str| {
+            format!(
+                "<entry><string>logicraftKeypadMode</string><string>{mode}</string></entry>"
+            )
+        };
+        let saved = keypad(&mode("bus"));
+        for legacy in [keypad(""), keypad(&mode("pins"))] {
+            let old_keypad = &crate::import::digital::from_xml(&legacy).unwrap().nodes[0];
             assert_eq!(old_keypad.keypad_mode, KeypadMode::Bus);
             let pins = old_keypad.pins();
             assert_eq!(pins.len(), 1);
             assert_eq!(pins[0].bits, Some(12));
         }
-        editor.load(Circuit::from_xml(&saved).unwrap(), "Keypad".into(), None);
+        editor.load(crate::import::digital::from_xml(&saved).unwrap(), "Keypad".into(), None);
         let view = View {
             origin: Pos2::ZERO,
             zoom: 1.0,
@@ -8273,7 +8286,7 @@ mod tests {
         rectangle.rectangle.stroke_width = 4;
         rectangle.rectangle.fill = [20, 100, 160, 96];
         circuit.nodes.push(rectangle.clone());
-        let loaded = Circuit::from_xml(&circuit.to_xml()).unwrap();
+        let loaded = Circuit::from_json(&circuit.to_json()).unwrap();
         assert_eq!(loaded.nodes[0], rectangle);
         editor.load(loaded, "Rectangle".into(), None);
         editor.panels.controls = false;

@@ -28,6 +28,12 @@ mod sim;
 #[path = "../src/spi.rs"]
 #[allow(dead_code)]
 mod spi;
+#[path = "../src/format.rs"]
+#[allow(dead_code)]
+mod format;
+#[path = "../src/import.rs"]
+#[allow(dead_code)]
+mod import;
 #[path = "../src/subcircuit.rs"]
 #[allow(dead_code)]
 mod subcircuit;
@@ -67,8 +73,8 @@ fn terminal_defaults_to_receive_only_and_retains_explicit_transmit() {
 
     terminal.terminal.tx = true;
     let circuit = empty_with(vec![terminal], vec![]);
-    let saved = circuit.to_xml();
-    let reopened = Circuit::from_xml(&saved).unwrap();
+    let saved = circuit.to_json();
+    let reopened = Circuit::from_json(&saved).unwrap();
     assert_eq!(pin_names(&reopened.nodes[0]), ["RX", "TX"]);
     assert_eq!(Simulator::new(&reopened).at(Point(0, 20)), bit(1));
 }
@@ -111,7 +117,7 @@ fn button_modes_respect_polarity_and_the_final_sampling_edge() {
             Wire(Point(0, 0), Point(160, 0)),
         ],
     );
-    let reopened = Circuit::from_xml(&circuit.to_xml()).unwrap();
+    let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
     assert_eq!(circuit.nodes, reopened.nodes);
     let mut sim = Simulator::new(&reopened);
     assert_eq!(sim.at(Point(0, 0)), bit(1));
@@ -147,7 +153,7 @@ fn lcd_serial_and_ili9341_write_pixels_through_real_circuit_pins() {
             wires.push(Wire(pin.offset, Point(160, pin.offset.1)));
         }
         let circuit = empty_with(nodes, wires);
-        let reopened = Circuit::from_xml(&circuit.to_xml()).unwrap();
+        let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
         assert_eq!(reopened.nodes, circuit.nodes);
         Simulator::new(&reopened)
     };
@@ -328,14 +334,14 @@ fn rotation_moves_pin_connections_and_survives_saving() {
     circuit.move_node(2, old, 1);
     assert_eq!(Simulator::new(&circuit).at(Point(380, 20)), bit(1));
     assert_eq!(
-        Circuit::from_xml(&circuit.to_xml()).unwrap().nodes,
+        Circuit::from_json(&circuit.to_json()).unwrap().nodes,
         circuit.nodes
     );
 }
 
 #[test]
-fn file_round_trip_preserves_unsupported_component_data() {
-    let circuit = Circuit::from_xml(
+fn an_unsupported_component_is_reported_and_kept_as_a_placeholder() {
+    let (circuit, report) = import::digital::parse(
         r#"
         <circuit><version>1</version><attributes/><visualElements>
         <visualElement><elementName>ExternalUnsupported</elementName><elementAttributes>
@@ -348,12 +354,22 @@ fn file_round_trip_preserves_unsupported_component_data() {
     )
     .unwrap();
     assert_eq!(circuit.unsupported(), 1);
+    assert_eq!(circuit.nodes[0].name(), "ExternalUnsupported");
+    assert_eq!(circuit.nodes[0].label, "A & B");
+    assert_eq!(
+        report.lines(),
+        [
+            "Dropped “Bits” on ExternalUnsupported.",
+            "Dropped “Data” on ExternalUnsupported.",
+            "Unsupported component ExternalUnsupported.",
+        ]
+    );
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("project.dig");
+    let path = dir.path().join("project.logicraft");
     circuit.save(&path).unwrap();
-    let xml = std::fs::read_to_string(&path).unwrap();
-    assert!(xml.contains("<data>00,01</data>") && xml.contains("<int>32</int>"));
-    assert_eq!(Circuit::load(&path).unwrap(), circuit);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains(r#""kind": "other""#) && saved.contains("ExternalUnsupported"));
+    assert_eq!(import::load(&path).unwrap(), circuit);
 }
 
 #[test]
@@ -368,8 +384,8 @@ fn shipped_combinational_examples_agree_with_arithmetic() {
         ("FullAdderNaive.dig", 3),
         ("Xor2.dig", 2),
     ] {
-        let circuit = Circuit::load(&folder.join(file)).unwrap();
-        let restored = Circuit::from_xml(&circuit.to_xml()).unwrap();
+        let circuit = import::load(&folder.join(file)).unwrap();
+        let restored = Circuit::from_json(&circuit.to_json()).unwrap();
         assert_eq!(restored, circuit, "{file} round trip");
         let table = TruthTable::analyze(&restored).unwrap_or_else(|e| panic!("{file}: {e}"));
         assert_eq!(table.inputs.len(), expected_inputs, "{file}");
@@ -401,7 +417,7 @@ fn single_bit_clicks_follow_the_original_high_impedance_cycles() {
 
     node.high_z = true;
     let circuit = empty_with(vec![node], vec![]);
-    let restored = Circuit::from_xml(&circuit.to_xml()).unwrap();
+    let restored = Circuit::from_json(&circuit.to_json()).unwrap();
     assert_eq!(restored.nodes, circuit.nodes);
     assert_eq!(Simulator::new(&restored).source_value(0), Signal::Z);
 }
@@ -460,7 +476,7 @@ fn demultiplexer_restores_outputs_after_the_selector_moves() {
     };
     let circuit = empty_with(vec![make_source(0), make_source(1), demux], vec![]);
     assert_eq!(
-        Circuit::from_xml(&circuit.to_xml()).unwrap().nodes,
+        Circuit::from_json(&circuit.to_json()).unwrap().nodes,
         circuit.nodes
     );
     let mut sim = Simulator::new(&circuit);
@@ -508,8 +524,8 @@ fn shipped_register_bank_selects_writes_and_keeps_other_registers() {
         "processor/core/RegisterOpt.dig",
     ] {
         let path = std::path::Path::new(&folder).join(file);
-        let loaded = Circuit::load(&path).unwrap();
-        let circuit = Circuit::from_xml(&loaded.to_xml()).unwrap();
+        let loaded = import::load(&path).unwrap();
+        let circuit = Circuit::from_json(&loaded.to_json()).unwrap();
         assert_eq!(circuit.unsupported(), 0);
         let index = |name: &str| circuit.nodes.iter().position(|n| n.label == name).unwrap();
         let (clock, dest, src, data, enable) = (
@@ -592,7 +608,7 @@ fn delayed_buffer_keeps_pending_samples_until_reconfigured() {
 fn built_in_examples_round_trip_and_react_to_inputs() {
     for &example in Example::GROUPS.iter().flat_map(|(_, examples)| *examples) {
         let original = example.circuit();
-        let circuit = Circuit::from_xml(&original.to_xml()).unwrap();
+        let circuit = Circuit::from_json(&original.to_json()).unwrap();
         assert_eq!(circuit.nodes, original.nodes, "{example:?}");
         assert_eq!(circuit.wires, original.wires, "{example:?}");
         assert_eq!(circuit.unsupported(), 0);
@@ -1018,8 +1034,8 @@ fn shipped_branch_circuit_selects_and_inverts_the_requested_flag() {
         return;
     };
     let path = std::path::PathBuf::from(folder).join("processor/core/Branch.dig");
-    let original = Circuit::load(&path).unwrap();
-    let circuit = Circuit::from_xml(&original.to_xml()).unwrap();
+    let original = import::load(&path).unwrap();
+    let circuit = Circuit::from_json(&original.to_json()).unwrap();
     assert_eq!(circuit.nodes, original.nodes);
     assert_eq!(circuit.unsupported(), 0);
     let index = |label| {
@@ -1064,7 +1080,7 @@ fn displays_accept_hex_bits_segment_masks_and_common_pins() {
     display.display.color = Some([120, 140, 200]);
     let circuit = empty_with(vec![display], vec![]);
     assert_eq!(
-        Circuit::from_xml(&circuit.to_xml()).unwrap().nodes,
+        Circuit::from_json(&circuit.to_json()).unwrap().nodes,
         circuit.nodes
     );
 
@@ -1094,7 +1110,7 @@ fn tunnels_are_named_case_sensitive_nets_and_can_carry_a_bus() {
         ],
         vec![],
     );
-    let circuit = Circuit::from_xml(&circuit.to_xml()).unwrap();
+    let circuit = Circuit::from_json(&circuit.to_json()).unwrap();
     let sim = Simulator::new(&circuit);
     assert_eq!(sim.at(Point(60, 0)), Signal::Bits(0x8123, 16));
     assert_eq!(sim.at(Point(80, 0)), Signal::Z);
@@ -1104,11 +1120,10 @@ fn tunnels_are_named_case_sensitive_nets_and_can_carry_a_bus() {
 #[test]
 fn nested_register_instances_keep_separate_state_and_round_trip_relative_paths() {
     let dir = tempfile::tempdir().unwrap();
-    let child_path = dir.path().join("Cell.dig");
+    let child_path = dir.path().join("Cell.logicraft");
     let child = Example::Register.circuit();
     child.save(&child_path).unwrap();
-    let module = subcircuit::Loader::new(&child_path)
-        .module(&child_path)
+    let module = import::module(&child_path)
         .unwrap();
     let mut parent = Circuit::default();
     for (index, at) in [Point(0, 0), Point(300, 0)].into_iter().enumerate() {
@@ -1126,14 +1141,14 @@ fn nested_register_instances_keep_separate_state_and_round_trip_relative_paths()
     }
     let parent_dir = dir.path().join("parents");
     std::fs::create_dir(&parent_dir).unwrap();
-    let parent_path = parent_dir.join("Parent.dig");
+    let parent_path = parent_dir.join("Parent.logicraft");
     parent.save(&parent_path).unwrap();
     assert!(
         std::fs::read_to_string(&parent_path)
             .unwrap()
-            .contains("../Cell.dig")
+            .contains("../Cell.logicraft")
     );
-    let parent = Circuit::load(&parent_path).unwrap();
+    let parent = import::load(&parent_path).unwrap();
     assert_eq!(parent.unsupported(), 0);
     let mut sim = Simulator::new(&parent);
     for (data, clk, enable, value) in [(0, 1, 2, 9), (4, 5, 6, 3)] {
@@ -1161,7 +1176,7 @@ fn shipped_eight_bit_adder_runs_its_linked_subcircuits() {
         return;
     };
     let path = std::path::PathBuf::from(folder).join("combinatorial/Adder8bit.dig");
-    let circuit = Circuit::load(&path).unwrap();
+    let circuit = import::load(&path).unwrap();
     assert_eq!(circuit.unsupported(), 0);
     let index = |kind, name| {
         circuit
@@ -1203,7 +1218,7 @@ fn shipped_eight_bit_adder_runs_its_linked_subcircuits() {
 #[test]
 fn subcircuit_instances_keep_tunnels_local_to_each_definition() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("TunnelCell.dig");
+    let path = dir.path().join("TunnelCell.logicraft");
     let cell = empty_with(
         vec![
             Node::new(Kind::Input, Point(0, 0), "I"),
@@ -1214,7 +1229,7 @@ fn subcircuit_instances_keep_tunnels_local_to_each_definition() {
         vec![],
     );
     cell.save(&path).unwrap();
-    let module = subcircuit::Loader::new(&path).module(&path).unwrap();
+    let module = import::module(&path).unwrap();
     let circuit = empty_with(
         vec![
             Node::new(Kind::Input, Point(0, 0), "A"),
@@ -1243,7 +1258,7 @@ fn a_missing_or_circular_subcircuit_keeps_the_reference_visible() {
         </visualElements><wires/></circuit>"#,
     )
     .unwrap();
-    let circuit = Circuit::load(&path).unwrap();
+    let circuit = import::load(&path).unwrap();
     assert_eq!(circuit.unsupported(), 2);
     assert!(
         circuit.nodes[0]
@@ -1259,7 +1274,7 @@ fn a_missing_or_circular_subcircuit_keeps_the_reference_visible() {
             .unwrap()
             .contains("Missing.dig")
     );
-    assert!(circuit.to_xml().contains("Missing.dig"));
+    assert!(circuit.to_json().contains("Missing.dig"));
 }
 
 #[test]
@@ -1268,7 +1283,7 @@ fn original_custom_subcircuit_retains_its_pin_positions() {
         return;
     };
     let path = std::path::PathBuf::from(folder).join("combinatorial/FullAdder.dig");
-    let module = subcircuit::Loader::new(&path).module(&path).unwrap();
+    let module = import::module(&path).unwrap();
     let instance = subcircuit::component(module, Point(0, 0));
     assert!(instance.module_usable());
     let pins: std::collections::HashMap<_, _> = instance
@@ -1297,7 +1312,7 @@ fn led_monitors_a_full_bus_without_creating_a_width_conflict() {
     let mut led = Node::new(Kind::Led, Point(60, 0), "Activity");
     led.display.color = Some([31, 207, 136]);
     let circuit = empty_with(vec![source, led], vec![Wire(Point(0, 0), Point(60, 0))]);
-    let restored = Circuit::from_xml(&circuit.to_xml()).unwrap();
+    let restored = Circuit::from_json(&circuit.to_json()).unwrap();
     assert_eq!(restored.nodes, circuit.nodes);
     let mut sim = Simulator::new(&restored);
     assert_eq!(sim.conflicts(), 0);
@@ -1343,7 +1358,7 @@ fn preset_counter_edge_priority_and_terminal_count() {
     counter.bits = 4;
     counter.count_max = 5;
     let circuit = circuit_with_sources(counter);
-    let circuit = Circuit::from_xml(&circuit.to_xml()).unwrap();
+    let circuit = Circuit::from_json(&circuit.to_json()).unwrap();
     let mut sim = Simulator::new(&circuit);
     let q = |sim: &Simulator| sim.at(Point(60, 0));
     let overflow = |sim: &Simulator| sim.at(Point(60, 20));
@@ -1387,7 +1402,7 @@ fn signed_arithmetic_covers_double_width_products_and_one_hot_outputs() {
             node.bits = 32;
             node.signed = signed;
             let circuit = circuit_with_sources(node);
-            let circuit = Circuit::from_xml(&circuit.to_xml()).unwrap();
+            let circuit = Circuit::from_json(&circuit.to_json()).unwrap();
             assert_eq!(circuit.nodes[2].signed, signed);
             let mut sim = Simulator::new(&circuit);
             sim.set_source(0, Signal::Bits(0x8000_0000, 32));
@@ -1428,7 +1443,7 @@ fn rom_preserves_large_compressed_images_and_tristates_when_deselected() {
     node.bits = 8;
     node.rom = Some(std::sync::Arc::new(image));
     let circuit = circuit_with_sources(node);
-    let restored = Circuit::from_xml(&circuit.to_xml()).unwrap();
+    let restored = Circuit::from_json(&circuit.to_json()).unwrap();
     assert_eq!(restored.nodes, circuit.nodes);
     assert_eq!(restored.wires, circuit.wires);
     let mut sim = Simulator::new(&restored);
@@ -1460,7 +1475,7 @@ fn tri_state_buffers_can_share_a_bus_and_detect_contention() {
             Wire(Point(100, 80), bus),
         ],
     );
-    let restored = Circuit::from_xml(&circuit.to_xml()).unwrap();
+    let restored = Circuit::from_json(&circuit.to_json()).unwrap();
     assert_eq!(restored.nodes, circuit.nodes);
     assert_eq!(restored.wires, circuit.wires);
     let mut sim = Simulator::new(&restored);
@@ -1482,8 +1497,8 @@ fn shipped_rom_bus_matches_all_original_test_vectors() {
         return;
     };
     let circuit =
-        Circuit::load(&std::path::PathBuf::from(folder).join("combinatorial/Bus.dig")).unwrap();
-    let circuit = Circuit::from_xml(&circuit.to_xml()).unwrap();
+        import::load(&std::path::PathBuf::from(folder).join("combinatorial/Bus.dig")).unwrap();
+    let circuit = Circuit::from_json(&circuit.to_json()).unwrap();
     assert_eq!(circuit.unsupported(), 0);
     let address_input = circuit
         .nodes
@@ -1496,12 +1511,10 @@ fn shipped_rom_bus_matches_all_original_test_vectors() {
         .find(|node| node.label == "Data")
         .unwrap()
         .pos;
-    let test_data = circuit.to_xml();
-    let document = roxmltree::Document::parse(&test_data).unwrap();
-    let vectors = document
-        .descendants()
-        .find(|node| node.has_tag_name("dataString"))
-        .and_then(|node| node.text())
+    let vectors = circuit
+        .nodes
+        .iter()
+        .find_map(|node| node.test_data.clone())
         .unwrap();
     let mut sim = Simulator::new(&circuit);
     let mut checked = 0;
@@ -1609,7 +1622,7 @@ fn serial_latch_preserves_separate_clock_and_enable_semantics() {
 #[test]
 fn chip_catalog_is_portable_and_keeps_all_numbered_ports() {
     let temp = tempfile::tempdir().unwrap();
-    let file = temp.path().join("chips.dig");
+    let file = temp.path().join("chips.logicraft");
     for (index, chip) in chips::CATALOG.iter().enumerate() {
         let definition = chips::definition(index);
         let mut circuit = Circuit::default();
@@ -1645,7 +1658,7 @@ fn chip_catalog_is_portable_and_keeps_all_numbered_ports() {
         circuit.save(&file).unwrap();
         let local_copy = temp.path().join(format!("{}.dig", chip.number));
         std::fs::write(&local_copy, "A different local definition").unwrap();
-        let reopened = Circuit::load(&file).unwrap();
+        let reopened = import::load(&file).unwrap();
         assert_eq!(reopened.nodes, circuit.nodes);
         assert_eq!(reopened.unsupported(), 0);
     }
@@ -1705,7 +1718,7 @@ fn screenshot_chips_follow_exhaustive_arithmetic_and_asynchronous_clear() {
 #[test]
 fn custom_package_layout_survives_save_and_keeps_pin_identity_through_view_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let file = temp.path().join("Half.dig");
+    let file = temp.path().join("Half.logicraft");
     let mut definition = Circuit::half_adder();
     definition.configure_chip(
         true,
@@ -1717,7 +1730,7 @@ fn custom_package_layout_survives_save_and_keeps_pin_identity_through_view_chang
         &[(0, 1), (1, 5), (4, 12), (5, 8)],
     );
     definition.save(&file).unwrap();
-    let module = subcircuit::Loader::new(&file).module(&file).unwrap();
+    let module = import::module(&file).unwrap();
     let instance = subcircuit::component(module, Point(0, 0));
     assert_eq!(
         instance
@@ -1759,9 +1772,9 @@ fn custom_package_layout_survives_save_and_keeps_pin_identity_through_view_chang
     circuit.set_node(0, tight);
     assert_eq!(circuit.nodes[0].pins()[1].offset, Point(0, 80));
     exercise(&circuit);
-    let saved = temp.path().join("Parent.dig");
+    let saved = temp.path().join("Parent.logicraft");
     circuit.save(&saved).unwrap();
-    let mut reopened = Circuit::load(&saved).unwrap();
+    let mut reopened = import::load(&saved).unwrap();
     assert_eq!(reopened.nodes[0].package().unwrap().spacing, 1);
     exercise(&reopened);
     reopened.set_node(0, instance);
@@ -1773,7 +1786,7 @@ fn custom_package_layout_survives_save_and_keeps_pin_identity_through_view_chang
     xor.chip_view = true;
     xor.chip_pin_spacing = Some(1);
     raw.set_node(2, xor);
-    let restored = Circuit::from_xml(&raw.to_xml()).unwrap();
+    let restored = Circuit::from_json(&raw.to_json()).unwrap();
     assert!(restored.nodes[2].chip_view);
     assert_eq!(restored.nodes[2].pins()[1].offset, Point(0, 20));
     assert_eq!(Simulator::new(&restored).at(Point(380, 20)), bit(1));
@@ -1785,7 +1798,7 @@ fn installed_74xx_xor_example_keeps_original_chip_pin_geometry() {
         return;
     };
     let path = std::path::PathBuf::from(folder).join("74xx/74xx_xor.dig");
-    let circuit = Circuit::load(&path).unwrap();
+    let circuit = import::load(&path).unwrap();
     assert_eq!(circuit.unsupported(), 0);
     let inputs: Vec<_> = circuit
         .nodes
@@ -1860,9 +1873,9 @@ fn bus_transceivers_route_all_channels_and_release_when_disabled() {
     for (part, inverted) in [("74245", 0), ("74640", 1)] {
         let (circuit, inputs, pins) = package_harness(part);
         let file = tempfile::tempdir().unwrap();
-        let path = file.path().join("Bus.dig");
+        let path = file.path().join("Bus.logicraft");
         circuit.save(&path).unwrap();
-        let circuit = Circuit::load(&path).unwrap();
+        let circuit = import::load(&path).unwrap();
         let device = circuit.nodes.last().unwrap();
         let module = device.module.as_ref().unwrap();
         assert_eq!(module.ports.iter().filter(|p| p.bidirectional).count(), 16);
@@ -1918,7 +1931,7 @@ fn bus_transceivers_route_all_channels_and_release_when_disabled() {
 #[test]
 fn custom_inout_pins_link_to_the_same_net_in_both_directions() {
     let files = tempfile::tempdir().unwrap();
-    let child = files.path().join("Link.dig");
+    let child = files.path().join("Link.logicraft");
     let mut definition = Circuit::default();
     for (name, pos, number) in [("A", Point(0, 0), 1), ("B", Point(60, 0), 4)] {
         let mut pin = Node::new(Kind::Input, pos, name);
@@ -1930,7 +1943,7 @@ fn custom_inout_pins_link_to_the_same_net_in_both_directions() {
     }
     definition.wires.push(Wire(Point(0, 0), Point(60, 0)));
     definition.save(&child).unwrap();
-    let module = subcircuit::Loader::new(&child).module(&child).unwrap();
+    let module = import::module(&child).unwrap();
     assert!(module.ports.iter().all(|p| p.bidirectional));
     let instance = subcircuit::component(module, Point(0, 0));
     let mut circuit = Circuit::default();
@@ -1959,7 +1972,7 @@ fn original_74245_definition_exposes_legacy_bus_inputs_as_inout() {
         return;
     };
     let path = std::path::Path::new(&examples).join("../lib/DIL Chips/74xx/driver/74245.dig");
-    let module = subcircuit::Loader::new(&path).module(&path).unwrap();
+    let module = import::module(&path).unwrap();
     assert!(module.chip_default);
     assert_eq!(module.ports.iter().filter(|p| p.bidirectional).count(), 16);
     assert!(
@@ -1986,19 +1999,16 @@ fn digital_number_formats_and_legacy_dip_switch_round_trip() {
             <entry><string>intFormat</string><intFormat>decSigned</intFormat></entry>
         </elementAttributes><pos x="0" y="80"/></visualElement>
     </visualElements><wires><wire><p1 x="0" y="0"/><p2 x="120" y="0"/></wire></wires></circuit>"#;
-    let circuit = Circuit::from_xml(xml).unwrap();
+    let circuit = import::digital::from_xml(xml).unwrap();
     let sim = Simulator::new(&circuit);
     let signal = sim.read_node(1, &circuit.nodes[1]);
     assert_eq!(circuit.nodes[0].bits, 1);
     assert_eq!(signal, Signal::Bits(1, 1));
     assert_eq!(circuit.nodes[1].format_signal(signal), "0o1");
-    assert!(
-        circuit
-            .to_xml()
-            .contains("<intFormat>decSigned</intFormat>")
-    );
+    let (_, report) = import::digital::parse(xml).unwrap();
+    assert!(report.lines().iter().any(|line| line.contains("intFormat")));
     assert_eq!(
-        Circuit::from_xml(&circuit.to_xml()).unwrap().nodes,
+        Circuit::from_json(&circuit.to_json()).unwrap().nodes,
         circuit.nodes
     );
     for format in NumberFormat::ALL {
@@ -2198,7 +2208,7 @@ fn mos6502_executes_a_rom_program_on_the_circuit_bus_under_every_kernel() {
             Wire(cpu_pin(10), data_out_junction),
         ],
     );
-    let restored = Circuit::from_xml(&circuit.to_xml()).unwrap();
+    let restored = Circuit::from_json(&circuit.to_json()).unwrap();
     assert_eq!(restored.nodes, circuit.nodes);
     assert_eq!(restored.wires, circuit.wires);
 
@@ -2415,7 +2425,7 @@ fn memory_images_patch_ranges_and_update_live_banks_across_kernels() {
 
     let mut circuit = Example::LiveRegisterBank.circuit();
     circuit.nodes[0].ram_image = Some(std::sync::Arc::new(RomImage::from_text("0,21").unwrap()));
-    let restored = Circuit::from_xml(&circuit.to_xml()).unwrap();
+    let restored = Circuit::from_json(&circuit.to_json()).unwrap();
     assert_eq!(restored.nodes, circuit.nodes);
     for kernel in [
         sim::Kernel::FullScan,
@@ -2471,7 +2481,7 @@ fn boxed_pin_layouts_preserve_pin_identity_and_keep_chip_and_symbol_geometry() {
     ] {
         rom.pin_layout = layout;
         circuit.set_node(0, rom.clone());
-        circuit = Circuit::from_xml(&circuit.to_xml()).unwrap();
+        circuit = Circuit::from_json(&circuit.to_json()).unwrap();
         assert_eq!(circuit.nodes[0].pin_layout, layout);
         assert_eq!(Simulator::new(&circuit).at(out), Signal::Bits(0x42, 8));
         let pins = circuit.nodes[0].pins();
@@ -2590,7 +2600,7 @@ fn spi_sd_card_persists_sectors_and_runs_under_every_kernel() {
             circuit.nodes.push(node);
         }
         circuit.wire_path(&[card.transform(pins[3].offset), miso]);
-        let options = Circuit::from_xml(&circuit.to_xml()).unwrap();
+        let options = Circuit::from_json(&circuit.to_json()).unwrap();
         assert_eq!(options.nodes, circuit.nodes);
 
         let mut master = Master {
@@ -2624,7 +2634,7 @@ fn spi_sd_card_persists_sectors_and_runs_under_every_kernel() {
             let mut changed = circuit.clone();
             card.pin_layout = layout;
             changed.set_node(0, card.clone());
-            let saved = Circuit::from_xml(&changed.to_xml()).unwrap();
+            let saved = Circuit::from_json(&changed.to_json()).unwrap();
             assert_eq!(saved.nodes, changed.nodes);
             assert_eq!(saved.wires, changed.wires);
             master.sim = master.sim.after_edit(&circuit, &saved);

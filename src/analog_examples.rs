@@ -158,7 +158,7 @@ impl Example {
     }
 
     pub fn circuit(self) -> Result<Circuit, String> {
-        Circuit::from_xml(self.xml)
+        crate::import::digital::from_xml(self.xml)
     }
 }
 
@@ -185,7 +185,7 @@ mod tests {
                     }
                 }
             }
-            let reopened = Circuit::from_xml(&circuit.to_xml()).unwrap();
+            let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
             assert_eq!(circuit.nodes, reopened.nodes, "{}", example.id);
             assert_eq!(circuit.wires, reopened.wires, "{}", example.id);
         }

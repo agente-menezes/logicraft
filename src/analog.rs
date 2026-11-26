@@ -2394,12 +2394,12 @@ mod tests {
         let mut switch = node(Part::Switch, Point(0, 200));
         switch.initial = 1;
         circuit.nodes.push(switch);
-        let xml = circuit.to_xml();
-        let loaded = Circuit::from_xml(&xml).unwrap();
+        let json = circuit.to_json();
+        let loaded = Circuit::from_json(&json).unwrap();
         assert_eq!(loaded.analog, circuit.analog);
         assert_eq!(loaded.nodes, circuit.nodes);
         assert_eq!(loaded.wires, circuit.wires);
-        assert_eq!(loaded.to_xml(), xml);
+        assert_eq!(loaded.to_json(), json);
 
         circuit.wires.push(Wire(A, Point(0, 80)));
         let mut solver = solve(&circuit);

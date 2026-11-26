@@ -181,9 +181,8 @@ impl Chip {
             },
             &numbers,
         );
-        let xml = circuit.to_xml();
         let mut module =
-            Module::from_circuit(PathBuf::from(format!("{}.dig", self.number)), circuit, &xml)
+            Module::from_circuit(PathBuf::from(format!("{}.dig", self.number)), circuit)
                 .expect("built-in chips have valid pin layouts");
         module.built_in = true;
         Arc::new(module)

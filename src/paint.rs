@@ -941,7 +941,7 @@ pub fn node(
             );
         }
         if z >= 0.64 && package.count >= 8 {
-            let caption = |number| {
+            let caption = |number: u16| {
                 node.module
                     .as_ref()
                     .and_then(|m| m.ports.iter().find(|p| p.number == number))
