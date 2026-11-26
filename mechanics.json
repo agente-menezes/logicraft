@@ -990,6 +990,345 @@
       "group": "analog",
       "value": true,
       "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MosfetModel.ts default and MosfetElm.ts stamp"
+    },
+    {
+      "name": "Polarized capacitor reverse limit",
+      "group": "analog",
+      "value": 1,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/PolarCapacitorElm.ts constructor"
+    },
+    {
+      "name": "Analog clock frequency",
+      "group": "analog",
+      "value": 100,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/ClockElm.ts constructor"
+    },
+    {
+      "name": "Analog clock amplitude",
+      "group": "analog",
+      "value": 2.5,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/ClockElm.ts constructor"
+    },
+    {
+      "name": "Analog clock bias",
+      "group": "analog",
+      "value": 2.5,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/ClockElm.ts constructor"
+    },
+    {
+      "name": "AM carrier frequency",
+      "group": "analog",
+      "value": 1000,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/AMElm.ts constructor"
+    },
+    {
+      "name": "AM signal frequency",
+      "group": "analog",
+      "value": 40,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/AMElm.ts constructor"
+    },
+    {
+      "name": "FM carrier frequency",
+      "group": "analog",
+      "value": 800,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/FMElm.ts constructor"
+    },
+    {
+      "name": "FM frequency deviation",
+      "group": "analog",
+      "value": 200,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/FMElm.ts constructor"
+    },
+    {
+      "name": "Battery initial open circuit voltage",
+      "group": "analog",
+      "value": 4.2,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/BatteryElm.ts batteryTypeTables (lithium-ion)"
+    },
+    {
+      "name": "Battery capacity",
+      "group": "analog",
+      "value": 2,
+      "unit": "Ah",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/BatteryElm.ts constructor"
+    },
+    {
+      "name": "Battery series resistance",
+      "group": "analog",
+      "value": 0.01,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/BatteryElm.ts constructor"
+    },
+    {
+      "name": "Battery polarization resistance",
+      "group": "analog",
+      "value": 0.02,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/BatteryElm.ts constructor"
+    },
+    {
+      "name": "Battery polarization capacitance",
+      "group": "analog",
+      "value": 2000,
+      "unit": "F",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/BatteryElm.ts constructor"
+    },
+    {
+      "name": "Lamp rated power",
+      "group": "analog",
+      "value": 100,
+      "unit": "W",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/LampElm.ts constructor"
+    },
+    {
+      "name": "Lamp rated voltage",
+      "group": "analog",
+      "value": 120,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/LampElm.ts constructor"
+    },
+    {
+      "name": "Lamp initial filament temperature",
+      "group": "analog",
+      "value": 300,
+      "unit": "K",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/LampElm.ts roomTemp and constructor"
+    },
+    {
+      "name": "Fuse fusing integral",
+      "group": "analog",
+      "value": 6.73,
+      "unit": "A²s",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/FuseElm.ts constructor"
+    },
+    {
+      "name": "Fuse cold resistance",
+      "group": "analog",
+      "value": 0.0613,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/FuseElm.ts constructor"
+    },
+    {
+      "name": "Fuse blown resistance",
+      "group": "analog",
+      "value": 1000000000.0,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/FuseElm.ts blownResistance"
+    },
+    {
+      "name": "Spark gap breakdown voltage",
+      "group": "analog",
+      "value": 1000,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SparkGapElm.ts constructor"
+    },
+    {
+      "name": "Spark gap holding current",
+      "group": "analog",
+      "value": 0.001,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SparkGapElm.ts constructor"
+    },
+    {
+      "name": "Memristor on resistance",
+      "group": "analog",
+      "value": 100,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MemristorElm.ts constructor"
+    },
+    {
+      "name": "Memristor off resistance",
+      "group": "analog",
+      "value": 16000,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MemristorElm.ts constructor"
+    },
+    {
+      "name": "Transformer coupling coefficient",
+      "group": "analog",
+      "value": 0.999,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TransformerElm.ts constructor"
+    },
+    {
+      "name": "Center-tapped transformer coupling coefficient",
+      "group": "analog",
+      "value": 0.99,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TappedTransformerElm.ts constructor"
+    },
+    {
+      "name": "Gyration resistance",
+      "group": "analog",
+      "value": 1000,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/GyratorElm.ts constructor"
+    },
+    {
+      "name": "Transmission line characteristic impedance",
+      "group": "analog",
+      "value": 75,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TransLineElm.ts constructor"
+    },
+    {
+      "name": "Transmission line default delay",
+      "group": "analog",
+      "value": 5000,
+      "unit": "µs",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TransLineElm.ts constructor (1000 times the default 5 µs maximum step)"
+    },
+    {
+      "name": "Quartz crystal shunt capacitance",
+      "group": "analog",
+      "value": 28.7,
+      "unit": "pF",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CrystalElm.ts constructor"
+    },
+    {
+      "name": "Quartz crystal motional capacitance",
+      "group": "analog",
+      "value": 0.1,
+      "unit": "pF",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CrystalElm.ts constructor"
+    },
+    {
+      "name": "Quartz crystal motional inductance",
+      "group": "analog",
+      "value": 2.5,
+      "unit": "mH",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CrystalElm.ts constructor"
+    },
+    {
+      "name": "Quartz crystal motional resistance",
+      "group": "analog",
+      "value": 6.4,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CrystalElm.ts constructor"
+    },
+    {
+      "name": "Varactor zero-bias capacitance",
+      "group": "analog",
+      "value": 4,
+      "unit": "pF",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/VaractorElm.ts constructor"
+    },
+    {
+      "name": "JFET default threshold",
+      "group": "analog",
+      "value": -4,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/JfetElm.ts getDefaultThreshold"
+    },
+    {
+      "name": "JFET default channel coefficient",
+      "group": "analog",
+      "value": 0.00125,
+      "unit": "A/V²",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/JfetElm.ts getBackwardCompatibilityBeta"
+    },
+    {
+      "name": "Triode amplification factor",
+      "group": "analog",
+      "value": 93,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TriodeElm.ts constructor"
+    },
+    {
+      "name": "Triode perveance divisor",
+      "group": "analog",
+      "value": 680,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TriodeElm.ts constructor"
+    },
+    {
+      "name": "Triode grid conduction resistance",
+      "group": "analog",
+      "value": 6000,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TriodeElm.ts gridCurrentR"
+    },
+    {
+      "name": "Relay pull-in current",
+      "group": "analog",
+      "value": 0.02,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/RelayModel.ts constructor"
+    },
+    {
+      "name": "Relay release current",
+      "group": "analog",
+      "value": 0.015,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/RelayModel.ts constructor"
+    },
+    {
+      "name": "Relay switching time",
+      "group": "analog",
+      "value": 5,
+      "unit": "ms",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/RelayModel.ts constructor"
+    },
+    {
+      "name": "Relay coil inductance",
+      "group": "analog",
+      "value": 0.2,
+      "unit": "H",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/RelayModel.ts constructor"
+    },
+    {
+      "name": "Relay closed contact resistance",
+      "group": "analog",
+      "value": 0.05,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/RelayModel.ts constructor"
+    },
+    {
+      "name": "Schmitt lower threshold",
+      "group": "analog",
+      "value": 1.66,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/InvertingSchmittElm.ts constructor"
+    },
+    {
+      "name": "Schmitt upper threshold",
+      "group": "analog",
+      "value": 3.33,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/InvertingSchmittElm.ts constructor"
+    },
+    {
+      "name": "Schmitt slew rate",
+      "group": "analog",
+      "value": 0.5,
+      "unit": "V/ns",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/InvertingSchmittElm.ts constructor"
+    },
+    {
+      "name": "Optocoupler default current transfer ratio",
+      "group": "analog",
+      "value": 100,
+      "unit": "%",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/OptocouplerElm.ts ctr"
+    },
+    {
+      "name": "741 slew rate",
+      "group": "analog",
+      "value": 0.6,
+      "unit": "V/µs",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/OpAmpRealElm.ts constructor"
+    },
+    {
+      "name": "741 default current limit",
+      "group": "analog",
+      "value": 23.1,
+      "unit": "mA",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/OpAmpRealElm.ts defaultCurrentLimit"
     }
   ]
 }

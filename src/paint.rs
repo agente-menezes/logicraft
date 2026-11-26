@@ -6,6 +6,9 @@ use eframe::egui::{
     Ui, Vec2, pos2, vec2,
 };
 
+#[path = "library_icons.rs"]
+mod library_icons;
+
 pub const BG: Color32 = Color32::from_rgb(13, 19, 29);
 pub const PANEL: Color32 = Color32::from_rgb(20, 28, 41);
 pub const TOP: Color32 = Color32::from_rgb(18, 25, 37);
@@ -491,7 +494,10 @@ fn analog_body_bounds(node: &Node, part: AnalogPart) -> (Point, Point) {
         let half = (along.abs() * 18.0 + across.abs() * height) * scale;
         let half = half.max(vec2(8.0, 8.0));
         (midpoint - half, midpoint + half)
-    } else if part == AnalogPart::Spdt {
+    } else if matches!(
+        part,
+        AnalogPart::Spdt | AnalogPart::AnalogSwitchSpdt | AnalogPart::MakeBeforeBreak
+    ) {
         let output = (b + pins[2]) * 0.5;
         let pivot = a + (output - a) * 0.35;
         let first = b + (pivot - b) * 0.34;
@@ -502,7 +508,7 @@ fn analog_body_bounds(node: &Node, part: AnalogPart) -> (Point, Point) {
             pivot.max(first).max(second) + margin,
         )
     } else {
-        let center = if part == AnalogPart::OpAmp {
+        let center = if matches!(part, AnalogPart::OpAmp | AnalogPart::Comparator) {
             (midpoint + pins[2]) * 0.5
         } else if part.transistor() {
             a + ((b + pins[2]) * 0.5 - a) * 0.52
@@ -2247,26 +2253,7 @@ pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
         ));
     };
     match kind {
-        Kind::Analog(part) if part.transistor() => {
-            let pins = [at(-10.0, 0.0), at(9.0, -7.0), at(9.0, 7.0)];
-            analog_transistor_symbol(p, &pins, 0.4, s, &[AnalogLead::plain(s); 3], part);
-        }
-        Kind::Analog(part) => analog_symbol(
-            p,
-            |x, y| {
-                center
-                    + 0.25
-                        * vec2(
-                            x - if part.terminals() == 2 { 40.0 } else { 0.0 },
-                            y - if part.terminals() == 1 { 14.0 } else { 0.0 },
-                        )
-            },
-            0.36,
-            s,
-            [AnalogLead::plain(s); 2],
-            part,
-            false,
-        ),
+        Kind::Analog(part) => library_icons::analog(p, center, part, color),
         Kind::Clock => icon(p, center, 18.0, color, Icon::Scope),
         Kind::ResetButton => icon(p, center, 18.0, color, Icon::Reset),
         Kind::Button => {
@@ -2338,19 +2325,39 @@ pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
         }
         Kind::Speaker => icon(p, center, 18.0, color, Icon::Speaker),
         Kind::Terminal | Kind::Keyboard | Kind::DigitKeypad => {
+            let size = match kind {
+                Kind::Keyboard => vec2(20., 12.),
+                Kind::DigitKeypad => vec2(13., 16.),
+                _ => vec2(17., 13.),
+            };
             p.rect_stroke(
-                Rect::from_center_size(center, vec2(17.0, 13.0)),
+                Rect::from_center_size(center, size),
                 2.0,
                 s,
                 StrokeKind::Inside,
             );
-            if kind == Kind::Terminal {
-                line(&[(-5., -3.), (-1., 0.), (-5., 3.)]);
-                line(&[(1., 3.), (5., 3.)]);
-            } else {
-                for y in [-3.0, 0.0, 3.0] {
-                    for x in [-5.0, 0.0, 5.0] {
-                        p.circle_filled(at(x, y), 0.8, color);
+            match kind {
+                Kind::Terminal => {
+                    line(&[(-5., -3.), (-1., 0.), (-5., 3.)]);
+                    line(&[(1., 3.), (5., 3.)]);
+                }
+                Kind::Keyboard => {
+                    for y in [-2.8, 0.] {
+                        for x in [-6., -3., 0., 3., 6.] {
+                            p.rect_filled(
+                                Rect::from_center_size(at(x, y), vec2(1.7, 1.3)),
+                                0.3,
+                                color,
+                            );
+                        }
+                    }
+                    line(&[(-4., 3.), (4., 3.)]);
+                }
+                _ => {
+                    for y in [-4.8, -1.6, 1.6, 4.8] {
+                        for x in [-3.4, 0.0, 3.4] {
+                            p.circle_filled(at(x, y), 0.8, color);
+                        }
                     }
                 }
             }
@@ -2477,6 +2484,67 @@ pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
                 line(&[(x, -5.0), (x, -2.0)]);
             }
         }
+        Kind::Splitter => {
+            line(&[(-10., 0.), (-4., 0.), (3., -6.), (9., -6.)]);
+            line(&[(-4., 0.), (9., 0.)]);
+            line(&[(-4., 0.), (3., 6.), (9., 6.)]);
+        }
+        Kind::Tunnel => {
+            line(&[(-10., 0.), (-5., 0.)]);
+            line(&[
+                (-5., -5.),
+                (2., -5.),
+                (8., 0.),
+                (2., 5.),
+                (-5., 5.),
+                (-5., -5.),
+            ]);
+        }
+        Kind::Driver => {
+            line(&[(-6., -6.), (7., 0.), (-6., 6.), (-6., -6.)]);
+            line(&[(-1., 8.), (-1., 4.)]);
+        }
+        Kind::Subcircuit => {
+            p.rect_stroke(
+                Rect::from_center_size(center, vec2(13., 15.)),
+                2.,
+                s,
+                StrokeKind::Inside,
+            );
+            for y in [-4., 0., 4.] {
+                line(&[(-10., y), (-6., y)]);
+                line(&[(6., y), (10., y)]);
+            }
+            line(&[(-2., -6.), (0., -4.), (2., -6.)]);
+        }
+        Kind::Note => {
+            line(&[
+                (-6., -7.),
+                (1., -7.),
+                (6., -2.),
+                (6., 7.),
+                (-6., 7.),
+                (-6., -7.),
+            ]);
+            line(&[(1., -7.), (1., -2.), (6., -2.)]);
+            line(&[(-3., 0.), (3., 0.)]);
+            line(&[(-3., 3.), (3., 3.)]);
+        }
+        Kind::Rectangle => {
+            p.rect_stroke(
+                Rect::from_center_size(center, vec2(16., 11.)),
+                0.,
+                s,
+                StrokeKind::Inside,
+            );
+            for (x, y) in [(-8., -5.5), (8., 5.5)] {
+                p.rect_filled(
+                    Rect::from_center_size(at(x, y), Vec2::splat(2.7)),
+                    0.5,
+                    color,
+                );
+            }
+        }
         _ => {
             p.rect_stroke(
                 Rect::from_center_size(center, vec2(15.0, 13.0)),
@@ -2484,49 +2552,39 @@ pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
                 s,
                 StrokeKind::Middle,
             );
-            mono(
-                p,
-                center,
-                Align2::CENTER_CENTER,
-                match kind {
-                    Kind::Constant => "01",
-                    Kind::Dff => "D",
-                    Kind::DffAsync => "DS",
-                    Kind::Register => "R",
-                    Kind::ShiftRegister => "R›",
-                    Kind::RegisterBank => "RF",
-                    Kind::PriorityEncoder => "PE",
-                    Kind::Divide => "÷",
-                    Kind::Sram => "M",
-                    Kind::DLatch => "DL",
-                    Kind::SrLatch => "SR",
-                    Kind::JkFlipFlop => "JK",
-                    Kind::TFlipFlop => "T",
-                    Kind::Splitter => "⋮",
-                    Kind::Tunnel => "›",
-                    Kind::Subcircuit => "□",
-                    Kind::Add => "+",
-                    Kind::Subtract => "−",
-                    Kind::Multiply => "×",
-                    Kind::Compare => "≷",
-                    Kind::Negate => "±",
-                    Kind::BitCount => "Σ",
-                    Kind::BitExtend => "±8",
-                    Kind::BitSelect => "[i]",
-                    Kind::Shift => "≫",
-                    Kind::Counter => "#",
-                    Kind::CounterPreset => "#↓",
-                    Kind::Rom => "M",
-                    Kind::Mos6502 => "65",
-                    Kind::Driver => "▷",
-                    Kind::Decoder => "1:n",
-                    Kind::Rectangle => "▭",
-                    Kind::Test => "✓",
-                    _ => "T",
-                },
-                9.0,
-                color,
-            );
+            let glyph = match kind {
+                Kind::Constant => "01",
+                Kind::Dff => "D",
+                Kind::DffAsync => "DS",
+                Kind::Register => "R",
+                Kind::ShiftRegister => "R›",
+                Kind::RegisterBank => "RF",
+                Kind::PriorityEncoder => "PE",
+                Kind::Divide => "÷",
+                Kind::Sram => "RAM",
+                Kind::DLatch => "DL",
+                Kind::SrLatch => "SR",
+                Kind::JkFlipFlop => "JK",
+                Kind::TFlipFlop => "T",
+                Kind::Add => "+",
+                Kind::Subtract => "−",
+                Kind::Multiply => "×",
+                Kind::Compare => "≷",
+                Kind::Negate => "±",
+                Kind::BitCount => "Σ",
+                Kind::BitExtend => "±8",
+                Kind::BitSelect => "[i]",
+                Kind::Shift => "≫",
+                Kind::Counter => "#",
+                Kind::CounterPreset => "#↓",
+                Kind::Rom => "ROM",
+                Kind::Mos6502 => "65",
+                Kind::Decoder => "1:n",
+                Kind::Test => "✓",
+                _ => "T",
+            };
+            let size = if glyph.chars().count() > 2 { 7.0 } else { 9.0 };
+            mono(p, center, Align2::CENTER_CENTER, glyph, size, color);
         }
     }
 }
@@ -2601,7 +2659,7 @@ mod tests {
             origin: pos2(200.0, 200.0),
             zoom: 1.25,
         };
-        let colors = [ORANGE, BLUE, MINT, DIM];
+        let colors = [ORANGE, BLUE, MINT, DIM, RED, TEXT];
         for &part in AnalogPart::ALL {
             let mut component = Node::new(Kind::Analog(part), Point(0, 0), "");
             component.rotation = 1;
@@ -3018,13 +3076,6 @@ struct AnalogLead {
 }
 
 impl AnalogLead {
-    fn plain(stroke: Stroke) -> Self {
-        Self {
-            stroke,
-            phase: None,
-        }
-    }
-
     fn draw(self, painter: &Painter, points: [Pos2; 2]) {
         painter.line_segment(points, self.stroke);
         if let Some(phase) = self.phase {
@@ -3082,11 +3133,17 @@ fn analog_symbol(
                 line(&[(27., 14.), (45., -14.), (52., -14.)]);
             }
         }
-        AnalogPart::Capacitor => {
+        AnalogPart::Capacitor | AnalogPart::PolarCapacitor | AnalogPart::Crystal => {
             lead(0, (22., 0.), (35., 0.));
             lead(1, (58., 0.), (45., 0.));
             line(&[(35., -12.), (35., 12.)]);
             line(&[(45., -12.), (45., 12.)]);
+            if part == AnalogPart::PolarCapacitor {
+                line(&[(25., -13.), (31., -13.)]);
+                line(&[(28., -16.), (28., -10.)]);
+            } else if part == AnalogPart::Crystal {
+                line(&[(38., -8.), (42., -8.), (42., 8.), (38., 8.), (38., -8.)]);
+            }
         }
         AnalogPart::Inductor => {
             for i in 0..3 {
@@ -3105,7 +3162,7 @@ fn analog_symbol(
             lead(1, (58., 0.), (54., 0.));
             circle(40., 0., 14.);
             match part {
-                AnalogPart::DcVoltage => {
+                AnalogPart::DcVoltage | AnalogPart::Battery => {
                     line(&[(29., 0.), (37., 0.)]);
                     line(&[(33., -4.), (33., 4.)]);
                     line(&[(44., 0.), (51., 0.)]);
@@ -3135,7 +3192,11 @@ fn analog_symbol(
                 _ => line(&[(30., 5.), (45., -5.), (45., 5.), (50., 2.)]),
             }
         }
-        AnalogPart::Diode | AnalogPart::Led | AnalogPart::Zener => {
+        AnalogPart::Diode
+        | AnalogPart::Led
+        | AnalogPart::Zener
+        | AnalogPart::TunnelDiode
+        | AnalogPart::Varactor => {
             lead(0, (22., 0.), (32., 0.));
             line(&[(32., -11.), (50., 0.), (32., 11.), (32., -11.)]);
             line(&[(50., -11.), (50., 11.)]);
@@ -3146,6 +3207,10 @@ fn analog_symbol(
                 }
             } else if part == AnalogPart::Zener {
                 line(&[(46., -14.), (50., -11.), (50., 11.), (54., 14.)]);
+            } else if part == AnalogPart::TunnelDiode {
+                line(&[(55., -11.), (50., -11.), (50., 11.), (55., 11.)]);
+            } else if part == AnalogPart::Varactor {
+                line(&[(54., -11.), (54., 11.)]);
             }
         }
         AnalogPart::Switch
@@ -3163,7 +3228,7 @@ fn analog_symbol(
                 line(&[(-width, y), (width, y)]);
             }
         }
-        AnalogPart::Probe => {
+        AnalogPart::Probe | AnalogPart::AnalogOutput => {
             lead(0, (0., 0.), (0., 5.));
             circle(0., 17., 12.);
             line(&[(-5., 13.), (0., 22.), (5., 13.)]);
@@ -3172,19 +3237,81 @@ fn analog_symbol(
         | AnalogPart::VariableRail
         | AnalogPart::AcRail
         | AnalogPart::SquareRail
-        | AnalogPart::Sweep => {
+        | AnalogPart::Sweep
+        | AnalogPart::Clock
+        | AnalogPart::Antenna
+        | AnalogPart::Am
+        | AnalogPart::Fm
+        | AnalogPart::Noise => {
             lead(0, (0., 0.), (0., 24.));
             line(&[(-7., 20.), (0., 28.), (7., 20.)]);
         }
-        AnalogPart::Ammeter | AnalogPart::DifferentialProbe => {
+        AnalogPart::Ammeter
+        | AnalogPart::DifferentialProbe
+        | AnalogPart::Ohmmeter
+        | AnalogPart::Lamp => {
             lead(0, (22., 0.), (26., 0.));
             lead(1, (58., 0.), (54., 0.));
             circle(40., 0., 14.);
-            if part == AnalogPart::Ammeter {
-                line(&[(34., 6.), (40., -6.), (46., 6.)]);
-                line(&[(36., 2.), (44., 2.)]);
+            match part {
+                AnalogPart::Ammeter => {
+                    line(&[(34., 6.), (40., -6.), (46., 6.)]);
+                    line(&[(36., 2.), (44., 2.)]);
+                }
+                AnalogPart::Ohmmeter => {
+                    label(
+                        painter,
+                        at(40., 0.),
+                        Align2::CENTER_CENTER,
+                        "Ω",
+                        (zoom * 13.).clamp(7., 22.),
+                        stroke.color,
+                    );
+                }
+                AnalogPart::Lamp => {
+                    line(&[(31., -9.), (49., 9.)]);
+                    line(&[(49., -9.), (31., 9.)]);
+                }
+                _ => line(&[(34., -6.), (40., 6.), (46., -6.)]),
+            }
+        }
+        AnalogPart::Fuse | AnalogPart::Memristor | AnalogPart::SparkGap => {
+            line(&[
+                (22., 0.),
+                (27., 0.),
+                (27., -8.),
+                (53., -8.),
+                (53., 8.),
+                (27., 8.),
+                (27., 0.),
+            ]);
+            lead(1, (58., 0.), (53., 0.));
+            match part {
+                AnalogPart::Fuse if !closed => line(&[(27., 0.), (53., 0.)]),
+                AnalogPart::Memristor => {
+                    line(&[(31., 0.), (35., -4.), (39., 4.), (45., -4.), (49., 0.)])
+                }
+                AnalogPart::SparkGap => {
+                    line(&[(27., 0.), (36., 0.), (32., -4.)]);
+                    line(&[(53., 0.), (44., 0.), (48., 4.)]);
+                    if closed {
+                        line(&[(36., 0.), (41., -3.), (40., 3.), (44., 0.)]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        AnalogPart::Schmitt | AnalogPart::InvertingSchmitt | AnalogPart::DelayBuffer => {
+            line(&[(24., -12.), (55., 0.), (24., 12.), (24., -12.)]);
+            if part == AnalogPart::DelayBuffer {
+                circle(34.5, 0., 5.);
+                line(&[(34.5, -4.), (34.5, 0.), (37., 2.)]);
             } else {
-                line(&[(34., -6.), (40., 6.), (46., -6.)]);
+                line(&[(29., 4.), (34., 4.), (40., -4.), (45., -4.)]);
+                line(&[(34., -4.), (40., -4.), (34., 4.), (40., 4.)]);
+            }
+            if part == AnalogPart::InvertingSchmitt {
+                circle(56.5, 0., 2.);
             }
         }
         _ => line(&[(24., -11.), (56., 0.), (24., 11.), (24., -11.)]),
@@ -3233,12 +3360,23 @@ pub fn analog_node(
         })
         .unzip();
     if part.terminals() == 2 {
-        if part == AnalogPart::Led
+        if matches!(part, AnalogPart::Led | AnalogPart::Lamp)
             && let Some(current) = measurement.filter(|current| *current > 0.0001)
         {
             let center = pins[0] + (pins[1] - pins[0]) * 0.5;
-            let glow = (current / 0.01).clamp(0.08, 1.0) as f32;
-            painter.circle_filled(center, 16.0 * view.zoom, RED.gamma_multiply(glow * 0.5));
+            let (glow, color) = if part == AnalogPart::Lamp {
+                (
+                    (current / node.analog.value()).clamp(0.08, 1.0),
+                    Color32::from_rgb(255, 198, 80),
+                )
+            } else {
+                ((current / 0.01).clamp(0.08, 1.0), RED)
+            };
+            painter.circle_filled(
+                center,
+                16.0 * view.zoom,
+                color.gamma_multiply(glow as f32 * 0.5),
+            );
         }
         analog_between(
             painter,
@@ -3262,23 +3400,31 @@ pub fn analog_node(
     }
     let units = match part {
         AnalogPart::Resistor | AnalogPart::Potentiometer => ("Ω", 1.0),
-        AnalogPart::Capacitor => ("F", 1e-6),
+        AnalogPart::Capacitor | AnalogPart::PolarCapacitor => ("F", 1e-6),
         AnalogPart::Inductor => ("H", 1.0),
+        AnalogPart::Battery | AnalogPart::Antenna => ("", 0.0),
         part if part.is_voltage_source() || part == AnalogPart::Zener => ("V", 1.0),
         AnalogPart::Current => ("A", 1e-3),
         _ => ("", 0.0),
     };
     let value = if matches!(
         part,
-        AnalogPart::Probe | AnalogPart::DifferentialProbe | AnalogPart::Ammeter
+        AnalogPart::Probe
+            | AnalogPart::AnalogOutput
+            | AnalogPart::DifferentialProbe
+            | AnalogPart::Ammeter
+            | AnalogPart::Ohmmeter
+            | AnalogPart::Battery
+            | AnalogPart::Lamp
     ) {
         measurement.map(|value| {
             format_quantity(
                 value,
-                if part == AnalogPart::Ammeter {
-                    "A"
-                } else {
-                    "V"
+                match part {
+                    AnalogPart::Ammeter => "A",
+                    AnalogPart::Ohmmeter => "Ω",
+                    AnalogPart::Lamp => "W",
+                    _ => "V",
                 },
             )
         })
@@ -3389,7 +3535,10 @@ fn analog_multiport(
         }
         return;
     }
-    if part == AnalogPart::Spdt {
+    if matches!(
+        part,
+        AnalogPart::Spdt | AnalogPart::AnalogSwitchSpdt | AnalogPart::MakeBeforeBreak
+    ) {
         let output = pins[1] + (pins[2] - pins[1]) * 0.5;
         let axis = (output - pins[0]).normalized();
         let pivot = pins[0] + (output - pins[0]) * 0.35;
@@ -3402,15 +3551,29 @@ fn analog_multiport(
             leads[i + 1].draw(painter, [pins[i + 1], contacts[i]]);
             painter.circle(contacts[i], zoom.clamp(1.5, 4.0), BG, leads[i + 1].stroke);
         }
-        let lever = contacts
-            .get(position as usize)
-            .copied()
-            .unwrap_or(pivot + axis * size);
-        painter.line_segment([pivot, lever], leads[0].stroke);
+        if part == AnalogPart::MakeBeforeBreak && position % 2 == 1 {
+            for contact in contacts {
+                painter.line_segment([pivot, contact], leads[0].stroke);
+            }
+        } else {
+            let contact = if part == AnalogPart::MakeBeforeBreak {
+                position / 2
+            } else {
+                position
+            };
+            let lever = contacts
+                .get(contact as usize)
+                .copied()
+                .unwrap_or(pivot + axis * size);
+            painter.line_segment([pivot, lever], leads[0].stroke);
+        }
         painter.circle(pivot, zoom.clamp(1.5, 4.0), BG, leads[0].stroke);
+        if part == AnalogPart::AnalogSwitchSpdt {
+            leads[3].draw(painter, [pins[3], pivot + axis * (size * 0.4)]);
+        }
         return;
     }
-    if part == AnalogPart::OpAmp {
+    if matches!(part, AnalogPart::OpAmp | AnalogPart::Comparator) {
         let input = pins[0] + (pins[1] - pins[0]) * 0.5;
         let axis = (pins[2] - input).normalized();
         let normal = axis.rot90();
@@ -3453,11 +3616,21 @@ fn analog_multiport(
     }
     painter.rect(body, 3.0, SURFACE, stroke, StrokeKind::Inside);
     if zoom >= 0.55 {
+        let symbol = match (part, position) {
+            (AnalogPart::Relay, 0) => "NC",
+            (AnalogPart::Relay, 1) => "NO",
+            (AnalogPart::Relay, _) => "OPEN",
+            (AnalogPart::CrossSwitch, 0) => "A→X",
+            (AnalogPart::CrossSwitch, _) => "A→Y",
+            (AnalogPart::Dpdt, 0) => "1",
+            (AnalogPart::Dpdt, _) => "2",
+            _ => part.symbol(),
+        };
         label(
             painter,
             body.center(),
             Align2::CENTER_CENTER,
-            part.symbol(),
+            symbol,
             (zoom * 9.0).clamp(7.0, 16.0),
             stroke.color,
         );
@@ -3483,7 +3656,33 @@ fn analog_transistor_symbol(
         .min(0.32 * outputs.distance(pins[0]))
         .min(0.55 * pins[1].distance(pins[2]));
     let center = body - axis * size * 0.25;
-    if part.bipolar() {
+    if part == AnalogPart::Triode {
+        painter.circle_stroke(center, size * 1.1, outline);
+        let grid = center - axis * size * 0.45;
+        leads[0].draw(painter, [pins[0], grid]);
+        for offset in [-0.4, 0.0, 0.4] {
+            let point = grid + vertical * (size * offset);
+            painter.line_segment(
+                [
+                    point - vertical * size * 0.10,
+                    point + vertical * size * 0.10,
+                ],
+                outline,
+            );
+        }
+        let plate = center + axis * size * 0.25 - vertical * size * 0.34;
+        let cathode = center + axis * size * 0.25 + vertical * size * 0.34;
+        leads[1].draw(painter, [pins[1], plate]);
+        leads[2].draw(painter, [pins[2], cathode]);
+        painter.line_segment(
+            [plate - axis * size * 0.35, plate + axis * size * 0.35],
+            outline,
+        );
+        painter.line_segment(
+            [cathode - axis * size * 0.35, cathode + axis * size * 0.35],
+            outline,
+        );
+    } else if part.bipolar() {
         leads[0].draw(painter, [pins[0], center]);
         painter.line_segment(
             [
@@ -3513,7 +3712,7 @@ fn analog_transistor_symbol(
         }
     } else {
         let gate = center - axis * size * 0.30;
-        let end = if part == AnalogPart::Pmos {
+        let end = if matches!(part, AnalogPart::Pmos | AnalogPart::Pjfet) {
             let bubble = gate - axis * size * 0.19;
             painter.circle(bubble, size * 0.18, BG, leads[0].stroke);
             bubble - axis * size * 0.18

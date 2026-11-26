@@ -101,3 +101,29 @@ The component integration tests replay a 6502 ROM boot and bus write and an
 SD card SPI session under each kernel. The SD test also checks the sectors
 written to the host file.
 [Component integration tests](../tests/core.rs)
+
+### Native window idle and clock profile
+
+The release build was profiled on macOS on Apple silicon, with the native
+window open and the mouse idle. Each row is the median of three 1.5-second
+intervals after 1.5 seconds of warmup. CPU is the app process's user and
+system time as a percentage of one core. Wakeups are the process interrupt
+wakeups reported by `proc_pid_rusage`. Separate two-second macOS `sample`
+captures checked the main and simulator threads on the active workloads.
+
+| Scenario | CPU after | Wakeups/s before | Wakeups/s after |
+| --- | ---: | ---: | ---: |
+| Half adder at rest | <0.01% | 2 | 1 |
+| RC low-pass paused with scope open | <0.01% | 1 | 1 |
+| Automatic Counter at 1 Hz with scope open | 0.021% | 3 | 3 |
+| Automatic Counter at 5 kHz with scope open | 0.408% | 877 | 565 |
+| Ohm's law with scope open | <0.01% | 1 | 1 |
+| RC low-pass running with scope open | 0.416% | 197 | 193 |
+| RC low-pass running with scope and moving electrons | 0.427% | 197 | 195 |
+
+The fast counter showed repeated simulator timeout waits. A 2 ms minimum
+wait between closely spaced deadlines reduces those wakeups. The worker
+still processes each edge at its scheduled simulation time and can wake
+early for commands, audio refills, and snapshot publication. CPU readings
+also varied in the analog control cases, where wakeups stayed nearly
+constant, so the table uses wakeups for the before-and-after comparison.

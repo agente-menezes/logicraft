@@ -99,14 +99,14 @@ impl Topology {
     pub(super) fn measure(
         &self,
         branches: &[Option<Branch>],
+        currents: impl Iterator<Item = [f64; PORTS]>,
         solution: &[f64],
         shunts: &[(usize, usize)],
         shunt_conductance: f64,
     ) -> (Vec<Segment>, Vec<[f64; PORTS]>) {
         let mut loads = vec![0.0; self.points.len()];
         let mut terminals = Vec::with_capacity(self.pins.len());
-        for (branch, pins) in branches.iter().zip(&self.pins) {
-            let values = branch.map_or([0.0; PORTS], |branch| branch.pin_currents(solution));
+        for (values, pins) in currents.zip(&self.pins) {
             for (&id, &current) in pins.iter().zip(&values) {
                 loads[id] += current;
             }
@@ -157,17 +157,65 @@ impl Topology {
 }
 
 impl Branch {
-    fn pin_currents(self, solution: &[f64]) -> [f64; PORTS] {
+    pub(super) fn pin_currents(&self, solution: &[f64]) -> [f64; PORTS] {
         let i = self.last_current;
-        match self.kind {
+        if self.kind == Part::TappedTransformer {
+            let [upper, _, lower, _] = self.state;
+            return [i, -i, upper, lower - upper, -lower, 0.0];
+        }
+        if self.kind == Part::Relay {
+            let pairs = self.relay_pairs();
+            let [a, b] = self.relay_conductance();
+            let first = difference(pairs[0], solution) * a;
+            let second = difference(pairs[1], solution) * b;
+            let return_current =
+                |index: usize| difference([pairs[index][1], None], solution) * 1e-6;
+            return [
+                i,
+                -i,
+                first + second,
+                return_current(0) - first,
+                return_current(1) - second,
+                0.0,
+            ];
+        }
+        let first = match self.kind {
             Part::Potentiometer => {
                 let (pins, conductance) = self.secondary.unwrap();
                 let b = difference(pins, solution) * conductance;
                 [i, b, -i - b, 0.0]
             }
             Part::Spdt if self.closed && self.position == Some(1) => [i, 0.0, -i, 0.0],
-            Part::OpAmp => [0.0, 0.0, i, 0.0],
+            Part::OpAmp | Part::Comparator => [0.0, 0.0, i, 0.0],
+            Part::Schmitt | Part::InvertingSchmitt | Part::DelayBuffer | Part::TriStateBuffer => {
+                [0.0, i, 0.0, 0.0]
+            }
             Part::Vcvs | Part::Vccs => [0.0, 0.0, i, -i],
+            Part::Ccvs | Part::Cccs => {
+                let sense = self.sense_source.map_or(0.0, |index| solution[index]);
+                [sense, -sense, i, -i]
+            }
+            Part::CciiPlus | Part::CciiMinus => [i, 0.0, i * self.conveyor_gain(), 0.0],
+            Part::Transformer | Part::TransmissionLine => [i, -i, self.state[0], -self.state[0]],
+            Part::Gyrator => {
+                let secondary = -self.voltage(solution) / self.value;
+                [i, -i, secondary, -secondary]
+            }
+            Part::AnalogSwitchSpdt => {
+                let [a, b] = self.spdt_conductances(solution);
+                let first = a * self.voltage(solution);
+                let second = b * difference([self.terminals[0], self.controls[0]], solution);
+                let mut currents = [i, -first, -second, 0.0];
+                if self.extra[3] != 0.0 {
+                    for (index, pin) in [self.terminals[1], self.controls[0]]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        currents[index + 1] += difference([pin, None], solution) / self.extra[0];
+                    }
+                }
+                currents
+            }
             Part::AnalogSwitch if self.extra[3] != 0.0 => {
                 let [a, b] = self.terminals.map(|pin| pin.map_or(0.0, |id| solution[id]));
                 [i + a / self.extra[0], -i + b / self.extra[0], 0.0, 0.0]
@@ -180,6 +228,9 @@ impl Branch {
             }
             part if part.terminals() == 1 => [i, 0.0, 0.0, 0.0],
             _ => [i, -i, 0.0, 0.0],
-        }
+        };
+        let mut currents = [0.0; PORTS];
+        currents[..first.len()].copy_from_slice(&first);
+        currents
     }
 }

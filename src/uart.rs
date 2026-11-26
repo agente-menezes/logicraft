@@ -23,10 +23,6 @@ pub struct Transmitter {
 }
 
 impl Transmitter {
-    pub fn active(&self) -> bool {
-        !self.queue.is_empty() || self.deadline.is_some()
-    }
-
     pub fn deadline(&self) -> Option<f64> {
         self.deadline
     }

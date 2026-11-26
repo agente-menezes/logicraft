@@ -3,6 +3,147 @@ use crate::analog::{Sample, Settings, TRACE_CHANNELS, TraceChannel, TraceTarget}
 const CHANNEL_COLORS: [Color32; TRACE_CHANNELS] =
     [MINT, BLUE, ORANGE, Color32::from_rgb(200, 151, 250)];
 
+fn inspector_card(ui: &mut Ui, rows: impl FnOnce(&mut Ui)) {
+    Frame::NONE
+        .fill(BG)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(9, 4))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            rows(ui);
+        });
+}
+
+fn property_row<T>(ui: &mut Ui, title: &str, control: impl FnOnce(&mut Ui) -> T) -> T {
+    const HEIGHT: f32 = 26.0;
+    let width = ui.available_width();
+    let field_width = (width * 0.45).clamp(76.0, 110.0);
+    let title_width = (width - field_width - 9.0).max(1.0);
+    let caption = ui
+        .painter()
+        .layout(title.into(), FontId::proportional(12.5), MUTED, title_width);
+    let (row, _) = ui.allocate_exact_size(
+        vec2(width, HEIGHT.max(caption.size().y + 5.0)),
+        Sense::hover(),
+    );
+    ui.painter().galley(
+        pos2(row.left(), row.center().y - caption.size().y / 2.0),
+        caption,
+        MUTED,
+    );
+    let field = Rect::from_min_size(
+        pos2(row.right() - field_width, row.center().y - HEIGHT * 0.5),
+        vec2(field_width, HEIGHT),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(field)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    child.set_clip_rect(child.clip_rect().intersect(row));
+    child.spacing_mut().interact_size = field.size();
+    child.spacing_mut().button_padding = vec2(6.0, 2.0);
+    child.style_mut().drag_value_text_style = egui::TextStyle::Monospace;
+    child
+        .style_mut()
+        .text_styles
+        .insert(egui::TextStyle::Monospace, FontId::monospace(12.0));
+    control(&mut child)
+}
+
+fn property_number(value: f64, editing: bool) -> String {
+    if value == 0.0 {
+        return "0".into();
+    }
+    if !(0.0001..1e6).contains(&value.abs()) {
+        if editing {
+            format!("{value:e}")
+        } else {
+            let scientific = format!("{value:.3e}");
+            let Some((mantissa, exponent)) = scientific.split_once('e') else {
+                return scientific;
+            };
+            format!(
+                "{}e{exponent}",
+                mantissa.trim_end_matches('0').trim_end_matches('.')
+            )
+        }
+    } else if editing {
+        value.to_string()
+    } else {
+        let decimals = (5 - value.abs().log10().floor() as i32).clamp(0, 8) as usize;
+        let number = format!("{value:.decimals$}");
+        if decimals == 0 {
+            number
+        } else {
+            number
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned()
+        }
+    }
+}
+
+fn numeric_property(
+    ui: &mut Ui,
+    caption: &str,
+    value: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    speed: f64,
+) -> bool {
+    let (title, unit) = caption
+        .strip_suffix(')')
+        .and_then(|caption| caption.rsplit_once(" ("))
+        .map(|(title, unit)| (title, unit.split_once(',').map_or(unit, |(unit, _)| unit)))
+        .filter(|(_, unit)| unit.chars().count() <= 5)
+        .unwrap_or((caption, ""));
+    property_row(ui, title, |ui| {
+        let editing = ui.memory(|memory| memory.has_focus(ui.next_auto_id()));
+        let mut widget = egui::DragValue::new(value)
+            .range(range)
+            .speed(speed)
+            .custom_formatter(move |value, _| property_number(value, editing));
+        if !unit.is_empty() {
+            widget = widget.suffix(format!(" {unit}"));
+        }
+        let response = ui.add(widget);
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, caption));
+        response
+            .on_hover_text(format!(
+                "{caption}\nDrag to adjust or click to type a value."
+            ))
+            .changed()
+    })
+}
+
+fn boolean_property(ui: &mut Ui, caption: &str, enabled: &mut bool) -> bool {
+    property_row(ui, caption, |ui| {
+        let label = if *enabled { "On" } else { "Off" };
+        let response = ui.add(
+            egui::Button::new(RichText::new(label).size(12.5))
+                .selected(*enabled)
+                .min_size(ui.spacing().interact_size),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *enabled, caption)
+        });
+        if response.clicked() {
+            *enabled = !*enabled;
+            true
+        } else {
+            false
+        }
+    })
+}
+
+fn measurement_rule(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
+    ui.painter()
+        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, BORDER));
+}
+
 pub(super) struct ElectronDisplay {
     pub(super) enabled: bool,
     pub(super) show_voltage: bool,
@@ -152,37 +293,123 @@ impl Workbench {
 
     pub(super) fn trace_analog(&mut self, target: TraceTarget, label: String) {
         self.set_analysis_mode(Some(Analysis::Timing));
+        self.analog_timing_view.follow();
         self.command(Command::AddAnalogTrace(TraceChannel { target, label }));
     }
 
-    fn plot_button(&mut self, ui: &mut Ui, target: TraceTarget, label: &str) {
+    fn measurement_row(
+        &mut self,
+        ui: &mut Ui,
+        title: &str,
+        value: Option<f64>,
+        unit: &str,
+        trace: Option<(TraceTarget, &str)>,
+    ) -> Response {
+        const ACTION_WIDTH: f32 = 24.0;
+        let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
+        let action = Rect::from_center_size(
+            rect.right_center() - vec2(ACTION_WIDTH / 2.0, 0.0),
+            vec2(ACTION_WIDTH, 23.0),
+        );
+        let value_right = action.left() - 7.0;
+        let value_width = (rect.width() * 0.48).clamp(55.0, 110.0);
+        let title_width = (value_right - value_width - rect.left()).max(1.0);
+        let painter = ui.painter().with_clip_rect(rect);
+        let title_galley = paint::one_line(
+            &painter,
+            title,
+            FontId::proportional(12.5),
+            MUTED,
+            title_width,
+        );
+        painter.galley(
+            pos2(rect.left(), rect.center().y - title_galley.size().y / 2.0),
+            title_galley,
+            MUTED,
+        );
+        let reading = value.map_or_else(|| "—".into(), |value| format_quantity(value, unit));
+        mono(
+            &painter,
+            pos2(value_right, rect.center().y),
+            Align2::RIGHT_CENTER,
+            &reading,
+            12.5,
+            if value.is_some() { TEXT } else { DIM },
+        );
+        if let Some((target, name)) = trace {
+            self.plot_button(ui, action, row.id.with("scope"), target, name);
+        }
+        row
+    }
+
+    fn plot_button(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        id: egui::Id,
+        target: TraceTarget,
+        name: &str,
+    ) {
         let traces = self
             .sample
             .analog
             .as_ref()
             .map(|sample| &sample.trace_channels);
-        if let Some(index) = traces.and_then(|channels| {
+        let channel = traces.and_then(|channels| {
             channels.iter().position(|channel| {
                 channel
                     .as_ref()
                     .is_some_and(|channel| channel.target == target)
             })
-        }) {
-            if ui
-                .small_button("Unplot")
-                .on_hover_text("Remove this signal from the scope")
-                .clicked()
-            {
-                self.command(Command::RemoveAnalogTrace(index));
-            }
+        });
+        let enabled = channel.is_some()
+            || !traces.is_some_and(|channels| channels.iter().all(Option::is_some));
+        let response = ui.interact(
+            rect,
+            id,
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let tint = channel.map_or(
+            if enabled {
+                MUTED
+            } else {
+                DIM.gamma_multiply(0.65)
+            },
+            |index| CHANNEL_COLORS[index],
+        );
+        if response.hovered() && enabled || channel.is_some() {
+            ui.painter()
+                .rect_filled(rect, 4.0, tint.gamma_multiply(0.14));
+        }
+        icon(ui.painter(), rect.center(), 15.0, tint, Icon::Scope);
+        let action = if channel.is_some() {
+            "Remove from scope"
         } else {
-            let full = traces.is_some_and(|channels| channels.iter().all(Option::is_some));
-            let response = ui.add_enabled(!full, egui::Button::new("Plot").small());
-            if response
-                .on_disabled_hover_text("Remove a scope channel to add another signal")
-                .clicked()
-            {
-                self.trace_analog(target, label.into());
+            "Plot on scope"
+        };
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                enabled,
+                format!("{action}: {name}"),
+            )
+        });
+        if response
+            .on_hover_text(if enabled {
+                action
+            } else {
+                "Scope is full. Remove a plotted signal to add another."
+            })
+            .clicked()
+        {
+            if let Some(index) = channel {
+                self.remove_analog_trace(index);
+            } else if enabled {
+                self.trace_analog(target, name.into());
             }
         }
     }
@@ -211,169 +438,15 @@ impl Workbench {
                             self.node_inspector(ui, index);
                             return;
                         };
-                        ui.strong(part.name());
-                        ui.label("Label");
-                        ui.text_edit_singleline(&mut draft.label);
-                        if let Some((name, _, range)) = part.parameter() {
-                            ui.label(name);
-                            let mut value = draft.analog.value();
-                            let speed = (value.abs() * 0.01).max(0.001);
-                            if ui
-                                .add(egui::DragValue::new(&mut value).range(range).speed(speed))
-                                .changed()
-                            {
-                                draft.analog.set_value(part, value);
-                            }
-                        }
-                        if part.periodic() {
-                            ui.label("Frequency (Hz)");
-                            let mut frequency = draft.analog.frequency();
-                            if ui
-                                .add(egui::DragValue::new(&mut frequency).range(0.01..=1e6))
-                                .changed()
-                            {
-                                draft.analog.set_frequency(frequency);
-                            }
-                        }
-                        if part.junction()
-                            || matches!(part, AnalogPart::Inductor | AnalogPart::Capacitor)
-                        {
-                            ui.label("Series resistance (Ω)");
-                            let mut resistance = draft.analog.series_resistance();
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut resistance)
-                                        .range(0.0..=1e9)
-                                        .speed(0.1),
-                                )
-                                .changed()
-                            {
-                                draft.analog.set_series_resistance(resistance);
-                            }
-                        }
-                        for (i, field) in part.extras().iter().copied().enumerate() {
-                            let mut value = draft.analog.extra(i);
-                            if field.is_boolean() {
-                                let mut enabled = value != 0.0;
-                                if ui.checkbox(&mut enabled, field.label).changed() {
-                                    draft.analog.set_extra(part, i, f64::from(enabled));
-                                }
-                            } else {
-                                ui.label(field.label);
-                                let speed = (value.abs() * 0.01).max(
-                                    if field.min > 0.0 && field.min < 1e-7 {
-                                        field.default * 0.001
-                                    } else {
-                                        0.00001
-                                    },
-                                );
-                                if ui
-                                    .add(
-                                        egui::DragValue::new(&mut value)
-                                            .range(field.min..=field.max)
-                                            .speed(speed),
-                                    )
-                                    .changed()
-                                {
-                                    draft.analog.set_extra(part, i, value);
-                                }
-                            }
-                        }
-                        if part == AnalogPart::Switch {
-                            let mut closed = draft.initial != 0;
-                            if ui.checkbox(&mut closed, "Start closed").changed() {
-                                draft.initial = u64::from(closed);
-                            }
-                        } else if part == AnalogPart::Spdt {
-                            ui.label("Start position");
-                            egui::ComboBox::from_id_salt("analog switch position")
-                                .selected_text(
-                                    ["Throw 1", "Throw 2", "Disconnected"]
-                                        [draft.initial.min(2) as usize],
-                                )
-                                .show_ui(ui, |ui| {
-                                    for (position, label) in ["Throw 1", "Throw 2", "Disconnected"]
-                                        .into_iter()
-                                        .enumerate()
-                                    {
-                                        ui.selectable_value(
-                                            &mut draft.initial,
-                                            position as u64,
-                                            label,
-                                        );
-                                    }
-                                });
-                        }
-                        if matches!(part, AnalogPart::Switch | AnalogPart::Spdt) {
-                            let position = self
-                                .sample
-                                .analog
-                                .as_ref()
-                                .and_then(|sample| sample.switches.get(index))
-                                .copied()
-                                .flatten()
-                                .unwrap_or(draft.initial);
-                            let change = if part == AnalogPart::Spdt {
-                                let label = ["Throw 1", "Throw 2", "Disconnected"]
-                                    [position.min(2) as usize];
-                                format!("Toggle switch ({label})")
-                            } else if position == 0 {
-                                "Close switch".into()
-                            } else {
-                                "Open switch".into()
-                            };
-                            if ui.button(change).clicked() {
-                                self.command(Command::ToggleAnalogSwitch(index));
-                            }
-                        } else if part == AnalogPart::PushSwitch {
-                            ui.label("Press and hold the switch on the canvas.");
-                        }
-                        ui.separator();
+                        self.analog_node_header(ui, part);
+                        ui.add_space(3.0);
+                        section(ui, "PROPERTIES");
+                        inspector_card(ui, |ui| {
+                            self.analog_node_properties(ui, index, &mut draft, part)
+                        });
+                        ui.add_space(5.0);
                         section(ui, "LIVE MEASUREMENTS");
-                        for pin in draft.pins() {
-                            let point = draft.transform(pin.offset);
-                            let name = format!("{} {}", draft.display_label(), pin.name);
-                            self.voltage_row(ui, pin.name, point, &name);
-                        }
-                        if let Some(direction) = part.current_direction() {
-                            let target = TraceTarget::Current(index);
-                            let current = self
-                                .sample
-                                .analog
-                                .as_ref()
-                                .and_then(|sample| sample.measurement(target))
-                                .map_or_else(
-                                    || "Unavailable".to_owned(),
-                                    |value| format_quantity(value, "A"),
-                                );
-                            ui.label(format!("Current ({direction})"));
-                            ui.horizontal(|ui| {
-                                ui.label(current);
-                                self.plot_button(ui, target, draft.display_label());
-                            });
-                        }
-                        if part == AnalogPart::DifferentialProbe {
-                            let pins = draft.pins();
-                            let target = TraceTarget::VoltageBetween(
-                                draft.transform(pins[0].offset),
-                                draft.transform(pins[1].offset),
-                            );
-                            let voltage = self
-                                .sample
-                                .analog
-                                .as_ref()
-                                .and_then(|sample| sample.measurement(target));
-                            ui.horizontal(|ui| {
-                                ui.label(format!(
-                                    "A − B  {}",
-                                    voltage.map_or_else(
-                                        || "Unavailable".into(),
-                                        |v| format_quantity(v, "V")
-                                    )
-                                ));
-                                self.plot_button(ui, target, draft.display_label());
-                            });
-                        }
+                        inspector_card(ui, |ui| self.node_measurements(ui, index, &draft, part));
                         if draft != self.circuit.nodes[index] {
                             self.edit(|circuit| circuit.set_node(index, draft));
                         }
@@ -381,12 +454,14 @@ impl Workbench {
                     Some(Selected::Wire(index)) => {
                         section(ui, "SELECTED WIRE");
                         let point = self.circuit.wires[index].0;
-                        self.voltage_row(
-                            ui,
-                            "Voltage",
-                            point,
-                            &format!("Wire {},{}", point.0, point.1),
-                        );
+                        inspector_card(ui, |ui| {
+                            self.voltage_row(
+                                ui,
+                                "Voltage",
+                                point,
+                                &format!("Wire {},{}", point.0, point.1),
+                            );
+                        });
                         if ui.button("Delete wire").clicked() {
                             self.delete();
                         }
@@ -401,143 +476,415 @@ impl Workbench {
             });
     }
 
-    fn voltage_row(&mut self, ui: &mut Ui, terminal: &str, point: Point, name: &str) {
+    fn analog_node_header(&self, ui: &mut Ui, part: AnalogPart) {
         ui.horizontal(|ui| {
-            let response = ui.label(format!("{terminal}   {}", self.voltage_at(point)));
-            if response.hovered() {
-                self.inspector_pin = Some(point);
-            }
-            self.plot_button(ui, TraceTarget::Voltage(point), name);
+            ui.spacing_mut().item_spacing.x = 9.0;
+            let (tile, _) = ui.allocate_exact_size(vec2(31.0, 31.0), Sense::hover());
+            ui.painter().rect_filled(tile, 6.0, SURFACE);
+            paint::component_icon(ui.painter(), tile.center(), Kind::Analog(part), BLUE);
+            ui.add(egui::Label::new(RichText::new(part.name()).size(15.0).strong()).wrap());
         });
     }
 
-    pub(super) fn analog_scope(&mut self, ui: &mut Ui) {
-        let sample = self.sample.analog.clone();
-        let can_export = sample
-            .as_ref()
-            .is_some_and(|sample| !sample.trace.is_empty());
-        ui.horizontal(|ui| {
-            ui.strong("Analog scope");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Close").clicked() {
-                    self.set_analysis_mode(None);
-                }
-                if ui
-                    .add_enabled(can_export, egui::Button::new("Export CSV…").small())
-                    .clicked()
-                    && let Some(sample) = &sample
-                {
-                    self.save_analysis_file(
-                        scope_csv(sample),
-                        "analog scope",
-                        "CSV spreadsheet",
-                        "csv",
-                    );
-                }
-            });
+    fn analog_node_properties(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        draft: &mut Node,
+        part: AnalogPart,
+    ) {
+        property_row(ui, "Label", |ui| {
+            let width = ui.spacing().interact_size.x;
+            ui.add(
+                egui::TextEdit::singleline(&mut draft.label)
+                    .hint_text("Optional")
+                    .desired_width(width)
+                    .font(FontId::proportional(12.5)),
+            )
+            .on_hover_text("Component label");
         });
 
-        let Some(sample) = sample else {
+        if let Some((title, _, range)) = part.parameter() {
+            let mut value = draft.analog.value();
+            let speed = (value.abs() * 0.01).max(0.001);
+            if numeric_property(ui, title, &mut value, range, speed) {
+                draft.analog.set_value(part, value);
+            }
+        }
+        if part.periodic() {
+            let mut value = draft.analog.frequency();
+            if numeric_property(ui, "Frequency (Hz)", &mut value, 0.01..=1e6, 1.0) {
+                draft.analog.set_frequency(value);
+            }
+        }
+        if part.has_series_resistance() {
+            let mut value = draft.analog.series_resistance();
+            if numeric_property(ui, "Series resistance (Ω)", &mut value, 0.0..=1e9, 0.1) {
+                draft.analog.set_series_resistance(value);
+            }
+        }
+        for (index, field) in part.extras().iter().copied().enumerate() {
+            let mut value = draft.analog.extra(index);
+            let changed = if field.is_boolean() {
+                let mut enabled = value != 0.0;
+                let changed = boolean_property(ui, field.label, &mut enabled);
+                value = f64::from(enabled);
+                changed
+            } else {
+                let minimum_speed = if field.min > 0.0 && field.min < 1e-7 {
+                    field.default * 0.001
+                } else {
+                    0.00001
+                };
+                let speed = (value.abs() * 0.01).max(minimum_speed);
+                numeric_property(ui, field.label, &mut value, field.min..=field.max, speed)
+            };
+            if changed {
+                draft.analog.set_extra(part, index, value);
+            }
+        }
+
+        let positions: &[&str] = match part {
+            AnalogPart::Spdt => &["Throw 1", "Throw 2", "Disconnected"],
+            AnalogPart::Dpdt => &["Throw 1", "Throw 2"],
+            AnalogPart::CrossSwitch => &["Straight", "Crossed"],
+            AnalogPart::MakeBeforeBreak => &["Throw 1", "Both → 2", "Throw 2", "Both → 1"],
+            _ => &[],
+        };
+        let name = |position| {
+            positions
+                .get(position as usize)
+                .copied()
+                .unwrap_or("Unavailable")
+        };
+        if part == AnalogPart::Switch {
+            let mut closed = draft.initial != 0;
+            if boolean_property(ui, "Start closed", &mut closed) {
+                draft.initial = u64::from(closed);
+            }
+        } else if !positions.is_empty() {
+            property_row(ui, "Start position", |ui| {
+                egui::ComboBox::from_id_salt("analog switch position")
+                    .width(ui.spacing().interact_size.x)
+                    .selected_text(name(draft.initial))
+                    .show_ui(ui, |ui| {
+                        for (index, &label) in positions.iter().enumerate() {
+                            ui.selectable_value(&mut draft.initial, index as u64, label);
+                        }
+                    });
+            });
+        }
+        if part.toggle_positions() > 0 {
+            let position = self
+                .sample
+                .analog
+                .as_ref()
+                .and_then(|sample| sample.switches.get(index))
+                .copied()
+                .flatten()
+                .unwrap_or(draft.initial);
+            let (caption, button, tooltip) = if positions.is_empty() {
+                let action = if position == 0 { "Close" } else { "Open" };
+                ("Live switch", action, "Toggle the live switch")
+            } else {
+                (
+                    "Live position",
+                    name(position),
+                    "Click to advance to the next switch position",
+                )
+            };
+            if property_row(ui, caption, |ui| {
+                ui.add(
+                    egui::Button::new(RichText::new(button).size(12.5))
+                        .min_size(ui.spacing().interact_size),
+                )
+                .on_hover_text(tooltip)
+                .clicked()
+            }) {
+                self.command(Command::ToggleAnalogSwitch(index));
+            }
+        } else if part == AnalogPart::PushSwitch {
+            text(ui, "Press and hold on the canvas.", 11.5, MUTED);
+        }
+    }
+
+    fn node_measurements(&mut self, ui: &mut Ui, index: usize, node: &Node, part: AnalogPart) {
+        for (pin, point) in node.positioned_pins() {
+            let name = format!("{} {}", node.display_label(), pin.name);
+            self.voltage_row(ui, pin.name, point, &name);
+        }
+
+        let sample = self.sample.analog.clone();
+        let measure = |target| {
+            sample
+                .as_ref()
+                .and_then(|sample| sample.measurement(target))
+        };
+        if let Some(direction) = part.current_direction() {
+            let target = TraceTarget::Current(index);
+            measurement_rule(ui);
+            self.measurement_row(
+                ui,
+                "Current",
+                measure(target),
+                "A",
+                Some((target, node.display_label())),
+            )
+            .on_hover_text(format!("Current {direction}"));
+        }
+        if part == AnalogPart::DifferentialProbe {
+            let pins = node.pins();
+            let target = TraceTarget::VoltageBetween(
+                node.transform(pins[0].offset),
+                node.transform(pins[1].offset),
+            );
+            self.measurement_row(
+                ui,
+                "A − B",
+                measure(target),
+                "V",
+                Some((target, node.display_label())),
+            );
+        }
+        let extra = match part {
+            AnalogPart::Ohmmeter => Some(("Resistance", "Ω")),
+            AnalogPart::Lamp => Some(("Power", "W")),
+            AnalogPart::Battery => Some(("Terminal voltage", "V")),
+            _ => None,
+        };
+        if let Some((title, unit)) = extra {
+            let value = sample
+                .as_ref()
+                .and_then(|sample| sample.part_reading(index, node))
+                .map(|(_, value)| value);
+            self.measurement_row(ui, title, value, unit, None);
+        }
+    }
+
+    fn voltage_row(&mut self, ui: &mut Ui, terminal: &str, point: Point, name: &str) {
+        let value = self
+            .sample
+            .analog
+            .as_ref()
+            .and_then(|sample| sample.voltage(point));
+        let row = self.measurement_row(
+            ui,
+            terminal,
+            value,
+            "V",
+            Some((TraceTarget::Voltage(point), name)),
+        );
+        if row.hovered() || ui.rect_contains_pointer(row.rect) {
+            self.inspector_pin = Some(point);
+        }
+    }
+
+    fn remove_analog_trace(&mut self, slot: usize) {
+        self.analog_timing_view.follow();
+        self.analog_timing_view.show_signal(slot);
+        self.command(Command::RemoveAnalogTrace(slot));
+    }
+
+    pub(super) fn save_analog_scope_csv(&mut self) {
+        if let Some(live) = &self.sample.analog {
+            let capture = self.analog_timing_view.frame(live);
+            self.save_analysis_file(scope_csv(capture), "analog scope", "CSV spreadsheet", "csv");
+        }
+    }
+
+    pub(super) fn analog_scope(&mut self, ui: &mut Ui) {
+        let Some(live) = &self.sample.analog else {
             return;
         };
+        let sample = Arc::clone(self.analog_timing_view.frame(live));
         if sample.trace_channels.iter().all(Option::is_none) {
-            ui.label("Use Plot in the Inspector or right-click a wire to add a signal.");
+            ui.label("Use the scope icon in the Inspector or right-click a wire to add a signal.");
             return;
         }
+        let range = self.analog_timing_view.visible_range(sample.trace.len());
+        let channels = sample
+            .trace_channels
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, channel)| {
+                Some((slot, channel.as_ref()?)).filter(|_| self.analog_timing_view.is_visible(slot))
+            })
+            .collect::<Vec<_>>();
+        let markers = self.analog_timing_view.markers();
         ui.horizontal_wrapped(|ui| {
-            for (slot, channel) in sample.trace_channels.iter().enumerate() {
-                let Some(channel) = channel else {
-                    continue;
+            if markers.iter().any(Option::is_some) {
+                let time = |index: usize| format_quantity(sample.trace[index].time, "s");
+                for (name, marker) in ["A", "B"].into_iter().zip(markers) {
+                    if let Some(index) = marker {
+                        ui.label(format!("{name}  {}", time(index)));
+                    }
+                }
+                if let [Some(a), Some(b)] = markers {
+                    ui.label(format!(
+                        "Δ {}",
+                        format_quantity((sample.trace[a].time - sample.trace[b].time).abs(), "s")
+                    ));
+                }
+                if ui
+                    .small_button("Clear")
+                    .on_hover_text("Clear both cursors")
+                    .clicked()
+                {
+                    self.analog_timing_view.clear_markers();
+                }
+                ui.separator();
+            }
+            for &(slot, channel) in &channels {
+                let reading = |value: Option<f64>| {
+                    value.map_or_else(
+                        || "Unavailable".into(),
+                        |v| format_quantity(v, channel.target.unit()),
+                    )
                 };
-                let value = sample.measurement(channel.target).map_or_else(
-                    || "Unavailable".into(),
-                    |value| format_quantity(value, channel.target.unit()),
-                );
+                let value = if markers.iter().any(Option::is_some) {
+                    ["A", "B"]
+                        .into_iter()
+                        .zip(markers)
+                        .filter_map(|(name, marker)| {
+                            Some(format!(
+                                "{name} {}",
+                                reading(sample.trace[marker?].values[slot])
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("  ")
+                } else {
+                    reading(
+                        range
+                            .clone()
+                            .last()
+                            .and_then(|index| sample.trace[index].values[slot]),
+                    )
+                };
                 let name: String = channel.label.chars().take(20).collect();
-                let unit = channel.target.unit();
                 if ui
                     .small_button(
-                        RichText::new(format!("{name} [{unit}]  {value}  ×"))
-                            .color(CHANNEL_COLORS[slot]),
+                        RichText::new(format!("{name}  {value}  ×"))
+                            .color(CHANNEL_COLORS[slot])
+                            .size(11.5),
                     )
                     .on_hover_text(format!("Remove {} from the scope", channel.label))
                     .clicked()
                 {
-                    self.command(Command::RemoveAnalogTrace(slot));
+                    self.remove_analog_trace(slot);
                 }
             }
         });
         if let Some(error) = sample.error {
             ui.label(error);
+        }
+        if channels.is_empty() {
+            ui.label(timing::NO_VISIBLE_SIGNALS);
             return;
         }
-        if sample.trace.len() < 2 {
+        if range.is_empty() {
             ui.label("Run or step the simulation to collect samples.");
             return;
         }
 
-        let (outer, response) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-        let plot = Rect::from_min_max(outer.min + vec2(72., 8.), outer.max - vec2(14., 22.));
+        let (outer, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let plot = Rect::from_min_max(outer.min + vec2(68., 7.), outer.max - vec2(6., 23.));
         if plot.width() <= 0.0 || plot.height() < 40.0 {
             return;
         }
-        let start = sample.trace.front().unwrap().time;
-        let end = sample.trace.back().unwrap().time;
-        let x = |time| egui::lerp(plot.x_range(), ((time - start) / (end - start)) as f32);
+        let start = sample.trace[range.start].time;
+        let end = sample.trace[range.end - 1].time;
+        let x = |time| {
+            if end > start {
+                egui::lerp(plot.x_range(), ((time - start) / (end - start)) as f32)
+            } else {
+                plot.center().x
+            }
+        };
+        let nearest = |pointer: Pos2| {
+            let time = egui::lerp(
+                start..=end,
+                f64::from((pointer.x - plot.left()) / plot.width()),
+            );
+            let index = sample.trace.partition_point(|row| row.time < time);
+            let before = index.saturating_sub(1).clamp(range.start, range.end - 1);
+            let after = index.clamp(range.start, range.end - 1);
+            if time - sample.trace[before].time < sample.trace[after].time - time {
+                before
+            } else {
+                after
+            }
+        };
+        let ruler = Rect::from_min_max(
+            pos2(plot.left(), plot.bottom() + 3.0),
+            pos2(plot.right(), outer.bottom()),
+        );
+        let response = self.analog_timing_view.cursor_area(
+            ui,
+            &sample,
+            plot,
+            ui.id().with("analog waveforms"),
+            nearest,
+        );
+        self.analog_timing_view
+            .cursor_area(ui, &sample, ruler, ui.id().with("scope ruler"), nearest)
+            .on_hover_text(timing::CURSOR_HELP);
+
         let painter = ui.painter();
-        let voltages = scope_slots(&sample, "V");
-        let currents = scope_slots(&sample, "A");
+        let voltages = scope_slots(&channels, "V");
+        let currents = scope_slots(&channels, "A");
+        let rows = || sample.trace.range(range.clone());
         if !voltages.is_empty() && !currents.is_empty() {
             let middle = plot.center().y;
             let voltage_plot = Rect::from_min_max(plot.min, pos2(plot.right(), middle - 5.0));
             let current_plot = Rect::from_min_max(pos2(plot.left(), middle + 5.0), plot.max);
-            draw_scope_band(painter, voltage_plot, &sample, &voltages, "V", x);
-            draw_scope_band(painter, current_plot, &sample, &currents, "A", x);
+            draw_scope_band(painter, voltage_plot, rows(), &voltages, "V", x);
+            draw_scope_band(painter, current_plot, rows(), &currents, "A", x);
         } else if currents.is_empty() {
-            draw_scope_band(painter, plot, &sample, &voltages, "V", x);
+            draw_scope_band(painter, plot, rows(), &voltages, "V", x);
         } else {
-            draw_scope_band(painter, plot, &sample, &currents, "A", x);
+            draw_scope_band(painter, plot, rows(), &currents, "A", x);
         }
 
         for tick in 0..=4 {
-            let time = egui::lerp(start..=end, f64::from(tick) / 4.0);
+            if start == end && tick != 2 {
+                continue;
+            }
+            let position = tick as f32 / 4.0;
+            let time = egui::lerp(start..=end, f64::from(position));
             let align = if tick == 0 {
-                Align2::LEFT_TOP
+                Align2::LEFT_CENTER
             } else if tick == 4 {
-                Align2::RIGHT_TOP
+                Align2::RIGHT_CENTER
             } else {
-                Align2::CENTER_TOP
+                Align2::CENTER_CENTER
             };
             label(
                 painter,
-                pos2(x(time), plot.bottom() + 5.),
+                pos2(egui::lerp(plot.x_range(), position), ruler.center().y),
                 align,
                 &format_quantity(time, "s"),
                 10.5,
                 MUTED,
             );
         }
-        if let Some(pointer) = response
-            .hover_pos()
-            .filter(|pointer| plot.contains(*pointer))
-        {
-            let time = egui::lerp(
-                start..=end,
-                f64::from((pointer.x - plot.left()) / plot.width()),
+        for (area, badges) in [(plot, false), (ruler, true)] {
+            timing::paint_cursors(
+                painter,
+                area,
+                &range,
+                self.analog_timing_view.markers(),
+                |index| x(sample.trace[index].time),
+                badges,
             );
-            let index = sample.trace.partition_point(|row| row.time < time);
-            let before = &sample.trace[index.saturating_sub(1)];
-            let after = &sample.trace[index.min(sample.trace.len() - 1)];
-            let row = if time - before.time < after.time - time {
-                before
-            } else {
-                after
-            };
+        }
+        if let Some(pointer) = response.hover_pos() {
+            let row = &sample.trace[nearest(pointer)];
             painter.vline(x(row.time), plot.y_range(), Stroke::new(1.0, MUTED));
             response.on_hover_ui_at_pointer(|ui| {
                 ui.strong(format_quantity(row.time, "s"));
-                for (slot, channel) in sample.trace_channels.iter().enumerate() {
-                    if let Some((channel, value)) = channel.as_ref().zip(row.values[slot]) {
+                for &(slot, channel) in &channels {
+                    if let Some(value) = row.values[slot] {
                         ui.colored_label(
                             CHANNEL_COLORS[slot],
                             format!(
@@ -548,30 +895,29 @@ impl Workbench {
                         );
                     }
                 }
+                ui.label(timing::CURSOR_HELP);
             });
         }
     }
 }
 
-fn scope_slots(sample: &Sample, unit: &str) -> Vec<usize> {
-    sample
-        .trace_channels
+fn scope_slots(channels: &[(usize, &TraceChannel)], unit: &str) -> Vec<usize> {
+    channels
         .iter()
-        .enumerate()
-        .filter_map(|(slot, channel)| (channel.as_ref()?.target.unit() == unit).then_some(slot))
+        .filter_map(|&(slot, channel)| (channel.target.unit() == unit).then_some(slot))
         .collect()
 }
 
-fn draw_scope_band(
+fn draw_scope_band<'a>(
     painter: &Painter,
     plot: Rect,
-    sample: &Sample,
+    rows: impl Iterator<Item = &'a crate::analog::TraceRow> + Clone,
     slots: &[usize],
     unit: &str,
     x: impl Fn(f64) -> f32,
 ) {
     let (mut low, mut high) = (0.0_f64, 0.0_f64);
-    for row in &sample.trace {
+    for row in rows.clone() {
         for &slot in slots {
             if let Some(value) = row.values[slot] {
                 low = low.min(value);
@@ -613,7 +959,7 @@ fn draw_scope_band(
     for &slot in slots {
         let stroke = Stroke::new(1.6, CHANNEL_COLORS[slot]);
         let mut line = Vec::new();
-        for row in &sample.trace {
+        for row in rows.clone() {
             if let Some(value) = row.values[slot] {
                 line.push(pos2(x(row.time), y(value)));
             } else if !line.is_empty() {
@@ -699,6 +1045,272 @@ pub(super) fn rc_example() -> (Circuit, Point, Point) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_scopes_restore_docked_height_and_analog_cursors_freeze_samples() {
+        let ctx = Context::default();
+        let mut editor = Workbench::new(&ctx, None, None);
+        let (circuit, input, output) = rc_example();
+        editor.load(circuit, "RC filter".into(), None);
+        editor.set_analysis_mode(Some(Analysis::Timing));
+        let render = |editor: &mut Workbench, events: Vec<egui::Event>| {
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 650.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| editor.scope_panel(ui),
+            );
+            frame.textures_delta.clear();
+            frame
+        };
+        let locate = |frame: &egui::FullOutput, caption: &str| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == caption => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing {caption}"))
+        };
+        render(&mut editor, Vec::new());
+        let empty = render(&mut editor, Vec::new());
+        let docked = locate(&empty, "Analog scope").y;
+        editor.trace_analog(TraceTarget::Voltage(input), "Input".into());
+        editor.trace_analog(TraceTarget::Voltage(output), "Output".into());
+        editor.advance_clocks(0.1);
+        let frame = render(&mut editor, Vec::new());
+        assert!((locate(&frame, "Analog scope").y - docked).abs() < 1.0);
+        let plot = frame
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == BG && r.rect.top() > docked && r.rect.height() > 170. =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("scope has room for the waveform");
+        let click = |editor: &mut Workbench, pos, modifiers| {
+            for pressed in [true, false] {
+                render(
+                    editor,
+                    vec![
+                        egui::Event::ModifiersChanged(modifiers),
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers,
+                        },
+                    ],
+                );
+            }
+        };
+        let no_modifiers = egui::Modifiers::NONE;
+        click(
+            &mut editor,
+            pos2(plot.left() + plot.width() * 0.2, plot.center().y),
+            no_modifiers,
+        );
+        let capture = Arc::clone(
+            editor
+                .analog_timing_view
+                .frame(editor.sample.analog.as_ref().unwrap()),
+        );
+        editor.advance_clocks(0.2);
+        let live = editor.sample.analog.as_ref().unwrap();
+        assert!(live.trace.back().unwrap().time > capture.trace.back().unwrap().time);
+        assert!(Arc::ptr_eq(&capture, editor.analog_timing_view.frame(live)));
+        click(
+            &mut editor,
+            pos2(plot.left() + plot.width() * 0.75, plot.center().y),
+            egui::Modifiers::SHIFT,
+        );
+        let [Some(a), Some(b)] = editor.analog_timing_view.markers() else {
+            panic!("both analog cursors should be set");
+        };
+        assert!(a < b);
+        let measured = render(&mut editor, Vec::new());
+        let delta = format_quantity(capture.trace[b].time - capture.trace[a].time, "s");
+        locate(&measured, &format!("Δ {delta}"));
+        click(&mut editor, locate(&measured, "Clear"), no_modifiers);
+        assert_eq!(editor.analog_timing_view.markers(), [None; 2]);
+
+        for title in ["Analog scope", "Digital scope"] {
+            if title == "Digital scope" {
+                editor.perform(Action::Example(Example::AutomaticCounter), &ctx);
+                editor.set_analysis_mode(Some(Analysis::Timing));
+                editor.advance_clocks(1.0);
+            }
+            let frame = render(&mut editor, Vec::new());
+            let docked = locate(&frame, title).y;
+            click(&mut editor, locate(&frame, "Expand"), no_modifiers);
+            let expanded = render(&mut editor, Vec::new());
+            assert!(locate(&expanded, title).y < docked - 100.);
+            click(&mut editor, locate(&expanded, "Restore"), no_modifiers);
+            let restored = render(&mut editor, Vec::new());
+            assert!((locate(&restored, title).y - docked).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn source_properties_share_rows_and_accept_typed_values() {
+        let ctx = Context::default();
+        let mut editor = Workbench::new(&ctx, None, None);
+        let mut circuit = Circuit::analog_circuit();
+        circuit.nodes.push(Node::new(
+            Kind::Analog(AnalogPart::AcVoltage),
+            Point(0, 0),
+            "",
+        ));
+        editor.load(circuit, "AC source test".into(), None);
+        editor.select(Some(Selected::Node(0)));
+        let mut render = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(212.0, 620.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| editor.analog_inspector(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        render(Vec::new());
+        let frame = render(Vec::new());
+        let locate = |label: &str| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text().trim() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing property {label}"))
+        };
+        let amplitude = locate("Amplitude");
+        let frequency = locate("Frequency");
+        let amplitude_value = locate("5");
+        let frequency_value = locate("40");
+        assert!((amplitude.y - amplitude_value.y).abs() < 3.0);
+        assert!((frequency.y - frequency_value.y).abs() < 3.0);
+        assert!((frequency.y - amplitude.y - 27.0).abs() < 1.0);
+        assert!(locate("Hz").x > frequency_value.x);
+        assert_eq!(property_number(0.0, false), "0");
+        let saturation = 1.7143528192808883e-7;
+        assert_eq!(property_number(saturation, false), "1.714e-7");
+        assert_eq!(
+            property_number(saturation, true).parse::<f64>(),
+            Ok(saturation)
+        );
+
+        let click = |pressed| egui::Event::PointerButton {
+            pos: amplitude_value,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render(vec![
+            egui::Event::PointerMoved(amplitude_value),
+            click(true),
+        ]);
+        render(vec![click(false)]);
+        render(vec![egui::Event::Text("7.25".into())]);
+        assert_eq!(editor.circuit.nodes[0].analog.value(), 7.25);
+    }
+
+    #[test]
+    fn analog_readings_share_columns_and_scope_buttons_toggle_the_signal() {
+        let ctx = Context::default();
+        let mut editor = Workbench::new(&ctx, None, None);
+        let mut circuit = Circuit::analog_circuit();
+        circuit.nodes.push(Node::new(
+            Kind::Analog(AnalogPart::Optocoupler),
+            Point(0, 0),
+            "",
+        ));
+        let pin = circuit.nodes[0].positioned_pins().next().unwrap().1;
+        editor.load(circuit, "Optocoupler test".into(), None);
+        editor.select(Some(Selected::Node(0)));
+        let frame = |editor: &mut Workbench, events| {
+            editor.inspector_pin = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(212., 620.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| editor.analog_inspector(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(&mut editor, Vec::new());
+        let output = frame(&mut editor, Vec::new());
+        let locate = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing measurement {label}"))
+        };
+        let anode = locate("Anode");
+        let cathode = locate("Cathode");
+        let volts = locate("0.000 V");
+        let amps = locate("0.000 A");
+        let current = locate("Current");
+        assert!((anode.left() - cathode.left()).abs() < 0.5);
+        assert!((volts.right() - amps.right()).abs() < 0.5);
+        assert!((current.center().y - amps.center().y).abs() < 1.0);
+        assert!(cathode.center().y - anode.center().y < 30.0);
+        assert_eq!(format_quantity(-0.0, "V"), "0.000 V");
+        frame(&mut editor, vec![egui::Event::PointerMoved(anode.center())]);
+        assert_eq!(editor.inspector_pin, Some(pin));
+
+        let plot = volts.right_center() + vec2(19., 0.);
+        let click = |pressed| egui::Event::PointerButton {
+            pos: plot,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let target = TraceTarget::Voltage(pin);
+        for plotted in [true, false] {
+            frame(
+                &mut editor,
+                vec![egui::Event::PointerMoved(plot), click(true)],
+            );
+            frame(&mut editor, vec![click(false)]);
+            assert_eq!(
+                editor
+                    .sample
+                    .analog
+                    .as_ref()
+                    .unwrap()
+                    .trace_channels
+                    .iter()
+                    .flatten()
+                    .any(|channel| channel.target == target),
+                plotted,
+            );
+        }
+    }
 
     #[test]
     fn wire_tooltip_stays_on_one_line_and_reads_both_sides_of_a_junction() {
@@ -808,8 +1420,14 @@ mod tests {
         assert_eq!(sample.trace_channels[1].as_ref().unwrap().label, "Vout");
         editor.trace_analog(TraceTarget::Current(1), "R1".into());
         let sample = editor.sample.analog.as_ref().unwrap();
-        assert_eq!(scope_slots(sample, "V"), [0, 1]);
-        assert_eq!(scope_slots(sample, "A"), [2]);
+        let channels = sample
+            .trace_channels
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, channel)| Some((slot, channel.as_ref()?)))
+            .collect::<Vec<_>>();
+        assert_eq!(scope_slots(&channels, "V"), [0, 1]);
+        assert_eq!(scope_slots(&channels, "A"), [2]);
         let csv = scope_csv(sample);
         assert_eq!(
             csv.lines().next(),

@@ -70,10 +70,10 @@ impl Chip {
     }
 
     pub const CATEGORIES: &'static [&'static str] = &[
-        "74XX LOGIC GATES",
-        "74XX ROUTING",
-        "74XX ARITHMETIC",
-        "74XX MEMORY",
+        "74xx gates",
+        "74xx signal routing",
+        "74xx arithmetic",
+        "74xx registers",
     ];
 
     pub fn category(&self) -> &'static str {
@@ -84,6 +84,23 @@ impl Chip {
             }
             Function::Adder => Self::CATEGORIES[2],
             Function::Register | Function::SerialLatch => Self::CATEGORIES[3],
+        }
+    }
+
+    pub fn palette_kind(&self) -> Kind {
+        match self.function {
+            Function::Gates(Kind::Not, _) if self.number == "7414" => {
+                Kind::Analog(crate::analog::Part::InvertingSchmitt)
+            }
+            Function::Gates(kind, _) => kind,
+            Function::Decoder => Kind::Decoder,
+            Function::Mux => Kind::Mux,
+            Function::Register => Kind::Register,
+            Function::SerialLatch => Kind::ShiftRegister,
+            Function::Buffer => Kind::Driver,
+            Function::Transceiver { invert: true } => Kind::Not,
+            Function::Transceiver { invert: false } => Kind::Splitter,
+            Function::Adder => Kind::Add,
         }
     }
 

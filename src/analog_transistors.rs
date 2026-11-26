@@ -71,24 +71,24 @@ impl Linearization {
 }
 
 impl Branch {
-    pub(super) fn transistor_pins(self) -> [Option<usize>; 3] {
+    pub(super) fn transistor_pins(&self) -> [Option<usize>; 3] {
         [self.controls[0], self.terminals[0], self.terminals[1]]
     }
 
-    pub(super) fn transistor_voltages(self, x: &[f64]) -> [f64; 3] {
+    pub(super) fn transistor_voltages(&self, x: &[f64]) -> [f64; 3] {
         self.transistor_pins().map(|pin| pin.map_or(0.0, |i| x[i]))
     }
 
-    fn polarity(self) -> f64 {
-        if matches!(self.kind, Part::Pnp | Part::Pmos) {
+    fn polarity(&self) -> f64 {
+        if matches!(self.kind, Part::Pnp | Part::Pmos | Part::Pjfet) {
             -1.0
         } else {
             1.0
         }
     }
 
-    fn body_diode(self) -> Option<[usize; 2]> {
-        if !self.kind.bipolar() && self.extra[2] != 0.0 {
+    fn body_diode(&self) -> Option<[usize; 2]> {
+        if matches!(self.kind, Part::Nmos | Part::Pmos) && self.extra[2] != 0.0 {
             Some(if self.kind == Part::Nmos {
                 [2, 1]
             } else {
@@ -99,7 +99,15 @@ impl Branch {
         }
     }
 
-    pub(super) fn limit_transistor(self, target: [f64; 3], old: [f64; 3]) -> [f64; 3] {
+    fn jfet_gate(&self) -> Option<[usize; 2]> {
+        match self.kind {
+            Part::Njfet => Some([0, 2]),
+            Part::Pjfet => Some([2, 0]),
+            _ => None,
+        }
+    }
+
+    pub(super) fn limit_transistor(&self, target: [f64; 3], old: [f64; 3]) -> [f64; 3] {
         let mut next = target;
         if self.kind.bipolar() {
             let p = self.polarity();
@@ -109,6 +117,22 @@ impl Branch {
                 next[terminal] =
                     target[0] - p * limit_forward(next_v, old_v, self.extra[0], THERMAL_VOLTAGE);
             }
+        } else if self.kind == Part::Triode {
+            for terminal in [0, 2] {
+                next[terminal] = target[terminal].clamp(old[terminal] - 0.5, old[terminal] + 0.5);
+            }
+        } else if let Some([anode, cathode]) = self.jfet_gate() {
+            let v = limit_forward(
+                target[anode] - target[cathode],
+                old[anode] - old[cathode],
+                BODY_SATURATION,
+                2.0 * THERMAL_VOLTAGE,
+            );
+            next[0] = if anode == 0 {
+                target[2] + v
+            } else {
+                target[2] - v
+            };
         } else if let Some([anode, cathode]) = self.body_diode() {
             let v = limit_forward(
                 target[anode] - target[cathode],
@@ -125,7 +149,7 @@ impl Branch {
         next
     }
 
-    pub(super) fn transistor_converged(self, actual: [f64; 3], tangent: [f64; 3]) -> bool {
+    pub(super) fn transistor_converged(&self, actual: [f64; 3], tangent: [f64; 3]) -> bool {
         let close = |i: usize, j: usize| {
             ((actual[i] - actual[j]) - (tangent[i] - tangent[j])).abs() <= 1e-3
         };
@@ -137,10 +161,31 @@ impl Branch {
             )
     }
 
-    pub(super) fn transistor_model(self, v: [f64; 3]) -> Linearization {
+    pub(super) fn transistor_model(&self, v: [f64; 3]) -> Linearization {
         let mut model = Linearization::default();
         let p = self.polarity();
-        if self.kind.bipolar() {
+        if self.kind == Part::Triode {
+            let grid = v[0] - v[2];
+            let plate = v[1] - v[2];
+            let drive = grid + plate / self.value;
+            let gate_g = if grid > 0.01 { 1.0 / 6000.0 } else { 1e-8 };
+            model.junction([0, 2], grid * gate_g, gate_g);
+            if drive <= 0.0 {
+                model.junction([1, 2], plate * 1e-8, 1e-8);
+            } else {
+                let slope = 1.5 * drive.sqrt() / self.extra[0];
+                model.add(
+                    1,
+                    2,
+                    drive.powf(1.5) / self.extra[0],
+                    [
+                        slope,
+                        slope / self.value,
+                        -slope * (1.0 + self.value.recip()),
+                    ],
+                );
+            }
+        } else if self.kind.bipolar() {
             let saturation = self.extra[0];
             let junction = |end: usize| {
                 let vn = p * (v[0] - v[end]);
@@ -193,7 +238,7 @@ impl Branch {
             slopes[drain] = gds;
             slopes[source] = -gm - gds;
             model.add(drain, source, p * current, slopes);
-            if let Some([a, b]) = self.body_diode() {
+            if let Some([a, b]) = self.body_diode().or_else(|| self.jfet_gate()) {
                 let (i, g) = exponential(v[a] - v[b], BODY_SATURATION, 2.0 * THERMAL_VOLTAGE);
                 model.junction([a, b], i, g);
             }

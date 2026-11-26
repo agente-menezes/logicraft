@@ -61,3 +61,21 @@ The new models have electrical checks for source levels and phase, sweep turnaro
 `tests/fixtures/circuitjs/analog-observations.tsv` contains 4,104 reference voltages and currents from the original TypeScript solver at the pinned revision above. The reference run used the upstream `cxx/tools/simtrace.ts` harness, reading each original circuit from `ts/public/circuits` and recording each measured element's post voltages and branch current at steps 1, 10, 50, 200, 500, 1,000, 2,000, and 4,000. Five additional runs apply switch events with the harness's `TOGGLE` option (zero-based element and step): `resistors` uses `4:50,5:500,4:2000`, `cap` uses `1:200,1:1000`, `3way` uses `4:50,7:500,4:2000`, `transswitch` uses `4:200,4:1000`, and `mosswitch` uses `0:200,0:1000`. Values use the Rust terminal order and current orientation. Wire currents and meter readings that the reference harness does not report as branch current are excluded. The regression checks use 1 mV and 0.1 mA absolute tolerances at the recorded checkpoints. The bipolar switch allows 2 mV because CircuitJS1’s first Newton solve leaves its open base slightly above the settled bias. They exercise the analog solver and circuit files independently of Craft Anything's startup check.
 
 CircuitJS1's example data is credited to Paul Falstad, Iain Sharp, and CircuitJS1 contributors. The original example names are the fixture file stems. Source and license are included by reference in the examples folder.
+
+## Expanded analog library
+
+The editor now has 79 analog part types. The 43 additions use the existing Rust solver, editable properties, saved pin layouts, terminal voltages, and wire current display. Packaged devices such as the Darlington pairs and 741 expand into internal electrical networks, so their intermediate nodes stay out of the editor.
+
+| Additions | CircuitJS1 model in `ts/` |
+| --- | --- |
+| Polarized capacitor with reverse-voltage fault, incandescent lamp, fuse, spark gap, and memristor | `PolarCapacitorElm`, `LampElm`, `FuseElm`, `SparkGapElm`, `MemristorElm` |
+| Coupled and center-tapped transformers, gyrator, quartz crystal, and transmission line | `TransformerElm`, `TappedTransformerElm`, `GyratorElm`, `CrystalElm`, `TransLineElm` |
+| Analog clock, AM, FM, noise, antenna, and battery | `ClockElm`, `AMElm`, `FMElm`, `NoiseElm`, `AntennaElm`, `BatteryElm` |
+| N- and P-channel JFETs, triode, tunnel diode, varactor, NPN and PNP Darlington pairs, and optocoupler | `JfetElm`, `TriodeElm`, `TunnelDiodeElm`, `VaractorElm`, `DarlingtonElm`, `OptocouplerElm` |
+| Current-controlled current and voltage sources, CCII+ and CCII−, open-collector comparator, Norton amplifier, OTA, and 741 op-amp | `CCCSElm`, `CCVSElm`, `CC2Elm`, `ComparatorElm`, `NortonAmpElm`, `OTAElm`, `OpAmpRealElm` |
+| DPDT, crossover, make-before-break and voltage-controlled SPDT switches, SPDT relay, both Schmitt triggers, analog delay buffer, and tri-state buffer | `DPDTSwitchElm`, `CrossSwitchElm`, `MBBSwitchElm`, `AnalogSwitch2Elm`, `RelayElm`, `SchmittElm`, `InvertingSchmittElm`, `DelayBufferElm`, `TriStateElm` |
+| Analog output indicator and live ohmmeter | `OutputElm`, `OhmMeterElm` |
+
+The battery uses the lithium-ion charge curve; its capacity and equivalent-circuit values are editable. The controlled sources have one linear sense pair. The relay has one pole and the tri-state buffer has one lane. The clocked models use the configured analog time step. Noise is reproducible per source and simulation time. The analog delay buffer rejects input changes shorter than its configured delay. The transmission line uses a bounded travelling-wave buffer and expects grounded return terminals.
+
+Remaining CircuitJS1 coverage includes custom transformers, linked relay coils and contacts, motor and motor-protection models, DIACs, TRIACs, SCRs and unijunction transistors, the LM324 op-amp models, analog multiplexers, programmable sources, wattmeters and specialized instruments, audio and data file components, native external-voltage control, analog subcircuits and regulator packages, and the 555, phase comparator, ADC, DAC, VCO and monostable. The current settings format is Logicraft's own.

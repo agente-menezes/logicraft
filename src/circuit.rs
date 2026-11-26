@@ -2339,32 +2339,17 @@ impl Circuit {
                                                 node.analog.set_frequency(value);
                                             }
                                         }
-                                        "logicraftAnalogSeriesResistance"
-                                            if matches!(
-                                                node.kind,
-                                                Kind::Analog(
-                                                    AnalogPart::Inductor
-                                                        | AnalogPart::Capacitor
-                                                        | AnalogPart::Led
-                                                        | AnalogPart::Zener
-                                                        | AnalogPart::Diode
-                                                )
-                                            ) =>
-                                        {
+                                        "logicraftAnalogSeriesResistance" if matches!(node.kind, Kind::Analog(part) if part.has_series_resistance()) => {
                                             if let Ok(value) = value_text.parse() {
                                                 node.analog.set_series_resistance(value);
                                             }
                                         }
                                         "logicraftAnalogPosition" if matches!(node.kind, Kind::Analog(part) if part.mechanical()) => {
-                                            if let Ok(position) = value_text.parse::<u64>() {
-                                                let limit = if node.kind
-                                                    == Kind::Analog(AnalogPart::Spdt)
-                                                {
-                                                    2
-                                                } else {
-                                                    1
-                                                };
-                                                node.initial = position.min(limit);
+                                            if let (Kind::Analog(part), Ok(position)) =
+                                                (node.kind, value_text.parse::<u64>())
+                                            {
+                                                node.initial =
+                                                    position.min(part.max_switch_position());
                                             }
                                         }
                                         "logicraftAnalogGeometry"
@@ -2566,7 +2551,7 @@ impl Circuit {
                         &format!("<double>{}</double>", node.analog.frequency()),
                     );
                 }
-                if part.junction() || matches!(part, AnalogPart::Inductor | AnalogPart::Capacitor) {
+                if part.has_series_resistance() {
                     attribute(
                         "logicraftAnalogSeriesResistance",
                         &format!("<double>{}</double>", node.analog.series_resistance()),

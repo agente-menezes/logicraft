@@ -2,7 +2,7 @@
 //! companion models. See docs/analog.md for upstream references.
 
 use crate::circuit::connections::{NetGroups, NetPoints};
-use crate::circuit::{Circuit, Kind, Point, Wire};
+use crate::circuit::{Circuit, Kind, Node, Point, Wire};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -17,10 +17,17 @@ const THERMAL_VOLTAGE: f64 = 0.025865;
 #[cfg(target_os = "macos")]
 #[path = "analog_accelerate.rs"]
 mod accelerate;
+#[path = "analog_compounds.rs"]
+mod compounds;
 #[path = "analog_examples.rs"]
 pub mod examples;
 #[path = "analog_geometry.rs"]
 pub(crate) mod geometry;
+#[cfg(test)]
+#[path = "analog_model_tests.rs"]
+mod model_tests;
+#[path = "analog_models.rs"]
+mod models;
 #[path = "analog_parts.rs"]
 mod parts;
 #[path = "analog_transistors.rs"]
@@ -54,7 +61,13 @@ impl Parameters {
             extra,
             geometry: None,
             value: value.to_bits(),
-            frequency: 40.0_f64.to_bits(),
+            frequency: match kind {
+                Kind::Analog(Part::Clock) => 100.0_f64,
+                Kind::Analog(Part::Am) => 1000.0,
+                Kind::Analog(Part::Fm) => 800.0,
+                _ => 40.0,
+            }
+            .to_bits(),
             series_resistance: match kind {
                 Kind::Analog(Part::Inductor) => 1.0_f64,
                 Kind::Analog(Part::Led) => 0.042_f64,
@@ -199,6 +212,23 @@ pub struct Sample {
 }
 
 impl Sample {
+    pub fn part_reading(&self, index: usize, node: &Node) -> Option<(&'static str, f64)> {
+        let Kind::Analog(part) = node.kind else {
+            return None;
+        };
+        let voltage = |pin| self.voltage(node.positioned_pins().nth(pin)?.1);
+        let difference = || Some(voltage(0)? - voltage(1)?);
+        let current = || self.currents.get(index).copied().flatten();
+        Some(match part {
+            Part::Probe | Part::AnalogOutput => ("V", voltage(0)?),
+            Part::DifferentialProbe | Part::Battery => ("V", difference()?),
+            Part::Ammeter | Part::Led => ("A", current()?),
+            Part::Lamp => ("W", difference()? * current()?),
+            Part::Ohmmeter => ("Ω", -difference()? / current()?),
+            _ => return None,
+        })
+    }
+
     pub fn measurement(&self, target: TraceTarget) -> Option<f64> {
         match target {
             TraceTarget::Voltage(point) => self.voltage(point),
@@ -251,6 +281,9 @@ struct Branch {
     secondary: Option<([Option<usize>; 2], f64)>,
     internal: Option<([Option<usize>; 2], f64)>,
     source: Option<usize>,
+    sense_source: Option<usize>,
+    optical_transfer: bool,
+    step_model: bool,
     conductance: f64,
     series_resistance: f64,
     history_scale: f64,
@@ -264,17 +297,18 @@ struct Branch {
     sweep_direction: f64,
     last_voltage: f64,
     last_current: f64,
+    state: [f64; 4],
 }
 
 impl Branch {
-    fn voltage(self, x: &[f64]) -> f64 {
+    fn voltage(&self, x: &[f64]) -> f64 {
         let [a, b] = self.terminals.map(|pin| pin.map_or(0.0, |i| x[i]));
         a - b
     }
 
-    fn history(self, trapezoidal: bool) -> f64 {
+    fn history(&self, trapezoidal: bool) -> f64 {
         match self.kind {
-            Part::Capacitor => {
+            Part::Capacitor | Part::PolarCapacitor => {
                 -self.conductance * self.last_voltage
                     - if trapezoidal {
                         self.history_scale * self.last_current
@@ -290,13 +324,13 @@ impl Branch {
                         0.0
                     }
             }
-            Part::Current => self.value * 1e-3,
+            Part::Current | Part::Ohmmeter => self.value * 1e-3,
             _ => 0.0,
         }
     }
 
-    fn companion_current(self, voltage: f64, trapezoidal: bool) -> f64 {
-        if self.kind == Part::Capacitor {
+    fn companion_current(&self, voltage: f64, trapezoidal: bool) -> f64 {
+        if self.kind.capacitive() {
             let memory = if trapezoidal {
                 -self.history_scale * self.last_current
             } else {
@@ -308,16 +342,22 @@ impl Branch {
             self.conductance.mul_add(voltage, self.history(trapezoidal))
         }
     }
-    fn nonlinear(self) -> bool {
+    fn nonlinear(&self) -> bool {
         self.kind.junction()
             || self.kind.transistor()
             || matches!(self.kind, Part::OpAmp | Part::AnalogSwitch)
+            || self.changing_model()
     }
 
-    fn source_voltage(self, time: f64) -> f64 {
+    fn source_voltage(&self, time: f64) -> f64 {
         use std::f64::consts::TAU;
         if !self.kind.is_voltage_source() {
             return 0.0;
+        }
+        if self.step_model
+            && let Some(voltage) = self.extended_source(time)
+        {
+            return voltage;
         }
         if self.kind == Part::Sweep {
             return self.value * self.sweep_phase.sin();
@@ -330,7 +370,7 @@ impl Branch {
             Part::AcVoltage | Part::AcRail => (TAU * phase).sin(),
             Part::SawVoltage => 2.0 * phase - 1.0,
             Part::TriangleVoltage => 1.0 - 4.0 * (phase - 0.5).abs(),
-            Part::SquareVoltage | Part::SquareRail | Part::PulseVoltage => {
+            Part::SquareVoltage | Part::SquareRail | Part::PulseVoltage | Part::Clock => {
                 let duty = self.extra[2] / 100.0;
                 let edge = (self.extra[3] * 1e-6 * self.frequency).min(2.0 * duty.min(1.0 - duty));
                 let high = if duty <= 0.0 || duty >= 1.0 {
@@ -386,7 +426,10 @@ impl Branch {
         }
     }
 
-    fn diode(self, voltage: f64) -> (f64, f64) {
+    fn diode(&self, voltage: f64) -> (f64, f64) {
+        if self.kind == Part::TunnelDiode {
+            return models::tunnel_diode(voltage);
+        }
         let leakage = self.extra[0];
         let scale = self.extra[1] * THERMAL_VOLTAGE;
         let (mut current, mut slope) = exponential(voltage, leakage, scale);
@@ -400,11 +443,14 @@ impl Branch {
         (current, slope)
     }
 
-    fn zener_offset(self) -> f64 {
+    fn zener_offset(&self) -> f64 {
         self.value - THERMAL_VOLTAGE * (0.005 / self.extra[0] - 1.0).ln()
     }
 
-    fn limit_diode(self, target: f64, previous: f64) -> f64 {
+    fn limit_diode(&self, target: f64, previous: f64) -> f64 {
+        if self.kind == Part::TunnelDiode {
+            return target.clamp(previous - 1.0, previous + 1.0);
+        }
         if self.kind == Part::Zener && target < 0.0 {
             let offset = self.zener_offset();
             -(limit_forward(
@@ -423,7 +469,7 @@ impl Branch {
         }
     }
 
-    fn opamp_tangent(self, input: f64) -> (f64, f64) {
+    fn opamp_tangent(&self, input: f64) -> (f64, f64) {
         let lower = self.extra[0].min(self.extra[1]);
         let upper = self.extra[0].max(self.extra[1]);
         let midpoint = (lower + upper) * 0.5;
@@ -437,7 +483,7 @@ impl Branch {
         }
     }
 
-    fn switch_conductance(self, solution: &[f64]) -> f64 {
+    fn switch_conductance(&self, solution: &[f64]) -> f64 {
         let closed =
             (difference(self.controls, solution) >= self.extra[1]) ^ (self.extra[2] != 0.0);
         if closed {
@@ -517,6 +563,23 @@ impl Matrix {
         self.add(b, Some(source), -1.0);
         self.add(Some(source), a, 1.0);
         self.add(Some(source), b, -1.0);
+    }
+
+    fn vccs(&mut self, [a, b]: [Option<usize>; 2], [p, n]: [Option<usize>; 2], g: f64) {
+        if a == b || p == n {
+            return;
+        }
+        self.add(a, p, g);
+        self.add(a, n, -g);
+        self.add(b, p, -g);
+        self.add(b, n, g);
+    }
+
+    fn cccs(&mut self, [a, b]: [Option<usize>; 2], sense: Option<usize>, gain: f64) {
+        if a != b {
+            self.add(a, sense, gain);
+            self.add(b, sense, -gain);
+        }
     }
 
     fn factor(&self) -> Option<Lu> {
@@ -780,10 +843,13 @@ pub struct Solver {
     flow_shunts: Vec<(usize, usize)>,
     settings: Settings,
     branches: Vec<Option<Branch>>,
+    compounds: Vec<Option<compounds::Compound>>,
+    lines: Vec<Option<models::Line>>,
     points: Arc<HashMap<Point, Option<usize>>>,
     base: Matrix,
     factor: Option<Lu>,
     nonlinear: bool,
+    time_dependent: bool,
     solution: Vec<f64>,
     rhs: Vec<f64>,
     candidate: Vec<f64>,
@@ -805,10 +871,13 @@ impl Solver {
             flow_shunts: Vec::new(),
             settings,
             branches: Vec::new(),
+            compounds: Vec::new(),
+            lines: Vec::new(),
             points: Arc::default(),
             base: Matrix::zero(0),
             factor: None,
             nonlinear: false,
+            time_dependent: false,
             solution: Vec::new(),
             rhs: Vec::new(),
             candidate: Vec::new(),
@@ -823,6 +892,12 @@ impl Solver {
             trace_count: 0,
         };
         solver.error = solver.compile(circuit).err();
+        solver.time_dependent = solver.branches.iter().flatten().any(|branch| {
+            branch.kind.periodic()
+                || branch.kind.capacitive()
+                || matches!(branch.kind, Part::Sweep | Part::Inductor)
+                || branch.time_dependent_model()
+        });
         solver
     }
 
@@ -918,14 +993,23 @@ impl Solver {
             .map(|row| row.map(&mut resolve))
             .collect::<Vec<_>>();
         let node_count = indices.len();
-        let mut branches = Vec::with_capacity(circuit.nodes.len());
         let mut next_index = node_count;
-        for (node, pins) in circuit.nodes.iter().zip(pins) {
-            let Kind::Analog(kind) = node.kind else {
+        let (components, compounds) = compounds::expand(circuit, pins, &mut next_index);
+        self.compounds = compounds;
+        let physical_count = next_index;
+        let mut branches = Vec::with_capacity(components.len());
+        for component in components {
+            let Some(compounds::Primitive {
+                kind,
+                analog,
+                initial,
+                pins,
+                optical_transfer,
+            }) = component
+            else {
                 branches.push(None);
                 continue;
             };
-            let analog = node.analog;
             let extra = std::array::from_fn(|i| analog.extra(i));
             let value = analog.value();
             let dt = self.settings.step();
@@ -935,15 +1019,15 @@ impl Solver {
             let mut controls = [None; 2];
             let mut secondary = None;
             let mut internal = None;
-            let position = kind.mechanical().then_some(node.initial);
+            let position = kind.mechanical().then_some(initial);
             let closed = match kind {
-                Part::Spdt => node.initial < 2,
-                Part::PushSwitch | Part::Switch => node.initial != 0,
+                Part::Spdt => initial < 2,
+                Part::PushSwitch | Part::Switch => initial != 0,
                 _ => false,
             };
             let companion = match kind {
                 Part::Resistor => 1.0 / value,
-                Part::Capacitor => integration * value * 1e-6 / dt,
+                part if part.capacitive() => integration * value * 1e-6 / dt,
                 Part::Inductor => dt / (integration * value),
                 Part::Photoresistor => 1.0 / ((10001.0 - value) * 10.0).round().max(1.0),
                 Part::Thermistor => {
@@ -966,7 +1050,7 @@ impl Solver {
                     controls = [pins[2], None];
                     0.0
                 }
-                Part::Vcvs | Part::Vccs => {
+                Part::Vcvs | Part::Vccs | Part::Ccvs | Part::Cccs => {
                     terminals = [pins[2], pins[3]];
                     controls = [pins[0], pins[1]];
                     0.0
@@ -976,14 +1060,51 @@ impl Solver {
                     controls = [pins[0], None];
                     0.0
                 }
-                Part::OpAmp => {
+                Part::OpAmp | Part::Comparator => {
                     terminals = [pins[2], None];
                     controls = [pins[1], pins[0]];
                     0.0
                 }
+                Part::Schmitt
+                | Part::InvertingSchmitt
+                | Part::DelayBuffer
+                | Part::TriStateBuffer => {
+                    terminals = [pins[1], None];
+                    controls = [pins[0], pins[2]];
+                    0.0
+                }
+                Part::CciiPlus | Part::CciiMinus => {
+                    terminals = [pins[0], None];
+                    controls = [pins[1], pins[2]];
+                    0.0
+                }
+                Part::AnalogSwitchSpdt => {
+                    controls = [pins[2], pins[3]];
+                    0.0
+                }
+                Part::Transformer | Part::Gyrator | Part::TransmissionLine => {
+                    controls = [pins[2], pins[3]];
+                    if kind == Part::TransmissionLine {
+                        value.recip()
+                    } else {
+                        0.0
+                    }
+                }
+                Part::TappedTransformer | Part::Relay => {
+                    controls = [pins[2], pins[3]];
+                    secondary = Some(([pins[3], pins[4]], 0.0));
+                    if kind == Part::Relay {
+                        (value / dt + extra[0]).recip()
+                    } else {
+                        0.0
+                    }
+                }
+                Part::Crystal => {
+                    models::crystal_conductance(value, extra, dt, self.settings.trapezoidal)
+                }
                 part if part.mechanical() => {
                     if kind == Part::Spdt && closed {
-                        terminals[1] = pins[1 + node.initial as usize];
+                        terminals[1] = pins[1 + initial as usize];
                     }
                     if closed && value > 0.0 {
                         value.recip()
@@ -991,7 +1112,7 @@ impl Solver {
                         0.0
                     }
                 }
-                part if part.junction() && series_resistance > 0.0 => {
+                part if part.junction() && part != Part::Varactor && series_resistance > 0.0 => {
                     let pin = Some(next_index);
                     next_index += 1;
                     internal = Some(([pin, terminals[1]], series_resistance.recip()));
@@ -1000,8 +1121,25 @@ impl Solver {
                 }
                 _ => 0.0,
             };
+            let sense_source = (matches!(kind, Part::Ccvs | Part::Cccs)
+                && controls[0] != controls[1])
+                .then(|| {
+                    let index = next_index;
+                    next_index += 1;
+                    index
+                });
             let source = (kind.is_voltage_source()
-                || matches!(kind, Part::Vcvs | Part::OpAmp)
+                || matches!(
+                    kind,
+                    Part::Vcvs
+                        | Part::OpAmp
+                        | Part::Ccvs
+                        | Part::CciiPlus
+                        | Part::CciiMinus
+                        | Part::Schmitt
+                        | Part::InvertingSchmitt
+                        | Part::DelayBuffer
+                )
                 || (closed && value == 0.0 || kind == Part::Ammeter)
                     && terminals[0] != terminals[1])
                 .then(|| {
@@ -1009,7 +1147,7 @@ impl Solver {
                     next_index += 1;
                     index
                 });
-            let dynamic_resistance = matches!(kind, Part::Capacitor | Part::Inductor)
+            let dynamic_resistance = (kind.capacitive() || kind == Part::Inductor)
                 .then_some(series_resistance)
                 .unwrap_or(0.0);
             let history_scale = 1.0 / (1.0 + companion * dynamic_resistance);
@@ -1018,6 +1156,9 @@ impl Solver {
                 terminals,
                 controls,
                 source,
+                sense_source,
+                optical_transfer,
+                step_model: kind.has_step_model(),
                 conductance: companion * history_scale,
                 secondary,
                 internal,
@@ -1031,10 +1172,12 @@ impl Solver {
                 sweep_phase: 0.0,
                 sweep_frequency: extra[0],
                 sweep_direction: 1.0,
-                last_voltage: if kind == Part::Capacitor {
-                    extra[0]
-                } else {
-                    0.0
+                last_voltage: if kind.capacitive() { extra[0] } else { 0.0 },
+                state: match kind {
+                    Part::Battery => [extra[3] / 100.0, 0.0, 0.0, 0.0],
+                    Part::Lamp => [300.0, 0.0, 0.0, 0.0],
+                    Part::Noise => [branches.len() as f64 + 1.0, 0.0, 0.0, 0.0],
+                    _ => [0.0; 4],
                 },
                 last_current: if kind == Part::Inductor {
                     extra[0]
@@ -1058,8 +1201,10 @@ impl Solver {
                 connect(branch.terminals);
             }
             for (pins, g) in [branch.secondary, branch.internal].into_iter().flatten() {
-                matrix.conductance(pins, g);
-                connect(pins);
+                if g > 0.0 {
+                    matrix.conductance(pins, g);
+                    connect(pins);
+                }
             }
             if let Some(source) = branch.source {
                 matrix.voltage_source(branch.terminals, source);
@@ -1071,19 +1216,17 @@ impl Solver {
                 connect(branch.terminals);
             }
             if branch.kind == Part::Vccs {
-                let [a, b] = branch.terminals;
-                let [plus, minus] = branch.controls;
-                matrix.add(a, plus, branch.value);
-                matrix.add(a, minus, -branch.value);
-                matrix.add(b, plus, -branch.value);
-                matrix.add(b, minus, branch.value);
+                matrix.vccs(branch.terminals, branch.controls, branch.value);
             }
+            branch.stamp_model(&mut matrix, &mut connect, self.settings);
             if branch.kind.junction()
                 || branch.kind == Part::AnalogSwitch
                 || branch.kind.transistor()
             {
                 if branch.kind.bipolar() {
                     connect([branch.controls[0], branch.terminals[0]]);
+                } else if matches!(branch.kind, Part::Njfet | Part::Pjfet | Part::Triode) {
+                    connect([branch.controls[0], branch.terminals[1]]);
                 }
                 connect(branch.terminals);
             }
@@ -1099,7 +1242,7 @@ impl Solver {
             .iter()
             .flatten()
             .filter_map(|branch| branch.internal.and_then(|(pins, _)| pins[0]));
-        for i in (0..node_count).chain(internal_pins) {
+        for i in (0..physical_count).chain(internal_pins) {
             if connected.root(i + 1) == i + 1 {
                 matrix.conductance([Some(i), None], FLOATING_CONDUCTANCE);
                 if let Some(&point) = flow_vertices.get(i) {
@@ -1108,6 +1251,22 @@ impl Solver {
                 self.floating += 1;
             }
         }
+        let mut line_samples_remaining = 1_000_000;
+        self.lines = branches
+            .iter()
+            .map(|branch| {
+                branch
+                    .filter(|branch| branch.kind == Part::TransmissionLine)
+                    .map(|branch| {
+                        models::Line::new(
+                            branch.extra[0],
+                            self.settings,
+                            &mut line_samples_remaining,
+                        )
+                    })
+                    .transpose()
+            })
+            .collect::<Result<_, _>>()?;
         self.branches = branches;
         self.solution.resize(size, 0.0);
         self.rhs.resize(size, 0.0);
@@ -1133,6 +1292,16 @@ impl Solver {
                 new.sweep_phase = old.sweep_phase;
                 new.sweep_frequency = old.sweep_frequency;
                 new.sweep_direction = old.sweep_direction;
+                new.state = old.state;
+                if matches!(old.kind, Part::Fuse | Part::SparkGap | Part::Relay) {
+                    new.closed = old.closed;
+                    new.position = old.position;
+                }
+            }
+        }
+        for (old, new) in self.lines.iter().zip(&mut next.lines) {
+            if let (Some(old), Some(new)) = (old, new) {
+                new.preserve(old);
             }
         }
         next.time = self.time;
@@ -1143,12 +1312,7 @@ impl Solver {
     }
 
     pub fn active(&self) -> bool {
-        self.error.is_none()
-            && (self.trace_channels.iter().any(Option::is_some)
-                || self.branches.iter().flatten().any(|branch| {
-                    branch.kind.periodic()
-                        || matches!(branch.kind, Part::Sweep | Part::Capacitor | Part::Inductor)
-                }))
+        self.error.is_none() && self.time_dependent
     }
 
     pub fn advance(&mut self) -> bool {
@@ -1157,7 +1321,11 @@ impl Solver {
         }
         let time = self.time + self.settings.step();
         self.rhs.fill(0.0);
-        for branch in self.branches.iter().flatten() {
+        for (branch, line) in self.branches.iter_mut().zip(&self.lines) {
+            let Some(branch) = branch else { continue };
+            if branch.step_model {
+                branch.prepare_model(self.settings);
+            }
             if let Some(source) = branch.source {
                 self.rhs[source] = branch.source_voltage(self.time);
             }
@@ -1166,6 +1334,12 @@ impl Solver {
                 branch.terminals,
                 branch.history(self.settings.trapezoidal),
             );
+            if branch.step_model {
+                branch.stamp_model_history(&mut self.rhs, self.settings);
+            }
+            if let Some(line) = line {
+                line.stamp(branch, &mut self.rhs);
+            }
         }
         if let Some(factor) = &mut self.factor {
             if !factor.solve_checked(
@@ -1185,9 +1359,23 @@ impl Solver {
             return false;
         }
         std::mem::swap(&mut self.solution, &mut self.candidate);
-        for branch in self.branches.iter_mut().flatten() {
+        for (branch, line) in self.branches.iter_mut().zip(&mut self.lines) {
+            let Some(branch) = branch else { continue };
             let v = branch.voltage(&self.solution);
-            branch.last_current = if let Some(source) = branch.source {
+            branch.last_current = if let Some(line) = line {
+                match line.finish(branch, v, &self.solution) {
+                    Ok(current) => current,
+                    Err(error) => {
+                        self.error = Some(error);
+                        return false;
+                    }
+                }
+            } else if branch.step_model
+                && let Some(current) =
+                    branch.finish_model(v, &self.solution, self.settings, self.time)
+            {
+                current
+            } else if let Some(source) = branch.source {
                 self.solution[source]
             } else if branch.kind.junction() {
                 branch.diode(v).0
@@ -1207,13 +1395,18 @@ impl Solver {
                 self.error = Some("Analog solution exceeded the numeric range.");
                 return false;
             }
+            if branch.kind == Part::PolarCapacitor && branch.last_voltage < -branch.extra[1] {
+                self.error = Some("Polarized capacitor exceeded its maximum reverse voltage.");
+                return false;
+            }
             if branch.kind == Part::Sweep {
                 branch.advance_sweep(self.settings.step());
             }
         }
         self.time = time;
         self.trace_count += 1;
-        if self.trace_count >= self.trace_stride {
+        // A quiescent circuit may only take one step after a switch or manual step.
+        if !self.time_dependent || self.trace_count >= self.trace_stride {
             self.trace_count = 0;
             self.record();
         }
@@ -1275,6 +1468,14 @@ impl Solver {
                     matrix.add(branch.source, plus, -gain);
                     matrix.add(branch.source, minus, gain);
                     rhs[branch.source.unwrap()] = offset;
+                }
+                if branch.step_model {
+                    branch.stamp_changing_model(
+                        &mut matrix,
+                        &mut rhs,
+                        &self.candidate,
+                        self.settings,
+                    );
                 }
             }
             let Some(mut factor) = matrix.factor() else {
@@ -1338,7 +1539,8 @@ impl Solver {
                         branch.opamp_tangent(difference(branch.controls, &next))
                             == branch.opamp_tangent(difference(branch.controls, &self.candidate))
                     } else {
-                        true
+                        !branch.step_model
+                            || branch.model_converged(&self.candidate, &next, self.settings)
                     }
                 });
             std::mem::swap(&mut self.candidate, &mut next);
@@ -1395,16 +1597,19 @@ impl Solver {
             TraceTarget::VoltageBetween(a, b) => {
                 self.points.contains_key(&a) && self.points.contains_key(&b)
             }
-            TraceTarget::Current(index) => self
-                .branches
-                .get(index)
-                .copied()
-                .flatten()
-                .is_some_and(|branch| branch.kind.current_direction().is_some()),
+            TraceTarget::Current(index) => self.compounds.get(index).is_some_and(|compound| {
+                compound.is_some()
+                    || self.branches.get(index).is_some_and(|branch| {
+                        branch.is_some_and(|branch| branch.kind.current_direction().is_some())
+                    })
+            }),
         }
     }
 
     fn branch_current(&self, index: usize) -> Option<f64> {
+        if let Some(compound) = self.compounds.get(index)?.as_ref() {
+            return Some(self.pin_currents(index)[compound.current_pin]);
+        }
         self.branches
             .get(index)
             .copied()
@@ -1414,6 +1619,13 @@ impl Solver {
                     && !(branch.closed && branch.source.is_none() && branch.conductance == 0.0)
             })
             .map(|branch| branch.last_current)
+    }
+
+    fn pin_currents(&self, index: usize) -> [f64; PORTS] {
+        if let Some(compound) = self.compounds[index].as_ref() {
+            return compound.pin_currents(&self.branches, &self.solution);
+        }
+        self.branches[index].map_or([0.0; PORTS], |branch| branch.pin_currents(&self.solution))
     }
 
     fn record(&mut self) {
@@ -1450,7 +1662,8 @@ impl Solver {
         let available = self.error.is_none();
         let (wire_flow, pin_currents) = if available && flow {
             self.flow_topology.measure(
-                &self.branches,
+                &self.branches[..self.compounds.len()],
+                (0..self.compounds.len()).map(|index| self.pin_currents(index)),
                 &self.solution,
                 &self.flow_shunts,
                 FLOATING_CONDUCTANCE,
@@ -1466,7 +1679,12 @@ impl Solver {
             switches: self
                 .branches
                 .iter()
-                .map(|branch| branch.and_then(|branch| branch.position))
+                .zip(&self.compounds)
+                .map(|(branch, compound)| {
+                    branch
+                        .and_then(|branch| branch.position)
+                        .or_else(|| compound.as_ref().and_then(|compound| compound.position))
+                })
                 .collect(),
             voltage_nodes: Arc::clone(&self.points),
             node_values: if available {
@@ -1474,7 +1692,7 @@ impl Solver {
             } else {
                 Vec::new()
             },
-            currents: (0..self.branches.len())
+            currents: (0..self.compounds.len())
                 .map(|index| {
                     if available {
                         self.branch_current(index)
@@ -1500,7 +1718,12 @@ pub fn format_quantity(value: f64, unit: &str) -> String {
         v if v >= 1e-9 => (1e-9, "n"),
         _ => (1e-12, "p"),
     };
-    format!("{:.3} {prefix}{unit}", value / scale)
+    let scaled = value / scale;
+    if scaled.abs() < 0.0005 {
+        format!("0.000 {unit}")
+    } else {
+        format!("{scaled:.3} {prefix}{unit}")
+    }
 }
 
 #[cfg(test)]
@@ -1697,27 +1920,45 @@ mod tests {
     }
 
     #[test]
-    fn switch_keeps_transient_time_and_scope_history() {
-        let mut circuit = series(Part::DcVoltage, Part::Capacitor);
-        circuit.nodes[1] = node(Part::Switch, A);
-        let mut solver = solve(&circuit);
-        solver.add_trace(TraceChannel {
-            target: TraceTarget::Voltage(B),
-            label: "B".into(),
-        });
-        for _ in 0..8 {
-            assert!(solver.advance());
+    fn switch_preserves_scope_history_and_records_static_changes_immediately() {
+        for load in [Part::Resistor, Part::Capacitor] {
+            let mut circuit = series(Part::DcVoltage, load);
+            circuit.nodes[1] = node(Part::Switch, A);
+            let mut solver = solve(&circuit);
+            assert_eq!(solver.active(), load == Part::Capacitor);
+            solver.add_trace(TraceChannel {
+                target: TraceTarget::Voltage(B),
+                label: "B".into(),
+            });
+            for _ in 0..8 {
+                assert!(solver.advance());
+            }
+            let open = solver.sample();
+            assert_eq!(open.voltage(B), Some(0.0));
+            circuit.nodes[1].initial = 1;
+            let mut closed = solver.after_switch(&circuit);
+            assert!(closed.advance());
+            let closed = closed.sample();
+            assert!(closed.time > open.time);
+            approx(closed.voltage(B).unwrap(), 5.0, 1e-9);
+            assert_eq!(closed.switches[1], Some(1));
+
+            if load == Part::Resistor {
+                assert_eq!(closed.trace.len(), open.trace.len() + 1);
+                assert!(
+                    closed
+                        .trace
+                        .iter()
+                        .take(open.trace.len())
+                        .eq(open.trace.iter())
+                );
+                let reading = closed.trace.back().unwrap();
+                assert_eq!(reading.time, closed.time);
+                approx(reading.values[0].unwrap(), 5.0, 1e-9);
+            } else {
+                assert_eq!(closed.trace, open.trace);
+            }
         }
-        let open = solver.sample();
-        assert_eq!(open.voltage(B), Some(0.0));
-        circuit.nodes[1].initial = 1;
-        let mut closed = solver.after_switch(&circuit);
-        assert!(closed.advance());
-        let closed = closed.sample();
-        assert!(closed.time > open.time);
-        assert_eq!(closed.trace, open.trace);
-        approx(closed.voltage(B).unwrap(), 5.0, 1e-9);
-        assert_eq!(closed.switches[1], Some(1));
     }
 
     #[test]

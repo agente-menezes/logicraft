@@ -30,7 +30,7 @@ use eframe::egui::{
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
 
 #[path = "workbench/analog.rs"]
@@ -85,6 +85,96 @@ enum Library {
     More,
     Chips,
 }
+
+const DIGITAL_COMPONENT_GROUPS: &[(&str, &[Kind], Library)] = {
+    use Kind::*;
+    &[
+        (
+            "Inputs & sources",
+            &[
+                Input,
+                Button,
+                ResetButton,
+                DipSwitch,
+                DigitKeypad,
+                Keyboard,
+                Clock,
+                Constant,
+            ],
+            Library::Io,
+        ),
+        (
+            "Outputs & displays",
+            &[
+                Led,
+                LedArray,
+                MatrixDisplay,
+                Probe,
+                SevenSegment,
+                HexDisplay,
+                SixteenSegment,
+                Output,
+            ],
+            Library::Io,
+        ),
+        ("Interfaces & audio", &[Terminal, Speaker], Library::Io),
+        ("Logic gates", Kind::GATES, Library::Gates),
+        (
+            "Buffers & drivers",
+            &[Buffer, DelayedBuffer, Driver],
+            Library::Gates,
+        ),
+        (
+            "Signal routing",
+            &[
+                Mux,
+                PriorityEncoder,
+                Demux,
+                Decoder,
+                Splitter,
+                Tunnel,
+                BitSelect,
+            ],
+            Library::More,
+        ),
+        (
+            "Arithmetic & bits",
+            &[
+                Add, Subtract, Multiply, Divide, Compare, Negate, BitCount, BitExtend, Shift,
+            ],
+            Library::More,
+        ),
+        (
+            "Flip-flops & latches",
+            &[Dff, DffAsync, JkFlipFlop, TFlipFlop, DLatch, SrLatch],
+            Library::More,
+        ),
+        (
+            "Registers & counters",
+            &[Register, ShiftRegister, Counter, CounterPreset],
+            Library::More,
+        ),
+        (
+            "Processors & memory",
+            &[Mos6502, RegisterBank, Sram, Rom, SdCard],
+            Library::More,
+        ),
+        (
+            "Power & pulls",
+            &[Ground, Power, PullUp, PullDown],
+            Library::More,
+        ),
+        ("Annotations", &[Note, Rectangle], Library::More),
+    ]
+};
+
+static ANALOG_COMPONENT_GROUPS: LazyLock<Vec<(&str, Vec<Kind>)>> = LazyLock::new(|| {
+    AnalogPart::GROUPS
+        .iter()
+        .map(|&(title, parts)| (title, parts.iter().copied().map(Kind::Analog).collect()))
+        .chain([("Annotations", vec![Kind::Note, Kind::Rectangle])])
+        .collect()
+});
 
 struct Drag {
     index: usize,
@@ -427,7 +517,6 @@ pub struct Workbench {
     saved: Circuit,
     runtime: Runtime,
     sample: Arc<SimulationFrame>,
-    automatic_clocks: bool,
     title: String,
     example: Option<Example>,
     path: Option<PathBuf>,
@@ -436,6 +525,7 @@ pub struct Workbench {
     tool: Tool,
     selected: Option<Selected>,
     library: Library,
+    analog_category: Option<&'static str>,
     search: String,
     property: Option<PropertyDraft>,
     placing_module: Option<Arc<Module>>,
@@ -453,6 +543,8 @@ pub struct Workbench {
     truth_task: TruthTask,
     analysis: Option<Analysis>,
     timing_view: TimingView,
+    analog_timing_view: timing::ScopeView<crate::analog::Sample>,
+    scope_expanded: bool,
     signals_tab: bool,
     inspector_pin: Option<Point>,
     conflict_cursor: Option<Point>,
@@ -521,7 +613,12 @@ impl Workbench {
         let example = Example::HalfAdder;
         let circuit = example.circuit();
         #[cfg(not(test))]
-        let runtime = Runtime::with_audio(circuit.clone(), screenshot.is_none());
+        let runtime = {
+            let repaint = ctx.clone();
+            Runtime::spawn(circuit.clone(), screenshot.is_none(), move || {
+                repaint.request_repaint()
+            })
+        };
         #[cfg(test)]
         let runtime = Runtime::manual(circuit.clone());
         let sample = runtime.sample().unwrap_or_default();
@@ -529,7 +626,6 @@ impl Workbench {
         let mut editor = Self {
             runtime,
             sample,
-            automatic_clocks: false,
             saved: circuit.clone(),
             circuit,
             title: example.title().into(),
@@ -540,6 +636,7 @@ impl Workbench {
             tool: Tool::Select,
             selected: Some(Selected::Node(2)),
             library: Library::All,
+            analog_category: None,
             search: String::new(),
             property: None,
             placing_module: None,
@@ -557,6 +654,8 @@ impl Workbench {
             truth_task: TruthTask::default(),
             analysis: None,
             timing_view: TimingView::default(),
+            analog_timing_view: timing::ScopeView::default(),
+            scope_expanded: false,
             signals_tab: false,
             inspector_pin: None,
             conflict_cursor: None,
@@ -821,13 +920,9 @@ impl Workbench {
         self.rectangle_resize = None;
         self.electron_display.reset();
         self.scene = Scene::new(&self.circuit);
-        self.automatic_clocks = self
-            .circuit
-            .nodes
-            .iter()
-            .any(|node| node.kind == Kind::Clock && node.realtime);
         self.sample = preview.unwrap_or_default();
         self.timing_view = TimingView::default();
+        self.analog_timing_view = timing::ScopeView::default();
         self.command(Command::Replace {
             circuit: self.circuit.clone(),
             preserve,
@@ -1635,9 +1730,13 @@ impl Workbench {
     fn set_analysis_mode(&mut self, mode: Option<Analysis>) {
         let trace = mode == Some(Analysis::Timing);
         if trace != (self.analysis == Some(Analysis::Timing)) {
+            if !trace {
+                self.scope_expanded = false;
+            }
             if self.circuit.analog.is_none() {
                 self.command(Command::ShowTrace(trace));
             } else if !trace {
+                self.analog_timing_view = timing::ScopeView::default();
                 self.command(Command::ClearAnalogTraces);
             }
         }
@@ -1962,23 +2061,15 @@ impl Workbench {
                     }
                 });
         }
-        if let Some(analysis) = self.analysis
-            && (analysis == Analysis::Timing || self.module_view().is_none())
-        {
+        if self.analysis == Some(Analysis::Timing) {
+            self.scope_panel(ui);
+        } else if self.analysis == Some(Analysis::Truth) && self.module_view().is_none() {
             egui::Panel::bottom("analysis")
-                .default_size(if analysis == Analysis::Timing {
-                    265.0
-                } else {
-                    235.0
-                })
+                .default_size(235.0)
                 .min_size(160.0)
                 .max_size(355.0)
-                .frame(panel_frame(
-                    PANEL,
-                    16,
-                    if analysis == Analysis::Timing { 6 } else { 12 },
-                ))
-                .show(ui, |ui| self.analysis_panel(ui, analysis));
+                .frame(panel_frame(PANEL, 16, 12))
+                .show(ui, |ui| self.truth_panel(ui));
         }
         egui::CentralPanel::default()
             .frame(Frame::NONE)
@@ -2011,17 +2102,8 @@ impl Workbench {
             self.memory_dialog(&ctx);
             self.instruction_dialog(&ctx);
         }
-        if self.sample.io_active
-            || animate_electrons
-            || self.running
-                && (self.automatic_clocks
-                    || self
-                        .sample
-                        .analog
-                        .as_ref()
-                        .is_some_and(|sample| sample.active))
-            || !self.runtime.is_current(&self.sample)
-        {
+        // New simulation snapshots wake the UI. Only visual animation needs a frame timer.
+        if animate_electrons {
             ctx.request_repaint_after(SAMPLE_INTERVAL);
         }
         if self.running
@@ -2643,7 +2725,7 @@ impl Workbench {
                     ("All", Library::All),
                     ("I/O", Library::Io),
                     ("Gates", Library::Gates),
-                    ("More", Library::More),
+                    ("Circuits", Library::More),
                     ("74xx", Library::Chips),
                 ];
                 for (title, filter) in filters {
@@ -2669,6 +2751,21 @@ impl Workbench {
                     }
                 }
             });
+        } else {
+            egui::ComboBox::from_id_salt("analog_component_category")
+                .selected_text(self.analog_category.unwrap_or("All categories"))
+                .width((ui.available_width() - 8.0).max(0.0))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.analog_category, None, "All categories");
+                    for &(title, _) in AnalogPart::GROUPS {
+                        ui.selectable_value(&mut self.analog_category, Some(title), title);
+                    }
+                    ui.selectable_value(
+                        &mut self.analog_category,
+                        Some("Annotations"),
+                        "Annotations",
+                    );
+                });
         }
         ui.add_space(4.0);
         let footer_height = if analog { 0.0 } else { 44.0 };
@@ -2679,113 +2776,31 @@ impl Workbench {
             .show(ui, |ui| {
                 let query = self.search.trim().to_lowercase();
                 let mut found = false;
-                use Kind::*;
-                let analog_parts = if analog {
-                    AnalogPart::GROUPS
+                let digital = if analog {
+                    &[]
+                } else {
+                    DIGITAL_COMPONENT_GROUPS
+                };
+                let sections = digital.iter().copied().chain(
+                    ANALOG_COMPONENT_GROUPS
                         .iter()
-                        .map(|&(title, parts)| {
-                            (title, parts.iter().copied().map(Analog).collect::<Vec<_>>())
-                        })
-                        .collect::<Vec<_>>()
-                } else {
-                    Vec::new()
-                };
-                let analog_groups = analog_parts
-                    .iter()
-                    .map(|(title, parts)| (*title, parts.as_slice(), Library::All))
-                    .chain([("ANNOTATIONS", &[Note, Rectangle][..], Library::All)])
-                    .collect::<Vec<_>>();
-                let groups: &[(&str, &[Kind], Library)] = if analog {
-                    &analog_groups
-                } else {
-                    &[
-                        (
-                            "SIGNALS",
-                            &[
-                                Input,
-                                Button,
-                                ResetButton,
-                                DipSwitch,
-                                DigitKeypad,
-                                Keyboard,
-                                Output,
-                                Clock,
-                                Constant,
-                            ],
-                            Library::Io,
-                        ),
-                        (
-                            "DISPLAYS & PROBES",
-                            &[
-                                Led,
-                                LedArray,
-                                MatrixDisplay,
-                                Terminal,
-                                Speaker,
-                                Probe,
-                                SevenSegment,
-                                HexDisplay,
-                                SixteenSegment,
-                            ],
-                            Library::Io,
-                        ),
-                        ("LOGIC GATES", Kind::GATES, Library::Gates),
-                        (
-                            "BUSES & ROUTING",
-                            &[
-                                Mux,
-                                PriorityEncoder,
-                                Demux,
-                                Decoder,
-                                Buffer,
-                                DelayedBuffer,
-                                Driver,
-                                Splitter,
-                                Tunnel,
-                                BitSelect,
-                            ],
-                            Library::More,
-                        ),
-                        (
-                            "ARITHMETIC",
-                            &[
-                                Add, Subtract, Multiply, Divide, Compare, Negate, BitCount,
-                                BitExtend, Shift,
-                            ],
-                            Library::More,
-                        ),
-                        (
-                            "FLIP-FLOPS & LATCHES",
-                            &[Dff, DffAsync, JkFlipFlop, TFlipFlop, DLatch, SrLatch],
-                            Library::More,
-                        ),
-                        (
-                            "PROCESSORS & MEMORY",
-                            &[
-                                Mos6502,
-                                Register,
-                                ShiftRegister,
-                                RegisterBank,
-                                Sram,
-                                Counter,
-                                CounterPreset,
-                                Rom,
-                                SdCard,
-                            ],
-                            Library::More,
-                        ),
-                        ("POWER", &[Ground, Power, PullUp, PullDown], Library::More),
-                        ("ANNOTATIONS", &[Note, Rectangle], Library::More),
-                    ]
-                };
-                for &(name, set, filter) in groups {
-                    if self.library != Library::All && self.library != filter {
+                        .filter(|_| analog)
+                        .map(|(title, parts)| (*title, parts.as_slice(), Library::All)),
+                );
+                for (name, set, filter) in sections {
+                    if if analog {
+                        self.analog_category
+                            .is_some_and(|category| category != name)
+                    } else {
+                        self.library != Library::All && self.library != filter
+                    } {
                         continue;
                     }
+                    let matches_category = name.to_lowercase().contains(&query);
                     let mut parts = set
                         .iter()
                         .filter(|kind| {
-                            query.is_empty()
+                            matches_category
                                 || kind.name().to_lowercase().contains(&query)
                                 || kind.id().to_lowercase().contains(&query)
                         })
@@ -2808,30 +2823,24 @@ impl Workbench {
                                 continue;
                             }
                             let selected = self.tool == Tool::Place(kind);
-                            let p = ui.painter();
-                            if selected || res.hovered() {
-                                p.rect_filled(rect, 5.0, if selected { MINT_BG } else { SURFACE });
-                            }
-                            let tile = Rect::from_center_size(
-                                pos2(rect.left() + 15.0, rect.center().y),
-                                vec2(26.0, 25.0),
-                            );
-                            p.rect_filled(tile, 5.0, if selected { MINT_BG } else { SURFACE });
                             let tint = if selected || filter == Library::Io {
                                 MINT
                             } else {
                                 BLUE
                             };
-                            paint::component_icon(p, tile.center(), kind, tint);
+                            let p = library_row(ui, rect, kind, tint, selected, res.hovered());
                             let title = paint::one_line(
-                                p,
+                                &p,
                                 kind.name(),
                                 FontId::proportional(13.0),
                                 TEXT,
                                 (rect.width() - 42.0).max(1.0),
                             );
                             p.galley(
-                                pos2(rect.left() + 39.0, rect.center().y - title.size().y / 2.0),
+                                pos2(
+                                    rect.left() + LIBRARY_LABEL_X,
+                                    rect.center().y - title.size().y / 2.0,
+                                ),
                                 title,
                                 TEXT,
                             );
@@ -2865,7 +2874,7 @@ impl Workbench {
                             .enumerate()
                             .filter(|(_, chip)| {
                                 chip.category() == category
-                                    && (query.is_empty()
+                                    && (category.to_lowercase().contains(&query)
                                         || chip.number.contains(&query)
                                         || chip.description.to_lowercase().contains(&query))
                             })
@@ -4913,20 +4922,40 @@ fn subcircuit_pin_table(
     highlight
 }
 
-fn chip_library_item(ui: &mut Ui, chip: &chips::Chip, selected: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+const LIBRARY_LABEL_X: f32 = 39.0;
+
+fn library_row(
+    ui: &Ui,
+    rect: Rect,
+    kind: Kind,
+    tint: Color32,
+    selected: bool,
+    hovered: bool,
+) -> egui::Painter {
     let painter = ui.painter().with_clip_rect(rect);
-    if selected || response.hovered() {
+    if selected || hovered {
         painter.rect_filled(rect, 5.0, if selected { MINT_BG } else { SURFACE });
     }
-    let icon_center = pos2(rect.left() + 14.0, rect.center().y);
-    paint::component_icon(
-        &painter,
-        icon_center,
-        Kind::Subcircuit,
+    let tile = Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), vec2(26.0, 25.0));
+    painter.rect_filled(tile, 5.0, if selected { MINT_BG } else { SURFACE });
+    paint::component_icon(&painter.with_clip_rect(tile), tile.center(), kind, tint);
+    painter
+}
+
+fn chip_library_item(ui: &mut Ui, chip: &chips::Chip, selected: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let painter = library_row(
+        ui,
+        rect,
+        chip.palette_kind(),
         if selected { MINT } else { BLUE },
+        selected,
+        response.hovered(),
     );
-    let x = rect.left() + 31.0;
+    let x = rect.left() + LIBRARY_LABEL_X;
     mono(
         &painter,
         pos2(x, rect.top() + 10.0),
@@ -4935,12 +4964,16 @@ fn chip_library_item(ui: &mut Ui, chip: &chips::Chip, selected: bool) -> Respons
         13.0,
         TEXT,
     );
-    label(
+    let description = paint::one_line(
         &painter,
-        pos2(x, rect.top() + 26.0),
-        Align2::LEFT_CENTER,
         chip.description,
-        11.0,
+        FontId::proportional(11.0),
+        MUTED,
+        (rect.right() - x - 3.0).max(1.0),
+    );
+    painter.galley(
+        pos2(x, rect.top() + 26.0 - description.size().y / 2.0),
+        description,
         MUTED,
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, chip.number));
@@ -5329,10 +5362,7 @@ impl Workbench {
                         return;
                     }
                     if editable
-                        && matches!(
-                            node.kind,
-                            Kind::Analog(AnalogPart::Switch | AnalogPart::Spdt)
-                        )
+                        && matches!(node.kind, Kind::Analog(part) if part.toggle_positions() > 0)
                         && body == Some(index)
                     {
                         self.command(Command::ToggleAnalogSwitch(index));
@@ -6113,7 +6143,7 @@ impl Workbench {
                     DIM.gamma_multiply(0.80)
                 };
                 painter.rect_filled(body.expand(0.7), 1.2, fill);
-            } else if let Kind::Analog(part) = node.kind {
+            } else if matches!(node.kind, Kind::Analog(_)) {
                 let shifted = View {
                     origin: view.origin + offset * view.zoom,
                     zoom: view.zoom,
@@ -6124,20 +6154,9 @@ impl Workbench {
                     .copied()
                     .flatten()
                     .unwrap_or(node.initial);
-                let measurement = sample.and_then(|sample| match part {
-                    AnalogPart::Probe => sample.voltage(node.transform(node.pins()[0].offset)),
-                    AnalogPart::DifferentialProbe => {
-                        let pins = node.pins();
-                        Some(
-                            sample.voltage(node.transform(pins[0].offset))?
-                                - sample.voltage(node.transform(pins[1].offset))?,
-                        )
-                    }
-                    AnalogPart::Ammeter | AnalogPart::Led => {
-                        sample.currents.get(index).copied().flatten()
-                    }
-                    _ => None,
-                });
+                let measurement = sample
+                    .and_then(|sample| sample.part_reading(index, node))
+                    .map(|(_, value)| value);
                 paint::analog_node(
                     painter,
                     &shifted,
@@ -6532,15 +6551,7 @@ impl Workbench {
         });
     }
 
-    fn analysis_panel(&mut self, ui: &mut Ui, analysis: Analysis) {
-        if analysis == Analysis::Timing {
-            if self.circuit.analog.is_some() {
-                self.analog_scope(ui);
-                return;
-            }
-            self.timing_panel(ui);
-            return;
-        }
+    fn truth_panel(&mut self, ui: &mut Ui) {
         if self.table.is_none() {
             self.table = self.truth_task.poll(self.runtime.revision(), &self.circuit);
             if self.table.is_none() {
@@ -6558,7 +6569,7 @@ impl Workbench {
                     .add_enabled(can_export, egui::Button::new("Export CSV…").small())
                     .clicked()
                 {
-                    self.save_analysis_csv(analysis);
+                    self.save_analysis_csv(Analysis::Truth);
                 }
             });
         });
@@ -6597,47 +6608,51 @@ impl Workbench {
         }
     }
 
-    fn timing_panel(&mut self, ui: &mut Ui) {
-        let mut export = None;
-        ui.spacing_mut().item_spacing.y = 4.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.label(RichText::new("Timing").size(16.0).strong());
-            ui.add_space(6.0);
-            self.timing_view.toolbar(ui, &self.sample);
-            ui.add_space(6.0);
-            let status = self.timing_view.status();
-            text(ui, status, 11.5, if status == "Live" { MINT } else { ORANGE });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if timing::control_button(ui, Icon::Close, false, true, "Close timing view").clicked() {
-                    self.set_analysis_mode(None);
-                }
-                let available = !self.timing_view.frame(&self.sample).trace.is_empty();
-                let output = timing::control_button(ui, Icon::Download, false, available, "Export the capture");
-                egui::Popup::menu(&output).width(200.0).show(|ui| {
-                    if ui.button("Export CSV…").clicked() {
-                        export = Some(false);
-                        ui.close();
-                    }
-                    if ui.button("Export VCD…").on_hover_text("Open this capture in a waveform viewer. Time is measured from the start of the capture.").clicked() {
-                        export = Some(true);
-                        ui.close();
-                    }
-                });
-                ui.menu_button("Signals", |ui| {
-                    self.timing_view.signal_picker(ui, &self.timing_view.frame(&self.sample).trace_channels.clone());
-                });
-            });
-        });
-        if let Some(vcd) = export {
-            if vcd {
-                self.save_timing_vcd();
+    fn scope_panel(&mut self, ui: &mut Ui) {
+        let height = ui.available_height().max(0.0);
+        let max = height * 0.75;
+        let min = 205.0_f32.min(height * 0.45);
+        let panel = if self.scope_expanded {
+            egui::Panel::bottom("scope expanded")
+                .exact_size(max)
+                .resizable(false)
+        } else {
+            egui::Panel::bottom("scope")
+                .default_size((height * 0.44).clamp(min, max))
+                .size_range(min..=max)
+                .resizable(true)
+        };
+        panel.frame(panel_frame(PANEL, 13, 5)).show(ui, |ui| {
+            // Keep the chosen height even before the first sample arrives.
+            ui.take_available_space();
+            self.scope_toolbar(ui);
+            if self.circuit.analog.is_some() {
+                self.analog_scope(ui);
             } else {
-                self.save_analysis_csv(Analysis::Timing);
+                self.timing_view.show(ui, &self.sample);
             }
+        });
+    }
+
+    fn scope_toolbar(&mut self, ui: &mut Ui) {
+        use timing::ScopeAction;
+
+        let analog = self.circuit.analog.is_some();
+        let action = if analog {
+            let live = self.sample.analog.clone().unwrap_or_default();
+            self.analog_timing_view
+                .toolbar(ui, &live, &mut self.scope_expanded)
+        } else {
+            self.timing_view
+                .toolbar(ui, &self.sample, &mut self.scope_expanded)
+        };
+        match action {
+            Some(ScopeAction::Close) => self.set_analysis_mode(None),
+            Some(ScopeAction::ExportCsv) if analog => self.save_analog_scope_csv(),
+            Some(ScopeAction::ExportCsv) => self.save_analysis_csv(Analysis::Timing),
+            Some(ScopeAction::ExportVcd) => self.save_timing_vcd(),
+            None => {}
         }
-        ui.separator();
-        self.timing_view.show(ui, &self.sample);
     }
 }
 
@@ -8017,5 +8032,47 @@ mod tests {
         assert!(tool == Tool::Wire);
         let (_, _, _, running) = frame(vec![key(Key::Space)]);
         assert!(!running);
+    }
+}
+#[test]
+fn every_component_appears_in_one_library_category() {
+    let analog: Vec<_> = ANALOG_COMPONENT_GROUPS
+        .iter()
+        .flat_map(|(_, kinds)| kinds)
+        .copied()
+        .collect();
+    assert_eq!(analog.len(), AnalogPart::ALL.len() + 2);
+    let expected = AnalogPart::ALL
+        .iter()
+        .copied()
+        .map(Kind::Analog)
+        .chain([Kind::Note, Kind::Rectangle]);
+    for kind in expected {
+        assert_eq!(
+            analog.iter().filter(|&&entry| entry == kind).count(),
+            1,
+            "{kind:?}"
+        );
+    }
+
+    let digital: Vec<_> = DIGITAL_COMPONENT_GROUPS
+        .iter()
+        .flat_map(|(_, kinds, _)| *kinds)
+        .copied()
+        .collect();
+    let expected = [Kind::IO, Kind::GATES, Kind::ADVANCED, Kind::MORE];
+    assert_eq!(
+        digital.len(),
+        expected.iter().map(|group| group.len()).sum::<usize>()
+    );
+    for &kind in expected.into_iter().flatten() {
+        assert_eq!(
+            digital.iter().filter(|&&entry| entry == kind).count(),
+            1,
+            "{kind:?}"
+        );
+    }
+    for chip in chips::CATALOG {
+        assert!(chips::Chip::CATEGORIES.contains(&chip.category()));
     }
 }

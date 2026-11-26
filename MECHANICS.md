@@ -273,3 +273,17 @@ Digital's `Button.setPressed at 0xdaa, PC 0x000d–0x002a` drives the pressed st
 The separate analog kernel follows CircuitJS1's modified nodal analysis, linear companion models and diode tangent stamping. [The analog notes](docs/analog.md) list the pinned upstream functions, equations and supported components.
 
 The transistor models add NPN and PNP forward and reverse transport with configurable gain and saturation current. The N- and P-channel MOSFETs add square-law channel behavior, configurable channel-length modulation, and an optional source-tied body diode. The analog notes link the upstream models and list the reference voltage and current comparisons.
+
+### Additional CircuitJS1 models
+
+| Device | Reference function | Rule in Logicraft |
+| --- | --- | --- |
+| Polarized capacitor | `PolarCapacitorElm.constructor`, `stepFinished` | Stops when reverse capacitor voltage exceeds the editable limit, which starts at 1 V. |
+| Oscillators | `ClockElm.constructor`, `AMElm.getVoltage`, `FMElm.getVoltage`, `AntennaElm.getVoltage` | The clock starts at 100 Hz with 0–5 V levels. AM multiplies the carrier by a sinusoidal envelope. FM integrates the instantaneous frequency. The antenna combines three AM carriers and one FM carrier. |
+| Battery | `BatteryElm.constructor`, `stamp`, `stepFinished` | Integrates charge in Ah, interpolates open-circuit voltage from the lithium-ion curve, and includes a series resistor and parallel RC polarization branch. |
+| Lamp, fuse, spark gap, and memristor | `LampElm.startIteration`, `FuseElm.startIteration`, `SparkGapElm.startIteration`, `MemristorElm.startIteration` | Updates filament temperature, fuse I²t, breakdown/holding state, or doped-film fraction once per accepted integration step. |
+| Magnetics and line | `TransformerElm.computeCoefficients`, `TappedTransformerElm.stamp`, `GyratorElm.stamp`, `TransLineElm.doStep` | Uses inverse coupled-inductance matrices for the winding currents, antisymmetric transconductances for the gyrator, and delayed transmitted and reflected waves for the line. |
+| Quartz and varactor | `CrystalElm.constructor`, `VaractorElm.startIteration` | The crystal combines a series RLC branch and parallel capacitance. The varactor's reverse-bias capacitance is C₀ divided by the square root of 1 minus the prior voltage divided by the junction potential. |
+| JFET and triode | `JfetElm.stamp`, `getDefaultThreshold`, `getBackwardCompatibilityBeta`, `TriodeElm.doStep` | JFET defaults use −4 V threshold and 0.00125 A/V², with a gate diode. The triode follows the positive part of grid bias plus plate bias divided by µ to the power of 3/2, divided by Kg1. |
+| Relay and switches | `RelayModel.constructor`, `RelayElm.startIteration`, `MBBSwitchElm.stamp` | The relay uses different pull-in and drop-out currents and spends its switching time with both contacts open. The make-before-break switch connects both throws between its two single-throw positions. |
+| Packaged amplifiers and optocoupler | `OTAElm.initOTA`, `NortonAmpElm.initModel`, `OpAmpRealElm.init741`, `OptocouplerElm.initOptocoupler`, `DarlingtonElm.constructor` | Composes internal device branches. The optical path models the LED current and the bounded light-to-base-current transfer separately from the isolated collector and emitter. |

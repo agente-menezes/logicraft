@@ -13,7 +13,10 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 pub const SAMPLE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 120);
-const CLOCK_POLL_INTERVAL: Duration = Duration::from_millis(1);
+const CLOCK_RETRY_INTERVAL: Duration = Duration::from_millis(1);
+// Group closely spaced edges into one worker wake. Commands, publishing and
+// audio retain their separate deadlines and can interrupt this wait.
+const MIN_EDGE_WAIT: Duration = Duration::from_millis(2);
 const TELNET_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const CLOCK_SLICE: Duration = Duration::from_millis(3);
 const MAX_CLOCK_LAG: Duration = Duration::from_millis(100);
@@ -59,7 +62,6 @@ pub struct SimulationFrame {
     pub updates: u64,
     pub clock_limited: bool,
     pub audio_status: AudioStatus,
-    pub io_active: bool,
     revision: u64,
     serial: u64,
 }
@@ -144,10 +146,14 @@ pub struct Runtime {
 impl Runtime {
     #[cfg(test)]
     pub fn new(circuit: Circuit) -> Self {
-        Self::with_audio(circuit, false)
+        Self::spawn(circuit, false, || {})
     }
 
-    pub fn with_audio(circuit: Circuit, audio_enabled: bool) -> Self {
+    pub fn spawn(
+        circuit: Circuit,
+        audio_enabled: bool,
+        on_frame: impl Fn() + Send + 'static,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let latest = Latest::default();
         let worker_latest = Arc::clone(&latest);
@@ -162,6 +168,7 @@ impl Runtime {
                     worker_latest,
                     audio_enabled,
                     worker_audio,
+                    on_frame,
                 )
             })
             .expect("start circuit simulator");
@@ -410,16 +417,17 @@ impl Engine {
                 let Some(node) = self.circuit.nodes.get(index) else {
                     return;
                 };
-                let position = match node.kind {
-                    Kind::Analog(AnalogPart::Spdt) => {
-                        if node.initial == 0 {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    Kind::Analog(AnalogPart::Switch) => node.initial ^ 1,
-                    _ => return,
+                let Kind::Analog(part) = node.kind else {
+                    return;
+                };
+                let positions = part.toggle_positions();
+                if positions == 0 {
+                    return;
+                }
+                let position = if node.initial >= positions {
+                    0
+                } else {
+                    (node.initial + 1) % positions
                 };
                 self.set_analog_switch(index, position);
             }
@@ -776,7 +784,7 @@ impl Engine {
             let slice_done = batch > 0 && stop.is_some_and(|deadline| Instant::now() >= deadline);
             if batch == EDGE_BUDGET || slice_done && now - next >= MAX_CLOCK_LAG.as_secs_f64() {
                 // Rebase an excessive backlog without dropping or reordering edges.
-                let retry = CLOCK_POLL_INTERVAL.as_secs_f64();
+                let retry = CLOCK_RETRY_INTERVAL.as_secs_f64();
                 for clock in &mut self.clocks {
                     *clock.deadline.as_mut().unwrap() += now - next + retry;
                 }
@@ -848,8 +856,6 @@ impl Engine {
                 .audio
                 .as_ref()
                 .map_or(AudioStatus::Idle, |audio| audio.status(self.running)),
-            io_active: self.peripherals.network_active()
-                || self.running && self.peripherals.active(),
             revision: self.revision,
             serial: self.serial,
         }
@@ -869,7 +875,12 @@ fn run_worker(
     latest: Latest,
     audio_enabled: bool,
     monitor: Arc<AudioMonitor>,
+    on_frame: impl Fn(),
 ) {
+    let publish_frame = |engine: &Engine| {
+        publish(&latest, engine.frame());
+        on_frame();
+    };
     let mut engine = Engine::new(circuit, audio_enabled);
     if audio_enabled {
         engine.audio = Some(SpeakerOutput::with_monitor(monitor));
@@ -880,25 +891,27 @@ fn run_worker(
     let mut published_updates = 0;
     let mut published_limited = false;
     let mut next_telnet_poll = 0.0;
-    publish(&latest, engine.frame());
+    let mut network_changed = false;
+    publish_frame(&engine);
     loop {
         let now = Instant::now();
         let seconds = now.duration_since(origin).as_secs_f64();
         if engine.peripherals.network_active() && seconds >= next_telnet_poll {
-            if engine.peripherals.poll_network(&mut engine.sim) {
-                publish(&latest, engine.frame());
-            }
+            network_changed |= engine.peripherals.poll_network(&mut engine.sim);
             next_telnet_poll = seconds + TELNET_POLL_INTERVAL.as_secs_f64();
         }
         let next_edge = engine.advance(seconds, Some(now + CLOCK_SLICE));
         let audio_active = engine.refill_audio(seconds, next_edge);
-        let changed =
-            engine.updates != published_updates || engine.clock_limited != published_limited;
+        let mut changed = network_changed
+            || engine.updates != published_updates
+            || engine.clock_limited != published_limited;
         if changed && published_at.elapsed() >= SAMPLE_INTERVAL {
-            publish(&latest, engine.frame());
+            publish_frame(&engine);
             published_at = Instant::now();
             published_updates = engine.updates;
             published_limited = engine.clock_limited;
+            network_changed = false;
+            changed = false;
         }
 
         let mut delay = next_edge.map(|secs| {
@@ -906,10 +919,10 @@ fn run_worker(
             if secs == 0.0 {
                 Duration::ZERO
             } else {
-                Duration::from_secs_f64((secs - spent).max(0.0)).max(CLOCK_POLL_INTERVAL)
+                Duration::from_secs_f64((secs - spent).max(0.0)).max(MIN_EDGE_WAIT)
             }
         });
-        if engine.updates != published_updates || engine.clock_limited != published_limited {
+        if changed {
             let until_sample = SAMPLE_INTERVAL.saturating_sub(published_at.elapsed());
             delay = Some(delay.map_or(until_sample, |delay| delay.min(until_sample)));
         }
@@ -936,10 +949,11 @@ fn run_worker(
         let next = engine.advance(seconds, Some(now + CLOCK_SLICE));
         engine.refill_audio(seconds, next);
         engine.handle(request, seconds);
-        publish(&latest, engine.frame());
+        publish_frame(&engine);
         published_at = Instant::now();
         published_updates = engine.updates;
         published_limited = engine.clock_limited;
+        network_changed = false;
     }
 }
 
@@ -991,6 +1005,43 @@ mod tests {
     use crate::examples::Example;
 
     #[test]
+    fn static_analog_scope_wakes_only_for_changes_and_steps() {
+        let example = analog::examples::Example::GROUPS[0].1[0];
+        let circuit = example.circuit().unwrap();
+        let channel = example.traces(&circuit).pop().unwrap();
+        let (wake, events) = mpsc::channel();
+        let mut runtime = Runtime::spawn(circuit, false, move || {
+            let _ = wake.send(());
+        });
+        let wait = || events.recv_timeout(Duration::from_secs(2)).unwrap();
+        let quiet = || {
+            assert_eq!(
+                events.recv_timeout(SAMPLE_INTERVAL * 4),
+                Err(RecvTimeoutError::Timeout)
+            )
+        };
+
+        wait();
+        quiet();
+        runtime.send(Command::AddAnalogTrace(channel));
+        wait();
+        let ready = current(&runtime);
+        let initial = ready.analog.as_ref().unwrap();
+        assert_eq!(initial.trace.len(), 1);
+        assert!(initial.trace[0].values[0].is_some());
+        quiet();
+
+        runtime.send(Command::Step);
+        wait();
+        let stepped = current(&runtime);
+        assert_eq!(stepped.updates, ready.updates + 1);
+        let stepped = stepped.analog.as_ref().unwrap();
+        assert!(stepped.time > initial.time);
+        assert_eq!(stepped.trace.len(), 2);
+        quiet();
+    }
+
+    #[test]
     fn capture_556_hz_from_the_live_audio_worker() {
         let Some(folder) = std::env::var_os("LOGICRAFT_556_CAPTURE") else {
             return;
@@ -998,7 +1049,7 @@ mod tests {
         let mut circuit = Example::PwmTone.circuit();
         circuit.nodes[0].frequency = 556;
         circuit.nodes[0].duty = 50;
-        let runtime = Runtime::with_audio(circuit, true);
+        let runtime = Runtime::spawn(circuit, true, || {});
         let start = Instant::now();
         // Sample at the normal editor rate while the real host callback runs.
         while start.elapsed() < Duration::from_secs(5) {
@@ -1034,12 +1085,10 @@ mod tests {
         );
         runtime.send(Command::KeypadTone(0, None));
         for step in 1..50 {
-            runtime.advance(f64::from(step) / 1_000.0);
+            assert!(runtime.advance(f64::from(step) / 1_000.0).is_some());
         }
-        assert!(current(&runtime).io_active);
-        runtime.advance(0.051);
+        assert_eq!(runtime.advance(0.051), None);
         let frame = current(&runtime);
-        assert!(!frame.io_active);
         assert_eq!(frame.signals.at(Point(240, 0)), Signal::Bits(0, 1));
     }
 

@@ -216,11 +216,4 @@ impl Peripherals {
     pub fn network_active(&self) -> bool {
         self.ports.iter().any(|port| port.telnet.is_some())
     }
-
-    pub fn active(&self) -> bool {
-        self.tones.iter().any(|(_, tone)| tone.deadline().is_some())
-            || self.ports.iter().any(|port| {
-                port.telnet.is_some() || port.tx.active() || port.rx.deadline().is_some()
-            })
-    }
 }
