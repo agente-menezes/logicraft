@@ -21,9 +21,10 @@ pub struct Package {
 impl Package {
     pub fn from_symbol(symbol: &crate::circuit::Symbol) -> Self {
         Self {
-            width: symbol
-                .width
-                .clamp(*crate::circuit::Symbol::WIDTH.start(), *crate::circuit::Symbol::WIDTH.end()),
+            width: symbol.width.clamp(
+                *crate::circuit::Symbol::WIDTH.start(),
+                *crate::circuit::Symbol::WIDTH.end(),
+            ),
             count: symbol.pin_count.min(MAX_PACKAGE_PINS),
             spacing: parse_pin_spacing(&symbol.pin_spacing.to_string())
                 .unwrap_or(DEFAULT_PIN_SPACING),
@@ -65,4 +66,3 @@ impl Package {
         (Point(12, -GRID), Point(right - 12, bottom + GRID))
     }
 }
-

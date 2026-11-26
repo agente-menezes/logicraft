@@ -1036,7 +1036,10 @@ impl Workbench {
             }
             Action::Import => {
                 if let Some(file) = rfd::FileDialog::new()
-                    .add_filter("Circuits from other applications", crate::import::EXTENSIONS)
+                    .add_filter(
+                        "Circuits from other applications",
+                        crate::import::EXTENSIONS,
+                    )
                     .pick_file()
                 {
                     self.open_path(file);
@@ -3183,7 +3186,10 @@ impl Workbench {
     fn choose_subcircuit(&mut self) {
         let mut dialog = rfd::FileDialog::new()
             .add_filter("Logicraft circuits", &[crate::format::EXTENSION])
-            .add_filter("Circuits from other applications", crate::import::EXTENSIONS);
+            .add_filter(
+                "Circuits from other applications",
+                crate::import::EXTENSIONS,
+            );
         if let Some(directory) = self.path.as_deref().and_then(std::path::Path::parent) {
             dialog = dialog.set_directory(directory);
         }
@@ -5251,7 +5257,10 @@ fn toggling_label(clock: &Node) -> String {
     if clock.clock_unpaced() {
         "Toggling (maximum speed)".to_owned()
     } else {
-        format!("Toggling ({})", format_quantity(f64::from(clock.frequency), "Hz"))
+        format!(
+            "Toggling ({})",
+            format_quantity(f64::from(clock.frequency), "Hz")
+        )
     }
 }
 
@@ -5292,7 +5301,8 @@ fn clock_controls(
                 clock.frequency,
                 MAX_PACED_CLOCK_HZ,
             );
-            clock.duty = clock_number(ui, identity, "High time", "%", u32::from(clock.duty), 99) as u8;
+            clock.duty =
+                clock_number(ui, identity, "High time", "%", u32::from(clock.duty), 99) as u8;
         }
     }
     ui.separator();
@@ -7238,11 +7248,9 @@ mod tests {
         let ctx = Context::default();
         let mut editor = Workbench::new(&ctx, None, None);
         let assembly = Example::InverterChip.circuit();
-        let wrapper = subcircuit::Module::from_circuit(
-            PathBuf::from("Wrapper.logicraft"),
-            assembly.clone(),
-        )
-        .unwrap();
+        let wrapper =
+            subcircuit::Module::from_circuit(PathBuf::from("Wrapper.logicraft"), assembly.clone())
+                .unwrap();
         let mut circuit = Circuit::default();
         circuit
             .nodes
@@ -8267,7 +8275,13 @@ mod tests {
             editor.import_report,
             Some(("Digital", vec!["Dropped “futureOption” on And.".to_owned()]))
         );
-        assert!(editor.notice.as_ref().unwrap().contains("Imported from Digital"));
+        assert!(
+            editor
+                .notice
+                .as_ref()
+                .unwrap()
+                .contains("Imported from Digital")
+        );
 
         let native = folder.path().join("Adder.logicraft");
         editor.circuit.save(&native).unwrap();
@@ -8280,7 +8294,13 @@ mod tests {
         let broken = folder.path().join("Broken.logicraft");
         std::fs::write(&broken, "{\"format\": \"logicraft\", \"version\": 99}").unwrap();
         editor.open_path(broken);
-        assert!(editor.notice.as_ref().unwrap().contains("newer file format"));
+        assert!(
+            editor
+                .notice
+                .as_ref()
+                .unwrap()
+                .contains("newer file format")
+        );
         assert_eq!(editor.title, "Adder");
     }
 
@@ -8301,9 +8321,7 @@ mod tests {
             )
         };
         let mode = |mode: &str| {
-            format!(
-                "<entry><string>logicraftKeypadMode</string><string>{mode}</string></entry>"
-            )
+            format!("<entry><string>logicraftKeypadMode</string><string>{mode}</string></entry>")
         };
         let saved = keypad(&mode("bus"));
         for legacy in [keypad(""), keypad(&mode("pins"))] {
@@ -8313,7 +8331,11 @@ mod tests {
             assert_eq!(pins.len(), 1);
             assert_eq!(pins[0].bits, Some(12));
         }
-        editor.load(crate::import::digital::from_xml(&saved).unwrap(), "Keypad".into(), None);
+        editor.load(
+            crate::import::digital::from_xml(&saved).unwrap(),
+            "Keypad".into(),
+            None,
+        );
         let view = View {
             origin: Pos2::ZERO,
             zoom: 1.0,

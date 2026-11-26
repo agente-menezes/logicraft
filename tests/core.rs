@@ -10,6 +10,12 @@ mod circuit;
 #[path = "../src/displays.rs"]
 #[allow(dead_code)]
 mod displays;
+#[path = "../src/format.rs"]
+#[allow(dead_code)]
+mod format;
+#[path = "../src/import.rs"]
+#[allow(dead_code)]
+mod import;
 #[path = "../src/keypad.rs"]
 #[allow(dead_code)]
 mod keypad;
@@ -28,12 +34,6 @@ mod sim;
 #[path = "../src/spi.rs"]
 #[allow(dead_code)]
 mod spi;
-#[path = "../src/format.rs"]
-#[allow(dead_code)]
-mod format;
-#[path = "../src/import.rs"]
-#[allow(dead_code)]
-mod import;
 #[path = "../src/subcircuit.rs"]
 #[allow(dead_code)]
 mod subcircuit;
@@ -1123,8 +1123,7 @@ fn nested_register_instances_keep_separate_state_and_round_trip_relative_paths()
     let child_path = dir.path().join("Cell.logicraft");
     let child = Example::Register.circuit();
     child.save(&child_path).unwrap();
-    let module = import::module(&child_path)
-        .unwrap();
+    let module = import::module(&child_path).unwrap();
     let mut parent = Circuit::default();
     for (index, at) in [Point(0, 0), Point(300, 0)].into_iter().enumerate() {
         let instance = subcircuit::component(module.clone(), at);

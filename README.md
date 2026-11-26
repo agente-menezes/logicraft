@@ -2,9 +2,10 @@
 
 A native schematic editor and simulator for digital and analog circuits, written in Rust on [egui](https://github.com/emilk/egui).
 
-- **Digital**: gates, flip-flops, memories, buses, 74xx packages, subcircuits, a MOS 6502, and peripherals (terminal, keyboard, displays, speaker, SD card). Reads and writes [Digital](https://github.com/hneemann/Digital) `.dig` files.
-- **Analog**: a modified-nodal-analysis solver modelled on [CircuitJS1](https://github.com/pfalstad/circuitjs1), with passives, sources, diodes, transistors and op-amps. Saves `.logicraft` files.
+- **Digital**: gates, flip-flops, memories, buses, 74xx packages, subcircuits, a MOS 6502, and peripherals (terminal, keyboard, displays, speaker, SD card).
+- **Analog**: a modified-nodal-analysis solver modelled on [CircuitJS1](https://github.com/pfalstad/circuitjs1), with passives, sources, diodes, transistors and op-amps.
 - **Instruments**: a triggered oscilloscope with protocol decoding, truth tables, and VCD/CSV export.
+- **Files**: one JSON format, `.logicraft`, for both domains. Imports [Digital](https://github.com/hneemann/Digital), Logisim-evolution and CircuitJS1 circuits.
 
 ## Quick start
 
@@ -17,12 +18,13 @@ cargo run --release
 Open a circuit directly:
 
 ```sh
-cargo run --release -- path/to/circuit.dig
+cargo run --release -- path/to/circuit.logicraft
 ```
 
 Then:
 
 1. **File → Browse examples** opens the example browser. Analog examples ship in [`examples/analog`](examples/analog).
+   **File → Import** converts a circuit from another application.
 2. **Space** starts and pauses simulation. **C** pulses the clock.
 3. **F6** opens the scope. **F9** opens the truth table for a digital circuit.
 4. **View options → Keyboard shortcuts** lists the remaining bindings.
@@ -36,7 +38,7 @@ Then:
 | Execute-mode constraints at subcircuit boundaries | [docs/execute-mode.md](docs/execute-mode.md) |
 | Analog editor, solver, component library and verification | [docs/analog.md](docs/analog.md) |
 | Oscilloscope: current features and roadmap | [docs/oscilloscope.md](docs/oscilloscope.md) |
-| File format unification plan | [docs/file-format.md](docs/file-format.md) |
+| Native file format and importers | [docs/file-format.md](docs/file-format.md) |
 | Paused-editor CPU and memory profile | [docs/editor-performance.md](docs/editor-performance.md) |
 | Provenance and licence of the analog examples | [examples/analog/README.md](examples/analog/README.md) |
 
@@ -47,15 +49,16 @@ Then:
 
 | Extension | Use |
 | --- | --- |
-| `.dig` | Digital circuits, in Digital's version-1 XML structure. Logicraft-specific settings are stored as extensions to that format. |
-| `.logicraft` | Analog circuits. |
-| `.fsm` | Digital state-machine files, opened from the same dialog. |
+| `.logicraft` | Native circuits, digital or analog, as JSON. Opened and saved. |
+| `.dig`, `.fsm` | Digital circuits and state machines. Imported. |
+| `.circ` | Logisim-evolution projects. Imported. |
+| `.txt` | CircuitJS1 text exports. Imported. |
 | `.vcd` | Timing export from the digital scope. |
 | `.csv` | Timing, truth-table and analog-scope export. |
 | any binary file | Import into 8-bit memories from the memory editor. Ranges export as `.bin` (8-bit) or `.hex` (other widths). |
 | `.img`, `.bin`, `.raw` | Raw SD card images. |
 
-Subcircuits reference saved `.dig` files. Supported and unsupported parts of the Digital format are listed in [MECHANICS.md](MECHANICS.md).
+An import opens as an untitled circuit and lists what was not carried over. Files are identified by content, so a circuit in the Digital-shaped encoding that earlier versions saved as `.logicraft` is imported as well. The schema and the coverage of each importer are in [docs/file-format.md](docs/file-format.md).
 
 </details>
 
@@ -122,11 +125,15 @@ logic-workbench [FILE] [--screenshot OUT.png]
 cargo test
 ```
 
-Tests that compare against Digital's example circuits return early unless `DIGITAL_EXAMPLES` is set:
+Tests that read other applications' installed circuits return early unless their folder is named:
 
 ```sh
-DIGITAL_EXAMPLES=/path/to/Digital/examples cargo test
+DIGITAL_EXAMPLES=/path/to/Digital/examples \
+CIRCUITJS_EXAMPLES=/path/to/circuitjs1/circuits \
+LOGISIM_EXAMPLES=/path/to/folder/of/circ/files cargo test
 ```
+
+Adding `LOGICRAFT_IMPORT_AUDIT=1` with `-- --nocapture` prints what each importer left out.
 
 Headless simulation benchmark:
 
@@ -146,7 +153,9 @@ cargo bench --locked --bench execution -- --analog   # analog fixtures
 | --- | --- |
 | `src/main.rs` | Argument parsing and window setup. |
 | `src/workbench.rs`, `src/workbench/` | Editor application: menus, canvas interaction, example browser, memory editor. |
-| `src/circuit.rs`, `src/circuit_connections.rs` | Circuit model, `.dig` load and save, shared connectivity. |
+| `src/circuit.rs`, `src/circuit_connections.rs` | Circuit model and shared connectivity. |
+| `src/format.rs` | Native `.logicraft` reader and writer. |
+| `src/import.rs`, `src/import/` | Format detection and the Digital, Logisim-evolution and CircuitJS1 importers. |
 | `src/sim.rs`, `src/sim/` | Digital simulator and its three kernels, 6502 integration. |
 | `src/runtime.rs` | Clock worker and real-time pacing. |
 | `src/analog*.rs` | Analog solver, device models, parts and examples. |
@@ -166,4 +175,5 @@ Development and profiling target macOS on Apple silicon. Rendering uses wgpu. X1
 ## Attribution
 
 - Digital component behaviour follows [Digital](https://github.com/hneemann/Digital) by Helmut Neemann. [MECHANICS.md](MECHANICS.md) maps each rule to its source.
-- The analog solver follows [CircuitJS1](https://github.com/pfalstad/circuitjs1) by Paul Falstad, Iain Sharp and contributors. The schematics in [`examples/analog`](examples/analog) are adapted from CircuitJS1 and distributed under GPL v2; see [COPYING.txt](examples/analog/COPYING.txt).
+- The analog solver follows [CircuitJS1](https://github.com/pfalstad/circuitjs1) by Paul Falstad, Iain Sharp and contributors. The schematics in [`examples/analog`](examples/analog) are adapted from CircuitJS1, and their sources are test fixtures under `tests/fixtures/circuitjs/circuits`. Both are distributed under GPL v2; see [COPYING.txt](examples/analog/COPYING.txt).
+- Pin geometry in the Logisim importer follows the [Logisim-evolution](https://github.com/logisim-evolution/logisim-evolution) sources.

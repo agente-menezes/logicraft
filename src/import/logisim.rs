@@ -27,7 +27,9 @@ pub fn parse(text: &str) -> Result<(Circuit, Report), String> {
     }
     // Original Logisim ended at 2.7.x. Logisim-evolution starts at 2.8.
     let source = root.attribute("source").unwrap_or_default();
-    let mut version = source.split('.').map(|part| part.parse::<u32>().unwrap_or(0));
+    let mut version = source
+        .split('.')
+        .map(|part| part.parse::<u32>().unwrap_or(0));
     let (major, minor) = (version.next().unwrap_or(0), version.next().unwrap_or(0));
     if !source.is_empty() && (major, minor) < (2, 8) {
         return Err(format!(
@@ -169,7 +171,10 @@ fn flip_flop_ports(inputs: usize, classic: bool) -> Vec<Point> {
     } else {
         [Point(50, 10), Point(50, 50), Point(20, 60), Point(20, 0)]
     });
-    ports.into_iter().map(|Point(x, y)| Point(x * SCALE, y * SCALE)).collect()
+    ports
+        .into_iter()
+        .map(|Point(x, y)| Point(x * SCALE, y * SCALE))
+        .collect()
 }
 
 /// Input offsets of a multi-input gate facing east, in Logisim units, after
@@ -358,7 +363,13 @@ impl<'a> Project<'a> {
         self.connect(&mut circuit, adapters, name);
 
         if depth > 0 {
-            self.appearance(&mut circuit, element, attribute("appearance"), name, &originals);
+            self.appearance(
+                &mut circuit,
+                element,
+                attribute("appearance"),
+                name,
+                &originals,
+            );
         }
         Ok(circuit)
     }
@@ -400,8 +411,10 @@ impl<'a> Project<'a> {
             let module = match self.module(component.name, depth + 1) {
                 Ok(module) => module,
                 Err(error) => {
-                    self.report
-                        .note(format!("Subcircuit {} was skipped: {error}", component.name));
+                    self.report.note(format!(
+                        "Subcircuit {} was skipped: {error}",
+                        component.name
+                    ));
                     return None;
                 }
             };
@@ -695,7 +708,9 @@ impl<'a> Project<'a> {
                 tunnels += 1;
                 let label = format!("import {tunnels}");
                 for at in [original, native] {
-                    circuit.nodes.push(Node::new(Kind::Tunnel, at, label.as_str()));
+                    circuit
+                        .nodes
+                        .push(Node::new(Kind::Tunnel, at, label.as_str()));
                 }
             } else {
                 circuit.wires.push(wire);
@@ -721,7 +736,11 @@ impl<'a> Project<'a> {
             .map(|(index, node)| {
                 let output = node.kind == Kind::Output;
                 // An output pin was turned around to face its wire.
-                let facing = if output { node.rotation + 2 } else { node.rotation } % 4;
+                let facing = if output {
+                    node.rotation + 2
+                } else {
+                    node.rotation
+                } % 4;
                 (index, node.pos, output, facing)
             })
             .collect();
@@ -730,7 +749,10 @@ impl<'a> Project<'a> {
         let centre = |node: Xml| -> Option<Point> {
             let value = |name: &str| node.attribute(name)?.trim().parse::<f64>().ok();
             let (x, y) = (value("x")?, value("y")?);
-            let (w, h) = (value("width").unwrap_or(0.0), value("height").unwrap_or(0.0));
+            let (w, h) = (
+                value("width").unwrap_or(0.0),
+                value("height").unwrap_or(0.0),
+            );
             Some(Point(
                 (x + w / 2.0).round() as i32 * SCALE,
                 (y + h / 2.0).round() as i32 * SCALE,
@@ -740,7 +762,9 @@ impl<'a> Project<'a> {
             (Some("custom"), Some(appear)) => {
                 let anchor = appear
                     .descendants()
-                    .find(|node| node.has_tag_name("circ-anchor") || node.has_tag_name("circ-origin"))
+                    .find(|node| {
+                        node.has_tag_name("circ-anchor") || node.has_tag_name("circ-origin")
+                    })
                     .and_then(centre);
                 let Some(anchor) = anchor else {
                     self.report
@@ -748,7 +772,9 @@ impl<'a> Project<'a> {
                     return;
                 };
                 for port in appear.descendants().filter(|n| n.has_tag_name("circ-port")) {
-                    let pin = port.attribute("pin").and_then(|pin| location(&format!("({pin})")));
+                    let pin = port
+                        .attribute("pin")
+                        .and_then(|pin| location(&format!("({pin})")));
                     let (Some(pin), Some(at)) = (pin, centre(port)) else {
                         continue;
                     };
@@ -902,7 +928,12 @@ mod tests {
     }
 
     fn output(label: &str, x: i32, y: i32) -> String {
-        pin(label, x, y, r#"<a name="facing" val="west"/><a name="type" val="output"/>"#)
+        pin(
+            label,
+            x,
+            y,
+            r#"<a name="facing" val="west"/><a name="type" val="output"/>"#,
+        )
     }
 
     fn wire(ax: i32, ay: i32, bx: i32, by: i32) -> String {
@@ -966,8 +997,10 @@ mod tests {
         let body = [
             pin("A", 60, 110, ""),
             pin("B", 60, 130, ""),
-            r#"<comp lib="1" loc="(200,120)" name="XOR Gate"><a name="size" val="30"/></comp>"#.into(),
-            r#"<comp lib="1" loc="(200,180)" name="AND Gate"><a name="size" val="30"/></comp>"#.into(),
+            r#"<comp lib="1" loc="(200,120)" name="XOR Gate"><a name="size" val="30"/></comp>"#
+                .into(),
+            r#"<comp lib="1" loc="(200,180)" name="AND Gate"><a name="size" val="30"/></comp>"#
+                .into(),
             output("S", 240, 120),
             output("C", 240, 180),
             wire(60, 110, 100, 110),
@@ -1069,7 +1102,11 @@ mod tests {
         .concat();
         let (circuit, report) = import(&format!(r#"<circuit name="main">{body}</circuit>"#));
         assert!(report.is_empty(), "{report:?}");
-        let gate = circuit.nodes.iter().find(|node| node.kind == Kind::Or).unwrap();
+        let gate = circuit
+            .nodes
+            .iter()
+            .find(|node| node.kind == Kind::Or)
+            .unwrap();
         assert_eq!(gate.inputs, 2);
         let mut bench = Bench::new(circuit);
         for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
@@ -1158,7 +1195,10 @@ mod tests {
         ));
         assert!(report.is_empty(), "{report:?}");
         let text = circuit.to_json();
-        assert!(text.contains("\"twice\": {") && text.contains("\"inv\": {"), "{text}");
+        assert!(
+            text.contains("\"twice\": {") && text.contains("\"inv\": {"),
+            "{text}"
+        );
         let mut bench = Bench::new(circuit);
         for x in [0, 1] {
             bench.set("X", x);
@@ -1240,7 +1280,11 @@ mod tests {
         .concat();
         let (circuit, report) = import(&format!(r#"<circuit name="main">{body}</circuit>"#));
         assert!(report.is_empty(), "{report:?}");
-        let note = circuit.nodes.iter().find(|node| node.kind == Kind::Note).unwrap();
+        let note = circuit
+            .nodes
+            .iter()
+            .find(|node| node.kind == Kind::Note)
+            .unwrap();
         assert_eq!(note.label, "A & B");
         let bench = Bench::new(circuit);
         assert_eq!(bench.get("Y"), Signal::Bits(0xa5, 8));
@@ -1274,7 +1318,8 @@ mod tests {
             ("".to_owned(), ""),
             ("<circuit/>".to_owned(), "not a Logisim-evolution project"),
             (
-                r#"<project source="2.7.1" version="1.0"><circuit name="main"/></project>"#.to_owned(),
+                r#"<project source="2.7.1" version="1.0"><circuit name="main"/></project>"#
+                    .to_owned(),
                 "Logisim 2.7.1",
             ),
             (r#"<project source="3.8.0"/>"#.to_owned(), "no circuit"),
@@ -1287,7 +1332,9 @@ mod tests {
                 "wire has invalid coordinates",
             ),
             (
-                project(r#"<circuit name="main"><comp lib="0" loc="(0,99999999)" name="Pin"/></circuit>"#),
+                project(
+                    r#"<circuit name="main"><comp lib="0" loc="(0,99999999)" name="Pin"/></circuit>"#,
+                ),
                 "component has invalid coordinates",
             ),
         ] {
@@ -1312,7 +1359,10 @@ mod corpus {
             files += 1;
             let opened = crate::import::open(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
             let text = opened.circuit.to_json();
-            assert_eq!(crate::circuit::Circuit::from_json(&text).unwrap(), opened.circuit);
+            assert_eq!(
+                crate::circuit::Circuit::from_json(&text).unwrap(),
+                opened.circuit
+            );
             let mut sim = crate::sim::Simulator::new(&opened.circuit);
             sim.settle();
             if std::env::var_os("LOGICRAFT_IMPORT_AUDIT").is_some() {

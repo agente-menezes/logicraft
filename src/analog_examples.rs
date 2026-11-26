@@ -185,7 +185,12 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(circuit.to_json(), example.json, "{} is not canonical", example.id);
+            assert_eq!(
+                circuit.to_json(),
+                example.json,
+                "{} is not canonical",
+                example.id
+            );
             let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
             assert_eq!(circuit.nodes, reopened.nodes, "{}", example.id);
             assert_eq!(circuit.wires, reopened.wires, "{}", example.id);

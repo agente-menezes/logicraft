@@ -329,7 +329,11 @@ impl Reader {
                 self.part(Part::Spdt, &pins).initial = position;
             }
             "d" | "z" => {
-                let part = if kind == "z" { Part::Zener } else { Part::Diode };
+                let part = if kind == "z" {
+                    Part::Zener
+                } else {
+                    Part::Diode
+                };
                 let node = self.part(part, &[a, b]);
                 // Flag 2 selects a named model, which has no counterpart here.
                 let named = flags & 2 != 0;
@@ -339,10 +343,14 @@ impl Reader {
                     if part == Part::Zener {
                         node.analog.set_value(part, p.or(1, 5.6));
                     }
-                } else if rest.first().is_some_and(|model| !model.starts_with("default")) {
+                } else if rest
+                    .first()
+                    .is_some_and(|model| !model.starts_with("default"))
+                {
                     let model = rest[0].to_owned();
-                    self.report
-                        .note(format!("Diode model {model} was replaced by the default diode."));
+                    self.report.note(format!(
+                        "Diode model {model} was replaced by the default diode."
+                    ));
                 }
             }
             "162" => {
@@ -477,7 +485,12 @@ mod tests {
                         node.analog
                     )
                 };
-                assert_eq!(brief(ours), brief(theirs), "{} component {index}", example.id);
+                assert_eq!(
+                    brief(ours),
+                    brief(theirs),
+                    "{} component {index}",
+                    example.id
+                );
                 assert_eq!(ours, theirs, "{} component {index}", example.id);
             }
             let wires = |circuit: &Circuit| -> BTreeSet<(Point, Point)> {
@@ -514,7 +527,10 @@ mod tests {
         }
         // The swap flag exchanges the op-amp inputs.
         let plain = import("a 0 16 64 16 0");
-        assert_eq!(terminals(&plain.nodes[0]), [Point(0, 0), Point(0, 40), Point(80, 20)]);
+        assert_eq!(
+            terminals(&plain.nodes[0]),
+            [Point(0, 0), Point(0, 40), Point(80, 20)]
+        );
         let swapped = import("a 0 16 64 16 1");
         assert_eq!(terminals(&swapped.nodes[0])[0], Point(0, 40));
     }

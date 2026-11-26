@@ -37,7 +37,7 @@ Original build `5e3e6e4` is a JVM program. Craft Anything’s native string and 
 | Maximum-speed clock threshold | `RealTimeClock.handleEvent PC 0x0024–0x003d; RealTimeClock$ThreadRunner.lambda$new$1 PC 0x002d–0x004c and lambda$new$0 PC 0x0000–0x0016` | If the computed half-period is zero (frequency above 500,000 Hz), run without a real-time target, toggling once per settled update. |
 | Quarter-turn rotation | `TransformRotate.<init> entry (class code starts at 0x504); TransformRotate.transform entry (class code starts at 0x5f8)` | Each rotation advances a quarter-turn and transforms pin coordinates around the component anchor. |
 | Rectangle default size | `Keys.<clinit> PC 0x0c36–0x0c59 (class code starts at 0x4936); RectShape.drawTo entry (class code starts at 0xfd0)` | Rectangles start with three intervals to a side and have no pins. |
-| Circuit encoding | `Circuit.save PC 0x0000–0x0020 (class code starts at 0x4a4f); Circuit.getxStream entry (class code starts at 0x44b7)` | Supported .dig documents use the version-1 XML structure with visual elements, attributes, and wire endpoints. |
+| Circuit encoding | `Circuit.save PC 0x0000–0x0020 (class code starts at 0x4a4f); Circuit.getxStream entry (class code starts at 0x44b7)` | The importer reads .dig documents in the version-1 XML structure with visual elements, attributes, and wire endpoints. Circuits are saved in the native format described in [docs/file-format.md](docs/file-format.md). |
 | Grid snap formula | `CircuitComponent.raster PC 0x0009–0x0023 (class code starts at 0xd670)` | Exact half-grid ties go toward positive infinity. |
 | Unsigned bus mask | `Bits.mask PC 0x0000–0x000f (class code starts at 0x765); ObservableValue.getValueBits entry (class code starts at 0x15d4)` | The 64-bit case avoids shifting by 64. |
 | Ordinary single-bit input click | `InputShape$InputInteractor.lambda$clicked$0 PC 0x0047–0x0051 (class code starts at 0x1617)` | A click changes the live input and keeps its saved default. |
@@ -98,7 +98,7 @@ A port containing both driven and floating bits reports an unresolved value, bec
 | Subcircuit public input pins | `Circuit.getInputNames, ev_c1d5a57fc79a6a55a23519a6a67456c799cfbb5de146d66842d755ba4fe95f36` | The parent supplies inputs and clocks for each instance. Labeled outputs carry the results out. |
 | Subcircuit instance behavior | `ElementTypeDescriptionCustom.getModelCreator, ev_7c9c306afa11d1cd4918622267fbc68d02b6a31abfc9be40aa23a4d18d14c162` | Each linked definition has separate simulated registers and nets per placement. The port resolves simple and named custom pin layouts. |
 
-Subcircuits reference saved Digital files. The port supports the default and simple symbols and uses custom pin positions when the definition specifies them. Digital’s generic scripts, other specialized pin layouts, and LED persistence are outside the implemented subset.
+An imported circuit embeds the Digital files it references as subcircuit definitions. The port supports the default and simple symbols and uses custom pin positions when the definition specifies them. Digital’s generic scripts, other specialized pin layouts, and LED persistence are outside the implemented subset.
 
 LEDs are passive indicators. A driven nonzero bus lights the lamp, while a zero or floating bus leaves it dark. Color is stored with the component. See `LEDShape.drawTo` PC 0x0009–0x0022, evidence `ev_9e118a4cc863f5de91aba031e0f46547e60e64dfe62586317ec47c37310d0b11`.
 
@@ -143,9 +143,9 @@ outputs unknown on division by zero. Both have built-in examples.
 | 74xx package pinouts | `Installed lib/DIL Chips/74xx definitions, including 74283.dig, 7486.dig, and 74175.dig; TI SN74LS640 datasheet` | The library uses independently implemented gate networks with pin numbers observed in the supplied definitions. |
 | Asynchronous flip-flop controls | `FlipflopDAsync.readInputs at 0x9e9, ev_828b8af7ec45d1a3e0f74ba0dc107fb01c1e320f8f3be8d6f2370f976e8c01f5` | The 74175 uses a shared active-low clear and a rising-edge clock. |
 
-Custom subcircuits save their package layout as Digital’s DIL shape, with pin numbers attached to the associated inputs, outputs, and clocks. The chip display setting for individual primitives is specific to Logic Workbench. The built-in chips are ideal digital models with VCC and GND shown for reference. The original PowerSupply node checks the rail values at runtime (readInputs at 0x9e4).
+Custom subcircuits store their package layout as a DIL symbol, matching Digital’s DIL shape, with pin numbers attached to the associated inputs, outputs, and clocks. The chip display setting for individual primitives is specific to Logic Workbench. The built-in chips are ideal digital models with VCC and GND shown for reference. The original PowerSupply node checks the rail values at runtime (readInputs at 0x9e4).
 
-Pin spacing can be changed for a placed chip or set as the default for a custom package. The setting is a Logic Workbench extension to the Digital format. Standard two-step layouts retain the original pin positions.
+Pin spacing can be changed for a placed chip or set as the default for a custom package. The setting is stored in the native format and has no Digital counterpart. Standard two-step layouts retain the original pin positions.
 
 The **74HC595** has separate rising-edge shift and storage clocks. Active-low
 `SRCLR#` clears the shift stages, and `OE#` disables only the parallel bus.

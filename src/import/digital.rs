@@ -63,8 +63,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                     let mut splitter = node.splitter.take();
                     if let Some(attrs) = child(element, "elementAttributes") {
                         for entry in attrs.children().filter(roxmltree::Node::is_element) {
-                            let mut fields =
-                                entry.children().filter(roxmltree::Node::is_element);
+                            let mut fields = entry.children().filter(roxmltree::Node::is_element);
                             if let (Some(key), Some(value)) =
                                 (fields.next().and_then(|n| n.text()), fields.next())
                             {
@@ -79,12 +78,8 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                     {
                                         let spec = splitter.as_mut().unwrap();
                                         match key {
-                                            "Input Splitting" => {
-                                                spec.inputs = value_text.into()
-                                            }
-                                            "Output Splitting" => {
-                                                spec.outputs = value_text.into()
-                                            }
+                                            "Input Splitting" => spec.inputs = value_text.into(),
+                                            "Output Splitting" => spec.outputs = value_text.into(),
                                             _ => {
                                                 spec.spacing = value_text
                                                     .parse::<i32>()
@@ -104,9 +99,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                     "commonCathode" if node.kind == Kind::SevenSegment => {
                                         node.display.common = value_text == "true"
                                     }
-                                    "commonConnectionType"
-                                        if node.kind == Kind::SevenSegment =>
-                                    {
+                                    "commonConnectionType" if node.kind == Kind::SevenSegment => {
                                         node.display.anode = value_text == "anode"
                                     }
                                     "Color" if node.kind.light_color() => {
@@ -132,8 +125,8 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                         if node.kind == Kind::Subcircuit
                                             && value_text == "true" =>
                                     {
-                                        node.module = crate::chips::find(id)
-                                            .map(crate::chips::definition);
+                                        node.module =
+                                            crate::chips::find(id).map(crate::chips::definition);
                                     }
                                     PIN_SPACING_KEY
                                         if node.kind == Kind::Subcircuit
@@ -145,10 +138,11 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                         node.chip_view = value_text == "true";
                                     }
                                     "pinNumber" if node.kind.public_port() => {
-                                        node.pin_number =
-                                            value_text.trim().parse::<u16>().ok().filter(
-                                                |&n| (1..=MAX_PACKAGE_PINS).contains(&n),
-                                            );
+                                        node.pin_number = value_text
+                                            .trim()
+                                            .parse::<u16>()
+                                            .ok()
+                                            .filter(|&n| (1..=MAX_PACKAGE_PINS).contains(&n));
                                         if node.pin_number.is_none() {
                                             report.dropped(id, key);
                                         }
@@ -163,15 +157,14 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                             let name = pin.text().unwrap_or_default();
                                             let index = if node.kind.fan_in() {
                                                 name.strip_prefix("In_")
-                                                    .and_then(|number| {
-                                                        number.parse::<usize>().ok()
-                                                    })
+                                                    .and_then(|number| number.parse::<usize>().ok())
                                                     .filter(|number| (1..=62).contains(number))
                                                     .map(|number| number - 1)
                                             } else {
-                                                node.kind.inverted_pin_names().iter().position(
-                                                    |&pin| !pin.is_empty() && pin == name,
-                                                )
+                                                node.kind
+                                                    .inverted_pin_names()
+                                                    .iter()
+                                                    .position(|&pin| !pin.is_empty() && pin == name)
                                             };
                                             if let Some(index) = index {
                                                 node.async_invert |= 1 << index;
@@ -184,9 +177,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                     "withEnable" if node.kind == Kind::TFlipFlop => {
                                         node.with_enable = value_text != "false";
                                     }
-                                    "Label"
-                                        if !matches!(node.kind, Kind::Note | Kind::Tunnel) =>
-                                    {
+                                    "Label" if !matches!(node.kind, Kind::Note | Kind::Tunnel) => {
                                         node.label = value_text.into()
                                     }
                                     "Description" if node.kind == Kind::Note => {
@@ -237,10 +228,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                     }
                                     "AddrBits"
                                         if node.kind.writable_memory()
-                                            || matches!(
-                                                node.kind,
-                                                Kind::Rom | Kind::RomDual
-                                            ) =>
+                                            || matches!(node.kind, Kind::Rom | Kind::RomDual) =>
                                     {
                                         node.address_bits = value_text
                                             .parse::<u8>()
@@ -272,12 +260,9 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                         }
                                     }
                                     "Data" if node.kind == Kind::Eeprom => {
-                                        node.ram_image =
-                                            Some(Arc::new(RomImage::from_xml(value)?));
+                                        node.ram_image = Some(Arc::new(RomImage::from_xml(value)?));
                                     }
-                                    "splitterSpreading"
-                                        if node.kind == Kind::BusTransceiver =>
-                                    {
+                                    "splitterSpreading" if node.kind == Kind::BusTransceiver => {
                                         node.bus_spacing =
                                             value_text.parse::<u8>().unwrap_or(1).clamp(1, 16);
                                     }
@@ -362,10 +347,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                         node.flip_selector = value_text == "true"
                                     }
                                     "InDefault"
-                                        if matches!(
-                                            node.kind,
-                                            Kind::Input | Kind::DipSwitch
-                                        ) =>
+                                        if matches!(node.kind, Kind::Input | Kind::DipSwitch) =>
                                     {
                                         node.initial =
                                             value.attribute("v").and_then(number).unwrap_or(0);
@@ -396,9 +378,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                         node.delay_cycles =
                                             value_text.parse::<u16>().unwrap_or(1).clamp(1, 20);
                                     }
-                                    "logicraftDelayCycles"
-                                        if node.kind == Kind::DelayedBuffer =>
-                                    {
+                                    "logicraftDelayCycles" if node.kind == Kind::DelayedBuffer => {
                                         node.delay_cycles = value_text
                                             .parse::<i32>()
                                             .unwrap_or(1)
@@ -418,25 +398,19 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                                 *SPEAKER_BUFFER_MS.end(),
                                             );
                                     }
-                                    "logicraftMatrixWidth"
-                                        if node.kind == Kind::MatrixDisplay =>
-                                    {
+                                    "logicraftMatrixWidth" if node.kind == Kind::MatrixDisplay => {
                                         node.matrix.width = value_text
                                             .parse::<u16>()
                                             .unwrap_or(node.matrix.width)
                                             .clamp(1, MAX_MATRIX_SIZE);
                                     }
-                                    "logicraftMatrixHeight"
-                                        if node.kind == Kind::MatrixDisplay =>
-                                    {
+                                    "logicraftMatrixHeight" if node.kind == Kind::MatrixDisplay => {
                                         node.matrix.height = value_text
                                             .parse::<u16>()
                                             .unwrap_or(node.matrix.height)
                                             .clamp(1, MAX_MATRIX_SIZE);
                                     }
-                                    "logicraftMatrixDepth"
-                                        if node.kind == Kind::MatrixDisplay =>
-                                    {
+                                    "logicraftMatrixDepth" if node.kind == Kind::MatrixDisplay => {
                                         if let Ok(depth) = value_text.parse::<u8>()
                                             && MatrixSettings::DEPTHS
                                                 .iter()
@@ -455,10 +429,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                         };
                                     }
                                     "logicraftTerminal"
-                                        if matches!(
-                                            node.kind,
-                                            Kind::Terminal | Kind::Keyboard
-                                        ) =>
+                                        if matches!(node.kind, Kind::Terminal | Kind::Keyboard) =>
                                     {
                                         node.terminal = TerminalSettings::decode(value_text)
                                             .unwrap_or_default();
@@ -480,11 +451,10 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                         };
                                     }
                                     "logicraftButtonCycles" if node.kind.button() => {
-                                        node.button.cycles =
-                                            value_text.parse::<u16>().unwrap_or(1).clamp(
-                                                *BUTTON_CYCLES.start(),
-                                                *BUTTON_CYCLES.end(),
-                                            );
+                                        node.button.cycles = value_text
+                                            .parse::<u16>()
+                                            .unwrap_or(1)
+                                            .clamp(*BUTTON_CYCLES.start(), *BUTTON_CYCLES.end());
                                     }
                                     "runRealTime" if node.kind == Kind::Clock => {
                                         node.realtime = value_text == "true"
@@ -493,25 +463,21 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                         node.wide = value_text == "true"
                                     }
                                     "RectWidth" if node.kind == Kind::Rectangle => {
-                                        node.dimensions.0 =
-                                            value_text.parse::<i32>().unwrap_or(3).clamp(
-                                                *RECTANGLE_SIZE.start(),
-                                                *RECTANGLE_SIZE.end(),
-                                            );
+                                        node.dimensions.0 = value_text
+                                            .parse::<i32>()
+                                            .unwrap_or(3)
+                                            .clamp(*RECTANGLE_SIZE.start(), *RECTANGLE_SIZE.end());
                                     }
                                     "RectHeight" if node.kind == Kind::Rectangle => {
-                                        node.dimensions.1 =
-                                            value_text.parse::<i32>().unwrap_or(3).clamp(
-                                                *RECTANGLE_SIZE.start(),
-                                                *RECTANGLE_SIZE.end(),
-                                            );
+                                        node.dimensions.1 = value_text
+                                            .parse::<i32>()
+                                            .unwrap_or(3)
+                                            .clamp(*RECTANGLE_SIZE.start(), *RECTANGLE_SIZE.end());
                                     }
                                     "logicraftRectStroke" if node.kind == Kind::Rectangle => {
                                         node.rectangle.stroke = parse_rgba(value_text);
                                     }
-                                    "logicraftRectStrokeWidth"
-                                        if node.kind == Kind::Rectangle =>
-                                    {
+                                    "logicraftRectStrokeWidth" if node.kind == Kind::Rectangle => {
                                         node.rectangle.stroke_width = value_text
                                             .parse::<u8>()
                                             .unwrap_or(1)
@@ -544,8 +510,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                         if let (Kind::Analog(part), Ok(position)) =
                                             (node.kind, value_text.parse::<u64>())
                                         {
-                                            node.initial =
-                                                position.min(part.max_switch_position());
+                                            node.initial = position.min(part.max_switch_position());
                                         }
                                     }
                                     "logicraftAnalogGeometry"
@@ -556,10 +521,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                                 .split_whitespace()
                                                 .map(|pair| {
                                                     let (x, y) = pair.split_once(',')?;
-                                                    Some(Point(
-                                                        x.parse().ok()?,
-                                                        y.parse().ok()?,
-                                                    ))
+                                                    Some(Point(x.parse().ok()?, y.parse().ok()?))
                                                 })
                                                 .collect();
                                             if let Some(pins) = pins {
@@ -685,8 +647,7 @@ fn attribute<'a, 'input>(
 fn read_symbol(attributes: roxmltree::Node<'_, '_>, symbol: &mut Symbol, report: &mut Report) {
     for entry in attributes.children().filter(roxmltree::Node::is_element) {
         let mut fields = entry.children().filter(roxmltree::Node::is_element);
-        let (Some(key), Some(value)) = (fields.next().and_then(|n| n.text()), fields.next())
-        else {
+        let (Some(key), Some(value)) = (fields.next().and_then(|n| n.text()), fields.next()) else {
             continue;
         };
         let text = value.text().unwrap_or_default();
@@ -746,7 +707,6 @@ fn coordinate(node: roxmltree::Node<'_, '_>, name: &str) -> Option<i32> {
         .ok()
         .filter(|v| v.abs_diff(0) <= 1_000_000)
 }
-
 
 pub struct Loader {
     library: PathBuf,

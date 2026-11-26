@@ -283,7 +283,11 @@ impl Writer<'_> {
                 None => object.push(("file", original_id.clone().into())),
             }
         } else {
-            put!("element", original_id.as_str(), default.original_id.as_str());
+            put!(
+                "element",
+                original_id.as_str(),
+                default.original_id.as_str()
+            );
         }
         put!("label", label.as_str(), "");
         put!("rotation", *rotation, default.rotation);
@@ -309,7 +313,11 @@ impl Writer<'_> {
                 object.push(("extra", values.into()));
             }
             if let Some(pins) = analog.geometry() {
-                let pins: Vec<Value> = pins[..part.terminals()].iter().copied().map(point).collect();
+                let pins: Vec<Value> = pins[..part.terminals()]
+                    .iter()
+                    .copied()
+                    .map(point)
+                    .collect();
                 object.push(("geometry", pins.into()));
             }
         } else {
@@ -337,7 +345,11 @@ impl Writer<'_> {
         if let Some(bidirectional) = bidirectional {
             object.push(("bidirectional", (*bidirectional).into()));
         }
-        put!("avoidActiveLow", *avoid_active_low, default.avoid_active_low);
+        put!(
+            "avoidActiveLow",
+            *avoid_active_low,
+            default.avoid_active_low
+        );
         put!("invertedPins", *async_invert, default.async_invert, integer);
         put!("invertOutput", *invert_output, default.invert_output);
         put!("enable", *with_enable, default.with_enable);
@@ -362,9 +374,12 @@ impl Writer<'_> {
             default.number_format,
             |format| Value::from(number_format_id(format))
         );
-        put!("pinLayout", *pin_layout, default.pin_layout, |layout: PinLayout| {
-            Value::from(layout.id())
-        });
+        put!(
+            "pinLayout",
+            *pin_layout,
+            default.pin_layout,
+            |layout: PinLayout| { Value::from(layout.id()) }
+        );
         if let Some(number) = pin_number {
             object.push(("pinNumber", (*number).into()));
         }
@@ -394,7 +409,10 @@ impl Writer<'_> {
                 value.insert("depth".into(), matrix.depth.into());
             }
             if matrix.protocol != fresh.protocol {
-                value.insert("protocol".into(), matrix_protocol_id(matrix.protocol).into());
+                value.insert(
+                    "protocol".into(),
+                    matrix_protocol_id(matrix.protocol).into(),
+                );
             }
             object.push(("matrix", value.into()));
         }
@@ -632,7 +650,10 @@ fn write_document(circuit: &Circuit, directory: Option<&Path>) -> String {
         next += 1;
     }
     let mut out = String::new();
-    let _ = writeln!(out, "{{\n  \"format\": \"{FORMAT}\",\n  \"version\": {VERSION},");
+    let _ = writeln!(
+        out,
+        "{{\n  \"format\": \"{FORMAT}\",\n  \"version\": {VERSION},"
+    );
     write_body(&mut out, top, "  ", !bodies.is_empty());
     if !bodies.is_empty() {
         out.push_str("  \"definitions\": {\n");
@@ -818,8 +839,7 @@ impl Scope<'_> {
                 return Err(format!("The definition “{name}” contains itself."));
             }
             Some(slot @ Definition::Pending(_)) => {
-                let Definition::Pending(value) = std::mem::replace(slot, Definition::Active)
-                else {
+                let Definition::Pending(value) = std::mem::replace(slot, Definition::Active) else {
                     unreachable!()
                 };
                 let result = self.nested(|scope| {
@@ -1219,17 +1239,15 @@ impl Scope<'_> {
                     )? {
                         settings.step_ns = step as u32;
                     }
-                    if let Some(trapezoidal) = simulation.choice(
-                        "integration",
-                        &[true, false],
-                        |trapezoidal| {
+                    if let Some(trapezoidal) =
+                        simulation.choice("integration", &[true, false], |trapezoidal| {
                             if trapezoidal {
                                 "trapezoidal"
                             } else {
                                 "backwardEuler"
                             }
-                        },
-                    )? {
+                        })?
+                    {
                         settings.trapezoidal = trapezoidal;
                     }
                     simulation.finish()?;
@@ -1639,7 +1657,11 @@ mod tests {
             width: 7,
             pin_count: 16,
             pin_spacing: 3,
-            custom_pins: [("A".to_owned(), Point(0, 20)), ("Q".to_owned(), Point(80, 0))].into(),
+            custom_pins: [
+                ("A".to_owned(), Point(0, 20)),
+                ("Q".to_owned(), Point(80, 0)),
+            ]
+            .into(),
         };
         assert_eq!(reread(&circuit), circuit);
         circuit.symbol.layout = SymbolLayout::Unsupported("LAYOUT".into());
@@ -1753,7 +1775,10 @@ mod tests {
         let top_path = folder.path().join("Top.logicraft");
         top.save(&top_path).unwrap();
         let text = std::fs::read_to_string(&top_path).unwrap();
-        assert!(text.contains("\"file\": \"parts/Leaf.logicraft\""), "{text}");
+        assert!(
+            text.contains("\"file\": \"parts/Leaf.logicraft\""),
+            "{text}"
+        );
         assert!(!text.contains("definitions"));
         let reopened = Circuit::load(&top_path).unwrap();
         assert_eq!(reopened.unsupported(), 0);
@@ -1761,7 +1786,9 @@ mod tests {
 
         std::fs::write(
             &leaf,
-            document(r#""components":[{"kind":"subcircuit","at":[0,0],"file":"../Top.logicraft"}]"#),
+            document(
+                r#""components":[{"kind":"subcircuit","at":[0,0],"file":"../Top.logicraft"}]"#,
+            ),
         )
         .unwrap();
         let cyclic = Circuit::load(&top_path).unwrap();
@@ -1773,31 +1800,85 @@ mod tests {
         for (text, reason) in [
             ("".to_owned(), "not valid JSON"),
             ("[]".to_owned(), "not a Logicraft circuit"),
-            ("{\"format\":\"other\",\"version\":1}".to_owned(), "not a Logicraft circuit"),
-            ("{\"format\":\"logicraft\"}".to_owned(), "no valid format version"),
-            ("{\"format\":\"logicraft\",\"version\":0}".to_owned(), "no valid format version"),
-            ("{\"format\":\"logicraft\",\"version\":2}".to_owned(), "newer file format"),
-            ("{\"format\":\"logicraft\",\"version\":1}".to_owned(), "needs a “domain”"),
+            (
+                "{\"format\":\"other\",\"version\":1}".to_owned(),
+                "not a Logicraft circuit",
+            ),
+            (
+                "{\"format\":\"logicraft\"}".to_owned(),
+                "no valid format version",
+            ),
+            (
+                "{\"format\":\"logicraft\",\"version\":0}".to_owned(),
+                "no valid format version",
+            ),
+            (
+                "{\"format\":\"logicraft\",\"version\":2}".to_owned(),
+                "newer file format",
+            ),
+            (
+                "{\"format\":\"logicraft\",\"version\":1}".to_owned(),
+                "needs a “domain”",
+            ),
             (document("\"extra\":1"), "Unknown property “extra”"),
             (document("\"components\":{}"), "“components”"),
             (document("\"components\":[1]"), "must be an object"),
             (document("\"components\":[{}]"), "needs a “kind”"),
-            (document("\"components\":[{\"kind\":\"warp\",\"at\":[0,0]}]"), "Unknown component kind"),
-            (document("\"components\":[{\"kind\":\"and\"}]"), "“at” is missing"),
-            (document("\"components\":[{\"kind\":\"and\",\"at\":[0]}]"), "“at”"),
-            (document("\"components\":[{\"kind\":\"and\",\"at\":[0,1e9]}]"), "“at”"),
-            (document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"bitz\":2}]"), "Unknown property “bitz”"),
-            (document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"bits\":\"x\"}]"), "“bits”"),
-            (document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"bits\":-1}]"), "“bits”"),
-            (document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"wide\":1}]"), "“wide”"),
-            (document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"shiftMode\":\"up\"}]"), "“shiftMode”"),
-            (document("\"components\":[{\"kind\":\"rom\",\"at\":[0,0],\"rom\":\"zz\"}]"), "“rom”"),
-            (document("\"components\":[{\"kind\":\"subcircuit\",\"at\":[0,0]}]"), "exactly one of"),
-            (document("\"components\":[{\"kind\":\"analog.resistor\",\"at\":[0,0]}]"), "another execution kernel"),
+            (
+                document("\"components\":[{\"kind\":\"warp\",\"at\":[0,0]}]"),
+                "Unknown component kind",
+            ),
+            (
+                document("\"components\":[{\"kind\":\"and\"}]"),
+                "“at” is missing",
+            ),
+            (
+                document("\"components\":[{\"kind\":\"and\",\"at\":[0]}]"),
+                "“at”",
+            ),
+            (
+                document("\"components\":[{\"kind\":\"and\",\"at\":[0,1e9]}]"),
+                "“at”",
+            ),
+            (
+                document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"bitz\":2}]"),
+                "Unknown property “bitz”",
+            ),
+            (
+                document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"bits\":\"x\"}]"),
+                "“bits”",
+            ),
+            (
+                document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"bits\":-1}]"),
+                "“bits”",
+            ),
+            (
+                document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"wide\":1}]"),
+                "“wide”",
+            ),
+            (
+                document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"shiftMode\":\"up\"}]"),
+                "“shiftMode”",
+            ),
+            (
+                document("\"components\":[{\"kind\":\"rom\",\"at\":[0,0],\"rom\":\"zz\"}]"),
+                "“rom”",
+            ),
+            (
+                document("\"components\":[{\"kind\":\"subcircuit\",\"at\":[0,0]}]"),
+                "exactly one of",
+            ),
+            (
+                document("\"components\":[{\"kind\":\"analog.resistor\",\"at\":[0,0]}]"),
+                "another execution kernel",
+            ),
             (document("\"wires\":[[0,0,1]]"), "“wires”"),
             (document("\"wires\":[[0,0,1,\"2\"]]"), "“wires”"),
             (document("\"simulation\":{}"), "“simulation”"),
-            (document("\"symbol\":{\"shape\":1}"), "Unknown property “shape”"),
+            (
+                document("\"symbol\":{\"shape\":1}"),
+                "Unknown property “shape”",
+            ),
         ] {
             let error = Circuit::from_json(&text).expect_err(&text);
             assert!(error.contains(reason), "{text}\n→ {error}");
@@ -1815,13 +1896,21 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            (circuit.nodes[0].bits, circuit.nodes[0].inputs, circuit.nodes[0].rotation),
+            (
+                circuit.nodes[0].bits,
+                circuit.nodes[0].inputs,
+                circuit.nodes[0].rotation
+            ),
             (64, 2, 3)
         );
         assert_eq!(circuit.nodes[1].initial, 0xfedc_ba98_7654_3210);
         assert_eq!(circuit.nodes[2].initial, u64::MAX);
         assert_eq!(circuit.wires, [Wire(Point(0, 0), Point(20, 0))]);
-        assert!(circuit.to_json().contains("\"initial\": \"0xfedcba9876543210\""));
+        assert!(
+            circuit
+                .to_json()
+                .contains("\"initial\": \"0xfedcba9876543210\"")
+        );
     }
 
     #[test]
@@ -1830,9 +1919,15 @@ mod tests {
         assert!(text.starts_with(
             "{\n  \"format\": \"logicraft\",\n  \"version\": 1,\n  \"domain\": \"digital\",\n  \"components\": [\n    { \"kind\": \"input\", \"at\": [0, 0], \"label\": \"A\", \"initial\": 1 },\n"
         ), "{text}");
-        assert!(text.ends_with("    [260, 140, 380, 140]\n  ]\n}\n"), "{text}");
+        assert!(
+            text.ends_with("    [260, 140, 380, 140]\n  ]\n}\n"),
+            "{text}"
+        );
         let empty = Circuit::default().to_json();
-        assert!(empty.ends_with("  \"components\": [],\n  \"wires\": []\n}\n"), "{empty}");
+        assert!(
+            empty.ends_with("  \"components\": [],\n  \"wires\": []\n}\n"),
+            "{empty}"
+        );
         assert!(serde_json::from_str::<Value>(&text).is_ok());
     }
 }

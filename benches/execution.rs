@@ -19,6 +19,10 @@ mod circuit;
 mod displays;
 #[path = "../src/examples.rs"]
 mod examples;
+#[path = "../src/format.rs"]
+mod format;
+#[path = "../src/import.rs"]
+mod import;
 #[path = "../src/keypad.rs"]
 mod keypad;
 #[path = "../src/matrix.rs"]
@@ -37,10 +41,6 @@ mod sdcard;
 mod sim;
 #[path = "../src/spi.rs"]
 mod spi;
-#[path = "../src/format.rs"]
-mod format;
-#[path = "../src/import.rs"]
-mod import;
 #[path = "../src/subcircuit.rs"]
 mod subcircuit;
 #[path = "../src/terminal.rs"]
