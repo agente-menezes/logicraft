@@ -312,8 +312,11 @@ impl Writer<'_> {
                 let values: Vec<f64> = (0..extras).map(|index| analog.extra(index)).collect();
                 object.push(("extra", values.into()));
             }
+            if analog.throw_count() != fresh.throw_count() {
+                object.push(("throws", analog.throw_count().into()));
+            }
             if let Some(pins) = analog.geometry() {
-                let pins: Vec<Value> = pins[..part.terminals()]
+                let pins: Vec<Value> = pins[..analog.pins(part).len()]
                     .iter()
                     .copied()
                     .map(point)
@@ -986,6 +989,12 @@ impl Scope<'_> {
             if let Some(value) = members.real("seriesResistance")? {
                 node.analog.set_series_resistance(value);
             }
+            // The throw count sets how many terminals the geometry describes.
+            if let Some(throws) = members.clamped("throws", 2, 255)?
+                && part == AnalogPart::Spdt
+            {
+                node.analog.set_throw_count(throws as u8);
+            }
             if let Some(extra) = members.take("extra") {
                 let values = extra
                     .as_array()
@@ -1010,7 +1019,7 @@ impl Scope<'_> {
             }
             if let Some(position) = members.unsigned("initial")? {
                 node.initial = if part.mechanical() {
-                    position.min(part.max_switch_position())
+                    position.min(node.analog.max_switch_position(part))
                 } else if part == AnalogPart::Switch {
                     position.min(1)
                 } else {
@@ -1495,7 +1504,7 @@ mod tests {
     /// FNV-1a of every kind identifier. See `kind_identifiers_are_unique_and_pinned`.
     const KIND_IDS_HASH: u64 = 831_166_495_859_630_443;
     /// FNV-1a of every kind's default component. See `defaults_are_pinned`.
-    const DEFAULTS_HASH: u64 = 13_832_750_280_038_858_385;
+    const DEFAULTS_HASH: u64 = 10_882_691_666_293_374_924;
 
     #[test]
     fn defaults_are_pinned() {
@@ -1545,11 +1554,14 @@ mod tests {
                 node.analog
                     .set_extra(part, index, (field.min + field.max) / 3.0);
             }
-            let pins: Vec<Point> = (0..part.terminals() as i32)
+            if part == AnalogPart::Spdt {
+                node.analog.set_throw_count(5);
+            }
+            let pins: Vec<Point> = (0..node.analog.pins(part).len() as i32)
                 .map(|index| Point(index * 40, index * -20))
                 .collect();
             node.analog.set_geometry(part, &pins);
-            node.initial = part.max_switch_position().min(1);
+            node.initial = node.analog.max_switch_position(part).min(1);
             return node;
         }
         node.bits = 13;

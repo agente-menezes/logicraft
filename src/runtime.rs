@@ -430,7 +430,7 @@ impl Engine {
                 let Kind::Analog(part) = node.kind else {
                     return;
                 };
-                let positions = part.toggle_positions();
+                let positions = node.analog.toggle_positions(part);
                 if positions == 0 {
                     return;
                 }
@@ -1094,6 +1094,20 @@ mod tests {
         assert_eq!(shortened.trace_times.len(), HISTORY_LENGTH);
         assert_eq!(shortened.trace.back(), full.trace.back());
         assert_eq!(shortened.trace_times.back(), full.trace_times.back());
+    }
+
+    #[test]
+    fn multi_throw_switch_cycles_through_its_configured_positions() {
+        let mut circuit = Circuit::analog_circuit();
+        let mut switch = Node::new(Kind::Analog(AnalogPart::Spdt), Point(0, 0), "");
+        switch.analog.set_throw_count(4);
+        circuit.nodes.push(switch);
+        let mut runtime = Runtime::manual(circuit);
+        for expected in [1, 2, 3, 0] {
+            runtime.send(Command::ToggleAnalogSwitch(0));
+            let frame = current(&runtime);
+            assert_eq!(frame.analog.as_ref().unwrap().switches[0], Some(expected));
+        }
     }
 
     #[test]

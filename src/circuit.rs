@@ -823,6 +823,10 @@ impl Kind {
             Self::Note => "Place a text label on the canvas.",
             Self::Rectangle => "Outline a group of components.",
             Self::Test => "Test data from the original circuit.",
+            Self::Analog(AnalogPart::Current) => "Drive a constant current between two terminals.",
+            Self::Analog(AnalogPart::Spdt) => {
+                "Connect one common pin to one of 2–10 throws. Click to change position."
+            }
             Self::Analog(_) => "Place this part and connect its terminals.",
             Self::Other => "This part is preserved when saving. Its behavior is unavailable here.",
         }
@@ -1505,8 +1509,9 @@ impl Node {
         }
         if let Kind::Analog(part) = self.kind {
             let geometry = self.analog.geometry();
-            return part
-                .pins()
+            return self
+                .analog
+                .pins(part)
                 .iter()
                 .enumerate()
                 .map(|(i, &(default, name))| {

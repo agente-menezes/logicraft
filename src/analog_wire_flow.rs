@@ -161,7 +161,7 @@ impl Branch {
         let i = self.last_current;
         if self.kind == Part::TappedTransformer {
             let [upper, _, lower, _] = self.state;
-            return [i, -i, upper, lower - upper, -lower, 0.0];
+            return padded_currents([i, -i, upper, lower - upper, -lower]);
         }
         if self.kind == Part::Relay {
             let pairs = self.relay_pairs();
@@ -170,14 +170,21 @@ impl Branch {
             let second = difference(pairs[1], solution) * b;
             let return_current =
                 |index: usize| difference([pairs[index][1], None], solution) * 1e-6;
-            return [
+            return padded_currents([
                 i,
                 -i,
                 first + second,
                 return_current(0) - first,
                 return_current(1) - second,
-                0.0,
-            ];
+            ]);
+        }
+        if self.kind == Part::Spdt {
+            let mut currents = [0.0; PORTS];
+            if self.closed {
+                currents[0] = i;
+                currents[self.position.unwrap() as usize + 1] = -i;
+            }
+            return currents;
         }
         let first = match self.kind {
             Part::Potentiometer => {
@@ -185,7 +192,6 @@ impl Branch {
                 let b = difference(pins, solution) * conductance;
                 [i, b, -i - b, 0.0]
             }
-            Part::Spdt if self.closed && self.position == Some(1) => [i, 0.0, -i, 0.0],
             Part::OpAmp | Part::Comparator => [0.0, 0.0, i, 0.0],
             Part::Schmitt | Part::InvertingSchmitt | Part::DelayBuffer | Part::TriStateBuffer => {
                 [0.0, i, 0.0, 0.0]
@@ -229,8 +235,12 @@ impl Branch {
             part if part.terminals() == 1 => [i, 0.0, 0.0, 0.0],
             _ => [i, -i, 0.0, 0.0],
         };
-        let mut currents = [0.0; PORTS];
-        currents[..first.len()].copy_from_slice(&first);
-        currents
+        padded_currents(first)
     }
+}
+
+fn padded_currents<const N: usize>(values: [f64; N]) -> [f64; PORTS] {
+    let mut currents = [0.0; PORTS];
+    currents[..N].copy_from_slice(&values);
+    currents
 }

@@ -4,7 +4,7 @@ Choose **File → New analog circuit**. The canvas, component list, editing tool
 
 - Use the Inspector to configure a part and read its terminal voltages and signed branch current. Click **Plot**, or right-click a wire or terminal, to add a trace to the analog scope. The scope compares up to four signals, with shared time and separate voltage and current scales. Hover over a sample to read its values, or use **Export CSV** to save the visible recording.
 - Choose **View options → Analog signal display** to switch between voltage colour and moving electrons. The speed control changes the animation from 0.25× to 4×. Dots follow electron direction along wires and component leads and freeze when simulation is paused. Enable **Also show voltage colours** to see voltage on branches that draw no current, such as ideal op-amp inputs. An ideal wire loop stays plain where its individual branch currents are indeterminate.
-- Click a switch on the canvas to change its live state. **Start closed** sets the saved reset state.
+- Click a switch on the canvas to change its live state. **Start closed** sets the saved reset state for an on/off switch. For a **Multi-throw switch**, use **Throws** to choose 2–10 contacts and **Start position** to choose which one connects to common when the circuit opens. The **DC current source** is under **Supplies & ground**.
 - Use **Solver** to change the fixed time step or integration method. Pause and step through one integration step at a time. Editing the circuit starts a fresh simulation, while a live switch event preserves charge, current and time.
 
 ## Solver and source
@@ -49,7 +49,7 @@ Run `cargo bench --locked --bench execution -- --analog` to reproduce the analog
 | --- | --- |
 | DC, AC, square and adjustable rails, square, triangle, sawtooth and pulse sources, and frequency sweep | `ts/VoltageElm.ts`, `ts/RailElm.ts`, `ts/VarRailElm.ts`, `ts/SweepElm.ts` |
 | Potentiometer, photoresistor and NTC thermistor | `ts/PotElm.ts`, `ts/LDRElm.ts`, `ts/ThermistorNTCElm.ts` |
-| SPDT, momentary and voltage-controlled switches | `ts/Switch2Elm.ts`, `ts/PushSwitchElm.ts`, `ts/AnalogSwitchElm.ts` |
+| Multi-throw, momentary and voltage-controlled switches | `ts/Switch2Elm.ts`, `ts/PushSwitchElm.ts`, `ts/AnalogSwitchElm.ts` |
 | LED and Zener diode | `ts/LEDElm.ts`, `ts/ZenerElm.ts`, `ts/Diode.ts`, `ts/DiodeModel.ts` |
 | NPN and PNP models with forward and reverse transport | `ts/TransistorElm.ts`, `ts/TransistorModel.ts` |
 | N- and P-channel MOSFETs with cutoff, linear and saturation regions, channel-length modulation and a source-tied body diode | `ts/MosfetElm.ts`, `ts/MosfetModel.ts` |

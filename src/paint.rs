@@ -99,6 +99,12 @@ pub(crate) fn one_line(
     painter.layout_job(job)
 }
 
+fn port_display_capacity(node: &Node) -> Option<u8> {
+    // Standard sizes keep neighboring ports aligned while leaving room for wide buses.
+    matches!(node.kind, Kind::Input | Kind::Output)
+        .then(|| node.bits.clamp(8, 64).next_power_of_two())
+}
+
 fn signal_card(
     painter: &Painter,
     bbox: Rect,
@@ -120,24 +126,35 @@ fn signal_card(
     } else {
         available
     };
+    let reserved_width = port_display_capacity(node).map_or(0.0, |capacity| {
+        let format = match node.number_format {
+            NumberFormat::Automatic => NumberFormat::Hexadecimal,
+            format => format,
+        };
+        let digit_width = painter.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
+        digit_width * format.max_digits(capacity) as f32
+    });
     let value = one_line(painter, &full, font, tint, badge_limit - margin);
+    let badge_width = (reserved_width + margin)
+        .min(badge_limit)
+        .max(value.size().x + margin);
     let badge_center = if horizontal {
         pos2(
-            bbox.right() - margin - (value.size().x + margin) / 2.0,
+            bbox.right() - margin - badge_width / 2.0,
             bbox.center().y,
         )
     } else {
         bbox.center() + vec2(0.0, (bbox.height() * 0.17).min(17.0 * zoom))
     };
-    let badge = Rect::from_center_size(badge_center, value.size() + vec2(margin, 4.0 * zoom));
+    let badge = Rect::from_center_size(badge_center, vec2(badge_width, value.size().y + 4.0 * zoom));
     painter.rect_filled(badge, 4.0, tint.gamma_multiply(0.19));
-    painter.galley(
-        Align2::CENTER_CENTER
-            .anchor_size(badge_center, value.size())
-            .min,
-        value,
-        tint,
-    );
+    let value_pos = if horizontal {
+        Align2::RIGHT_CENTER
+            .anchor_size(badge.right_center() - vec2(margin / 2.0, 0.0), value.size())
+    } else {
+        Align2::CENTER_CENTER.anchor_size(badge_center, value.size())
+    };
+    painter.galley(value_pos.min, value, tint);
 
     let name = one_line(
         painter,
@@ -401,20 +418,22 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
             Point(x - 5, (y + 11).max(top + 34)),
         );
     }
-    let bus_space = match node.bits {
+    let port_capacity = port_display_capacity(node);
+    let layout_bits = port_capacity.unwrap_or(node.bits);
+    let bus_space = match layout_bits {
         2..=12 => 26,
         13.. => 42,
         _ => 0,
     };
-    let layout_format = if matches!(node.kind, Kind::Input | Kind::Output) {
+    let layout_format = if port_capacity.is_some() {
         NumberFormat::Binary
     } else {
         node.number_format
     };
     // Reserve the widest value so changing the number format cannot resize a port.
-    let badge_width = layout_format.max_digits(node.bits) as i32 * 7;
+    let badge_width = layout_format.max_digits(layout_bits) as i32 * 7;
     let bus_space = bus_space.max((badge_width + 48 - 63).max(0));
-    let half_height = if node.rotation % 2 != 0 && node.bits > 1 {
+    let half_height = if node.rotation % 2 != 0 && layout_bits > 1 {
         25
     } else {
         17
@@ -542,15 +561,20 @@ fn analog_body_bounds(node: &Node, part: AnalogPart) -> (Point, Point) {
         part,
         AnalogPart::Spdt | AnalogPart::AnalogSwitchSpdt | AnalogPart::MakeBeforeBreak
     ) {
-        let output = (b + pins[2]) * 0.5;
-        let pivot = a + (output - a) * 0.35;
-        let first = b + (pivot - b) * 0.34;
-        let second = pins[2] + (pivot - pins[2]) * 0.34;
+        let last = if part == AnalogPart::AnalogSwitchSpdt {
+            3
+        } else {
+            pins.len()
+        };
+        let (pivot, contact) = switch_contacts(a.to_pos2(), b.to_pos2(), pins[last - 1].to_pos2());
+        let (min, max) = pins[1..last]
+            .iter()
+            .map(|&pin| contact(pin.to_pos2()))
+            .fold((pivot, pivot), |(min, max), point| {
+                (min.min(point), max.max(point))
+            });
         let margin = vec2(4.0, 4.0);
-        (
-            pivot.min(first).min(second) - margin,
-            pivot.max(first).max(second) + margin,
-        )
+        (min.to_vec2() - margin, max.to_vec2() + margin)
     } else {
         let center = if matches!(part, AnalogPart::OpAmp | AnalogPart::Comparator) {
             (midpoint + pins[2]) * 0.5
@@ -3150,27 +3174,32 @@ mod tests {
     fn signal_cards_keep_their_geometry_and_align_mixed_formats() {
         for kind in [Kind::Input, Kind::Output] {
             let mut node = Node::new(kind, Point(0, 0), "");
-            for bits in [1, 10, 16, 64] {
-                node.bits = bits;
-                for rotation in 0..4 {
-                    node.rotation = rotation;
-                    node.number_format = NumberFormat::Binary;
+            for rotation in 0..4 {
+                node.rotation = rotation;
+                let mut narrower = None;
+                for (min, max) in [(1, 8), (9, 16), (17, 32), (33, 64)] {
+                    node.bits = max;
                     let expected = local_bounds(&node);
-                    for format in NumberFormat::ALL {
-                        node.number_format = format;
-                        assert_eq!(local_bounds(&node), expected);
-                        assert_eq!(node.pins()[0].offset, Point(0, 0));
+                    assert_ne!(narrower, Some(expected));
+                    narrower = Some(expected);
+                    for bits in min..=max {
+                        node.bits = bits;
+                        for format in NumberFormat::ALL {
+                            node.number_format = format;
+                            assert_eq!(local_bounds(&node), expected);
+                            assert_eq!(node.pins()[0].offset, Point(0, 0));
+                        }
                     }
                 }
             }
         }
 
-        let signal = Signal::Bits(50, 10);
         let rows = [
-            ("DEC", NumberFormat::Decimal),
-            ("BIN", NumberFormat::Binary),
-            ("HEX", NumberFormat::Hexadecimal),
-            ("OCT", NumberFormat::Octal),
+            ("DEC", NumberFormat::Decimal, 50, 8),
+            ("BIN", NumberFormat::Binary, 12, 4),
+            ("HEX", NumberFormat::Hexadecimal, 50, 8),
+            ("A", NumberFormat::Hexadecimal, 7, 4),
+            ("OCT", NumberFormat::Octal, 50, 8),
         ];
         for (width, zoom) in [(940.0, 0.75), (1352.0, 1.17)] {
             let ctx = egui::Context::default();
@@ -3184,9 +3213,10 @@ mod tests {
                         origin: pos2(100.0, 100.0),
                         zoom,
                     };
-                    for (row, (label, format)) in rows.into_iter().enumerate() {
+                    for (row, (label, format, value, bits)) in rows.into_iter().enumerate() {
+                        let signal = Signal::Bits(value, bits);
                         let mut output = Node::new(Kind::Output, Point(0, row as i32 * 60), label);
-                        output.bits = 10;
+                        output.bits = bits;
                         output.number_format = format;
                         node(ui.painter(), &view, &output, signal, false, false, |_| {
                             signal
@@ -3204,8 +3234,8 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             let mut right = None;
-            for (_, format) in rows {
-                let value = signal.display_as(format);
+            for (_, format, value, bits) in rows {
+                let value = Signal::Bits(value, bits).display_as(format);
                 let text = letters
                     .iter()
                     .find(|text| text.galley.text() == value)
@@ -3214,6 +3244,16 @@ mod tests {
                 let reference = *right.get_or_insert(edge);
                 assert!((edge - reference).abs() < 0.75);
             }
+            let badges: Vec<_> = frame
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Rect(rect) if rect.fill == MINT.gamma_multiply(0.19) => Some(rect.rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(badges.len(), rows.len());
+            assert!((badges[2].width() - badges[3].width()).abs() < 0.75);
         }
     }
 }
@@ -3620,12 +3660,18 @@ pub fn analog_node(
     } else {
         None
     };
-    let name = if node.label.is_empty() {
-        part.symbol()
+    let throws = node.analog.throw_count();
+    let name = if !node.label.is_empty() {
+        std::borrow::Cow::Borrowed(node.label.as_str())
+    } else if part == AnalogPart::Spdt && throws > 2 {
+        std::borrow::Cow::Owned(format!("SP{throws}T"))
     } else {
-        &node.label
+        std::borrow::Cow::Borrowed(part.symbol())
     };
-    let caption = value.map_or_else(|| name.to_owned(), |value| format!("{name}  {value}"));
+    let caption = match value {
+        Some(value) => format!("{name}  {value}"),
+        None => name.into_owned(),
+    };
     let label_at_side = part == AnalogPart::Ground
         || part.terminals() == 2 && (pins[0].y - pins[1].y).abs() > (pins[0].x - pins[1].x).abs();
     let (position, align) =
@@ -3678,6 +3724,11 @@ fn analog_between(
     analog_symbol(painter, at, scale, stroke, leads, part, closed);
 }
 
+fn switch_contacts(common: Pos2, first: Pos2, last: Pos2) -> (Pos2, impl Fn(Pos2) -> Pos2) {
+    let pivot = common.lerp(first.lerp(last, 0.5), 0.35);
+    (pivot, move |pin| pin.lerp(pivot, 0.34))
+}
+
 fn analog_multiport(
     painter: &Painter,
     pins: &[Pos2],
@@ -3726,32 +3777,31 @@ fn analog_multiport(
         part,
         AnalogPart::Spdt | AnalogPart::AnalogSwitchSpdt | AnalogPart::MakeBeforeBreak
     ) {
-        let output = pins[1] + (pins[2] - pins[1]) * 0.5;
-        let axis = (output - pins[0]).normalized();
-        let pivot = pins[0] + (output - pins[0]) * 0.35;
-        let contacts = [
-            pins[1] + (pivot - pins[1]) * 0.34,
-            pins[2] + (pivot - pins[2]) * 0.34,
-        ];
-        leads[0].draw(painter, [pins[0], pivot]);
-        for i in 0..2 {
-            leads[i + 1].draw(painter, [pins[i + 1], contacts[i]]);
-            painter.circle(contacts[i], zoom.clamp(1.5, 4.0), BG, leads[i + 1].stroke);
-        }
-        if part == AnalogPart::MakeBeforeBreak && position % 2 == 1 {
-            for contact in contacts {
-                painter.line_segment([pivot, contact], leads[0].stroke);
-            }
+        let last = if part == AnalogPart::AnalogSwitchSpdt {
+            3
         } else {
-            let contact = if part == AnalogPart::MakeBeforeBreak {
-                position / 2
-            } else {
-                position
-            };
-            let lever = contacts
-                .get(contact as usize)
-                .copied()
-                .unwrap_or(pivot + axis * size);
+            pins.len()
+        };
+        let (pivot, contact_at) = switch_contacts(pins[0], pins[1], pins[last - 1]);
+        let axis = (pivot - pins[0]).normalized();
+        let contact_index = if part == AnalogPart::MakeBeforeBreak {
+            position / 2
+        } else {
+            position
+        };
+        let mut lever = pivot + axis * size;
+        leads[0].draw(painter, [pins[0], pivot]);
+        for i in 1..last {
+            let contact = contact_at(pins[i]);
+            leads[i].draw(painter, [pins[i], contact]);
+            painter.circle(contact, zoom.clamp(1.5, 4.0), BG, leads[i].stroke);
+            if part == AnalogPart::MakeBeforeBreak && position % 2 == 1 {
+                painter.line_segment([pivot, contact], leads[0].stroke);
+            } else if (i - 1) as u64 == contact_index {
+                lever = contact;
+            }
+        }
+        if part != AnalogPart::MakeBeforeBreak || position % 2 == 0 {
             painter.line_segment([pivot, lever], leads[0].stroke);
         }
         painter.circle(pivot, zoom.clamp(1.5, 4.0), BG, leads[0].stroke);

@@ -61,6 +61,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                         node.bits = 1;
                     }
                     let mut splitter = node.splitter.take();
+                    let mut analog_geometry = None;
                     if let Some(attrs) = child(element, "elementAttributes") {
                         for entry in attrs.children().filter(roxmltree::Node::is_element) {
                             let mut fields = entry.children().filter(roxmltree::Node::is_element);
@@ -507,27 +508,27 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                         }
                                     }
                                     "logicraftAnalogPosition" if matches!(node.kind, Kind::Analog(part) if part.mechanical()) => {
-                                        if let (Kind::Analog(part), Ok(position)) =
-                                            (node.kind, value_text.parse::<u64>())
-                                        {
-                                            node.initial = position.min(part.max_switch_position());
+                                        if let Ok(position) = value_text.parse() {
+                                            node.initial = position;
+                                        }
+                                    }
+                                    "logicraftAnalogThrows"
+                                        if node.kind == Kind::Analog(AnalogPart::Spdt) =>
+                                    {
+                                        if let Ok(count) = value_text.parse() {
+                                            node.analog.set_throw_count(count);
                                         }
                                     }
                                     "logicraftAnalogGeometry"
                                         if matches!(node.kind, Kind::Analog(_)) =>
                                     {
-                                        if let Kind::Analog(part) = node.kind {
-                                            let pins: Option<Vec<_>> = value_text
-                                                .split_whitespace()
-                                                .map(|pair| {
-                                                    let (x, y) = pair.split_once(',')?;
-                                                    Some(Point(x.parse().ok()?, y.parse().ok()?))
-                                                })
-                                                .collect();
-                                            if let Some(pins) = pins {
-                                                node.analog.set_geometry(part, &pins);
-                                            }
-                                        }
+                                        analog_geometry = value_text
+                                            .split_whitespace()
+                                            .map(|pair| {
+                                                let (x, y) = pair.split_once(',')?;
+                                                Some(Point(x.parse().ok()?, y.parse().ok()?))
+                                            })
+                                            .collect::<Option<Vec<_>>>();
                                     }
                                     key if key.starts_with("logicraftAnalogExtra")
                                         && matches!(node.kind, Kind::Analog(_)) =>
@@ -565,6 +566,15 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                     }
                                 }
                             }
+                        }
+                    }
+                    // Throw count, position and geometry can arrive in any order.
+                    if let Kind::Analog(part) = node.kind {
+                        if part.mechanical() {
+                            node.initial = node.initial.min(node.analog.max_switch_position(part));
+                        }
+                        if let Some(pins) = analog_geometry {
+                            node.analog.set_geometry(part, &pins);
                         }
                     }
                     node.splitter = splitter.map(|spec| {
