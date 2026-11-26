@@ -3,6 +3,7 @@ use crate::analog::format_quantity;
 use crate::paint::{
     BG, BORDER, DIM, Icon, MINT, MINT_BG, MUTED, PANEL, SURFACE, TEXT, icon, label,
 };
+use eframe::egui::emath::GuiRounding;
 use eframe::egui::{
     self, Align, Align2, Color32, Context, FontId, Frame, Id, Layout, Margin, Pos2, Rect, Response,
     RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
@@ -225,35 +226,59 @@ pub(crate) fn segments<T: Copy + PartialEq>(
     value: &mut T,
     options: &[(T, &str, &str)],
 ) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        ui.spacing_mut().interact_size.x = 0.0;
-        ui.spacing_mut().button_padding = vec2(4.0, 2.0);
-        let width =
-            (ui.available_width() - 3.0 * (options.len() - 1) as f32) / options.len() as f32;
-        for &(option, title, hint) in options {
-            let selected = *value == option;
-            let button = egui::Button::new(RichText::new(title).size(11.5).color(if selected {
-                MINT
-            } else {
-                TEXT
-            }))
-            .fill(if selected { MINT_BG } else { SURFACE })
-            .stroke(Stroke::new(
-                1.0,
-                if selected {
-                    MINT.gamma_multiply(0.45)
-                } else {
-                    BORDER
-                },
-            ))
-            .selected(selected);
-            let response: Response = ui.add_sized([width, 24.0], button).on_hover_text(hint);
-            if response.clicked() {
-                *value = option;
-            }
+    const GAP: f32 = 4.0;
+    let (strip, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    let width = (strip.width() + GAP) / options.len() as f32;
+    for (index, &(option, title, hint)) in options.iter().enumerate() {
+        let left = strip.left() + width * index as f32;
+        let rect = Rect::from_min_max(
+            pos2(left, strip.top()),
+            pos2(left + (width - GAP).max(0.0), strip.bottom()),
+        )
+        .round_ui();
+        let segment = ui.interact(rect, response.id.with(index), Sense::click());
+        if segment.clicked() {
+            *value = option;
         }
-    });
+        let selected = *value == option;
+        let fill = if selected {
+            MINT_BG
+        } else if segment.hovered() {
+            BORDER
+        } else {
+            SURFACE
+        };
+        let outline = if selected || segment.has_focus() {
+            MINT.gamma_multiply(0.45)
+        } else {
+            BORDER
+        };
+        ui.painter().rect(
+            rect,
+            5.0,
+            fill,
+            Stroke::new(1.0, outline),
+            StrokeKind::Inside,
+        );
+        label(
+            ui.painter(),
+            rect.center(),
+            Align2::CENTER_CENTER,
+            title,
+            11.5,
+            if selected { MINT } else { TEXT },
+        );
+        segment.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::RadioButton,
+                ui.is_enabled(),
+                selected,
+                title,
+            )
+        });
+        segment.on_hover_text(hint);
+    }
 }
 
 pub(crate) fn card_frame(fill: Color32, radius: u8, margin: Margin) -> Frame {
@@ -373,17 +398,18 @@ pub(crate) fn icon_button(
     bar_button_sized(ui, symbol, "", vec2(25.0, 24.0), selected, enabled, tooltip)
 }
 
-pub(crate) fn settings_window<T>(
+pub(crate) fn settings_window<T, A>(
     ctx: &Context,
     id: Id,
     title: &str,
     default_pos: Pos2,
     width: f32,
     open: &mut bool,
+    actions: impl FnOnce(&mut Ui) -> A,
     contents: impl FnOnce(&mut Ui) -> T,
-) -> Option<T> {
+) -> Option<(A, T)> {
     let style = ctx.style_of(egui::Theme::Dark);
-    let (value, close) = egui::Window::new(title)
+    let (actions, value, close) = egui::Window::new(title)
         .id(id)
         .open(open)
         .default_pos(default_pos)
@@ -401,18 +427,19 @@ pub(crate) fn settings_window<T>(
         )
         .show(ctx, |ui| {
             ui.set_width(width);
-            let close = ui
+            let (actions, close) = ui
                 .horizontal(|ui| {
                     ui.label(RichText::new(title).size(15.0).strong().color(TEXT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        icon_button(
+                        let close = icon_button(
                             ui,
                             Icon::Close,
                             false,
                             true,
                             &format!("Close {}", title.to_lowercase()),
                         )
-                        .clicked()
+                        .clicked();
+                        (actions(ui), close)
                     })
                     .inner
                 })
@@ -422,14 +449,14 @@ pub(crate) fn settings_window<T>(
             inactive.bg_fill = SURFACE;
             inactive.weak_bg_fill = SURFACE;
             inactive.bg_stroke = Stroke::new(1.0, BORDER);
-            (contents(ui), close)
+            (actions, contents(ui), close)
         })
         .and_then(|response| response.inner)?;
     if close {
         *open = false;
         ctx.request_repaint();
     }
-    Some(value)
+    Some((actions, value))
 }
 
 #[cfg(test)]

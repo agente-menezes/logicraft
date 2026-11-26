@@ -4,8 +4,8 @@ use crate::bus::Splitter;
 use crate::chips;
 use crate::circuit::{
     BUTTON_CYCLES, ButtonMode, Circuit, CircuitEdit, GRID, Kind, MAX_DELAY_CYCLES,
-    MAX_RECTANGLE_STROKE, Node, NumberFormat, Point, RECTANGLE_SIZE, ShiftMode, Signal, mask,
-    number,
+    MAX_PACED_CLOCK_HZ, MAX_RECTANGLE_STROKE, Node, NumberFormat, Point, RECTANGLE_SIZE, ShiftMode,
+    Signal, mask, number,
 };
 use crate::examples::Example;
 use crate::keycapture;
@@ -17,7 +17,9 @@ use crate::paint::{
     SURFACE, TEXT, TOP, View, icon, label, mono, signal_color,
 };
 use crate::rom::{MAX_ADDRESS_BITS, RomImage};
-use crate::runtime::{Command, Runtime, SAMPLE_INTERVAL, SimulationFrame, TruthTask};
+use crate::runtime::{
+    Command, DEFAULT_DIGITAL_KERNEL, Runtime, SAMPLE_INTERVAL, SimulationFrame, TruthTask,
+};
 use crate::scene::{Scene, world_pos};
 use crate::sim::{Kernel, SignalView, TruthTable};
 use crate::snapshot;
@@ -26,8 +28,7 @@ use crate::terminal::{self, KeyboardMode, TelnetStatus};
 use crate::timing::{self, TimingView};
 use crate::ui::{
     bar_button, bar_button_sized, card_frame, divider, icon_button, panel_frame, property_row,
-    section, segments, settings_card, settings_group_title, settings_row, settings_window, text,
-    visible_rows,
+    section, segments, settings_card, settings_row, settings_window, text, visible_rows,
 };
 use eframe::egui::{
     self, Align, Align2, Color32, Context, FontId, Frame, Key, Layout, Margin, Painter,
@@ -42,6 +43,8 @@ use std::time::{Duration, Instant};
 #[path = "workbench/analog.rs"]
 mod analog_ui;
 
+#[path = "workbench/example_browser.rs"]
+mod example_browser;
 #[path = "workbench/memory.rs"]
 mod memory;
 
@@ -73,6 +76,7 @@ enum Action {
     AnalogExample(crate::analog::examples::Example),
     Open,
     Example(Example),
+    InstalledExample(usize),
     OpenModule(usize),
     Quit,
 }
@@ -101,6 +105,7 @@ const DIGITAL_COMPONENT_GROUPS: &[(&str, &[Kind], Library)] = {
                 Input,
                 Button,
                 ResetButton,
+                StartupReset,
                 DipSwitch,
                 DigitKeypad,
                 Keyboard,
@@ -113,6 +118,9 @@ const DIGITAL_COMPONENT_GROUPS: &[(&str, &[Kind], Library)] = {
             "Outputs & displays",
             &[
                 Led,
+                RgbLed,
+                PolarityLed,
+                LightBulb,
                 LedArray,
                 MatrixDisplay,
                 Probe,
@@ -123,11 +131,15 @@ const DIGITAL_COMPONENT_GROUPS: &[(&str, &[Kind], Library)] = {
             ],
             Library::Io,
         ),
-        ("Interfaces & audio", &[Terminal, Speaker], Library::Io),
+        (
+            "Interfaces & audio",
+            &[Terminal, ParallelTerminal, Speaker],
+            Library::Io,
+        ),
         ("Logic gates", Kind::GATES, Library::Gates),
         (
             "Buffers & drivers",
-            &[Buffer, DelayedBuffer, Driver],
+            &[Buffer, DelayedBuffer, PropagationDelay, Driver],
             Library::Gates,
         ),
         (
@@ -135,9 +147,11 @@ const DIGITAL_COMPONENT_GROUPS: &[(&str, &[Kind], Library)] = {
             &[
                 Mux,
                 PriorityEncoder,
+                PinPriorityEncoder,
                 Demux,
                 Decoder,
                 Splitter,
+                BusTransceiver,
                 Tunnel,
                 BitSelect,
             ],
@@ -146,13 +160,25 @@ const DIGITAL_COMPONENT_GROUPS: &[(&str, &[Kind], Library)] = {
         (
             "Arithmetic & bits",
             &[
-                Add, Subtract, Multiply, Divide, Compare, Negate, BitCount, BitExtend, Shift,
+                Add,
+                Subtract,
+                Multiply,
+                Divide,
+                DigitalDivide,
+                Compare,
+                Negate,
+                BitCount,
+                BitExtend,
+                Shift,
+                Prng,
             ],
             Library::More,
         ),
         (
             "Flip-flops & latches",
-            &[Dff, DffAsync, JkFlipFlop, TFlipFlop, DLatch, SrLatch],
+            &[
+                Dff, DffAsync, JkFlipFlop, JkAsync, TFlipFlop, DLatch, SrLatch, SrFlipFlop,
+            ],
             Library::More,
         ),
         (
@@ -162,15 +188,35 @@ const DIGITAL_COMPONENT_GROUPS: &[(&str, &[Kind], Library)] = {
         ),
         (
             "Processors & memory",
-            &[Mos6502, RegisterBank, Sram, Rom, SdCard],
+            &[
+                Mos6502,
+                RegisterBank,
+                Sram,
+                RamAsync,
+                RamDual,
+                RamBlock,
+                RamDualAccess,
+                RamSingle,
+                RamSelected,
+                Eeprom,
+                Rom,
+                RomDual,
+                LookupTable,
+                SdCard,
+            ],
             Library::More,
         ),
         (
             "Power & pulls",
-            &[Ground, Power, PullUp, PullDown],
+            &[Ground, Power, PowerCheck, PullUp, PullDown],
             Library::More,
         ),
-        ("Annotations", &[Note, Rectangle], Library::More),
+        (
+            "Diodes & links",
+            &[DiodeForward, DiodeBackward, Fuse],
+            Library::More,
+        ),
+        ("Annotations", &[Note, Rectangle, NoConnect], Library::More),
     ]
 };
 
@@ -648,6 +694,7 @@ pub struct Workbench {
     rate: SimulationRate,
     notice: Option<String>,
     pending: Option<Action>,
+    example_browser: example_browser::Browser,
     live_input: Option<LiveInput>,
     memory_viewer: Option<memory::Viewer>,
     instruction_window: Option<(u64, String)>,
@@ -716,7 +763,7 @@ impl Workbench {
             example: Some(example),
             path: None,
             running: true,
-            kernel: Kernel::default(),
+            kernel: DEFAULT_DIGITAL_KERNEL,
             tool: Tool::Select,
             selected: Some(Selected::Node(2)),
             library: Library::All,
@@ -760,6 +807,7 @@ impl Workbench {
             rate: SimulationRate::default(),
             notice: None,
             pending: None,
+            example_browser: example_browser::Browser::default(),
             live_input: None,
             memory_viewer: None,
             instruction_window: None,
@@ -829,14 +877,22 @@ impl Workbench {
     }
 
     fn open_path(&mut self, path: PathBuf) {
-        match Circuit::load(&path) {
+        let state_machine = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("fsm"));
+        let loaded = if state_machine {
+            crate::digital_fsm::load(&path)
+        } else {
+            Circuit::load(&path)
+        };
+        match loaded {
             Ok(circuit) => {
                 let title = path
                     .file_stem()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                self.load(circuit, title, Some(path));
+                self.load(circuit, title, (!state_machine).then_some(path));
             }
             Err(message) => self.notice = Some(format!("Could not open circuit. {message}")),
         }
@@ -892,6 +948,17 @@ impl Workbench {
                 }
                 ctx.request_repaint();
             }
+            Action::InstalledExample(index) => {
+                if let Some(catalog) = &self.example_browser.catalog {
+                    let title = catalog.entries[index].display_title.clone();
+                    match catalog.load(index) {
+                        Ok(circuit) => self.load(circuit, title, None),
+                        Err(error) => {
+                            self.notice = Some(format!("Could not open {title}. {error}"))
+                        }
+                    }
+                }
+            }
             Action::OpenModule(i) => {
                 if let Some(module) = self
                     .circuit
@@ -904,7 +971,7 @@ impl Workbench {
             }
             Action::Open => {
                 if let Some(file) = rfd::FileDialog::new()
-                    .add_filter("Logicraft circuits", &["dig", "logicraft"])
+                    .add_filter("Circuits and state machines", &["dig", "logicraft", "fsm"])
                     .pick_file()
                 {
                     self.open_path(file);
@@ -1233,6 +1300,7 @@ impl Workbench {
                     });
                 }
             }
+            Signal::PartialBus { .. } => text(ui, signal.display(), 13.0, signal_color(signal)),
             Signal::Z => text(ui, "High impedance (Z)", 13.0, signal_color(signal)),
             Signal::Unknown => text(ui, "Unknown (X)", 13.0, signal_color(signal)),
             Signal::Conflict => text(ui, "Conflicting signal", 13.0, signal_color(signal)),
@@ -2173,6 +2241,9 @@ impl Workbench {
             });
         }
         if self.pending.is_none() {
+            if let Some(index) = self.example_browser.show(&ctx) {
+                self.action(Action::InstalledExample(index), &ctx);
+            }
             self.live_input_dialog(&ctx);
             self.chip_layout_dialog(&ctx);
             self.finder_dialog(&ctx);
@@ -2676,17 +2747,32 @@ impl Workbench {
                             (clock_menu.rect.right() - width).max(ui.ctx().content_rect().left()),
                             clock_menu.rect.bottom() + 7.0,
                         );
-                        let dismiss = settings_window(
+                        let (add, dismiss) = settings_window(
                             ui.ctx(),
                             ui.id().with("clock settings"),
                             "Clocks",
                             origin,
                             width,
                             &mut open,
+                            |ui| {
+                                bar_button_sized(
+                                    ui,
+                                    Icon::Plus,
+                                    "Add clock",
+                                    vec2(99.0, 24.0),
+                                    false,
+                                    true,
+                                    "Place a clock on the canvas",
+                                )
+                                .clicked()
+                            },
                             |ui| self.clock_panel(ui),
                         )
-                        .unwrap_or(false);
-                        self.clocks_open = open && !dismiss;
+                        .unwrap_or_default();
+                        if add {
+                            self.change_tool(Tool::Place(Kind::Clock));
+                        }
+                        self.clocks_open = open && !dismiss && !add;
                     }
                 }
                 if run_button(ui, self.running).clicked() {
@@ -2698,20 +2784,6 @@ impl Workbench {
     }
 
     fn clock_panel(&mut self, ui: &mut Ui) -> bool {
-        if bar_button_sized(
-            ui,
-            Icon::Plus,
-            "Add clock",
-            vec2(ui.available_width(), 28.0),
-            false,
-            true,
-            "Place a clock on the canvas",
-        )
-        .clicked()
-        {
-            self.change_tool(Tool::Place(Kind::Clock));
-            return true;
-        }
         let indices: Vec<_> = self
             .circuit
             .nodes
@@ -2737,7 +2809,7 @@ impl Workbench {
                             ui,
                             |ui| {
                                 ui.horizontal(|ui| {
-                                    settings_group_title(ui, &name);
+                                    ui.label(RichText::new(&name).size(13.0).strong().color(TEXT));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         select = icon_button(
                                             ui,
@@ -2984,8 +3056,13 @@ impl Workbench {
         }
     }
 
-    fn example_menu(&self, ui: &mut Ui) -> Option<Action> {
+    fn example_menu(&mut self, ui: &mut Ui) -> Option<Action> {
         let mut chosen = None;
+        if ui.button("Digital example library…").clicked() {
+            self.example_browser.open();
+            ui.close();
+        }
+        ui.separator();
         ui.menu_button("Digital", |ui| {
             for &(category, examples) in Example::GROUPS {
                 ui.menu_button(category, |ui| {
@@ -3193,7 +3270,7 @@ impl Workbench {
                         if node.kind == Kind::Mos6502 {
                             self.instruction_button(ui, node, index);
                         }
-                        if node.kind.writable_memory() || node.kind == Kind::Rom {
+                        if node.kind.writable_memory() || node.kind.read_only_memory() {
                             self.memory_button(ui, node, index);
                         } else if node.kind.register_view() && self.view_scope().is_some() {
                             let value = node
@@ -3490,6 +3567,22 @@ impl Workbench {
                     });
             });
             text(ui, draft.matrix.protocol.instructions(), 11.5, MUTED);
+        }
+        if draft.kind == Kind::ParallelTerminal {
+            property_row(ui, "Columns", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut draft.terminal.columns)
+                        .range(crate::terminal::COLUMNS),
+                );
+            });
+            property_row(ui, "Rows", |ui| {
+                ui.add(egui::DragValue::new(&mut draft.terminal.rows).range(crate::terminal::ROWS));
+            });
+        }
+        if draft.kind == Kind::BusTransceiver {
+            property_row(ui, "Pin spacing", |ui| {
+                ui.add(egui::DragValue::new(&mut draft.bus_spacing).range(1..=16));
+            });
         }
         if draft.kind == Kind::Terminal {
             property_row(ui, "Columns", |ui| {
@@ -3808,6 +3901,11 @@ impl Workbench {
                 );
             }
         }
+        if draft.kind == Kind::PropagationDelay {
+            property_row(ui, "Propagation steps", |ui| {
+                ui.add(egui::DragValue::new(&mut draft.delay_cycles).range(1..=20));
+            });
+        }
         if draft.kind == Kind::DelayedBuffer {
             property_row(ui, "Delay", |ui| {
                 ui.add(
@@ -3878,7 +3976,7 @@ impl Workbench {
             });
             text(
                 ui,
-                format!("{} words · Two read ports", 1_usize << draft.address_bits),
+                format!("{} words", 1_usize << draft.address_bits),
                 11.5,
                 MUTED,
             );
@@ -3888,6 +3986,9 @@ impl Workbench {
         }
         if draft.kind.signed_arithmetic() {
             ui.checkbox(&mut draft.signed, "Signed (two’s complement)");
+            if draft.kind == Kind::DigitalDivide && draft.signed {
+                ui.checkbox(&mut draft.remainder_positive, "Nonnegative remainder");
+            }
         }
         if draft.kind == Kind::CounterPreset {
             property_row(ui, "Maximum count", |ui| {
@@ -3951,9 +4052,23 @@ impl Workbench {
             mount_sd_image |=
                 Self::sd_image_status(&self.sample.signals, ui, &draft.sd_card.image, 0, index);
         }
-        if draft.kind == Kind::Rom {
-            property_row(ui, "Address width", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.address_bits).range(1..=MAX_ADDRESS_BITS));
+        if draft.kind.can_blow() {
+            let mut blown = draft.initial != 0;
+            if ui.checkbox(&mut blown, "Blown").changed() {
+                draft.initial = u64::from(blown);
+            }
+        }
+        if draft.kind == Kind::StartupReset {
+            ui.checkbox(&mut draft.invert_output, "Active low");
+        }
+        if draft.kind.read_only_memory() {
+            let (label, range) = if draft.kind == Kind::LookupTable {
+                ("Number of inputs", 2..=20)
+            } else {
+                ("Address width", 1..=MAX_ADDRESS_BITS)
+            };
+            property_row(ui, label, |ui| {
+                ui.add(egui::DragValue::new(&mut draft.address_bits).range(range));
             });
             let capacity = 1_u32 << draft.address_bits;
             let stored = draft.rom.as_ref().map_or(0, |image| image.len());
@@ -4018,16 +4133,25 @@ impl Workbench {
                 ui.add(egui::DragValue::new(&mut draft.inputs).range(2..=62));
             });
         }
-        if draft.kind.has_selector() || draft.kind == Kind::BitSelect {
+        if draft.kind.has_selector()
+            || matches!(draft.kind, Kind::BitSelect | Kind::PinPriorityEncoder)
+        {
             let max = if draft.kind == Kind::BitSelect {
                 crate::circuit::MAX_BIT_INDEX_BITS
             } else {
                 crate::circuit::MAX_SELECTOR_BITS
             };
-            property_row(ui, "Selector width", |ui| {
+            let label = if draft.kind == Kind::PinPriorityEncoder {
+                "Index width"
+            } else {
+                "Selector width"
+            };
+            property_row(ui, label, |ui| {
                 ui.add(egui::DragValue::new(&mut draft.selector_bits).range(1..=max));
             });
-            ui.checkbox(&mut draft.flip_selector, "Selector on top");
+            if draft.kind != Kind::PinPriorityEncoder {
+                ui.checkbox(&mut draft.flip_selector, "Selector on top");
+            }
         }
         if matches!(
             draft.kind,
@@ -4119,7 +4243,7 @@ impl Workbench {
         if original.kind == Kind::Mos6502 {
             self.instruction_button(ui, &original, index);
         }
-        if original.kind.writable_memory() || original.kind == Kind::Rom {
+        if original.kind.writable_memory() || original.kind.read_only_memory() {
             self.memory_button(ui, &original, index);
         }
         if matches!(original.kind, Kind::Register | Kind::ShiftRegister) {
@@ -4303,9 +4427,9 @@ impl Workbench {
         let kind = node.kind;
         if viewer.show(ctx, node, words, editable) {
             if let Some((start, image, startup)) = viewer.patch.take() {
-                if editable && (kind == Kind::Rom || startup) {
+                if editable && (kind.read_only_memory() || startup) {
                     let mut draft = self.circuit.nodes[viewer.index].clone();
-                    let stored = if kind == Kind::Rom {
+                    let stored = if kind.read_only_memory() {
                         &mut draft.rom
                     } else {
                         &mut draft.ram_image
@@ -4667,7 +4791,7 @@ impl Workbench {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name}: {tip}"))
             });
             let response = if toggling {
-                response.on_hover_text(toggling_label(node.frequency))
+                response.on_hover_text(toggling_label(node))
             } else {
                 response.on_hover_text(format!("{tip} · {signal_text}"))
             };
@@ -4711,7 +4835,10 @@ impl Workbench {
                 if active { MINT } else { ORANGE },
             );
             let analog = self.circuit.analog.is_some();
-            if active && (!analog || self.rate.hz > 0.0 && self.sample.analog.as_ref().is_some_and(|sample| sample.active)) {
+            if active
+                && self.rate.hz > 0.0
+                && (!analog || self.sample.analog.as_ref().is_some_and(|sample| sample.active))
+            {
                 ui.label(RichText::new(self.rate.label()).size(12.0).monospace().color(MINT))
                     .on_hover_text(if analog { "Estimated integration steps per second" }
                         else { "Estimated simulation updates per second. Each batch of clock edges or input change counts as one update." });
@@ -5046,8 +5173,12 @@ fn fast_clock(clock: &Node, running: bool) -> bool {
     clock.kind == Kind::Clock && clock.realtime && running && clock.frequency > 30
 }
 
-fn toggling_label(frequency: u32) -> String {
-    format!("Toggling ({})", format_quantity(f64::from(frequency), "Hz"))
+fn toggling_label(clock: &Node) -> String {
+    if clock.clock_unpaced() {
+        "Toggling (maximum speed)".to_owned()
+    } else {
+        format!("Toggling ({})", format_quantity(f64::from(clock.frequency), "Hz"))
+    }
 }
 
 fn clock_controls(
@@ -5070,19 +5201,30 @@ fn clock_controls(
         ],
     );
     if clock.realtime {
-        clock.frequency = clock_number(
-            ui,
-            identity,
-            "Frequency",
-            "Hz",
-            clock.frequency,
-            i32::MAX as u32,
-        );
-        clock.duty = clock_number(ui, identity, "High time", "%", u32::from(clock.duty), 99) as u8;
+        let mut unpaced = clock.clock_unpaced();
+        if ui
+            .checkbox(&mut unpaced, "Maximum speed")
+            .on_hover_text("Advance as fast as the simulator can settle each edge")
+            .changed()
+        {
+            clock.frequency = if unpaced { i32::MAX as u32 } else { 1_000 };
+        }
+        if !unpaced {
+            clock.frequency = clock_number(
+                ui,
+                identity,
+                "Frequency",
+                "Hz",
+                clock.frequency,
+                MAX_PACED_CLOCK_HZ,
+            );
+            clock.duty = clock_number(ui, identity, "High time", "%", u32::from(clock.duty), 99) as u8;
+        }
     }
+    ui.separator();
     ui.horizontal(|ui| {
         if fast_clock(clock, running) {
-            text(ui, toggling_label(clock.frequency), 12.0, MINT);
+            text(ui, toggling_label(clock), 12.0, MINT);
         } else {
             let level = match signal {
                 Signal::Bits(1, 1) => "High (1)",
@@ -5122,14 +5264,58 @@ fn clock_number(
         .filter(|(saved_revision, _)| *saved_revision == revision)
         .map_or_else(|| current.to_string(), |(_, entry)| entry);
     let invalid = settings_row(ui, caption, |ui| {
-        let width = ui.available_width();
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.spacing_mut().interact_size.x = 0.0;
-        let response = ui.add_sized(
-            [(width - 68.0).max(24.0), 24.0],
+        let pending = entry
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .is_some_and(|value| (1..=max).contains(&value) && value != current);
+        let (field, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+        let hint = if unit == "%" {
+            "Percentage of each clock cycle spent high."
+        } else {
+            "Complete high-low cycles per second."
+        };
+        let unit_right = field.right() - 8.0;
+        let action_right = unit_right - 25.0;
+        let inner = Rect::from_min_max(
+            field.min + vec2(8.0, 0.0),
+            pos2(
+                action_right - if pending { 38.0 } else { 0.0 },
+                field.bottom(),
+            ),
+        );
+        ui.painter().rect_filled(field, 5.0, BG);
+        let response = ui.place(
+            inner,
             egui::TextEdit::singleline(&mut entry)
                 .id(id)
-                .horizontal_align(Align::Max),
+                .frame(Frame::NONE)
+                .desired_width(inner.width())
+                .min_size(inner.size())
+                .vertical_align(Align::Center)
+                .margin(Margin::ZERO)
+                .font(FontId::monospace(12.0)),
+        );
+        ui.painter().rect_stroke(
+            field,
+            5.0,
+            Stroke::new(
+                1.0,
+                if response.has_focus() {
+                    MINT.gamma_multiply(0.5)
+                } else {
+                    BORDER
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        label(
+            ui.painter(),
+            pos2(unit_right, field.center().y),
+            Align2::RIGHT_CENTER,
+            unit,
+            11.5,
+            MUTED,
         );
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
@@ -5138,13 +5324,7 @@ fn clock_number(
                 format!("{caption} ({unit})"),
             )
         });
-        let hint = if unit == "%" {
-            "Percentage of each clock cycle spent high."
-        } else {
-            "Complete high-low cycles per second."
-        };
-        ui.label(RichText::new(unit).size(11.5).color(MUTED))
-            .on_hover_text(hint);
+        let response = response.on_hover_text(hint);
         let candidate = entry
             .trim()
             .parse::<u32>()
@@ -5152,13 +5332,17 @@ fn clock_number(
             .filter(|&value| (1..=max).contains(&value));
         let enter = (response.has_focus() || response.lost_focus())
             && ui.input(|input| input.key_pressed(Key::Enter));
-        let set = if candidate.is_some_and(|value| value != current) {
-            ui.add_sized([38.0, 24.0], egui::Button::new("Set").small())
+        let set = pending
+            && ui
+                .place(
+                    Rect::from_min_max(
+                        pos2(action_right - 35.0, field.top() + 2.0),
+                        pos2(action_right, field.bottom() - 2.0),
+                    ),
+                    egui::Button::new(RichText::new("Set").size(11.0).color(MINT)).small(),
+                )
                 .on_hover_text("Apply the value. You can also press Return.")
-                .clicked()
-        } else {
-            false
-        };
+                .clicked();
         if (enter || set)
             && let Some(value) = candidate
         {
@@ -6012,7 +6196,7 @@ impl Workbench {
                         if let Some(clock) = clock {
                             ui.strong(clock.display_label());
                             if fast_clock(clock, self.running) {
-                                text(ui, toggling_label(clock.frequency), 12.0, MINT);
+                                text(ui, toggling_label(clock), 12.0, MINT);
                             }
                             text(ui, "Click to step one edge", 12.0, MUTED);
                         }
@@ -6152,7 +6336,7 @@ impl Workbench {
             let signal = at(wire.0);
             let layer = match signal {
                 Signal::Z => 0,
-                Signal::Unknown => 1,
+                Signal::Unknown | Signal::PartialBus { .. } => 1,
                 Signal::Bits(0, _) => 2,
                 Signal::Bits(_, _) => 3,
                 Signal::Conflict => 4,
@@ -6292,7 +6476,7 @@ impl Workbench {
                 }
             } else {
                 paint::node(painter, view, node, signal, selected, false, at);
-                if node.kind == Kind::Terminal
+                if matches!(node.kind, Kind::Terminal | Kind::ParallelTerminal)
                     && let Some(terminal) =
                         scope.and_then(|scope| self.sample.signals.terminal(scope, index))
                 {
@@ -6887,6 +7071,60 @@ mod tests {
         let from_analog = open_examples(&mut editor);
         assert!(locate(&from_analog, "Digital").is_some());
         assert!(locate(&from_analog, "Analog").is_some());
+        let folder = tempfile::tempdir().unwrap();
+        let folder_a = folder.path().join("sequential");
+        let folder_b = folder.path().join("cmos");
+        std::fs::create_dir(&folder_a).unwrap();
+        std::fs::create_dir(&folder_b).unwrap();
+        for file in [
+            folder_a.join("Counter sample.dig"),
+            folder_a.join("shiftRegister.dig"),
+            folder_b.join("Inverter sample.dig"),
+        ] {
+            std::fs::write(file, "<circuit><version>2</version></circuit>").unwrap();
+        }
+        editor.example_browser.catalog =
+            Some(crate::digital_examples::Catalog::scan(folder.path()).unwrap());
+        let library = locate(&from_analog, "Digital example library…").unwrap();
+        let browser = click(&mut editor, library);
+        assert!(locate(&browser, "Inverter sample").is_some());
+        assert!(locate(&browser, "Choose folder…").is_some());
+        let sequential = locate(&browser, "sequential").unwrap();
+        let filtered = click(&mut editor, sequential);
+        assert!(locate(&filtered, "Inverter sample").is_none());
+        assert!(locate(&filtered, "Shift Register").is_some());
+        let search = locate(&filtered, "Search examples or folders").unwrap();
+        click(&mut editor, search);
+        let searched = frame(&mut editor, vec![egui::Event::Text("counter".into())]);
+        assert!(locate(&searched, "Shift Register").is_none());
+        let entry = locate(&searched, "Counter sample").unwrap();
+        let after = click(&mut editor, entry);
+        assert_eq!(editor.title, "Counter sample");
+        assert!(editor.path.is_none());
+        assert!(editor.circuit.analog.is_none());
+        assert!(locate(&after, "Digital example library").is_none());
+    }
+
+    #[test]
+    fn library_examples_use_the_existing_save_confirmation() {
+        let ctx = Context::default();
+        let mut editor = Workbench::new(&ctx, None, None);
+        let folder = tempfile::tempdir().unwrap();
+        let original = folder.path().join("Counter sample.dig");
+        std::fs::write(&original, "<circuit><version>2</version></circuit>").unwrap();
+        editor.example_browser.catalog =
+            Some(crate::digital_examples::Catalog::scan(folder.path()).unwrap());
+        editor.edit(|circuit| {
+            circuit
+                .nodes
+                .push(Node::new(Kind::Note, Point(0, 0), "edit"))
+        });
+        editor.action(Action::InstalledExample(0), &ctx);
+        assert!(matches!(editor.pending, Some(Action::InstalledExample(0))));
+        editor.perform(Action::InstalledExample(0), &ctx);
+        assert_eq!(editor.title, "Counter sample");
+        assert!(editor.path.is_none());
+        assert!(!editor.dirty());
     }
 
     #[test]
@@ -7116,6 +7354,43 @@ mod tests {
         editor.advance_clocks(1.051);
         assert_eq!(editor.signal(1), Signal::Bits(0, 1));
         assert_eq!(editor.signal(0), Signal::Bits(1, 1));
+    }
+
+    #[test]
+    fn clock_labels_values_and_units_share_aligned_rows() {
+        let context = Context::default();
+        let mut clock = Node::new(Kind::Clock, Point(0, 0), "");
+        clock.realtime = true;
+        clock.frequency = 30;
+        clock.duty = 50;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(310.0, 240.0))),
+                ..Default::default()
+            },
+            |ui| {
+                clock_controls(ui, &mut clock, Signal::Bits(0, 1), false, (0, 0));
+            },
+        );
+        output.textures_delta.clear();
+        let bounds = |name: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|entry| match &entry.shape {
+                    egui::Shape::Text(text) if text.galley.text() == name => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        for (caption, value, unit) in [("Frequency", "30", "Hz"), ("High time", "50", "%")] {
+            let y = bounds(caption).center().y;
+            assert!((bounds(value).center().y - y).abs() < 2.0);
+            assert!((bounds(unit).center().y - y).abs() < 2.0);
+        }
+        assert!((bounds("30").left() - bounds("50").left()).abs() < 1.0);
     }
 
     #[test]

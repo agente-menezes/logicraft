@@ -28,7 +28,7 @@ pub fn signal_color(signal: Signal) -> Color32 {
         Signal::Bits(_, _) => MINT,
         Signal::Z => DIM,
         Signal::Conflict => RED,
-        Signal::Unknown => ORANGE,
+        Signal::Unknown | Signal::PartialBus { .. } => ORANGE,
     }
 }
 
@@ -280,6 +280,18 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
             Point(70, 139),
         );
     }
+    if node.kind == Kind::BusTransceiver {
+        return (
+            Point(4, -8),
+            Point(
+                16,
+                (i32::from(node.bits) - 1) * i32::from(node.bus_spacing) * GRID + GRID,
+            ),
+        );
+    }
+    if node.kind == Kind::PowerCheck {
+        return (Point(8, -9), Point(47, 29));
+    }
     if node.kind == Kind::Tunnel {
         let depth = if node.rotation % 2 == 0 {
             node.label.chars().count().clamp(6, 18) as i32 * 7 + 22
@@ -298,7 +310,7 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
         let Point(width, height) = matrix_screen_size(node);
         return (Point(8, -12), Point(60 + width, (height + 4).max(72)));
     }
-    if node.kind == Kind::Terminal {
+    if matches!(node.kind, Kind::Terminal | Kind::ParallelTerminal) {
         return (Point(8, -12), node.terminal_box_size());
     }
     if node.kind == Kind::DigitKeypad {
@@ -333,6 +345,39 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
     }
     if node.kind == Kind::Speaker {
         return (Point(8, -21), Point(69, 21));
+    }
+    match node.kind {
+        Kind::RgbLed => return (Point(8, -25), Point(43, 25)),
+        Kind::LightBulb => return (Point(8, 4), Point(42, 36)),
+        Kind::PolarityLed => return (Point(8, 11), Point(43, 69)),
+        Kind::DigitalDivide => return (Point(8, -12), Point(52, 32)),
+        Kind::PinPriorityEncoder => {
+            return (
+                Point(8, -12),
+                Point(72, (node.channel_count() - 1) * GRID + 12),
+            );
+        }
+        Kind::StartupReset => return (Point(-42, -13), Point(-7, 13)),
+        Kind::NoConnect => return (Point(-9, -9), Point(9, 9)),
+        Kind::DiodeForward => return (Point(-9, 3), Point(9, 17)),
+        Kind::DiodeBackward => return (Point(-9, -17), Point(9, -3)),
+        Kind::Fuse => return (Point(3, -6), Point(17, 6)),
+        Kind::PropagationDelay => return (Point(7, -13), Point(33, 13)),
+        kind if kind.imported_ram()
+            || matches!(
+                kind,
+                Kind::Prng | Kind::JkAsync | Kind::SrFlipFlop | Kind::RomDual | Kind::LookupTable
+            ) =>
+        {
+            let bottom = node
+                .schematic_pins()
+                .iter()
+                .map(|pin| pin.offset.1)
+                .max()
+                .unwrap_or(0);
+            return (Point(8, -12), Point(52, bottom + 12));
+        }
+        _ => {}
     }
     if node.kind == Kind::Led {
         return (Point(7, -14), Point(41, 14));
@@ -938,6 +983,34 @@ pub fn node(
             let other = map(x.clamp(left, right), target_y);
             painter.line_segment([map(x, y), other], outline);
         }
+    } else if kind == Kind::PowerCheck {
+        let powered = pin_signal(node.pos) == Signal::Bits(1, 1)
+            && pin_signal(node.transform(Point(0, GRID))) == Signal::Bits(0, 1);
+        let tint = if powered { MINT } else { ORANGE };
+        painter.rect(
+            bbox,
+            4.0,
+            gate_fill,
+            Stroke::new(outline.width, tint),
+            StrokeKind::Inside,
+        );
+        for y in [0, GRID] {
+            painter.line_segment([map(0, y), map(8, y)], outline);
+        }
+        mono(
+            painter,
+            bbox.center(),
+            Align2::CENTER_CENTER,
+            "PWR",
+            scale_font(9.0),
+            tint,
+        );
+    } else if kind == Kind::BusTransceiver {
+        painter.rect(bbox, 3.0, gate_fill, outline, StrokeKind::Inside);
+        for pin in node.pins() {
+            let Point(x, y) = pin.offset;
+            painter.line_segment([map(x, y), map(x.clamp(4, 16), y)], outline);
+        }
     } else if kind == Kind::Tunnel {
         let tint = signal_color(signal);
         painter.line_segment([map(0, 0), map(4, 0)], Stroke::new(1.5, tint));
@@ -1060,9 +1133,12 @@ pub fn node(
             scale_font(11.0),
             TEXT,
         );
-    } else if matches!(kind, Kind::Terminal | Kind::Keyboard) {
+    } else if matches!(
+        kind,
+        Kind::Terminal | Kind::ParallelTerminal | Kind::Keyboard
+    ) {
         painter.rect(bbox, 5.0, gate_fill, outline, StrokeKind::Inside);
-        if kind == Kind::Terminal {
+        if matches!(kind, Kind::Terminal | Kind::ParallelTerminal) {
             painter.rect_filled(
                 terminal_rect(view, node),
                 2.0,
@@ -1170,6 +1246,101 @@ pub fn node(
                 Align2::CENTER_BOTTOM,
                 node.display_label(),
                 scale_font(10.5),
+                TEXT,
+            );
+        }
+    } else if matches!(kind, Kind::RgbLed | Kind::LightBulb | Kind::PolarityLed) {
+        let bulb = kind == Kind::LightBulb;
+        let center_y = match kind {
+            Kind::LightBulb => 20,
+            Kind::PolarityLed => 40,
+            _ => 0,
+        };
+        let pins = node.pins();
+        let value_at = |index: usize| pin_signal(node.transform(pins[index].offset));
+        let tint = if kind == Kind::PolarityLed {
+            (value_at(0) == Signal::Bits(1, 1) && value_at(1) == Signal::Bits(0, 1))
+                .then(|| component_color(node))
+        } else if bulb {
+            match (value_at(0), value_at(1)) {
+                (Signal::Bits(a, 1), Signal::Bits(b, 1)) if a != b => Some(component_color(node)),
+                _ => None,
+            }
+        } else {
+            let rgb = [0, 1, 2].map(|index| {
+                if value_at(index) == Signal::Bits(1, 1) {
+                    255
+                } else {
+                    0
+                }
+            });
+            (rgb != [0, 0, 0]).then(|| Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
+        };
+        for (index, pin) in pins.iter().enumerate() {
+            let Point(x, y) = pin.offset;
+            let stroke = Stroke::new(outline.width, signal_color(value_at(index)));
+            painter.line_segment([map(x, y), map(12, y)], stroke);
+            painter.line_segment([map(12, y), map(19, center_y)], stroke);
+        }
+        let center = map(25, center_y);
+        let radius = (12.0 * z).max(3.0);
+        if let Some(tint) = tint {
+            painter.circle_filled(center, radius + 4.0 * z, tint.gamma_multiply(0.18));
+        }
+        painter.circle(center, radius, tint.unwrap_or(SURFACE), outline);
+        if bulb {
+            painter.line_segment([map(20, 15), map(30, 25)], outline);
+            painter.line_segment([map(20, 25), map(30, 15)], outline);
+        }
+        if !node.label.is_empty() {
+            outward_label(painter, node, view, 45, &node.label, scale_font(11.0), TEXT);
+        }
+    } else if matches!(kind, Kind::DiodeForward | Kind::DiodeBackward) {
+        let y = if kind == Kind::DiodeForward { 1 } else { -1 };
+        painter.line_segment([map(0, 0), map(0, 5 * y)], outline);
+        painter.add(Shape::convex_polygon(
+            vec![map(-6, 5 * y), map(6, 5 * y), map(0, 14 * y)],
+            gate_fill,
+            outline,
+        ));
+        painter.line_segment([map(-6, 14 * y), map(6, 14 * y)], outline);
+        painter.line_segment([map(0, 14 * y), map(0, GRID * y)], outline);
+        if node.initial != 0 {
+            painter.line_segment(
+                [map(-7, 16 * y), map(7, 3 * y)],
+                Stroke::new(outline.width, ORANGE),
+            );
+        }
+    } else if kind == Kind::Fuse {
+        painter.line_segment([map(0, 0), map(5, 0)], outline);
+        painter.line_segment([map(15, 0), map(GRID, 0)], outline);
+        painter.rect(bbox, 2.0, gate_fill, outline, StrokeKind::Inside);
+        if node.initial == 0 {
+            painter.line_segment([map(4, 0), map(16, 0)], outline);
+        } else {
+            painter.line_segment([map(6, 3), map(14, -3)], Stroke::new(outline.width, ORANGE));
+        }
+    } else if kind == Kind::NoConnect {
+        painter.line_segment([map(-6, -6), map(6, 6)], outline);
+        painter.line_segment([map(-6, 6), map(6, -6)], outline);
+    } else if kind == Kind::StartupReset {
+        painter.rect(bbox, 4.0, gate_fill, outline, StrokeKind::Inside);
+        painter.line_segment([map(-7, 0), map(0, 0)], outline);
+        mono(
+            painter,
+            bbox.center(),
+            Align2::CENTER_CENTER,
+            "RST",
+            scale_font(9.0),
+            TEXT,
+        );
+        if !node.label.is_empty() {
+            label(
+                painter,
+                bbox.center_top() - vec2(0.0, 4.0),
+                Align2::CENTER_BOTTOM,
+                &node.label,
+                scale_font(11.0),
                 TEXT,
             );
         }
@@ -1433,7 +1604,14 @@ pub fn node(
                 let normalized = (y as f32 - center_y) / half;
                 x1 + ((1.0 - normalized * normalized) * w * 0.23) as i32
             };
-            painter.line_segment([map(x, y), map(end, y)], outline);
+            if x < 0 {
+                let center = -6;
+                painter.line_segment([map(x, y), map(center - 4, y)], outline);
+                painter.circle(map(center, y), 4.0 * z, gate_fill, outline);
+                painter.line_segment([map(center + 4, y), map(end, y)], outline);
+            } else {
+                painter.line_segment([map(x, y), map(end, y)], outline);
+            }
         }
         let mut mesh = egui::Mesh::default();
         mesh.colored_vertex(coords(0.43, 0.0), gate_fill);
@@ -1575,8 +1753,19 @@ pub fn node(
             Kind::Counter => "COUNTER",
             Kind::CounterPreset => "PRESET COUNTER",
             Kind::Rom => "ROM",
-            Kind::PriorityEncoder => "PRIORITY ENCODER",
-            Kind::Divide => "DIVIDER",
+            Kind::RomDual => "DUAL ROM",
+            Kind::LookupTable => "LUT",
+            Kind::RamBlock => "BLOCK RAM",
+            Kind::Eeprom => "EEPROM",
+            Kind::RamAsync => "ASYNC RAM",
+            Kind::RamDualAccess => "DUAL READ RAM",
+            Kind::RamDual | Kind::RamSingle | Kind::RamSelected => "RAM",
+            Kind::Prng => "PRNG",
+            Kind::PropagationDelay => "DELAY",
+            Kind::SrFlipFlop => "SR FF",
+            Kind::JkAsync => "JK FF · S/R",
+            Kind::PriorityEncoder | Kind::PinPriorityEncoder => "PRIORITY ENCODER",
+            Kind::Divide | Kind::DigitalDivide => "DIVIDER",
             Kind::SdCard => "SD CARD",
             Kind::Mos6502 => "MOS 6502",
             Kind::Register => "REG",
@@ -1680,7 +1869,7 @@ pub fn node(
                 "Borrow out" => "Bo",
                 "Difference" => "D",
                 "Sum" => "S",
-                "Clock" => ">",
+                "Clock" | "C" => ">",
                 "Enable" => "En",
                 "Overflow" => "Ov",
                 "Clear" => "Clr",
@@ -2303,6 +2492,59 @@ pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
                 );
             }
         }
+        Kind::RgbLed => {
+            for (x, tint) in [(-5.0, Color32::LIGHT_RED), (0.0, MINT), (5.0, BLUE)] {
+                p.circle_filled(at(x, 0.0), 3.0, tint);
+            }
+        }
+        Kind::LightBulb => {
+            p.circle_stroke(at(0., 0.), 6.0, s);
+            line(&[(-4., -4.), (4., 4.)]);
+            line(&[(-4., 4.), (4., -4.)]);
+        }
+        Kind::DiodeForward | Kind::DiodeBackward => {
+            let dir = if kind == Kind::DiodeForward {
+                1.0
+            } else {
+                -1.0
+            };
+            line(&[(-8.0 * dir, 0.), (-4.0 * dir, 0.)]);
+            line(&[
+                (-4.0 * dir, -5.),
+                (-4.0 * dir, 5.),
+                (4.0 * dir, 0.),
+                (-4.0 * dir, -5.),
+            ]);
+            line(&[(4.0 * dir, -5.), (4.0 * dir, 5.)]);
+            line(&[(4.0 * dir, 0.), (8.0 * dir, 0.)]);
+        }
+        Kind::Fuse => {
+            line(&[(-9., 0.), (9., 0.)]);
+            p.rect_stroke(
+                Rect::from_two_pos(at(-5., -3.), at(5., 3.)),
+                1.0,
+                s,
+                StrokeKind::Middle,
+            );
+        }
+        Kind::NoConnect => {
+            line(&[(-5., -5.), (5., 5.)]);
+            line(&[(-5., 5.), (5., -5.)]);
+        }
+        Kind::PolarityLed => {
+            line(&[
+                (-9., 0.),
+                (-5., 0.),
+                (-5., -4.),
+                (3., 0.),
+                (-5., 4.),
+                (-5., 0.),
+            ]);
+            line(&[(3., -4.), (3., 4.)]);
+            line(&[(3., 0.), (9., 0.)]);
+            line(&[(1., -5.), (4., -8.)]);
+            line(&[(5., -4.), (8., -7.)]);
+        }
         Kind::Led => {
             p.circle_stroke(at(-1., 1.), 5.0, s);
             p.circle_filled(at(-1., 1.), 2.1, color);
@@ -2486,12 +2728,18 @@ pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
                 Kind::ShiftRegister => "R›",
                 Kind::RegisterBank => "RF",
                 Kind::PriorityEncoder => "PE",
+                Kind::PinPriorityEncoder => "Pn",
                 Kind::Divide => "÷",
+                Kind::DigitalDivide => "q:r",
                 Kind::Sram => "RAM",
                 Kind::DLatch => "DL",
                 Kind::SrLatch => "SR",
                 Kind::JkFlipFlop => "JK",
                 Kind::TFlipFlop => "T",
+                Kind::Eeprom => "EEP",
+                Kind::BusTransceiver => "D↔",
+                Kind::PowerCheck => "P✓",
+                Kind::ParallelTerminal => "TTY",
                 Kind::Add => "+",
                 Kind::Subtract => "−",
                 Kind::Multiply => "×",
@@ -2504,6 +2752,19 @@ pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
                 Kind::Counter => "#",
                 Kind::CounterPreset => "#↓",
                 Kind::Rom => "ROM",
+                Kind::RomDual => "2R",
+                Kind::LookupTable => "LUT",
+                Kind::StartupReset => "RST",
+                Kind::PropagationDelay => "Δt",
+                Kind::RamBlock => "BR",
+                Kind::RamAsync => "AR",
+                Kind::RamDualAccess => "2A",
+                Kind::RamDual => "RW",
+                Kind::RamSingle => "IO",
+                Kind::RamSelected => "CS",
+                Kind::Prng => "RNG",
+                Kind::SrFlipFlop => "SR↑",
+                Kind::JkAsync => "JK+",
                 Kind::Mos6502 => "65",
                 Kind::Decoder => "1:n",
                 Kind::Test => "✓",

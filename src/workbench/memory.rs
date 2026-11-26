@@ -39,7 +39,7 @@ impl Memory<'_> {
     }
 
     fn read(&self, address: usize) -> Signal {
-        if self.node.kind == Kind::Rom {
+        if self.node.kind.read_only_memory() {
             let word = self
                 .node
                 .rom
@@ -72,7 +72,7 @@ fn word_text(word: Signal, digits: usize) -> String {
     match word {
         Signal::Bits(value, _) => format!("{value:0digits$X}"),
         Signal::Z => "Z".repeat(digits),
-        Signal::Unknown => "?".repeat(digits),
+        Signal::Unknown | Signal::PartialBus { .. } => "?".repeat(digits),
         Signal::Conflict => "!".repeat(digits),
     }
 }
@@ -110,7 +110,7 @@ impl Viewer {
         ram: Option<&RegisterWords>,
         editable: bool,
     ) -> bool {
-        if !node.kind.writable_memory() && node.kind != Kind::Rom {
+        if !node.kind.writable_memory() && !node.kind.read_only_memory() {
             return false;
         }
         let memory = Memory { node, ram };
@@ -140,8 +140,12 @@ impl Viewer {
                     .corner_radius(10),
             )
             .show(ctx, |ui| {
-                let kind = if node.kind == Kind::Rom {
-                    "ROM"
+                let kind = if node.kind.read_only_memory() {
+                    if node.kind == Kind::LookupTable {
+                        "Lookup table"
+                    } else {
+                        "ROM"
+                    }
                 } else {
                     "Live RAM"
                 };
@@ -454,7 +458,9 @@ impl Viewer {
                             Signal::Bits(0, _) => DIM,
                             Signal::Bits(..) => TEXT,
                             Signal::Z => MUTED,
-                            Signal::Unknown | Signal::Conflict => ORANGE,
+                            Signal::Unknown | Signal::Conflict | Signal::PartialBus { .. } => {
+                                ORANGE
+                            }
                         };
                         mono(
                             ui.painter(),

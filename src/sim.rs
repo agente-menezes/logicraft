@@ -8,6 +8,7 @@ use crate::matrix::{MatrixEffect, MatrixProtocol, MatrixState};
 use crate::sdcard::Card;
 use crate::terminal::{KeyboardMode, Screen, TelnetStatus, TerminalSettings};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 #[path = "sim/dirty.rs"]
@@ -82,6 +83,12 @@ impl ExpandedCircuit {
         );
         let mut tunnels = HashMap::new();
         for (index, node) in circuit.nodes.iter().enumerate() {
+            if node.kind == Kind::Fuse && node.initial == 0 {
+                self.links.push((
+                    (scope, node.pos),
+                    (scope, node.transform(Point(crate::circuit::GRID, 0))),
+                ));
+            }
             if node.kind == Kind::Tunnel {
                 let name = node.label.trim();
                 if !name.is_empty()
@@ -137,7 +144,21 @@ impl Connections {
             .nodes
             .iter()
             .map(|entry| {
-                let pins = entry.node.pins();
+                let mut pins = entry.node.pins();
+                if entry.node.kind.shared_ram_bus() {
+                    let mut read_pin = *pins.last().expect("shared RAM data pin");
+                    read_pin.output = false;
+                    pins.insert(pins.len() - 1, read_pin);
+                } else if entry.node.kind == Kind::BusTransceiver {
+                    let read_pins: Vec<_> = pins[1..]
+                        .iter()
+                        .map(|pin| crate::circuit::Pin {
+                            output: false,
+                            ..*pin
+                        })
+                        .collect();
+                    pins.splice(1..1, read_pins);
+                }
                 primary_pins.push(
                     pins.iter()
                         .position(|pin| pin.output)
@@ -300,6 +321,8 @@ pub struct Simulator {
     memory: Vec<Signal>,
     last_clock: Vec<bool>,
     pending_delays: HashMap<usize, VecDeque<Signal>>,
+    propagation: HashMap<usize, VecDeque<Signal>>,
+    random_states: HashMap<usize, u64>,
     button_pulses: HashMap<usize, u16>,
     matrices: HashMap<usize, MatrixState>,
     sd_cards: HashMap<usize, Card>,
@@ -328,6 +351,8 @@ struct Evaluator<'a> {
     memory: &'a mut [Signal],
     last_clock: &'a mut [bool],
     pending_delays: &'a mut HashMap<usize, VecDeque<Signal>>,
+    propagation: &'a mut HashMap<usize, VecDeque<Signal>>,
+    random_states: &'a mut HashMap<usize, u64>,
     button_pulses: &'a mut HashMap<usize, u16>,
     matrices: &'a mut HashMap<usize, MatrixState>,
     sd_cards: &'a mut HashMap<usize, Card>,
@@ -344,8 +369,45 @@ impl std::ops::Deref for Simulator {
     }
 }
 
+const JAVA_RANDOM_MULTIPLIER: u64 = 0x5deece66d;
+
+fn random_word(state: &mut u64) -> u64 {
+    let mut next = || {
+        *state = state.wrapping_mul(JAVA_RANDOM_MULTIPLIER).wrapping_add(11) & mask(48);
+        (*state >> 16) as i32
+    };
+    ((i64::from(next()) << 32).wrapping_add(i64::from(next()))) as u64
+}
+
 fn bits(value: u64, width: u8) -> Signal {
     Signal::Bits(value & mask(width), width)
+}
+
+fn bus_signal(value: u64, driven: u64, width: u8) -> Signal {
+    let driven = driven & mask(width);
+    if driven == 0 {
+        Signal::Z
+    } else if driven == mask(width) {
+        bits(value, width)
+    } else {
+        Signal::PartialBus {
+            value: value & driven,
+            driven,
+            width,
+        }
+    }
+}
+
+fn bus_lanes(signal: Signal) -> Option<(u64, u64, u8)> {
+    match signal {
+        Signal::Bits(value, width) => Some((value, mask(width), width)),
+        Signal::PartialBus {
+            value,
+            driven,
+            width,
+        } => Some((value, driven, width)),
+        _ => None,
+    }
 }
 
 fn signed(value: u64, width: u8) -> i64 {
@@ -431,7 +493,24 @@ impl Simulator {
     pub fn with_kernel(circuit: &Circuit, kernel: Kernel) -> Self {
         let mut sim = Self::unsettled(circuit, kernel);
         sim.settle();
+        if sim.release_startup_resets() {
+            sim.settle();
+        }
         sim
+    }
+
+    fn release_startup_resets(&mut self) -> bool {
+        let mut changed = false;
+        for (index, entry) in self.nodes.iter().enumerate() {
+            if entry.node.kind == Kind::StartupReset {
+                self.view.sources[index] = bits(0, 1);
+                if let Scheduler::Dirty(dirty) = &mut self.scheduler {
+                    dirty.queue(index);
+                }
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn unsettled(circuit: &Circuit, kernel: Kernel) -> Self {
@@ -450,7 +529,9 @@ impl Simulator {
             .iter()
             .map(|entry| {
                 let node = &entry.node;
-                if node.high_z {
+                if node.kind == Kind::StartupReset {
+                    bits(1, 1)
+                } else if node.high_z {
                     Signal::Z
                 } else if node.kind == Kind::Terminal {
                     bits(1, 1)
@@ -501,6 +582,8 @@ impl Simulator {
                 .collect(),
             last_clock: vec![false; size],
             pending_delays: HashMap::new(),
+            propagation: HashMap::new(),
+            random_states: HashMap::new(),
             button_pulses: HashMap::new(),
             matrices: HashMap::new(),
             sd_cards: HashMap::new(),
@@ -608,7 +691,7 @@ impl Simulator {
             {
                 sim.cpus.insert(new_index, cpu.reconnect());
             }
-            if new.kind == Kind::Terminal
+            if matches!(new.kind, Kind::Terminal | Kind::ParallelTerminal)
                 && old.terminal.columns == new.terminal.columns
                 && old.terminal.rows == new.terminal.rows
                 && let Some(frame) = self
@@ -638,6 +721,17 @@ impl Simulator {
                     other => other,
                 };
             }
+            if new.kind == Kind::Prng && old.bits == new.bits {
+                if let Some(&state) = self.random_states.get(&old_index) {
+                    sim.random_states.insert(new_index, state);
+                }
+            }
+            if new.kind == Kind::PropagationDelay
+                && old.bits == new.bits
+                && old.delay_cycles == new.delay_cycles
+            {
+                sim.memory[new_index] = self.memory[old_index];
+            }
             if new.kind == Kind::DelayedBuffer {
                 sim.last_clock[new_index] = self.last_clock[old_index];
                 if old.bits == new.bits && old.delay_cycles == new.delay_cycles {
@@ -661,6 +755,7 @@ impl Simulator {
                 }
             }
         }
+        sim.release_startup_resets();
         sim.settle();
         sim
     }
@@ -863,6 +958,7 @@ impl Simulator {
                     if clock.is_none()
                         && entry.scope == 0
                         && node.realtime
+                        && !node.clock_unpaced()
                         && node.bits == 1
                         && !node.high_z
                         && !node.library_options_unsupported()
@@ -896,7 +992,7 @@ impl Simulator {
     fn settle_full_scan(&mut self) {
         for i in 0..=OSCILLATION_LIMIT + super::circuit::OSCILLATION_GRACE {
             self.delta();
-            if self.view.nets == self.next_nets {
+            if self.view.nets == self.next_nets && self.propagation.is_empty() {
                 return;
             }
             if i == OSCILLATION_LIMIT + super::circuit::OSCILLATION_GRACE {
@@ -939,6 +1035,8 @@ impl Simulator {
                 memory: &mut self.memory,
                 last_clock: &mut self.last_clock,
                 pending_delays: &mut self.pending_delays,
+                propagation: &mut self.propagation,
+                random_states: &mut self.random_states,
                 button_pulses: &mut self.button_pulses,
                 matrices: &mut self.matrices,
                 sd_cards: &mut self.sd_cards,
@@ -990,6 +1088,33 @@ impl Evaluator<'_> {
             }
             return;
         }
+        if node.kind == Kind::ParallelTerminal {
+            let pins = &self.view.connections.pins[index];
+            let read = |pin: usize| match self.view.nets[pins[pin]] {
+                Signal::Bits(value, _) => Some(value),
+                _ => None,
+            };
+            let key = entry.scoped_index();
+            if !self.view.terminals.contains_key(&key) {
+                Arc::make_mut(&mut self.view.terminals).insert(
+                    key,
+                    TerminalView {
+                        screen: Arc::new(Screen::new(node.terminal)),
+                        telnet: TelnetStatus::Off,
+                    },
+                );
+            }
+            if rising_edge(&mut self.last_clock[index], read(1))
+                && read(2) == Some(1)
+                && let Some(byte @ 1..=255) = read(0)
+            {
+                let terminal = Arc::make_mut(&mut self.view.terminals)
+                    .get_mut(&key)
+                    .unwrap();
+                Arc::make_mut(&mut terminal.screen).put(byte as u8);
+            }
+            return;
+        }
         if outputs.is_empty() {
             return;
         }
@@ -1010,6 +1135,22 @@ impl Evaluator<'_> {
         let sampled =
             |pin: usize| known(pin).map_or(Signal::Unknown, |value| bits(value, node.bits));
         match node.kind {
+            Kind::DiodeForward | Kind::DiodeBackward => {
+                let pass = u64::from(node.kind == Kind::DiodeForward);
+                outputs[0] = if node.initial != 0 {
+                    Signal::Z
+                } else {
+                    match read(0) {
+                        Signal::Bits(value, _) if value == pass => bits(pass, 1),
+                        Signal::Bits(..) | Signal::Z => Signal::Z,
+                        other => other,
+                    }
+                };
+            }
+            Kind::StartupReset => {
+                let active = self.view.sources[index] == bits(1, 1);
+                outputs[0] = bits(u64::from(active ^ node.invert_output), 1);
+            }
             Kind::Button | Kind::ResetButton => {
                 let active = if node.button.mode == ButtonMode::Clocked {
                     // The reset stays asserted for logic sampling the final rising edge.
@@ -1032,6 +1173,45 @@ impl Evaluator<'_> {
                     Signal::Z => Signal::Unknown,
                     other => other,
                 };
+            }
+            Kind::PropagationDelay => {
+                let input = sampled(0);
+                let held = self.memory[index];
+                let delay = usize::from(node.delay_cycles.clamp(1, 20));
+                if delay == 1 {
+                    self.memory[index] = input;
+                } else if input != held || self.propagation.contains_key(&index) {
+                    let history = self
+                        .propagation
+                        .entry(index)
+                        .or_insert_with(|| VecDeque::from(vec![held; delay - 1]));
+                    history.push_back(input);
+                    let output = history.pop_front().unwrap();
+                    self.memory[index] = output;
+                    if history.iter().all(|value| *value == output) {
+                        self.propagation.remove(&index);
+                    }
+                }
+                outputs[0] = self.memory[index];
+            }
+            Kind::Prng => {
+                let state = self.random_states.entry(index).or_insert_with(|| {
+                    let state = RandomState::new().hash_one(index) & mask(48);
+                    let mut state = state;
+                    self.memory[index] = bits(random_word(&mut state), node.bits);
+                    state
+                });
+                if rising_edge(&mut self.last_clock[index], known(3)) {
+                    if known(1) == Some(1)
+                        && let Some(seed) = known(0)
+                    {
+                        *state = (seed ^ JAVA_RANDOM_MULTIPLIER) & mask(48);
+                    }
+                    if known(2) == Some(1) {
+                        self.memory[index] = bits(random_word(state), node.bits);
+                    }
+                }
+                outputs[0] = self.memory[index];
             }
             Kind::DelayedBuffer => {
                 if rising_edge(&mut self.last_clock[index], known(1)) {
@@ -1064,6 +1244,37 @@ impl Evaluator<'_> {
                 } else {
                     [self.memory[index], complement(self.memory[index])]
                 });
+            }
+            Kind::SrFlipFlop | Kind::JkAsync => {
+                let jk = node.kind == Kind::JkAsync;
+                let clock = if jk { 2 } else { 1 };
+                if rising_edge(&mut self.last_clock[index], logic(clock, clock as u8)) {
+                    let j = if jk { 1 } else { 0 };
+                    let k = if jk { 3 } else { 2 };
+                    let held = self.memory[index];
+                    self.memory[index] = match (logic(j, j as u8), logic(k, k as u8)) {
+                        (Some(0), Some(0)) => held,
+                        (Some(1), Some(0)) => bits(1, 1),
+                        (Some(0), Some(1)) => bits(0, 1),
+                        (Some(1), Some(1)) if jk => complement(held),
+                        _ => Signal::Unknown,
+                    };
+                }
+                let q = if jk {
+                    let override_value = match (logic(0, 0), logic(4, 4)) {
+                        (Some(1), _) => Some(bits(1, 1)),
+                        (Some(0), Some(1)) => Some(bits(0, 1)),
+                        (Some(0), Some(0)) => Some(self.memory[index]),
+                        _ => None,
+                    };
+                    if let Some(value) = override_value {
+                        self.memory[index] = value;
+                    }
+                    override_value.unwrap_or(Signal::Unknown)
+                } else {
+                    self.memory[index]
+                };
+                outputs.copy_from_slice(&[q, complement(q)]);
             }
             Kind::JkFlipFlop | Kind::TFlipFlop => {
                 let jk = node.kind == Kind::JkFlipFlop;
@@ -1102,6 +1313,54 @@ impl Evaluator<'_> {
                     };
                 }
                 outputs[0] = self.memory[index];
+            }
+            Kind::PinPriorityEncoder => {
+                let mut index = None;
+                let mut unknown = false;
+                for pin in (0..values.len()).rev() {
+                    match known(pin) {
+                        Some(1) => {
+                            index = Some(pin);
+                            break;
+                        }
+                        Some(0) => {}
+                        _ => unknown = true,
+                    }
+                }
+                outputs[0] = if unknown {
+                    Signal::Unknown
+                } else {
+                    bits(index.unwrap_or(0) as u64, node.selector_bits)
+                };
+                outputs[1] = match (index, unknown) {
+                    (Some(_), _) => bits(1, 1),
+                    (None, false) => bits(0, 1),
+                    (None, true) => Signal::Unknown,
+                };
+            }
+            Kind::DigitalDivide => {
+                if let Some((a, b)) = known(0).zip(known(1)) {
+                    let (q, r) = if node.signed {
+                        let a = i128::from(signed(a, node.bits));
+                        let b = if b == 0 {
+                            1
+                        } else {
+                            i128::from(signed(b, node.bits))
+                        };
+                        let (q, r) = if node.remainder_positive {
+                            (a.div_euclid(b), a.rem_euclid(b))
+                        } else {
+                            (a / b, a % b)
+                        };
+                        (q as u64, r as u64)
+                    } else {
+                        let b = b.max(1);
+                        (a / b, a % b)
+                    };
+                    outputs.copy_from_slice(&[bits(q, node.bits), bits(r, node.bits)]);
+                } else {
+                    outputs.fill(Signal::Unknown);
+                }
             }
             Kind::PriorityEncoder => {
                 let width = node.priority_width();
@@ -1147,6 +1406,157 @@ impl Evaluator<'_> {
                     _ => Signal::Unknown,
                 };
             }
+            Kind::BusTransceiver => {
+                outputs.fill(Signal::Z);
+                match known(0) {
+                    Some(1) => {
+                        let bus = read(1);
+                        for (bit, output) in outputs[1..].iter_mut().enumerate() {
+                            *output = match bus {
+                                Signal::Bits(word, _) => bits(word >> bit, 1),
+                                Signal::PartialBus { value, driven, .. } => {
+                                    bus_signal(value >> bit, driven >> bit, 1)
+                                }
+                                other => other,
+                            };
+                        }
+                    }
+                    Some(0) => {
+                        let mut bus = 0;
+                        let mut driven = 0;
+                        let mut exceptional = Signal::Z;
+                        for bit in 0..usize::from(node.bits) {
+                            match read(2 + bit) {
+                                Signal::Bits(value, _) => {
+                                    bus |= value << bit;
+                                    driven |= 1 << bit;
+                                }
+                                Signal::Z => {}
+                                other => drive(&mut exceptional, other),
+                            }
+                        }
+                        outputs[0] = if exceptional == Signal::Z {
+                            bus_signal(bus, driven, node.bits)
+                        } else {
+                            exceptional
+                        };
+                    }
+                    None => outputs.fill(Signal::Unknown),
+                    _ => unreachable!(),
+                }
+            }
+            Kind::Eeprom => {
+                let address = known(0).map(|value| {
+                    value
+                        ^ if node.async_invert & 1 == 0 {
+                            0
+                        } else {
+                            mask(node.address_bits)
+                        }
+                });
+                let (cs, we, oe) = (logic(1, 1), logic(2, 2), logic(3, 3));
+                let key = entry.scoped_index();
+                let writing = cs == Some(1) && we == Some(1);
+                let was_writing = std::mem::replace(&mut self.last_clock[index], writing);
+                if writing && !was_writing {
+                    self.memory[index] =
+                        address.map_or(Signal::Unknown, |value| bits(value, node.address_bits));
+                }
+                if was_writing
+                    && (cs == Some(0) || we == Some(0))
+                    && let Signal::Bits(latched, _) = self.memory[index]
+                    && let data @ Signal::Bits(..) = sampled(4)
+                {
+                    let bank = Arc::make_mut(&mut self.view.banks).get_mut(&key).unwrap();
+                    Arc::make_mut(bank).write(latched as usize, data);
+                }
+                outputs[0] = match (cs, we, oe) {
+                    (Some(1), Some(0), Some(1)) => address.map_or(Signal::Unknown, |value| {
+                        self.view.banks[&key].get(value as usize)
+                    }),
+                    (Some(0), _, _) | (_, Some(1), _) | (_, _, Some(0)) => Signal::Z,
+                    _ => Signal::Unknown,
+                };
+            }
+            kind if kind.imported_ram() => {
+                let key = entry.scoped_index();
+                let (address_pin, data_pin, write_enable, clock_pin, read_enable) = match kind {
+                    Kind::RamAsync => (0, 1, 2, None, None),
+                    Kind::RamDual => (0, 1, 2, Some(3), Some(4)),
+                    Kind::RamBlock => (0, 1, 2, Some(3), None),
+                    Kind::RamDualAccess => (3, 4, 0, Some(1), Some(2)),
+                    Kind::RamSingle => (0, 4, 1, Some(2), Some(3)),
+                    Kind::RamSelected => (0, 4, 2, None, Some(3)),
+                    _ => unreachable!(),
+                };
+                let control = |pin: usize| {
+                    if kind == Kind::RamSelected {
+                        logic(pin, pin as u8)
+                    } else {
+                        known(pin)
+                    }
+                };
+                let address = known(address_pin).map(|value| {
+                    let inverted = kind == Kind::RamSelected && node.async_invert & 1 != 0;
+                    (value ^ if inverted { mask(node.address_bits) } else { 0 }) as usize
+                });
+                let selected = if kind == Kind::RamSelected {
+                    control(1)
+                } else {
+                    Some(1)
+                };
+                let edge = clock_pin
+                    .is_none_or(|pin| rising_edge(&mut self.last_clock[index], known(pin)));
+                if kind == Kind::RamBlock && edge {
+                    self.memory[index] = address.map_or(Signal::Unknown, |address| {
+                        self.view.banks[&key].get(address)
+                    });
+                }
+                if edge
+                    && selected == Some(1)
+                    && control(write_enable) == Some(1)
+                    && let Some(address) = address
+                    && (!kind.shared_ram_bus() || outputs[0] == Signal::Z)
+                {
+                    // A partially driven byte keeps its driven lanes. A shared bus
+                    // may also be momentarily released as its direction changes.
+                    let data = match read(data_pin) {
+                        Signal::Bits(value, _) | Signal::PartialBus { value, .. } => {
+                            Some(bits(value, node.bits))
+                        }
+                        _ if kind == Kind::RamSelected => None,
+                        _ => Some(Signal::Unknown),
+                    };
+                    let words = &self.view.banks[&key];
+                    if let Some(data) = data
+                        && (words.get(address) != data || words.last_write != Some(address))
+                    {
+                        let bank = Arc::make_mut(&mut self.view.banks).get_mut(&key).unwrap();
+                        Arc::make_mut(bank).write(address, data);
+                    }
+                }
+                let words = &self.view.banks[&key];
+                let read_enabled = read_enable.map_or(Some(1), control);
+                outputs[0] = if kind == Kind::RamBlock {
+                    self.memory[index]
+                } else {
+                    match (selected, read_enabled, control(write_enable)) {
+                        (Some(0), _, _) | (_, Some(0), _) => Signal::Z,
+                        (_, _, Some(1)) if kind == Kind::RamSelected => Signal::Z,
+                        (Some(1), Some(1), Some(0)) if kind == Kind::RamSelected => {
+                            address.map_or(Signal::Unknown, |address| words.get(address))
+                        }
+                        (Some(1), Some(1), _) if kind != Kind::RamSelected => {
+                            address.map_or(Signal::Unknown, |address| words.get(address))
+                        }
+                        _ => Signal::Unknown,
+                    }
+                };
+                if kind == Kind::RamDualAccess {
+                    outputs[1] =
+                        known(5).map_or(Signal::Unknown, |address| words.get(address as usize));
+                }
+            }
             Kind::RegisterBank => {
                 let key = entry.scoped_index();
                 if rising_edge(&mut self.last_clock[index], known(3))
@@ -1183,13 +1593,16 @@ impl Evaluator<'_> {
                     }
                     self.last_clock[index] = clock == 1;
                 }
-                self.memory[index] = match (input(0), input(3)) {
-                    (Some(1), _) => bits(u64::MAX, node.bits),
-                    (Some(0), Some(1)) => bits(0, node.bits),
-                    (Some(0), Some(0)) => self.memory[index],
-                    _ => Signal::Unknown,
+                let q = match (input(0), input(3)) {
+                    (Some(1), _) => Some(bits(u64::MAX, node.bits)),
+                    (Some(0), Some(1)) => Some(bits(0, node.bits)),
+                    (Some(0), Some(0)) => Some(self.memory[index]),
+                    _ => None,
                 };
-                let q = self.memory[index];
+                if let Some(q) = q {
+                    self.memory[index] = q;
+                }
+                let q = q.unwrap_or(Signal::Unknown);
                 outputs[0] = q;
                 outputs[1] = match q {
                     Signal::Bits(value, width) => bits(!value, width),
@@ -1197,7 +1610,7 @@ impl Evaluator<'_> {
                 };
             }
             Kind::Dff | Kind::Register => {
-                if let Some(clock) = known(1) {
+                if let Some(clock) = logic(1, 1) {
                     if clock == 1 && !self.last_clock[index] {
                         let enable = if node.kind == Kind::Dff {
                             Some(1)
@@ -1229,7 +1642,7 @@ impl Evaluator<'_> {
                 } else {
                     Some(0)
                 };
-                if let Some(clock) = known(1) {
+                if let Some(clock) = logic(1, 1) {
                     if clock == 1 && !self.last_clock[index] {
                         self.memory[index] = count_next(node, self.memory[index], down, known);
                     }
@@ -1298,18 +1711,30 @@ impl Evaluator<'_> {
                         bits(shift_word(node, data, amount), node.bits)
                     });
             }
-            Kind::Rom => {
-                outputs[0] = match known(1) {
-                    Some(0) => Signal::Z,
-                    Some(1) => known(0).map_or(Signal::Unknown, |address| {
-                        let word = node
-                            .rom
+            Kind::Rom | Kind::RomDual | Kind::LookupTable => {
+                let word = |address: u64| {
+                    bits(
+                        node.rom
                             .as_ref()
-                            .map_or(0, |image| image.word(address as u32));
-                        bits(word, node.bits)
-                    }),
-                    _ => Signal::Unknown,
+                            .map_or(0, |image| image.word(address as u32)),
+                        node.bits,
+                    )
                 };
+                if node.kind == Kind::LookupTable {
+                    let address = (0..usize::from(node.address_bits))
+                        .try_fold(0, |address, pin| {
+                            known(pin).map(|input| address | (input << pin))
+                        });
+                    outputs[0] = address.map_or(Signal::Unknown, word);
+                } else {
+                    for (port, output) in outputs.iter_mut().enumerate() {
+                        *output = match known(2 * port + 1) {
+                            Some(0) => Signal::Z,
+                            Some(1) => known(2 * port).map_or(Signal::Unknown, word),
+                            _ => Signal::Unknown,
+                        };
+                    }
+                }
             }
             Kind::SdCard => {
                 let [clock, mosi, select] = [known(0), known(1), known(2)];
@@ -1332,6 +1757,11 @@ impl Evaluator<'_> {
                 outputs[0] = match known(1) {
                     Some(select) if (select == 1) != node.active_low_driver() => match read(0) {
                         Signal::Bits(value, width) if node.invert_output => bits(!value, width),
+                        Signal::PartialBus {
+                            value,
+                            driven,
+                            width,
+                        } if node.invert_output => bus_signal(!value, driven, width),
                         signal => signal,
                     },
                     Some(_) => Signal::Z,
@@ -1347,6 +1777,14 @@ impl Evaluator<'_> {
                         Signal::Bits(value, _) => {
                             data |= (value << range.start) & region;
                             driven |= region;
+                        }
+                        Signal::PartialBus {
+                            value,
+                            driven: lanes,
+                            ..
+                        } => {
+                            data |= (value << range.start) & region;
+                            driven |= (lanes << range.start) & region;
                         }
                         Signal::Unknown => unknown |= region,
                         Signal::Conflict => conflict |= region,
@@ -1454,7 +1892,14 @@ impl Evaluator<'_> {
                 outputs[0] = gate(
                     node.kind,
                     node.bits,
-                    values.iter().map(|net| self.view.nets[*net]),
+                    values.iter().enumerate().map(|(pin, net)| {
+                        let signal = self.view.nets[*net];
+                        if node.async_invert & (1 << pin) != 0 {
+                            complement(signal)
+                        } else {
+                            signal
+                        }
+                    }),
                 )
             }
             _ => {}
@@ -1674,13 +2119,29 @@ fn drive(net: &mut Signal, value: Signal) {
         (Signal::Conflict, _) | (_, Signal::Conflict) => Signal::Conflict,
         (Signal::Unknown, _) | (_, Signal::Unknown) => Signal::Unknown,
         (old, current) if old == current => old,
-        _ => Signal::Conflict,
+        (old, current) => match bus_lanes(old).zip(bus_lanes(current)) {
+            Some(((a, a_mask, width), (b, b_mask, other_width)))
+                if width == other_width && (a ^ b) & a_mask & b_mask == 0 =>
+            {
+                bus_signal(a | b, a_mask | b_mask, width)
+            }
+            _ => Signal::Conflict,
+        },
     };
 }
 
 fn apply_pull(net: &mut Signal, pull: Signal) {
     if *net == Signal::Z || pull == Signal::Conflict {
         *net = pull;
+    } else if let Signal::PartialBus {
+        value,
+        driven,
+        width,
+    } = *net
+        && let Signal::Bits(weak, weak_width) = pull
+        && width == weak_width
+    {
+        *net = bits(value | (weak & !driven), width);
     }
 }
 
@@ -1777,3 +2238,7 @@ impl TruthTable {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "sim/digital_ports_tests.rs"]
+mod digital_ports_tests;

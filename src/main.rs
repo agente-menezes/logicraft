@@ -3,6 +3,8 @@ mod audio;
 mod bus;
 mod chips;
 mod circuit;
+mod digital_examples;
+mod digital_fsm;
 mod displays;
 mod examples;
 #[allow(dead_code)] // Reusable transport for future I²C components.

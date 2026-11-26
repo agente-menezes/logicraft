@@ -10,12 +10,16 @@ pub struct RomImage {
 }
 
 impl RomImage {
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
+    pub(crate) fn from_words(words: impl IntoIterator<Item = u64>) -> Result<Self, &'static str> {
         let mut image = Self::default();
-        for &byte in bytes {
-            image.push(1, u64::from(byte))?;
+        for word in words {
+            image.push(1, word)?;
         }
         Ok(image)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
+        Self::from_words(bytes.iter().copied().map(u64::from))
     }
 
     pub fn fits(&self, start: u32, capacity: u32, max_word: u64) -> bool {

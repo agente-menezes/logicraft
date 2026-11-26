@@ -730,6 +730,10 @@ fn print_columns() {
 
 fn main() {
     println!("{} · {SAMPLES} samples per fixture", std::env::consts::ARCH);
+    if std::env::args().any(|arg| arg == "--crazy-small-cpu") {
+        crazy_small_cpu();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--analog-speed") {
         analog_speed();
         return;
@@ -756,5 +760,94 @@ fn main() {
         uart_loopback(kernel);
         mos6502_replay(kernel, false);
         mos6502_replay(kernel, true);
+    }
+}
+
+fn crazy_small_cpu() {
+    let root = std::env::var_os("DIGITAL_EXAMPLES").expect("set DIGITAL_EXAMPLES");
+    let path = std::path::PathBuf::from(root).join("74xx/CrazySmallCPU.dig");
+    let mut circuit = Circuit::load(&path).expect("load Crazy Small CPU");
+    assert_eq!(circuit.unsupported(), 0);
+    let clock = circuit
+        .nodes
+        .iter()
+        .position(|node| node.kind == Kind::Clock)
+        .unwrap();
+    let terminal = circuit
+        .nodes
+        .iter()
+        .position(|node| node.kind == Kind::ParallelTerminal)
+        .unwrap();
+    if let Ok(value) = std::env::var("CPU_CLOCK_HZ") {
+        circuit.nodes[clock].frequency = value.parse().expect("valid CPU_CLOCK_HZ");
+    }
+    let mode = if circuit.nodes[clock].clock_unpaced() {
+        "maximum speed".to_owned()
+    } else {
+        format!("{} Hz requested", circuit.nodes[clock].frequency)
+    };
+    for kernel in [Kernel::FullScan, Kernel::Dirty, Kernel::Planned] {
+        println!("\n{kernel:?}");
+        print_columns();
+        measure(
+            "Crazy Small CPU",
+            circuit.nodes.len(),
+            || Simulator::with_kernel(&circuit, kernel),
+            |sim| {
+                for _ in 0..729 {
+                    for level in [1, 0] {
+                        sim.set_source(clock, Signal::Bits(level, 1));
+                        sim.settle();
+                    }
+                }
+                let screen = &sim.terminal(0, terminal).unwrap().screen;
+                let bytes: Vec<_> = screen.cells.iter().map(|cell| cell.byte).collect();
+                assert!(bytes.windows(4).any(|bytes| bytes == b"6765"));
+                729 * 2
+            },
+        );
+        let mut worker = runtime::Runtime::spawn(circuit.clone(), false, || {});
+        worker.send(runtime::Command::SetKernel(kernel));
+        let started = Instant::now();
+        let initial = loop {
+            if let Some(frame) = worker.sample().filter(|frame| worker.is_current(frame)) {
+                break frame;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "worker did not publish a sample"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let start = Instant::now();
+        let mut previous = Arc::clone(&initial);
+        let mut limited = 0;
+        let mut snapshots = 0;
+        let mut saw_fibonacci = false;
+        while start.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(runtime::SAMPLE_INTERVAL);
+            if let Some(frame) = worker
+                .sample()
+                .filter(|frame| !Arc::ptr_eq(frame, &previous))
+            {
+                limited += usize::from(frame.clock_limited);
+                snapshots += 1;
+                if !saw_fibonacci {
+                    let screen = &frame.signals.terminal(0, terminal).unwrap().screen;
+                    saw_fibonacci = screen.cells.windows(4).any(|cells| {
+                        cells
+                            .iter()
+                            .map(|cell| cell.byte)
+                            .eq(b"6765".iter().copied())
+                    });
+                }
+                previous = frame;
+            }
+        }
+        let hz =
+            (previous.updates - initial.updates) as f64 / (2.0 * start.elapsed().as_secs_f64());
+        println!(
+            "worker: {hz:.0} Hz at {mode}; {limited}/{snapshots} sampled frames flagged; 6765 sampled: {saw_fibonacci}"
+        );
     }
 }

@@ -25,6 +25,7 @@ use std::{
 };
 
 pub const GRID: i32 = 20;
+pub const MAX_PACED_CLOCK_HZ: u32 = 500_000;
 pub const RECTANGLE_SIZE: std::ops::RangeInclusive<i32> = 2..=50_000;
 pub const MAX_RECTANGLE_STROKE: u8 = 16;
 pub const MAX_SELECTOR_BITS: u8 = 8;
@@ -118,6 +119,32 @@ pub enum Kind {
     Note,
     Rectangle,
     Test,
+    PropagationDelay,
+    Prng,
+    PolarityLed,
+    PinPriorityEncoder,
+    DigitalDivide,
+    StartupReset,
+    DiodeForward,
+    DiodeBackward,
+    Fuse,
+    NoConnect,
+    RgbLed,
+    LightBulb,
+    SrFlipFlop,
+    JkAsync,
+    RomDual,
+    LookupTable,
+    RamAsync,
+    RamDual,
+    RamBlock,
+    RamDualAccess,
+    RamSingle,
+    RamSelected,
+    Eeprom,
+    BusTransceiver,
+    PowerCheck,
+    ParallelTerminal,
     Other,
 }
 
@@ -141,6 +168,11 @@ impl Kind {
         Self::SevenSegment,
         Self::HexDisplay,
         Self::SixteenSegment,
+        Self::StartupReset,
+        Self::RgbLed,
+        Self::LightBulb,
+        Self::PolarityLed,
+        Self::ParallelTerminal,
     ];
     pub const GATES: &[Self] = &[
         Self::And,
@@ -186,6 +218,22 @@ impl Kind {
         Self::Sram,
         Self::Buffer,
         Self::DelayedBuffer,
+        Self::SrFlipFlop,
+        Self::JkAsync,
+        Self::RomDual,
+        Self::LookupTable,
+        Self::RamAsync,
+        Self::RamDual,
+        Self::RamBlock,
+        Self::RamDualAccess,
+        Self::RamSingle,
+        Self::RamSelected,
+        Self::PropagationDelay,
+        Self::Prng,
+        Self::PinPriorityEncoder,
+        Self::DigitalDivide,
+        Self::Eeprom,
+        Self::BusTransceiver,
     ];
     pub const MORE: &[Self] = &[
         Self::Ground,
@@ -194,9 +242,40 @@ impl Kind {
         Self::PullDown,
         Self::Note,
         Self::Rectangle,
+        Self::DiodeForward,
+        Self::DiodeBackward,
+        Self::Fuse,
+        Self::NoConnect,
+        Self::PowerCheck,
     ];
     pub fn name(self) -> &'static str {
         match self {
+            Self::ParallelTerminal => "Parallel terminal",
+            Self::PowerCheck => "Power supply check",
+            Self::BusTransceiver => "Bidirectional bus splitter",
+            Self::Eeprom => "Parallel EEPROM",
+            Self::PropagationDelay => "Propagation delay",
+            Self::Prng => "Pseudo-random generator",
+            Self::PolarityLed => "Polarity-sensitive LED",
+            Self::PinPriorityEncoder => "Priority encoder (separate inputs)",
+            Self::DigitalDivide => "Divider (signed or unsigned)",
+            Self::StartupReset => "Startup reset",
+            Self::DiodeForward => "Digital diode (forward)",
+            Self::DiodeBackward => "Digital diode (backward)",
+            Self::Fuse => "Fuse",
+            Self::NoConnect => "No connect",
+            Self::RgbLed => "RGB LED",
+            Self::LightBulb => "Light bulb",
+            Self::SrFlipFlop => "Clocked SR flip-flop",
+            Self::JkAsync => "JK flip-flop with set and clear",
+            Self::RomDual => "Dual-port ROM",
+            Self::LookupTable => "Lookup table",
+            Self::RamAsync => "Asynchronous RAM",
+            Self::RamDual => "RAM with separate data pins",
+            Self::RamBlock => "Block RAM",
+            Self::RamDualAccess => "RAM with two read addresses",
+            Self::RamSingle => "RAM with shared data bus",
+            Self::RamSelected => "RAM with chip select",
             Self::Input => "Input",
             Self::Button => "Button",
             Self::ResetButton => "Reset button",
@@ -270,6 +349,32 @@ impl Kind {
     }
     pub fn id(self) -> &'static str {
         match self {
+            Self::ParallelTerminal => "Terminal",
+            Self::PowerCheck => "PowerSupply",
+            Self::BusTransceiver => "BusSplitter",
+            Self::Eeprom => "EEPROM",
+            Self::PropagationDelay => "Delay",
+            Self::Prng => "PRNG",
+            Self::PolarityLed => "PolarityAwareLED",
+            Self::PinPriorityEncoder => "PriorityEncoder",
+            Self::DigitalDivide => "Div",
+            Self::StartupReset => "Reset",
+            Self::DiodeForward => "DiodeForward",
+            Self::DiodeBackward => "DiodeBackward",
+            Self::Fuse => "Fuse",
+            Self::NoConnect => "NotConnected",
+            Self::RgbLed => "RGBLED",
+            Self::LightBulb => "LightBulb",
+            Self::SrFlipFlop => "RS_FF",
+            Self::JkAsync => "JK_FF_AS",
+            Self::RomDual => "ROMDualPort",
+            Self::LookupTable => "LookUpTable",
+            Self::RamAsync => "RAMAsync",
+            Self::RamDual => "RAMDualPort",
+            Self::RamBlock => "BlockRAMDualPort",
+            Self::RamDualAccess => "RAMDualAccess",
+            Self::RamSingle => "RAMSinglePort",
+            Self::RamSelected => "RAMSinglePortSel",
             Self::Input => "In",
             Self::Button => "Button",
             Self::ResetButton => "LogicraftResetButton",
@@ -402,11 +507,38 @@ impl Kind {
     pub fn button(self) -> bool {
         matches!(self, Self::Button | Self::ResetButton)
     }
+    pub fn can_blow(self) -> bool {
+        matches!(self, Self::Fuse | Self::DiodeForward | Self::DiodeBackward)
+    }
+
     pub fn pull(self) -> bool {
         matches!(self, Self::PullUp | Self::PullDown)
     }
     pub fn writable_memory(self) -> bool {
-        matches!(self, Self::RegisterBank | Self::Sram)
+        matches!(
+            self,
+            Self::RegisterBank
+                | Self::Sram
+                | Self::RamAsync
+                | Self::RamDual
+                | Self::RamBlock
+                | Self::RamDualAccess
+                | Self::RamSingle
+                | Self::RamSelected
+                | Self::Eeprom
+        )
+    }
+
+    pub fn read_only_memory(self) -> bool {
+        matches!(self, Self::Rom | Self::RomDual | Self::LookupTable)
+    }
+
+    pub fn shared_ram_bus(self) -> bool {
+        matches!(self, Self::RamSingle | Self::RamSelected | Self::Eeprom)
+    }
+
+    pub fn imported_ram(self) -> bool {
+        self.writable_memory() && !matches!(self, Self::RegisterBank | Self::Sram)
     }
 
     pub fn register_view(self) -> bool {
@@ -420,6 +552,8 @@ impl Kind {
             self,
             Self::Dff
                 | Self::DffAsync
+                | Self::JkAsync
+                | Self::SrFlipFlop
                 | Self::JkFlipFlop
                 | Self::TFlipFlop
                 | Self::DLatch
@@ -429,10 +563,14 @@ impl Kind {
     }
     pub fn inverted_pin_names(self) -> &'static [&'static str] {
         match self {
+            Self::Dff | Self::Register | Self::Counter | Self::CounterPreset => &["", "C"],
             Self::DffAsync => &["Set", "D", "C", "Clr"],
+            Self::JkAsync => &["Set", "J", "C", "K", "Clr"],
+            Self::SrFlipFlop => &["S", "C", "R"],
             Self::JkFlipFlop => &["J", "C", "K"],
             Self::TFlipFlop => &["T", "C"],
             Self::SrLatch => &["S", "R"],
+            Self::RamSelected | Self::Eeprom => &["A", "CS", "WE", "OE"],
             _ => &[],
         }
     }
@@ -444,7 +582,11 @@ impl Kind {
             )
     }
     pub fn light_color(self) -> bool {
-        self.display() || matches!(self, Self::Led | Self::LedArray)
+        self.display()
+            || matches!(
+                self,
+                Self::Led | Self::LedArray | Self::LightBulb | Self::PolarityLed
+            )
     }
     pub fn display(self) -> bool {
         matches!(
@@ -462,27 +604,32 @@ impl Kind {
         matches!(self, Self::Mux | Self::Demux | Self::Decoder)
     }
     pub fn stores_data(self) -> bool {
-        matches!(
-            self,
-            Self::Dff
-                | Self::DffAsync
-                | Self::JkFlipFlop
-                | Self::TFlipFlop
-                | Self::DLatch
-                | Self::SrLatch
-                | Self::ShiftRegister
-                | Self::RegisterBank
-                | Self::Sram
-                | Self::DelayedBuffer
-                | Self::Register
-                | Self::Counter
-                | Self::CounterPreset
-                | Self::SdCard
-                | Self::Mos6502
-        )
+        self.writable_memory()
+            || matches!(
+                self,
+                Self::Dff
+                    | Self::DffAsync
+                    | Self::JkAsync
+                    | Self::SrFlipFlop
+                    | Self::JkFlipFlop
+                    | Self::TFlipFlop
+                    | Self::DLatch
+                    | Self::SrLatch
+                    | Self::ShiftRegister
+                    | Self::RegisterBank
+                    | Self::Sram
+                    | Self::ParallelTerminal
+                    | Self::DelayedBuffer
+                    | Self::Prng
+                    | Self::Register
+                    | Self::Counter
+                    | Self::CounterPreset
+                    | Self::SdCard
+                    | Self::Mos6502
+            )
     }
     pub fn signed_arithmetic(self) -> bool {
-        matches!(self, Self::Multiply | Self::Compare)
+        matches!(self, Self::Multiply | Self::Compare | Self::DigitalDivide)
     }
     pub fn passive(self) -> bool {
         matches!(
@@ -495,14 +642,25 @@ impl Kind {
             && !self.display()
             && !matches!(
                 self,
-                Self::Led
+                Self::RgbLed
+                    | Self::LightBulb
+                    | Self::PolarityLed
+                    | Self::PinPriorityEncoder
+                    | Self::DiodeForward
+                    | Self::DiodeBackward
+                    | Self::StartupReset
+                    | Self::Led
                     | Self::Speaker
                     | Self::MatrixDisplay
                     | Self::Terminal
+                    | Self::ParallelTerminal
+                    | Self::PowerCheck
                     | Self::Keyboard
                     | Self::DigitKeypad
                     | Self::Button
                     | Self::ResetButton
+                    | Self::JkAsync
+                    | Self::SrFlipFlop
                     | Self::JkFlipFlop
                     | Self::TFlipFlop
                     | Self::SrLatch
@@ -519,6 +677,54 @@ impl Kind {
     }
     pub fn description(self) -> &'static str {
         match self {
+            Self::ParallelTerminal => "Show a character on each enabled rising clock edge.",
+            Self::PowerCheck => "Check for high on VDD and low on GND.",
+            Self::BusTransceiver => "Split the bus when enabled and assemble it when disabled.",
+            Self::Eeprom => "Store on the end of a write pulse and read through the shared bus.",
+            Self::PropagationDelay => {
+                "Delay a signal by a configurable number of propagation steps."
+            }
+            Self::Prng => "On a rising edge, optionally set the seed and generate the next word.",
+            Self::PolarityLed => "Light when the anode is high and the cathode is low.",
+            Self::PinPriorityEncoder => {
+                "Report the highest numbered active input and indicate when any input is high."
+            }
+            Self::DigitalDivide => {
+                "Return quotient and remainder. For a zero divisor, divide by one."
+            }
+            Self::StartupReset => "Assert reset while the simulator initializes, then release it.",
+            Self::DiodeForward => {
+                "Pass logic high and float otherwise. Use a pull-down on the output."
+            }
+            Self::DiodeBackward => {
+                "Pass logic low and float otherwise. Use a pull-up on the output."
+            }
+            Self::Fuse => "Join the terminals when intact and leave them disconnected when blown.",
+            Self::NoConnect => "Mark an intentionally unused terminal without driving it.",
+            Self::RgbLed => "Light the red, green and blue channels independently.",
+            Self::LightBulb => "Light when its two terminals have opposite logic levels.",
+            Self::SrFlipFlop => {
+                "Set or reset Q on a rising edge. Both inputs high give an indeterminate state."
+            }
+            Self::JkAsync => "Update Q on the rising edge. Asynchronous set overrides clear.",
+            Self::RomDual => {
+                "Read two addresses independently, with a separate output enable for each port."
+            }
+            Self::LookupTable => {
+                "Use individual inputs to select a stored word. Input 0 is the least-significant address bit."
+            }
+            Self::RamAsync => "Read the addressed word and write while write enable is high.",
+            Self::RamDual => "Write on a rising edge. Load enables an asynchronous read.",
+            Self::RamBlock => "Read on a rising edge. A simultaneous write returns the old word.",
+            Self::RamDualAccess => {
+                "Read two addresses and write through the first port on a rising edge."
+            }
+            Self::RamSingle => {
+                "Write on a rising edge using the shared data bus. Load enables a read."
+            }
+            Self::RamSelected => {
+                "Write while chip select and write enable are high. Read when selected with output enable high and write enable low."
+            }
             Self::Input => "Supply a value to the circuit.",
             Self::Button => "Click the button to drive a one-bit signal.",
             Self::ResetButton => "Assert a reset signal on demand. Defaults to active low.",
@@ -634,6 +840,7 @@ pub enum Signal {
     Unknown,
     Conflict,
     Bits(u64, u8),
+    PartialBus { value: u64, driven: u64, width: u8 },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -697,6 +904,24 @@ impl Signal {
             Self::Z => "Z".into(),
             Self::Unknown => "X".into(),
             Self::Conflict => "!".into(),
+            Self::PartialBus {
+                value,
+                driven,
+                width,
+            } => {
+                let mut text = String::from("0b");
+                for bit in (0..width).rev() {
+                    text.push(if driven & (1 << bit) == 0 {
+                        'Z'
+                    } else if value & (1 << bit) == 0 {
+                        '0'
+                    } else {
+                        '1'
+                    });
+                }
+                text
+            }
+
             Self::Bits(value, width) => match format {
                 NumberFormat::Automatic if width == 1 => value.to_string(),
                 NumberFormat::Automatic | NumberFormat::Hexadecimal => format!(
@@ -783,6 +1008,7 @@ pub struct Node {
     pub rotation: u8,
     pub bits: u8,
     pub inputs: u8,
+    pub bus_spacing: u8,
     pub selector_bits: u8,
     pub splitter: Option<Box<Splitter>>,
     pub display: DisplaySettings,
@@ -795,10 +1021,11 @@ pub struct Node {
     pub chip_view: bool,
     pub chip_pin_spacing: Option<u16>,
     pub pin_number: Option<u16>,
-    pub async_invert: u8,
+    pub async_invert: u64,
     pub with_enable: bool,
     pub flip_selector: bool,
     pub signed: bool,
+    pub remainder_positive: bool,
     pub count_max: u32,
     pub address_bits: u8,
     pub output_bits: u8,
@@ -895,6 +1122,7 @@ impl Node {
                 _ => 1,
             },
             inputs: 2,
+            bus_spacing: 1,
             selector_bits: 1,
             display: DisplaySettings::default(),
             matrix: MatrixSettings::default(),
@@ -911,6 +1139,7 @@ impl Node {
             splitter: (kind == Kind::Splitter).then(|| Box::new(Splitter::default())),
             flip_selector: false,
             signed: false,
+            remainder_positive: true,
             count_max: 0,
             address_bits: 2,
             output_bits: 16,
@@ -920,7 +1149,7 @@ impl Node {
             ram_image: None,
             sd_card: SdSettings::default(),
             pin_layout: PinLayout::Default,
-            invert_output: false,
+            invert_output: kind == Kind::StartupReset,
             initial: u64::from(kind == Kind::Constant),
             high_z: false,
             three_state: false,
@@ -1008,9 +1237,13 @@ impl Node {
         Signal::Bits(u64::from(signal != Signal::Bits(1, 1)), 1)
     }
 
+    pub fn clock_unpaced(&self) -> bool {
+        self.frequency > MAX_PACED_CLOCK_HZ
+    }
+
     pub fn clock_durations(&self) -> [f64; 2] {
         let frequency = self.frequency.max(1);
-        let micros = 500_000 / frequency;
+        let micros = MAX_PACED_CLOCK_HZ / frequency;
         let half_period = if micros == 0 {
             0.5 / f64::from(frequency)
         } else {
@@ -1122,6 +1355,9 @@ impl Node {
             } else {
                 label
             };
+        }
+        if self.kind.shared_ram_bus() && pin.output {
+            return format!("{} · INOUT", pin.name);
         }
         if pin.name == "Select" && matches!(self.kind, Kind::Mux | Kind::Demux) {
             return if self.kind == Kind::Mux {
@@ -1325,6 +1561,28 @@ impl Node {
             return pins;
         }
         match self.kind {
+            Kind::ParallelTerminal => {
+                return vec![
+                    input(0, 0, "Data", None),
+                    input(0, GRID, "Clock", Some(1)),
+                    input(0, 2 * GRID, "Enable", Some(1)),
+                ];
+            }
+            Kind::PowerCheck => {
+                return vec![input(0, 0, "VDD", Some(1)), input(0, GRID, "GND", Some(1))];
+            }
+            Kind::BusTransceiver => {
+                let mut pins = vec![input(0, GRID, "OE", Some(1)), output(0, 0, "Bus")];
+                pins.extend((0..self.bits).map(|bit| Pin {
+                    channel: Some(u16::from(bit)),
+                    ..one_bit(
+                        GRID,
+                        i32::from(bit) * i32::from(self.bus_spacing) * GRID,
+                        "D",
+                    )
+                }));
+                return pins;
+            }
             Kind::Terminal => {
                 let mut pins = Vec::new();
                 if self.terminal.rx {
@@ -1390,6 +1648,38 @@ impl Node {
             pins.extend(side(&ports.outputs, true));
             return pins;
         }
+        match self.kind {
+            Kind::StartupReset => return vec![output(0, 0, "Reset")],
+            Kind::DiodeForward | Kind::DiodeBackward => {
+                let y = if self.kind == Kind::DiodeForward {
+                    GRID
+                } else {
+                    -GRID
+                };
+                return vec![input(0, 0, "in", Some(1)), output(0, y, "out")];
+            }
+            Kind::Fuse => {
+                return vec![
+                    input(0, 0, "Terminal 1", Some(self.bits)),
+                    input(GRID, 0, "Terminal 2", Some(self.bits)),
+                ];
+            }
+            Kind::NoConnect => return vec![input(0, 0, "No connect", Some(self.bits))],
+            Kind::RgbLed => {
+                return ["R", "G", "B"]
+                    .into_iter()
+                    .zip([-GRID, 0, GRID])
+                    .map(|(name, y)| input(0, y, name, Some(1)))
+                    .collect();
+            }
+            Kind::PolarityLed => {
+                return vec![input(0, 0, "A", Some(1)), input(0, 4 * GRID, "C", Some(1))];
+            }
+            Kind::LightBulb => {
+                return vec![input(0, 0, "A", Some(1)), input(0, 2 * GRID, "B", Some(1))];
+            }
+            _ => {}
+        }
         if self.kind.source() {
             return vec![output(0, 0, "Out")];
         }
@@ -1412,6 +1702,18 @@ impl Node {
             }
         };
         match self.kind {
+            Kind::PropagationDelay => {
+                return vec![input(0, 0, "in", data), output(2 * GRID, 0, "out")];
+            }
+            Kind::Prng => {
+                return vec![
+                    input(0, 0, "S", data),
+                    input(0, GRID, "se", flag),
+                    input(0, 3 * GRID, "ne", flag),
+                    input(0, 4 * GRID, "C", flag),
+                    output(right, 2 * GRID, "R"),
+                ];
+            }
             Kind::Buffer => return vec![input(0, 0, "In", data), output(2 * GRID, 0, "Out")],
             Kind::DelayedBuffer => {
                 return vec![
@@ -1434,6 +1736,17 @@ impl Node {
                     output(right, 0, "Q"),
                     output(right, GRID, "¬Q"),
                 ];
+            }
+            Kind::SrFlipFlop | Kind::JkAsync => {
+                let mut pins: Vec<_> = self
+                    .kind
+                    .inverted_pin_names()
+                    .iter()
+                    .enumerate()
+                    .map(|(row, &name)| input(inverted_x(row as u8), row as i32 * GRID, name, flag))
+                    .collect();
+                pins.extend([output(right, 0, "Q"), output(right, GRID, "¬Q")]);
+                return pins;
             }
             Kind::JkFlipFlop => {
                 return vec![
@@ -1485,7 +1798,7 @@ impl Node {
         if self.kind == Kind::Dff {
             return vec![
                 input(0, 0, "D", Some(self.bits)),
-                input(0, GRID, "Clock", Some(1)),
+                input(inverted_x(1), GRID, "Clock", Some(1)),
                 output(3 * GRID, 0, "Q"),
                 output(3 * GRID, 2 * GRID, "¬Q"),
             ];
@@ -1510,7 +1823,7 @@ impl Node {
         if self.kind == Kind::Register {
             return vec![
                 input(0, 0, "D", data),
-                input(0, GRID, "Clock", Some(1)),
+                input(inverted_x(1), GRID, "Clock", Some(1)),
                 input(0, 2 * GRID, "Enable", Some(1)),
                 output(3 * GRID, GRID, "Q"),
             ];
@@ -1558,7 +1871,10 @@ impl Node {
                 return pins;
             }
             Kind::Counter | Kind::CounterPreset => {
-                let mut pins = vec![input(0, 0, "Enable", flag), input(0, GRID, "Clock", flag)];
+                let mut pins = vec![
+                    input(0, 0, "Enable", flag),
+                    input(inverted_x(1), GRID, "Clock", flag),
+                ];
                 if self.kind == Kind::CounterPreset {
                     pins.extend([
                         input(0, 2 * GRID, "Down", flag),
@@ -1615,6 +1931,30 @@ impl Node {
                     input(0, 0, "Data", data),
                     input(0, 2 * GRID, "Shift", Some(self.shift_width())),
                     output(right, GRID, "Out"),
+                ];
+            }
+            Kind::PinPriorityEncoder => {
+                let mut pins: Vec<_> = (0..self.channel_count())
+                    .map(|row| Pin {
+                        channel: Some(row as u16),
+                        ..input(0, row * GRID, "In", flag)
+                    })
+                    .collect();
+                pins.extend([
+                    Pin {
+                        bits: Some(self.selector_bits),
+                        ..output(4 * GRID, 0, "num")
+                    },
+                    one_bit(4 * GRID, GRID, "any"),
+                ]);
+                return pins;
+            }
+            Kind::DigitalDivide => {
+                return vec![
+                    input(0, 0, "a", data),
+                    input(0, GRID, "b", data),
+                    output(right, 0, "q"),
+                    output(right, GRID, "r"),
                 ];
             }
             Kind::PriorityEncoder => {
@@ -1676,6 +2016,94 @@ impl Node {
                         ..output(right, 6 * GRID, "D OUT")
                     },
                 ];
+            }
+            Kind::RomDual => {
+                let address = Some(self.address_bits);
+                return vec![
+                    input(0, 0, "A1", address),
+                    input(0, GRID, "s1", flag),
+                    input(0, 2 * GRID, "A2", address),
+                    input(0, 3 * GRID, "s2", flag),
+                    output(right, 0, "D1"),
+                    output(right, GRID, "D2"),
+                ];
+            }
+            Kind::LookupTable => {
+                let mut pins: Vec<_> = (0..self.address_bits)
+                    .map(|row| Pin {
+                        channel: Some(u16::from(row)),
+                        ..input(
+                            0,
+                            (i32::from(row)
+                                + i32::from(
+                                    self.address_bits.is_multiple_of(2)
+                                        && row >= self.address_bits / 2,
+                                ))
+                                * GRID,
+                            "In",
+                            flag,
+                        )
+                    })
+                    .collect();
+                pins.push(output(
+                    right,
+                    i32::from(self.address_bits / 2) * GRID,
+                    "out",
+                ));
+                return pins;
+            }
+            kind if kind.imported_ram() => {
+                let address = Some(self.address_bits);
+                let row = |y, name, width| input(0, y * GRID, name, width);
+                let out = |y, name| output(right, y * GRID, name);
+                return match kind {
+                    Kind::RamAsync => vec![
+                        row(0, "A", address),
+                        row(1, "D", data),
+                        row(2, "we", flag),
+                        out(1, "Q"),
+                    ],
+                    Kind::RamDual => vec![
+                        row(0, "A", address),
+                        row(1, "Din", data),
+                        row(2, "str", flag),
+                        row(3, "C", flag),
+                        row(4, "ld", flag),
+                        out(2, "D"),
+                    ],
+                    Kind::RamBlock => vec![
+                        row(0, "A", address),
+                        row(1, "Din", data),
+                        row(3, "str", flag),
+                        row(4, "C", flag),
+                        out(2, "D"),
+                    ],
+                    Kind::RamDualAccess => vec![
+                        row(0, "str", flag),
+                        row(1, "C", flag),
+                        row(2, "ld", flag),
+                        row(3, "1A", address),
+                        row(4, "1Din", data),
+                        row(5, "2A", address),
+                        out(0, "1D"),
+                        out(1, "2D"),
+                    ],
+                    Kind::RamSingle => vec![
+                        row(0, "A", address),
+                        row(1, "str", flag),
+                        row(3, "C", flag),
+                        row(4, "ld", flag),
+                        out(2, "D"),
+                    ],
+                    Kind::RamSelected | Kind::Eeprom => vec![
+                        input(inverted_x(0), 0, "A", address),
+                        input(inverted_x(1), GRID, "CS", flag),
+                        input(inverted_x(2), 3 * GRID, "WE", flag),
+                        input(inverted_x(3), 4 * GRID, "OE", flag),
+                        out(2, "D"),
+                    ],
+                    _ => unreachable!(),
+                };
             }
             Kind::Rom => {
                 return vec![
@@ -1751,7 +2179,7 @@ impl Node {
             let n = i32::from(self.inputs);
             let pins = (0..n).map(|i| {
                 let gap = i32::from(n % 2 == 0 && i >= n / 2);
-                input(0, (i + gap) * GRID, "In", Some(self.bits))
+                input(inverted_x(i as u8), (i + gap) * GRID, "In", Some(self.bits))
             });
             let width = 3 + i32::from(self.wide) + i32::from(self.kind.inverted());
             return pins
@@ -2118,17 +2546,26 @@ impl Circuit {
                                             }
                                         }
                                         "inverterConfig"
-                                            if !node.kind.inverted_pin_names().is_empty() =>
+                                            if node.kind.fan_in()
+                                                || !node.kind.inverted_pin_names().is_empty() =>
                                         {
                                             for pin in
                                                 value.children().filter(roxmltree::Node::is_element)
                                             {
-                                                if let Some(index) = node
-                                                    .kind
-                                                    .inverted_pin_names()
-                                                    .iter()
-                                                    .position(|&name| pin.text() == Some(name))
-                                                {
+                                                let name = pin.text().unwrap_or_default();
+                                                let index = if node.kind.fan_in() {
+                                                    name.strip_prefix("In_")
+                                                        .and_then(|number| {
+                                                            number.parse::<usize>().ok()
+                                                        })
+                                                        .filter(|number| (1..=62).contains(number))
+                                                        .map(|number| number - 1)
+                                                } else {
+                                                    node.kind.inverted_pin_names().iter().position(
+                                                        |&pin| !pin.is_empty() && pin == name,
+                                                    )
+                                                };
+                                                if let Some(index) = index {
                                                     node.async_invert |= 1 << index;
                                                 } else {
                                                     node.unsupported_options = true;
@@ -2183,6 +2620,9 @@ impl Circuit {
                                                 _ => ShiftMode::Logical,
                                             };
                                         }
+                                        "remainderPositive" if node.kind == Kind::DigitalDivide => {
+                                            node.remainder_positive = value_text == "true";
+                                        }
                                         "Signed" if node.kind.signed_arithmetic() => {
                                             node.signed = value_text == "true";
                                         }
@@ -2191,10 +2631,11 @@ impl Circuit {
                                                 value_text.parse::<i32>().unwrap_or(0) as u32;
                                         }
                                         "AddrBits"
-                                            if matches!(
-                                                node.kind,
-                                                Kind::Rom | Kind::RegisterBank | Kind::Sram
-                                            ) =>
+                                            if node.kind.writable_memory()
+                                                || matches!(
+                                                    node.kind,
+                                                    Kind::Rom | Kind::RomDual
+                                                ) =>
                                         {
                                             node.address_bits = value_text
                                                 .parse::<u8>()
@@ -2216,7 +2657,7 @@ impl Circuit {
                                                 .find(|layout| layout.id() == value_text)
                                                 .unwrap_or_default();
                                         }
-                                        "Data" if node.kind == Kind::Rom => {
+                                        "Data" if node.kind.read_only_memory() => {
                                             match RomImage::from_xml(value) {
                                                 Ok(image) => node.rom = Some(Arc::new(image)),
                                                 Err(_) => {
@@ -2227,6 +2668,34 @@ impl Circuit {
                                                     );
                                                 }
                                             }
+                                        }
+                                        "Data" if node.kind == Kind::Eeprom => {
+                                            node.ram_image =
+                                                Some(Arc::new(RomImage::from_xml(value)?));
+                                        }
+                                        "splitterSpreading"
+                                            if node.kind == Kind::BusTransceiver =>
+                                        {
+                                            node.bus_spacing =
+                                                value_text.parse::<u8>().unwrap_or(1).clamp(1, 16);
+                                        }
+                                        "termWidth" if node.kind == Kind::ParallelTerminal => {
+                                            node.terminal.columns = value_text
+                                                .parse::<u8>()
+                                                .unwrap_or(node.terminal.columns)
+                                                .clamp(
+                                                    *crate::terminal::COLUMNS.start(),
+                                                    *crate::terminal::COLUMNS.end(),
+                                                );
+                                        }
+                                        "termHeight" if node.kind == Kind::ParallelTerminal => {
+                                            node.terminal.rows = value_text
+                                                .parse::<u8>()
+                                                .unwrap_or(node.terminal.rows)
+                                                .clamp(
+                                                    *crate::terminal::ROWS.start(),
+                                                    *crate::terminal::ROWS.end(),
+                                                );
                                         }
                                         "logicraftRamData" if node.kind.writable_memory() => {
                                             match RomImage::from_xml(value) {
@@ -2240,10 +2709,22 @@ impl Circuit {
                                                 }
                                             }
                                         }
-                                        "autoReload" if node.kind == Kind::Rom => {
+                                        "autoReload"
+                                            if matches!(node.kind, Kind::Rom | Kind::RomDual) =>
+                                        {
                                             node.unsupported_options |= value_text == "true";
                                             node.raw_attributes
                                                 .insert(key.into(), xml[value.range()].into());
+                                        }
+                                        "blown" if node.kind.can_blow() => {
+                                            node.initial = u64::from(value_text == "true");
+                                        }
+                                        "invertOutput" if node.kind == Kind::StartupReset => {
+                                            node.invert_output = value_text == "true";
+                                        }
+                                        "Inputs" if node.kind == Kind::LookupTable => {
+                                            node.address_bits =
+                                                value_text.parse::<u8>().unwrap_or(2).clamp(2, 20);
                                         }
                                         "invertDriverOutput" if node.kind == Kind::Driver => {
                                             node.invert_output = value_text == "true";
@@ -2263,7 +2744,10 @@ impl Circuit {
                                         }
                                         "Selector Bits"
                                             if node.kind.has_selector()
-                                                || node.kind == Kind::BitSelect =>
+                                                || matches!(
+                                                    node.kind,
+                                                    Kind::BitSelect | Kind::PinPriorityEncoder
+                                                ) =>
                                         {
                                             node.selector_bits = value_text
                                                 .parse::<u8>()
@@ -2309,6 +2793,10 @@ impl Circuit {
                                         "logicraftDuty" if node.kind == Kind::Clock => {
                                             node.duty =
                                                 value_text.parse::<u8>().unwrap_or(50).clamp(1, 99);
+                                        }
+                                        "delayTime" if node.kind == Kind::PropagationDelay => {
+                                            node.delay_cycles =
+                                                value_text.parse::<u16>().unwrap_or(1).clamp(1, 20);
                                         }
                                         "logicraftDelayCycles"
                                             if node.kind == Kind::DelayedBuffer =>
@@ -2555,7 +3043,7 @@ impl Circuit {
                     if item
                         .text()
                         .and_then(|v| v.parse::<u32>().ok())
-                        .is_some_and(|v| v > 1)
+                        .is_some_and(|v| v > 2)
                     {
                         return Err("This circuit uses a newer file format.".into());
                     }
@@ -2711,9 +3199,17 @@ impl Circuit {
             }
             if node.async_invert != 0 && !node.raw_attributes.contains_key("inverterConfig") {
                 let mut value = String::from("<inverterConfig>");
-                for (index, name) in node.kind.inverted_pin_names().iter().enumerate() {
-                    if node.async_invert & (1 << index) != 0 {
-                        let _ = write!(value, "<string>{name}</string>");
+                if node.kind.fan_in() {
+                    for index in 0..62 {
+                        if node.async_invert & (1 << index) != 0 {
+                            let _ = write!(value, "<string>In_{}</string>", index + 1);
+                        }
+                    }
+                } else {
+                    for (index, name) in node.kind.inverted_pin_names().iter().enumerate() {
+                        if !name.is_empty() && node.async_invert & (1 << index) != 0 {
+                            let _ = write!(value, "<string>{name}</string>");
+                        }
                     }
                 }
                 value.push_str("</inverterConfig>");
@@ -2800,9 +3296,26 @@ impl Circuit {
             if node.kind.writable_memory() && node.address_bits != 2 {
                 attribute("AddrBits", &format!("<int>{}</int>", node.address_bits));
             }
+            if node.kind == Kind::BusTransceiver && node.bus_spacing != 1 {
+                attribute(
+                    "splitterSpreading",
+                    &format!("<int>{}</int>", node.bus_spacing),
+                );
+            }
+            if node.kind == Kind::ParallelTerminal {
+                attribute(
+                    "termWidth",
+                    &format!("<int>{}</int>", node.terminal.columns),
+                );
+                attribute("termHeight", &format!("<int>{}</int>", node.terminal.rows));
+            }
             if let Some(image) = &node.ram_image {
                 attribute(
-                    "logicraftRamData",
+                    if node.kind == Kind::Eeprom {
+                        "Data"
+                    } else {
+                        "logicraftRamData"
+                    },
                     &format!("<data>{}</data>", image.to_text()),
                 );
             }
@@ -2824,9 +3337,23 @@ impl Circuit {
                     &format!("<string>{}</string>", node.pin_layout.id()),
                 );
             }
-            if node.kind == Kind::Rom {
+            if node.kind == Kind::DigitalDivide && !node.remainder_positive {
+                attribute("remainderPositive", "<boolean>false</boolean>");
+            }
+            if node.kind.can_blow() && node.initial != 0 {
+                attribute("blown", "<boolean>true</boolean>");
+            }
+            if node.kind == Kind::StartupReset && !node.invert_output {
+                attribute("invertOutput", "<boolean>false</boolean>");
+            }
+            if node.kind.read_only_memory() {
                 if node.address_bits != 2 {
-                    attribute("AddrBits", &format!("<int>{}</int>", node.address_bits));
+                    let key = if node.kind == Kind::LookupTable {
+                        "Inputs"
+                    } else {
+                        "AddrBits"
+                    };
+                    attribute(key, &format!("<int>{}</int>", node.address_bits));
                 }
                 if let Some(image) = &node.rom {
                     attribute("Data", &format!("<data>{}</data>", image.to_text()));
@@ -2863,7 +3390,9 @@ impl Circuit {
                     );
                 }
             }
-            if node.kind.has_selector() || node.kind == Kind::BitSelect {
+            if node.kind.has_selector()
+                || matches!(node.kind, Kind::BitSelect | Kind::PinPriorityEncoder)
+            {
                 if node.selector_bits != 1 {
                     attribute(
                         "Selector Bits",
@@ -2977,6 +3506,9 @@ impl Circuit {
                         &format!("<int>{}</int>", node.button.cycles),
                     );
                 }
+            }
+            if node.kind == Kind::PropagationDelay && node.delay_cycles != 1 {
+                attribute("delayTime", &format!("<int>{}</int>", node.delay_cycles));
             }
             if node.kind == Kind::DelayedBuffer && node.delay_cycles != 1 {
                 attribute(

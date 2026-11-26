@@ -198,6 +198,13 @@
       "source": "RealTimeClock.handleEvent PC 0x002b–0x004c (class code starts at 0xcb8); RealTimeClock$RealTimeRunner.lambda$new$0 entry (class code starts at 0xd4c)"
     },
     {
+      "name": "Maximum-speed clock threshold",
+      "group": "clock",
+      "value": 500000,
+      "unit": "Hz",
+      "source": "RealTimeClock.handleEvent PC 0x0024–0x003d; RealTimeClock$ThreadRunner.lambda$new$1 PC 0x002d–0x004c and lambda$new$0 PC 0x0000–0x0016"
+    },
+    {
       "name": "Quarter-turn rotation",
       "group": "editor",
       "value": 90,
@@ -654,13 +661,13 @@
       "name": "Original DIP switch width",
       "group": "inputs",
       "value": 1,
-      "source": "DipSwitch.<init> at 0x85a PC 0x001a\u20130x0037"
+      "source": "DipSwitch.<init> at 0x85a PC 0x001a–0x0037"
     },
     {
       "name": "DIP switch toggle",
       "group": "inputs",
       "value": "complement the selected bit",
-      "source": "DipSwitchShape$1.lambda$clicked$0 at 0x8db PC 0x0001\u20130x0007"
+      "source": "DipSwitchShape$1.lambda$clicked$0 at 0x8db PC 0x0001–0x0007"
     },
     {
       "name": "Pull resistor polarity",
@@ -672,7 +679,7 @@
       "name": "Opposing pull resistors",
       "group": "buses",
       "value": "conflict",
-      "source": "DataBus.<init> output-array overload at 0x1028, PC 0x0078\u20130x00b7"
+      "source": "DataBus.<init> output-array overload at 0x1028, PC 0x0078–0x00b7"
     },
     {
       "name": "JK flip-flop state",
@@ -684,7 +691,7 @@
       "name": "T flip-flop state",
       "group": "storage",
       "value": "toggle on a rising edge when enabled",
-      "source": "FlipflopT.readInputs at 0xa6b; Keys.<clinit> at 0x4936 PC 0x0a22\u20130x0a30"
+      "source": "FlipflopT.readInputs at 0xa6b; Keys.<clinit> at 0x4936 PC 0x0a22–0x0a30"
     },
     {
       "name": "SR latch state",
@@ -696,13 +703,13 @@
       "name": "Register bank size",
       "group": "storage",
       "value": "2^address bits",
-      "source": "RegisterFile.<init> at 0xe61 PC 0x005a\u20130x0061"
+      "source": "RegisterFile.<init> at 0xe61 PC 0x005a–0x0061"
     },
     {
       "name": "Register bank write",
       "group": "storage",
       "value": "rising clock edge with write enable high",
-      "source": "RegisterFile.readInputs at 0x1078 PC 0x0008\u20130x0043"
+      "source": "RegisterFile.readInputs at 0x1078 PC 0x0008–0x0043"
     },
     {
       "name": "Register bank read ports",
@@ -1329,6 +1336,241 @@
       "value": 23.1,
       "unit": "mA",
       "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/OpAmpRealElm.ts defaultCurrentLimit"
+    },
+    {
+      "name": "Startup reset active-low default",
+      "group": "initialization",
+      "value": true,
+      "source": "Keys.<clinit> PC 0x02b2–0x02bf (class code starts at 0x4936); Reset.<init> PC 0x0029–0x0039 (class code starts at 0x904)"
+    },
+    {
+      "name": "Startup reset release",
+      "group": "initialization",
+      "value": "release after initialization",
+      "source": "Reset.clearReset PC 0x0000–0x0008 (class code starts at 0xaa9)"
+    },
+    {
+      "name": "Clocked SR flip-flop",
+      "group": "storage",
+      "value": "capture S and R on a rising edge",
+      "source": "FlipflopRS.readInputs PC 0x0000–0x0057 (class code starts at 0xa00)"
+    },
+    {
+      "name": "JK asynchronous override",
+      "group": "storage",
+      "value": "set overrides clear and clock",
+      "source": "FlipflopJKAsync.readInputs PC 0x0000–0x0025 (class code starts at 0x936)"
+    },
+    {
+      "name": "Dual ROM reads",
+      "group": "memory",
+      "value": "independent addresses and output enables",
+      "source": "ROMDualPort.writeOutputs PC 0x0000–0x0026 (class code starts at 0xcda)"
+    },
+    {
+      "name": "Lookup table address",
+      "group": "memory",
+      "value": "sum(input[i] × 2^i)",
+      "source": "LookUpTable.readInputs PC 0x0000–0x003b (class code starts at 0xd1b)"
+    },
+    {
+      "name": "Lookup table minimum inputs",
+      "group": "memory",
+      "value": 2,
+      "unit": "inputs",
+      "source": "Keys.<clinit> PC 0x0089–0x008d (class code starts at 0x4936)"
+    },
+    {
+      "name": "Lookup table maximum inputs",
+      "group": "memory",
+      "value": 20,
+      "unit": "inputs",
+      "source": "Keys.<clinit> PC 0x0084–0x0086 (class code starts at 0x4936)"
+    },
+    {
+      "name": "Asynchronous RAM writes",
+      "group": "memory",
+      "value": "level-sensitive write followed by read",
+      "source": "RAMAsync.readInputs PC 0x0000–0x002f (class code starts at 0xed3)"
+    },
+    {
+      "name": "RAM with separate data pins",
+      "group": "memory",
+      "value": "rising-edge write with asynchronous enabled read",
+      "source": "RAMDualPort.readInputs PC 0x0002–0x006b (class code starts at 0x1497)"
+    },
+    {
+      "name": "RAM shared data terminal",
+      "group": "memory",
+      "value": true,
+      "source": "RAMSinglePort.setInputs PC 0x0030–0x0039 (class code starts at 0x8eb)"
+    },
+    {
+      "name": "Block RAM simultaneous read and write",
+      "group": "memory",
+      "value": "read old word on the rising edge",
+      "source": "BlockRAMDualPort.readInputs PC 0x001c–0x0041 (class code starts at 0xf6e)"
+    },
+    {
+      "name": "RAM with two read addresses",
+      "group": "memory",
+      "value": "first port can write and second port is read only",
+      "source": "RAMDualAccess.readInputs PC 0x0002–0x0077 (class code starts at 0x1122)"
+    },
+    {
+      "name": "RAM with chip select",
+      "group": "memory",
+      "value": "write when CS and WE are high",
+      "source": "RAMSinglePortSel.readInputs PC 0x0000–0x0050 (class code starts at 0xfbf)"
+    },
+    {
+      "name": "Default propagation delay",
+      "group": "timing",
+      "value": 1,
+      "unit": "propagation steps",
+      "source": "Keys.<clinit> PC 0x00a8–0x00ae (class code starts at 0x4936); Delay.writeOutputs PC 0x0000–0x0048 (class code starts at 0xc10)"
+    },
+    {
+      "name": "Maximum configured propagation delay",
+      "group": "timing",
+      "value": 20,
+      "unit": "propagation steps",
+      "source": "Keys.<clinit> PC 0x00cf–0x00d1 (class code starts at 0x4936)"
+    },
+    {
+      "name": "Seeded random words",
+      "group": "arithmetic",
+      "value": "Java Random nextLong masked to word width",
+      "source": "PRNG.readInputs PC 0x0008–0x0042 (class code starts at 0xc47)"
+    },
+    {
+      "name": "Pin priority encoder",
+      "group": "arithmetic",
+      "value": "highest numbered asserted pin",
+      "source": "PriorityEncoder.readInputs PC 0x0000–0x0036 (class code starts at 0xb22)"
+    },
+    {
+      "name": "Divider substitute for zero divisor",
+      "group": "arithmetic",
+      "value": 1,
+      "source": "Div.readInputs PC 0x0017–0x002a and 0x0081–0x009b (class code starts at 0xc6a)"
+    },
+    {
+      "name": "Divider remainder defaults to nonnegative",
+      "group": "arithmetic",
+      "value": true,
+      "source": "Keys.<clinit> PC 0x03a1–0x03b4 (class code starts at 0x4936); Div.readInputs PC 0x002d–0x006e (class code starts at 0xc6a)"
+    },
+    {
+      "name": "Forward digital diode pass level",
+      "group": "wiring",
+      "value": 1,
+      "source": "DiodeForward.hasChanged PC 0x0000–0x002d (class code starts at 0x10a1); DiodeForward.setOutValue PC 0x0000–0x0017 (class code starts at 0x112f)"
+    },
+    {
+      "name": "Backward digital diode pass level",
+      "group": "wiring",
+      "value": 0,
+      "source": "DiodeBackward.setOutValue PC 0x0000–0x0017 (class code starts at 0x6e4)"
+    },
+    {
+      "name": "Fuse link",
+      "group": "wiring",
+      "value": "closed unless blown",
+      "source": "Fuse.<init> PC 0x0004–0x0029 (class code starts at 0x7ea)"
+    },
+    {
+      "name": "No-connect marker",
+      "group": "wiring",
+      "value": "high impedance",
+      "source": "NotConnected.<init> PC 0x0004–0x0034 (class code starts at 0x893)"
+    },
+    {
+      "name": "RGB LED channels",
+      "group": "display",
+      "value": 3,
+      "unit": "channels",
+      "source": "RGBLED.setInputs entry (class code starts at 0x84f); RGBLEDShape.drawTo entry (class code starts at 0x115e)"
+    },
+    {
+      "name": "Light bulb turn-on rule",
+      "group": "display",
+      "value": "both inputs driven and levels differ",
+      "source": "LightBulbShape.drawTo PC 0x000e–0x0038 (class code starts at 0xf31)"
+    },
+    {
+      "name": "Polarity-sensitive LED turn-on rule",
+      "group": "display",
+      "value": "anode high and cathode low",
+      "source": "PolarityAwareLEDShape.drawTo PC 0x01e1–0x021d (class code starts at 0x1147)"
+    },
+    {
+      "name": "Supported Digital circuit revision",
+      "group": "import",
+      "value": 2,
+      "source": "Circuit.loadCircuit PC 0x00bb–0x00f0 (class code starts at 0x4788)"
+    },
+    {
+      "name": "Inverted input extension",
+      "group": "editor",
+      "value": 20,
+      "unit": "drawing units",
+      "source": "GenericShape.createPins private PC 0x004d–0x0066 (class code starts at 0x1ada)"
+    },
+    {
+      "name": "State machine default next state",
+      "group": "logic",
+      "value": "hold current state",
+      "source": "TransitionTableCreator.create PC 0x021c–0x028c (class code starts at 0x1f0d)"
+    },
+    {
+      "name": "State machine unspecified output",
+      "group": "logic",
+      "value": 0,
+      "source": "TransitionTableCreator.create PC 0x01d6–0x0210 (class code starts at 0x1f0d)"
+    },
+    {
+      "name": "State machine transition precedence",
+      "group": "logic",
+      "value": "matched conditional before unconditional",
+      "source": "TransitionTableCreator.create PC 0x0343–0x03b6 (class code starts at 0x1f0d)"
+    },
+    {
+      "name": "Bidirectional splitter direction",
+      "group": "wiring",
+      "value": "OE high splits, OE low joins",
+      "source": "BusSplitter.writeOutputs PC 0x0000–0x0083 (class code starts at 0x11c3)"
+    },
+    {
+      "name": "Bidirectional splitter lane spacing",
+      "group": "editor",
+      "value": 20,
+      "unit": "drawing units per spacing step",
+      "source": "BusSplitterShape.getPins PC 0x0068–0x007f (class code starts at 0xd77)"
+    },
+    {
+      "name": "Parallel EEPROM write pulse",
+      "group": "memory",
+      "value": "latch address at assertion and write when released",
+      "source": "EEPROM.readInputs PC 0x0034–0x0084 (class code starts at 0x1963)"
+    },
+    {
+      "name": "Legacy circuit ROM image key",
+      "group": "memory",
+      "value": "instance label",
+      "source": "ROMManager.getRom entry (class code starts at 0x512); CrazySmallCPU.dig attributes/romContent"
+    },
+    {
+      "name": "Parallel terminal capture edge",
+      "group": "display",
+      "value": "enabled rising edge with a nonzero character",
+      "source": "Terminal.readInputs PC 0x0000–0x006a (class code starts at 0xdf1)"
+    },
+    {
+      "name": "Power check rails",
+      "group": "wiring",
+      "value": "VDD high and GND low",
+      "source": "PowerSupply.readInputs PC 0x0000–0x006a (class code starts at 0x9e4)"
     }
   ]
 }

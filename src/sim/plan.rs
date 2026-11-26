@@ -48,7 +48,10 @@ impl Plan {
             .enumerate()
             .map(|(index, entry)| {
                 let node = &entry.node;
-                if !Kind::GATES.contains(&node.kind) || node.library_options_unsupported() {
+                if !Kind::GATES.contains(&node.kind)
+                    || node.async_invert != 0
+                    || node.library_options_unsupported()
+                {
                     return None;
                 }
                 let (inputs, outputs) =

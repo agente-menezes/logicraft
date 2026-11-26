@@ -1,8 +1,8 @@
 # Simulation kernels
 
 Logicraft uses three kernels to propagate signals between runtime events.
-Choose one under **View options → Execution kernel**. Full scan is the
-default and the reference for checking the two Execute kernels.
+Choose one under **View options → Execution kernel**. Dirty scheduling is
+the default. Full scan remains the reference for checking the two Execute kernels.
 
 ## Shared netlist and timing
 
@@ -101,6 +101,31 @@ The component integration tests replay a 6502 ROM boot and bus write and an
 SD card SPI session under each kernel. The SD test also checks the sectors
 written to the host file.
 [Component integration tests](../tests/core.rs)
+
+### Crazy Small CPU
+
+With Digital installed, run the following from `app/`. The replay checks that
+the terminal prints `6765` after 729 cycles. A separate one-second run measures
+full clock cycles per second on the background worker with snapshot sampling.
+Set `CPU_CLOCK_HZ=10000` to override the original maximum-speed clock and
+measure pacing. The curated example keeps its 1 kHz clock so the demo can be
+observed without running continuously at full CPU speed.
+
+```sh
+DIGITAL_EXAMPLES=/Applications/Digital/examples cargo bench --locked --bench execution -- --crazy-small-cpu
+```
+
+| Kernel | Median time per settled edge | Worker at maximum speed | Worker at 10 kHz target |
+| --- | ---: | ---: | ---: |
+| Full scan | 25.97 µs | 18.13 kHz | 9.92 kHz |
+| Dirty scheduling | 1.53 µs | 298.21 kHz | 9.99 kHz |
+| Combinational plan | 1.54 µs | 294.09 kHz | 9.92 kHz |
+
+These optimized-build measurements were taken on Apple silicon on macOS.
+The macOS sampling profiler placed the busy worker stacks in gate evaluation
+and net resolution. Dirty scheduling visits only affected components and nets.
+At 10 kHz the background worker processed edges without reporting a clock
+backlog in the sampled frames.
 
 ### Native window idle and clock profile
 

@@ -13,6 +13,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 pub const SAMPLE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 120);
+pub const DEFAULT_DIGITAL_KERNEL: Kernel = Kernel::Dirty;
 const CLOCK_RETRY_INTERVAL: Duration = Duration::from_millis(1);
 // Group closely spaced edges into one worker wake. Commands, publishing and
 // audio retain their separate deadlines and can interrupt this wait.
@@ -321,6 +322,7 @@ struct Engine {
     peripherals: Peripherals,
     network: bool,
     clocks: Vec<Clock>,
+    unpaced_clocks: Vec<usize>,
     timing: Arc<Vec<TraceChannel>>,
     trace_times: VecDeque<f64>,
     trace: VecDeque<Vec<Signal>>,
@@ -345,9 +347,9 @@ impl Engine {
             solver.advance();
         }
         let mut sim = if analog.is_some() {
-            Simulator::new(&Circuit::default())
+            Simulator::with_kernel(&Circuit::default(), DEFAULT_DIGITAL_KERNEL)
         } else {
-            Simulator::new(&circuit)
+            Simulator::with_kernel(&circuit, DEFAULT_DIGITAL_KERNEL)
         };
         let peripherals = Peripherals::build(&mut sim, Peripherals::default(), network, false);
         let engine = Self {
@@ -355,6 +357,7 @@ impl Engine {
             analog,
             analog_wall_time: 0.0,
             clocks: automatic_clocks(&circuit),
+            unpaced_clocks: unpaced_clocks(&circuit),
             timing: Arc::new(timing_channels(&circuit)),
             trace_times: VecDeque::with_capacity(HISTORY_LENGTH),
             circuit,
@@ -659,6 +662,7 @@ impl Engine {
             self.paused_at = None;
         }
         self.clocks = clocks;
+        self.unpaced_clocks = unpaced_clocks(&circuit);
         self.timing = Arc::new(timing_channels(&circuit));
         self.sim = if self.analog.is_some() {
             Simulator::with_kernel(&Circuit::default(), self.sim.kernel())
@@ -794,50 +798,74 @@ impl Engine {
                 clock.deadline = Some(now + clock.duration(self.sim.source_value(clock.index)));
             }
         }
+        let unpaced = !self.unpaced_clocks.is_empty();
+        let started = (unpaced && stop.is_some()).then(Instant::now);
+        let mut paced_update = false;
         for batch in 0..=EDGE_BUDGET {
+            let current = now + started.map_or(0.0, |start| start.elapsed().as_secs_f64());
             let next = self
                 .clocks
                 .iter()
                 .filter_map(|clock| clock.deadline)
                 .chain(self.peripherals.deadline())
-                .min_by(f64::total_cmp)?;
-            if next > now {
-                if batch > 0 {
+                .min_by(f64::total_cmp);
+            let due = next.filter(|&deadline| deadline <= current);
+            if due.is_none() {
+                if paced_update {
                     self.clock_limited = false;
                 }
-                return Some(next - now);
-            }
-            let slice_done = batch > 0 && stop.is_some_and(|deadline| Instant::now() >= deadline);
-            if batch == EDGE_BUDGET || slice_done && now - next >= MAX_CLOCK_LAG.as_secs_f64() {
-                // Rebase an excessive backlog without dropping or reordering edges.
-                let retry = CLOCK_RETRY_INTERVAL.as_secs_f64();
-                for clock in &mut self.clocks {
-                    *clock.deadline.as_mut().unwrap() += now - next + retry;
+                if !unpaced {
+                    return next.map(|deadline| deadline - now);
                 }
-                self.peripherals.shift(now - next + retry);
-                self.clock_limited = true;
-                return Some(retry);
             }
+            let slice_done = batch > 0
+                && (batch == EDGE_BUDGET
+                    || stop.is_some_and(|deadline| Instant::now() >= deadline));
             if slice_done {
-                self.clock_limited = true;
+                if let Some(next) =
+                    due.filter(|&next| current - next >= MAX_CLOCK_LAG.as_secs_f64())
+                {
+                    // Rebase an excessive backlog without dropping or reordering edges.
+                    let retry = CLOCK_RETRY_INTERVAL.as_secs_f64();
+                    let shift = current - next + retry;
+                    for clock in &mut self.clocks {
+                        *clock.deadline.as_mut().unwrap() += shift;
+                    }
+                    self.peripherals.shift(shift);
+                    self.clock_limited = true;
+                    return Some(current - now + retry);
+                }
                 return Some(0.0);
             }
+            let next = due.unwrap_or(current);
             if let Some(audio) = &mut self.audio {
                 audio.render_to(next);
             }
-            self.peripherals.tick(&mut self.sim, next);
-            for clock in &mut self.clocks {
-                if clock
-                    .deadline
-                    .is_some_and(|deadline| (deadline - next).abs() < 1e-9)
-                {
-                    let value = self.circuit.nodes[clock.index]
-                        .next_single_bit_value(self.sim.source_value(clock.index));
-                    self.sim.set_source(clock.index, value);
-                    clock.deadline = Some(next + clock.duration(value));
+            if due.is_some() {
+                paced_update = true;
+                self.peripherals.tick(&mut self.sim, next);
+                for clock in &mut self.clocks {
+                    if clock
+                        .deadline
+                        .is_some_and(|deadline| (deadline - next).abs() < 1e-9)
+                    {
+                        let value = self.circuit.nodes[clock.index]
+                            .next_single_bit_value(self.sim.source_value(clock.index));
+                        self.sim.set_source(clock.index, value);
+                        clock.deadline = Some(next + clock.duration(value));
+                    }
+                }
+            } else {
+                for &index in &self.unpaced_clocks {
+                    let value = self.circuit.nodes[index]
+                        .next_single_bit_value(self.sim.source_value(index));
+                    self.sim.set_source(index, value);
                 }
             }
             self.settle(next);
+            if due.is_none() && stop.is_none() {
+                return Some(0.0);
+            }
         }
         unreachable!()
     }
@@ -975,7 +1003,7 @@ fn run_worker(
         let seconds = now.duration_since(origin).as_secs_f64();
         let next = engine.advance(seconds, Some(now + CLOCK_SLICE));
         engine.refill_audio(seconds, next);
-        engine.handle(request, seconds);
+        engine.handle(request, origin.elapsed().as_secs_f64());
         publish_frame(&engine);
         published_at = Instant::now();
         published_updates = engine.updates;
@@ -990,11 +1018,22 @@ fn automatic_clocks(circuit: &Circuit) -> Vec<Clock> {
         .iter()
         .enumerate()
         .filter_map(|(index, node)| {
-            (node.kind == Kind::Clock && node.realtime).then(|| Clock {
+            (node.kind == Kind::Clock && node.realtime && !node.clock_unpaced()).then(|| Clock {
                 index,
                 durations: node.clock_durations(),
                 deadline: None,
             })
+        })
+        .collect()
+}
+
+fn unpaced_clocks(circuit: &Circuit) -> Vec<usize> {
+    circuit
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| {
+            (node.kind == Kind::Clock && node.realtime && node.clock_unpaced()).then_some(index)
         })
         .collect()
 }
@@ -1442,6 +1481,57 @@ mod tests {
         assert_eq!(runtime.advance(1.125), Some(0.25));
         assert_eq!(runtime.advance(1.375), Some(0.75));
         assert_eq!(current(&runtime).updates, 4);
+    }
+
+    #[test]
+    fn maximum_speed_clock_yields_to_paced_edges_and_pauses() {
+        let mut fastest = Node::new(Kind::Clock, Point(0, 0), "Fast");
+        fastest.frequency = i32::MAX as u32;
+        fastest.realtime = true;
+        let mut paced = Node::new(Kind::Clock, Point(0, 100), "Paced");
+        paced.realtime = true;
+        let mut circuit = Circuit::default();
+        circuit.nodes.extend([fastest, paced]);
+        let mut runtime = Runtime::manual(circuit);
+        assert_eq!(runtime.advance(0.0), Some(0.0));
+        assert_eq!(
+            current(&runtime).signals.source_value(0),
+            Signal::Bits(1, 1)
+        );
+        assert_eq!(
+            current(&runtime).signals.source_value(1),
+            Signal::Bits(0, 1)
+        );
+
+        assert_eq!(runtime.advance(0.5), Some(0.0));
+        let frame = current(&runtime);
+        assert_eq!(frame.signals.source_value(0), Signal::Bits(0, 1));
+        assert_eq!(frame.signals.source_value(1), Signal::Bits(1, 1));
+        assert_eq!(frame.updates, 3);
+        assert!(!frame.clock_limited);
+
+        runtime.send(Command::Run(false));
+        assert_eq!(runtime.advance(1.0), None);
+        assert_eq!(current(&runtime).updates, 3);
+    }
+
+    #[test]
+    fn yielding_between_paced_edges_keeps_the_deadlines() {
+        let mut clock = Node::new(Kind::Clock, Point(0, 0), "");
+        clock.realtime = true;
+        clock.frequency = 10_000;
+        let mut circuit = Circuit::default();
+        circuit.nodes.push(clock);
+        let mut engine = Engine::new(circuit, false);
+        assert_eq!(engine.advance(0.0, None), Some(0.00005));
+        let now = 0.001025;
+        assert_eq!(engine.advance(now, Some(Instant::now())), Some(0.0));
+        assert_eq!(engine.updates, 1);
+        assert!(!engine.clock_limited);
+
+        assert!(engine.advance(now, None).unwrap() > 0.0);
+        assert!(!engine.clock_limited);
+        assert_eq!(engine.updates, 20);
     }
 
     #[test]

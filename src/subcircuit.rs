@@ -135,8 +135,8 @@ impl Module {
         if ports.len() > 1_024 {
             return Err("The subcircuit has too many public pins.".into());
         }
-        if !ports.iter().any(|port| port.output || port.bidirectional) {
-            return Err("The subcircuit needs a labeled output or bidirectional pin.".into());
+        if ports.is_empty() && !generic {
+            return Err("The subcircuit needs at least one labeled pin.".into());
         }
         let (package, numbers) = Package::from_attributes(attributes)
             .assign(ports.iter().map(|port| circuit.nodes[port.node].pin_number));
@@ -170,25 +170,45 @@ pub struct Loader {
     active: HashSet<PathBuf>,
     cache: HashMap<PathBuf, Arc<Module>>,
     files_by_name: Option<HashMap<String, Option<PathBuf>>>,
+    installed_library: Option<PathBuf>,
+    installed_files: Option<HashMap<String, Option<PathBuf>>>,
 }
 
 impl Loader {
     pub fn new(path: &Path) -> Self {
-        let library = path
-            .canonicalize()
-            .ok()
+        let canonical = path.canonicalize().ok();
+        let parent = canonical
             .as_deref()
-            .and_then(Path::parent)
-            .map_or_else(
-                || path.parent().unwrap_or(Path::new(".")).into(),
-                Path::to_path_buf,
-            );
+            .unwrap_or(path)
+            .parent()
+            .unwrap_or(Path::new("."));
+        if let Some(examples) = parent.ancestors().find(|folder| {
+            folder.file_name().is_some_and(|name| name == "examples")
+                && folder
+                    .parent()
+                    .is_some_and(|install| install.join("Digital.jar").is_file())
+        }) {
+            return Self::for_examples(examples);
+        }
+        Self::with_library(parent, None)
+    }
+
+    fn with_library(library: &Path, installed_library: Option<PathBuf>) -> Self {
         Self {
-            library,
+            library: library.to_owned(),
             active: HashSet::new(),
             cache: HashMap::new(),
             files_by_name: None,
+            installed_library,
+            installed_files: None,
         }
+    }
+
+    pub fn for_examples(examples: &Path) -> Self {
+        Self::with_library(
+            examples,
+            examples.parent().map(|directory| directory.join("lib")),
+        )
     }
 
     pub fn circuit(&mut self, path: &Path) -> Result<Circuit, String> {
@@ -216,8 +236,16 @@ impl Loader {
         if Path::new(&normalized).components().count() != 1 {
             return None;
         }
-        self.files_by_name
+        if let Some(path) = self
+            .files_by_name
             .get_or_insert_with(|| index_files(&self.library))
+            .get(&normalized)
+        {
+            return path.clone();
+        }
+        let library = self.installed_library.as_ref()?;
+        self.installed_files
+            .get_or_insert_with(|| index_files(library))
             .get(&normalized)
             .and_then(Clone::clone)
     }
@@ -253,11 +281,51 @@ impl Loader {
                     Err(error) => node.module_error = Some(error),
                 }
             }
+            apply_stored_roms(&mut circuit, &xml)?;
             Ok((circuit, xml))
         })();
         self.active.remove(&canonical);
         result
     }
+}
+
+fn apply_stored_roms(circuit: &mut Circuit, xml: &str) -> Result<(), String> {
+    if !xml.contains("<storedRoms>") {
+        return Ok(());
+    }
+    let attributes = roxmltree::Document::parse(xml).map_err(|error| error.to_string())?;
+    let root = attributes
+        .root_element()
+        .children()
+        .find(|item| item.has_tag_name("attributes"));
+    let Some(roms) = attribute(root, "romContent").filter(|roms| roms.has_tag_name("storedRoms"))
+    else {
+        return Ok(());
+    };
+    for node in &mut circuit.nodes {
+        let Some(data) = attribute(Some(roms), &node.label) else {
+            continue;
+        };
+        let image = Arc::new(crate::rom::RomImage::from_xml(data)?);
+        if node.kind.read_only_memory() {
+            node.rom = Some(image);
+        } else if node.kind == Kind::Eeprom {
+            node.ram_image = Some(image);
+        } else if let Some(module) = &mut node.module
+            && module
+                .circuit
+                .nodes
+                .iter()
+                .any(|part| part.kind == Kind::Eeprom && part.label == "*")
+        {
+            for part in &mut Arc::make_mut(module).circuit.nodes {
+                if part.kind == Kind::Eeprom && part.label == "*" {
+                    part.ram_image = Some(Arc::clone(&image));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn index_files(folder: &Path) -> HashMap<String, Option<PathBuf>> {

@@ -41,7 +41,12 @@ impl DirtyScheduler {
         let mut active_nodes = Vec::new();
         for (index, pins) in connections.pins.iter().enumerate() {
             let (inputs, outputs) = pins.split_at(connections.input_counts[index]);
-            if !outputs.is_empty() || sim.nodes[index].node.kind == Kind::MatrixDisplay {
+            if !outputs.is_empty()
+                || matches!(
+                    sim.nodes[index].node.kind,
+                    Kind::MatrixDisplay | Kind::ParallelTerminal
+                )
+            {
                 active_nodes.push(index);
                 for &net in inputs {
                     nets[net].readers.push(index);
@@ -136,6 +141,11 @@ impl DirtyScheduler {
                             }
                         }
                     }
+                }
+            }
+            if delta < limit {
+                for &node in sim.propagation.keys() {
+                    self.queue(node);
                 }
             }
             if self.pending.is_empty() {

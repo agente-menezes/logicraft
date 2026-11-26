@@ -26,10 +26,17 @@ pub(super) fn show<T: Capture>(
         (bounds.right() - WIDTH - 20.0).max(bounds.left()),
     );
     let y = (anchor.top() - 400.0).max(bounds.top() + 40.0);
-    settings_window(ctx, id, "Trigger settings", pos2(x, y), WIDTH, open, |ui| {
-        form(ui, trigger, live, armed)
-    })
-    .unwrap_or(false)
+    settings_window(
+        ctx,
+        id,
+        "Trigger settings",
+        pos2(x, y),
+        WIDTH,
+        open,
+        |_| (),
+        |ui| form(ui, trigger, live, armed),
+    )
+    .is_some_and(|(_, rearm)| rearm)
 }
 
 fn form<T: Capture>(ui: &mut Ui, trigger: &mut Trigger, live: &T, armed: bool) -> bool {

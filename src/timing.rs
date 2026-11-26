@@ -1157,6 +1157,10 @@ fn vcd_value(output: &mut String, width: u8, column: usize, signal: Signal) {
                 width = width as usize
             );
         }
+        Signal::PartialBus { .. } => {
+            let binary = signal.display();
+            let _ = writeln!(output, "b{} s{column}", binary[2..].to_ascii_lowercase());
+        }
         Signal::Z => {
             let _ = writeln!(output, "{prefix}z{separator}s{column}");
         }

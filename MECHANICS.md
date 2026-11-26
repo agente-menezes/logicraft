@@ -34,6 +34,7 @@ Original build `5e3e6e4` is a JVM program. Craft Anything’s native string and 
 | Default clock frequency | `Keys.<clinit> PC 0x02df–0x02e5 (class code starts at 0x4936)` | Turning on real time uses 1 Hz by default. |
 | Minimum real-time clock frequency | `Clock.<init> PC 0x0037–0x003f (class code starts at 0xaf9)` | Clock frequencies below 1 Hz are clamped to 1 Hz. |
 | Clock edge period numerator | `RealTimeClock.handleEvent PC 0x002b–0x004c (class code starts at 0xcb8); RealTimeClock$RealTimeRunner.lambda$new$0 entry (class code starts at 0xd4c)` | For ordinary real-time scheduling, the clock alternates every floor(500,000 / frequency) microseconds. |
+| Maximum-speed clock threshold | `RealTimeClock.handleEvent PC 0x0024–0x003d; RealTimeClock$ThreadRunner.lambda$new$1 PC 0x002d–0x004c and lambda$new$0 PC 0x0000–0x0016` | If the computed half-period is zero (frequency above 500,000 Hz), run without a real-time target, toggling once per settled update. |
 | Quarter-turn rotation | `TransformRotate.<init> entry (class code starts at 0x504); TransformRotate.transform entry (class code starts at 0x5f8)` | Each rotation advances a quarter-turn and transforms pin coordinates around the component anchor. |
 | Rectangle default size | `Keys.<clinit> PC 0x0c36–0x0c59 (class code starts at 0x4936); RectShape.drawTo entry (class code starts at 0xfd0)` | Rectangles start with three intervals to a side and have no pins. |
 | Circuit encoding | `Circuit.save PC 0x0000–0x0020 (class code starts at 0x4a4f); Circuit.getxStream entry (class code starts at 0x44b7)` | Supported .dig documents use the version-1 XML structure with visual elements, attributes, and wire endpoints. |
@@ -287,3 +288,75 @@ The transistor models add NPN and PNP forward and reverse transport with configu
 | JFET and triode | `JfetElm.stamp`, `getDefaultThreshold`, `getBackwardCompatibilityBeta`, `TriodeElm.doStep` | JFET defaults use −4 V threshold and 0.00125 A/V², with a gate diode. The triode follows the positive part of grid bias plus plate bias divided by µ to the power of 3/2, divided by Kg1. |
 | Relay and switches | `RelayModel.constructor`, `RelayElm.startIteration`, `MBBSwitchElm.stamp` | The relay uses different pull-in and drop-out currents and spends its switching time with both contacts open. The make-before-break switch connects both throws between its two single-throw positions. |
 | Packaged amplifiers and optocoupler | `OTAElm.initOTA`, `NortonAmpElm.initModel`, `OpAmpRealElm.init741`, `OptocouplerElm.initOptocoupler`, `DarlingtonElm.constructor` | Composes internal device branches. The optical path models the LED current and the bounded light-to-base-current transfer separately from the isolated collector and emitter. |
+
+## Additional Digital components
+
+Digital’s registered IDs and default pin coordinates were checked against the installed Java archive. The port uses its own visuals.
+
+| Rule | Original source | Port behavior |
+| --- | --- | --- |
+| Startup reset active-low default | `Keys.<clinit> PC 0x02b2–0x02bf (class code starts at 0x4936); Reset.<init> PC 0x0029–0x0039 (class code starts at 0x904)` | Reset is low during initialization by default, then high after the first settle. Active-high is configurable. |
+| Startup reset release | `Reset.clearReset PC 0x0000–0x0008 (class code starts at 0xaa9)` | Release is a second propagation phase and does not retrigger on circuit edits. |
+| Clocked SR flip-flop | `FlipflopRS.readInputs PC 0x0000–0x0057 (class code starts at 0xa00)` | Separate set and reset. Digital randomly resolves simultaneous high inputs. Logicraft represents that case as unknown. |
+| JK asynchronous override | `FlipflopJKAsync.readInputs PC 0x0000–0x0025 (class code starts at 0x936)` | J and K act on the rising edge. A high set overrides the edge and clear immediately. |
+| Dual ROM reads | `ROMDualPort.writeOutputs PC 0x0000–0x0026 (class code starts at 0xcda)` | A disabled port is high impedance independently of the other port. |
+| Lookup table address | `LookUpTable.readInputs PC 0x0000–0x003b (class code starts at 0xd1b)` | Each single-bit input contributes one address bit. A stored word is returned at the constructed address. |
+| Lookup table minimum inputs | `Keys.<clinit> PC 0x0089–0x008d (class code starts at 0x4936)` | The number of inputs is configurable from 2 to 20. |
+| Lookup table maximum inputs | `Keys.<clinit> PC 0x0084–0x0086 (class code starts at 0x4936)` | The editor and loader apply the same limit. |
+| Asynchronous RAM writes | `RAMAsync.readInputs PC 0x0000–0x002f (class code starts at 0xed3)` | A high write-enable writes the selected address. The read observes the current word. |
+| RAM with separate data pins | `RAMDualPort.readInputs PC 0x0002–0x006b (class code starts at 0x1497)` | Store gates writes and load enables reads independently. |
+| RAM shared data terminal | `RAMSinglePort.setInputs PC 0x0030–0x0039 (class code starts at 0x8eb)` | The same data terminal reads and drives the bus. Release the memory output before driving a write from another device. |
+| Block RAM simultaneous read and write | `BlockRAMDualPort.readInputs PC 0x001c–0x0041 (class code starts at 0xf6e)` | Sample the old addressed word before writing. The output holds between rising edges. |
+| RAM with two read addresses | `RAMDualAccess.readInputs PC 0x0002–0x0077 (class code starts at 0x1122)` | Writes are clocked through port one. Port two always reads its own address. |
+| RAM with chip select | `RAMSinglePortSel.readInputs PC 0x0000–0x0050 (class code starts at 0xfbf)` | Read requires CS and OE high with WE low. Imported pin inversions apply to the associated controls. |
+| Default propagation delay | `Keys.<clinit> PC 0x00a8–0x00ae (class code starts at 0x4936); Delay.writeOutputs PC 0x0000–0x0048 (class code starts at 0xc10)` | The delay continues stepping until all queued samples have propagated. |
+| Maximum configured propagation delay | `Keys.<clinit> PC 0x00cf–0x00d1 (class code starts at 0x4936)` | The editor and loader enforce the maximum. |
+| Seeded random words | `PRNG.readInputs PC 0x0008–0x0042 (class code starts at 0xc47)` | Set seed and advance act independently on the rising edge. Seeded results use the Java sequence. |
+| Pin priority encoder | `PriorityEncoder.readInputs PC 0x0000–0x0036 (class code starts at 0xb22)` | Index is zero when no input is high. A separate flag identifies whether any input is high. |
+| Divider substitute for zero divisor | `Div.readInputs PC 0x0017–0x002a and 0x0081–0x009b (class code starts at 0xc6a)` | Both signed and unsigned modes substitute one for zero. |
+| Divider remainder defaults to nonnegative | `Keys.<clinit> PC 0x03a1–0x03b4 (class code starts at 0x4936); Div.readInputs PC 0x002d–0x006e (class code starts at 0xc6a)` | Signed division can use the Java signed remainder or nonnegative remainder mode. |
+| Forward digital diode pass level | `DiodeForward.hasChanged PC 0x0000–0x002d (class code starts at 0x10a1); DiodeForward.setOutValue PC 0x0000–0x0017 (class code starts at 0x112f)` | Pass high, float otherwise. Digital rejects a missing pull-down at setup. Logicraft shows the resulting undriven signal. |
+| Backward digital diode pass level | `DiodeBackward.setOutValue PC 0x0000–0x0017 (class code starts at 0x6e4)` | Pass low, float otherwise. Use a pull-up on the output. |
+| Fuse link | `Fuse.<init> PC 0x0004–0x0029 (class code starts at 0x7ea)` | Join the two nets while intact. A blown fuse does not drive either terminal. |
+| No-connect marker | `NotConnected.<init> PC 0x0004–0x0034 (class code starts at 0x893)` | The configured terminal width is recorded without driving the net. |
+| RGB LED channels | `RGBLED.setInputs entry (class code starts at 0x84f); RGBLEDShape.drawTo entry (class code starts at 0x115e)` | Red, green and blue are driven by independent inputs. |
+| Light bulb turn-on rule | `LightBulbShape.drawTo PC 0x000e–0x0038 (class code starts at 0xf31)` | Opposite driven levels light the bulb, regardless of polarity. |
+| Polarity-sensitive LED turn-on rule | `PolarityAwareLEDShape.drawTo PC 0x01e1–0x021d (class code starts at 0x1147)` | The LED lights only when both terminals are driven in the required direction. |
+
+### Remaining component gaps
+
+The installed catalog contains 108 registered entries. The following original IDs still require dedicated compatibility work. Digital's original Keyboard still needs its own protocol and pins. The parallel Terminal now supports the byte stream used by the CPU example.
+
+| Area | Original IDs still to port or reconcile |
+| --- | --- |
+| Switching | `Switch`, `SwitchDT`, `Relay`, `RelayDT`, `PFET`, `NFET`, `FGPFET`, `FGNFET`, `TransGate` |
+| Memory and buses | `EEPROMDualPort`, `GraphicCard`, `AsyncSeq` |
+| Display and interaction | `ButtonLED`, `LedMatrix`, `RotEncoder`, `StepperMotorUnipolar`, `StepperMotorBipolar` |
+| Host peripherals | `Keyboard`, `Telnet`, `VGA`, `MIDI` |
+| Timing, measurement, and debugging | `Data`, `ScopeTrigger`, `Monoflop`, `Break`, `Stop` |
+| Programmable and HDL components | `GenericInitCode`, `GenericCode`, `External`, `ExternalFile`, `PinControl` |
+
+## Digital example imports
+
+| Rule | Original source | Port behavior |
+| --- | --- | --- |
+| Digital circuit revision | `Circuit.loadCircuit(InputStream, ShapeFactory) PC 0x00bb–0x00f0 (class code starts at 0x4788)` | Accept circuit format revision 2 alongside revision 1. Revision 2 adds ROM manager metadata, which is preserved. |
+| Named input inversion | `GenericShape.createPins private PC 0x004d–0x0066 (class code starts at 0x1ada)` | Extend the named input by 20 drawing units and invert the signal at the input. This includes the clock pin on the imported registers, counters and D flip-flops. |
+| Initial state | `FSM.getInitState entry (class code starts at 0x31e2); TransitionTableCreator.create PC 0x0060–0x0085 (class code starts at 0x1f0d)` | Load the state register with the declared starting state. |
+| State table defaults | `TransitionTableCreator.create PC 0x018a–0x028c (class code starts at 0x1f0d)` | Keep the current state whenever no transition applies. An unspecified state output defaults to zero in the shipped examples. |
+| Transition precedence | `TransitionTableCreator.create PC 0x0343–0x03b6 (class code starts at 0x1f0d); fillInTransition PC 0x0092–0x0172 (class code starts at 0x26c9)` | A matching conditional transition takes priority over an unconditional transition. A transition's explicit outputs override the corresponding state outputs. |
+
+The importer can read the installed circuits and state-machine documents in place. The library shows a curated selection with descriptive names. It opens untitled copies. Circuit dependencies can resolve through the original examples folder and sibling library. The state-machine files open as editable Logicraft logic using a clocked state register and lookup tables. This conversion covers the syntax in all nine shipped diagrams. Other expression forms and their graphical state-editor workflow require additional support.
+
+## Crazy Small CPU repair
+
+| Rule | Original source | Port behavior |
+| --- | --- | --- |
+| Bidirectional splitter direction | `BusSplitter.writeOutputs PC 0x0000–0x0083 (class code starts at 0x11c3)` | Preserve the driven mask when splitting or joining a word and leave the inactive side high impedance. |
+| Bidirectional splitter lane spacing | `BusSplitterShape.getPins PC 0x0068–0x007f (class code starts at 0xd77)` | Use the original lane positions, including the stored spacing multiplier. |
+| Parallel EEPROM write pulse | `EEPROM.readInputs PC 0x0034–0x0084 (class code starts at 0x1963)` | Latch the address when chip select and write enable become active. Commit a valid byte at the end of the pulse. |
+| Legacy circuit ROM image key | `ROMManager.getRom entry (class code starts at 0x512); CrazySmallCPU.dig attributes/romContent` | Load the three program and ALU images for their named instances. Keep the images separate when multiple chips share the same definition. |
+| Parallel terminal capture edge | `Terminal.readInputs PC 0x0000–0x006a (class code starts at 0xdf1)` | Send each captured byte to the terminal screen. Byte-sized output covers the CPU example. |
+| Power check rails | `PowerSupply.readInputs PC 0x0000–0x006a (class code starts at 0x9e4)` | Show an invalid power indication for bad or floating rails. |
+
+Digital may randomize floating lanes when a component reads a partially driven word. Logicraft writes zero for those lanes in shared RAM while preserving the driven bits. The Fibonacci program prints 6765 with that rule. The curated example uses a 1 kHz clock for interactive playback.
