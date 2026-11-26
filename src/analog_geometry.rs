@@ -194,9 +194,9 @@ fn place_symbol(node: &mut Node, part: Part, pins: &[Point]) {
             node.rotation = rotation;
             node.mirrored = mirrored;
             node.pos = Point(0, 0);
-            node.pos = pins[0].sub(node.transform(part.pins()[0].0));
-            if part
-                .pins()
+            let standard = node.analog.pins(part);
+            node.pos = pins[0].sub(node.transform(standard[0].0));
+            if standard
                 .iter()
                 .zip(pins)
                 .all(|(&(offset, _), &pin)| node.transform(offset) == pin)

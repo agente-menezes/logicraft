@@ -343,11 +343,12 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
             Spdt | AnalogSwitchSpdt | MakeBeforeBreak => {
                 g.line((-10., 0.), (-4., 0.));
                 g.dot(-4., 0.);
-                for y in [-4., 4.] {
+                let throws: &[f32] = if part == Spdt { &[-6., 0., 6.] } else { &[-4., 4.] };
+                for &y in throws {
                     g.dot(4., y);
                     g.line((4., y), (10., y));
                 }
-                g.line((-4., 0.), (4., -4.));
+                g.line((-4., 0.), (4., throws[0]));
                 if part == MakeBeforeBreak {
                     g.line((-4., 0.), (4., 4.));
                 }

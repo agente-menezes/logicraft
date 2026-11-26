@@ -271,6 +271,7 @@ impl LibraryResults {
                     category_matches
                         || kind.name().to_lowercase().contains(&key)
                         || kind.id().to_lowercase().contains(&key)
+                        || matches!(kind, Kind::Analog(part) if part.search_aliases().contains(&key))
                 })
                 .collect();
             if !rows.is_empty() {
@@ -2851,6 +2852,7 @@ impl Workbench {
     }
 
     fn library(&mut self, ui: &mut Ui) {
+        let analog = self.circuit.analog.is_some();
         ui.add(
             egui::Label::new(RichText::new("Components").size(17.0).strong()).sense(Sense::click()),
         )
@@ -2867,7 +2869,9 @@ impl Workbench {
                 icon(ui.painter(), rect.center(), 16.0, DIM, Icon::Search);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search)
-                        .hint_text(if self.library == Library::Chips {
+                        .hint_text(if analog {
+                            "Find an analog component"
+                        } else if self.library == Library::Chips {
                             "Find a 74xx chip"
                         } else {
                             "Find a component"
@@ -2878,7 +2882,6 @@ impl Workbench {
             });
         });
         ui.add_space(3.0);
-        let analog = self.circuit.analog.is_some();
         if !analog {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
@@ -5623,7 +5626,7 @@ impl Workbench {
                         return;
                     }
                     if editable
-                        && matches!(node.kind, Kind::Analog(part) if part.toggle_positions() > 0)
+                        && matches!(node.kind, Kind::Analog(part) if node.analog.toggle_positions(part) > 0)
                         && body == Some(index)
                     {
                         self.command(Command::ToggleAnalogSwitch(index));
@@ -8445,6 +8448,26 @@ mod tests {
         assert!(!running);
     }
 }
+#[test]
+fn analog_library_search_finds_current_sources_and_multi_throw_switches() {
+    for (query, expected) in [
+        ("current source", AnalogPart::Current),
+        ("spdt", AnalogPart::Spdt),
+        ("rotary switch", AnalogPart::Spdt),
+        ("multi throw switches", AnalogPart::Spdt),
+        ("dpdt", AnalogPart::Dpdt),
+    ] {
+        let results = LibraryResults::new(true, None, Library::All, query);
+        assert!(
+            results.groups.iter().any(|group| matches!(
+                group,
+                LibraryGroup::Parts(_, _, parts) if parts.contains(&Kind::Analog(expected))
+            )),
+            "{query}"
+        );
+    }
+}
+
 #[test]
 fn every_component_appears_in_one_library_category() {
     let analog: Vec<_> = ANALOG_COMPONENT_GROUPS

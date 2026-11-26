@@ -1,8 +1,12 @@
 use super::*;
-use crate::analog::{Sample, Settings, TRACE_CHANNELS, TraceChannel, TraceTarget};
+use crate::analog::{MAX_SWITCH_THROWS, Sample, Settings, TRACE_CHANNELS, TraceChannel, TraceTarget};
 use crate::ui::{inspector_card, inspector_row, quantity_drag};
 const CHANNEL_COLORS: [Color32; TRACE_CHANNELS] =
     [MINT, BLUE, ORANGE, Color32::from_rgb(200, 151, 250)];
+const THROW_NAMES: [&str; MAX_SWITCH_THROWS as usize] = [
+    "Throw 1", "Throw 2", "Throw 3", "Throw 4", "Throw 5",
+    "Throw 6", "Throw 7", "Throw 8", "Throw 9", "Throw 10",
+];
 
 fn numeric_property(
     ui: &mut Ui,
@@ -446,8 +450,33 @@ impl Workbench {
             }
         }
 
+        if part == AnalogPart::Spdt {
+            let mut throws = draft.analog.throw_count();
+            let response = inspector_row(ui, "Throws", |ui| {
+                egui::ComboBox::from_id_salt("analog switch throws")
+                    .width(ui.spacing().interact_size.x)
+                    .selected_text(throws.to_string())
+                    .show_ui(ui, |ui| {
+                        for count in 2..=MAX_SWITCH_THROWS {
+                            ui.selectable_value(&mut throws, count, count.to_string());
+                        }
+                    })
+            });
+            if throws != draft.analog.throw_count() {
+                draft.analog.set_throw_count(throws);
+                if draft.initial >= u64::from(throws) {
+                    draft.initial = 0;
+                }
+            }
+            response
+                .response
+                .on_hover_text("Number of contacts that the common pin can select");
+        }
         let positions: &[&str] = match part {
-            AnalogPart::Spdt => &["Throw 1", "Throw 2", "Disconnected"],
+            AnalogPart::Spdt if draft.analog.throw_count() == 2 => {
+                &["Throw 1", "Throw 2", "Disconnected"]
+            }
+            AnalogPart::Spdt => &THROW_NAMES[..usize::from(draft.analog.throw_count())],
             AnalogPart::Dpdt => &["Throw 1", "Throw 2"],
             AnalogPart::CrossSwitch => &["Straight", "Crossed"],
             AnalogPart::MakeBeforeBreak => &["Throw 1", "Both → 2", "Throw 2", "Both → 1"],
@@ -476,7 +505,7 @@ impl Workbench {
                     });
             });
         }
-        if part.toggle_positions() > 0 {
+        if draft.analog.toggle_positions(part) > 0 {
             let position = self
                 .sample
                 .analog

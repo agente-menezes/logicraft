@@ -905,6 +905,24 @@
       "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts default-zener"
     },
     {
+      "name": "Multi-throw switch default throw count",
+      "group": "analog",
+      "value": 2,
+      "source": "CircuitJS1 Switch2Elm.constructor and getEditInfo"
+    },
+    {
+      "name": "Multi-throw switch maximum throw count",
+      "group": "analog",
+      "value": 10,
+      "source": "CircuitJS1 Switch2Elm.getEditInfo"
+    },
+    {
+      "name": "Multi-throw switch contact rule",
+      "group": "analog",
+      "value": "Connect common to the selected throw only, using the configured on resistance or an ideal short at zero ohms.",
+      "source": "CircuitJS1 Switch2Elm.stamp and getConnection"
+    },
+    {
       "name": "Voltage-controlled switch on resistance",
       "group": "analog",
       "value": 20,

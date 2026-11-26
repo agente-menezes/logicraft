@@ -20,7 +20,7 @@ catalog! {
     Inductor => ("Inductor", "L"),
     DcVoltage => ("DC voltage source", "DC"),
     AcVoltage => ("AC voltage source", "SIN"),
-    Current => ("Current source", "I"),
+    Current => ("DC current source", "I"),
     Diode => ("Diode", "D"),
     Switch => ("Switch", "SW"),
     Ground => ("Ground", "GND"),
@@ -35,7 +35,7 @@ catalog! {
     VariableRail => ("Adjustable DC rail", "VAR"),
     Sweep => ("Frequency sweep", "SWEEP"),
     Potentiometer => ("Potentiometer", "POT"),
-    Spdt => ("SPDT switch", "SPDT"),
+    Spdt => ("Multi-throw switch", "SPDT"),
     PushSwitch => ("Momentary switch", "PUSH"),
     Photoresistor => ("Photoresistor", "LDR"),
     Thermistor => ("NTC thermistor", "NTC"),
@@ -125,10 +125,33 @@ const DIODE_LEAKAGE: Field = field(
 );
 const DIODE_IDEALITY: Field = field("Ideality factor", 2.0, 0.5, 12.0);
 
-pub const PORTS: usize = 6;
+pub const MAX_SWITCH_THROWS: u8 = 10;
+pub const PORTS: usize = MAX_SWITCH_THROWS as usize + 1;
+pub const SPDT_PINS: [(Point, &str); PORTS] = [
+    (Point(0, 0), "Common"),
+    (Point(4 * GRID, -GRID), "1"),
+    (Point(4 * GRID, GRID), "2"),
+    (Point(4 * GRID, 2 * GRID), "3"),
+    (Point(4 * GRID, 3 * GRID), "4"),
+    (Point(4 * GRID, 4 * GRID), "5"),
+    (Point(4 * GRID, 5 * GRID), "6"),
+    (Point(4 * GRID, 6 * GRID), "7"),
+    (Point(4 * GRID, 7 * GRID), "8"),
+    (Point(4 * GRID, 8 * GRID), "9"),
+    (Point(4 * GRID, 9 * GRID), "10"),
+];
 pub const EXTRA_FIELDS: usize = 5;
 
 impl Part {
+    pub fn search_aliases(self) -> &'static str {
+        match self {
+            Self::Current => "constant current source dc current sources",
+            Self::Spdt => "spdt switch single pole double throw rotary switch multi throw switches multi-throw switches",
+            Self::Dpdt => "dpdt switch double pole double throw",
+            _ => "",
+        }
+    }
+
     pub const GROUPS: &[(&str, &[Self])] = &[
         (
             "Passives",
@@ -337,7 +360,8 @@ impl Part {
                 (END, "B"),
                 (Point(2 * GRID, 2 * GRID), "Wiper"),
             ],
-            Self::Spdt | Self::MakeBeforeBreak => &[
+            Self::Spdt => &SPDT_PINS[..3],
+            Self::MakeBeforeBreak => &[
                 (START, "Common"),
                 (Point(4 * GRID, -GRID), "1"),
                 (Point(4 * GRID, GRID), "2"),
@@ -758,7 +782,7 @@ impl Part {
         self == Self::PushSwitch || self.toggle_positions() > 0
     }
 
-    pub fn toggle_positions(self) -> u64 {
+    pub(super) fn toggle_positions(self) -> u64 {
         match self {
             Self::Switch | Self::Spdt | Self::Dpdt | Self::CrossSwitch => 2,
             Self::MakeBeforeBreak => 4,
@@ -828,16 +852,6 @@ impl Part {
                 | Self::DelayBuffer
                 | Self::TriStateBuffer
         )
-    }
-
-    pub fn max_switch_position(self) -> u64 {
-        if self == Self::Spdt {
-            2
-        } else if self == Self::PushSwitch {
-            1
-        } else {
-            self.toggle_positions().saturating_sub(1)
-        }
     }
 
     pub fn current_direction(self) -> Option<&'static str> {

@@ -828,6 +828,10 @@ impl Kind {
             Self::Note => "Place a text label on the canvas.",
             Self::Rectangle => "Outline a group of components.",
             Self::Test => "Test data from the original circuit.",
+            Self::Analog(AnalogPart::Current) => "Drive a constant current between two terminals.",
+            Self::Analog(AnalogPart::Spdt) => {
+                "Connect one common pin to one of 2–10 throws. Click to change position."
+            }
             Self::Analog(_) => "Place this part and connect its terminals.",
             Self::Other => "This part is preserved when saving. Its behavior is unavailable here.",
         }
@@ -1512,8 +1516,9 @@ impl Node {
         }
         if let Kind::Analog(part) = self.kind {
             let geometry = self.analog.geometry();
-            return part
-                .pins()
+            return self
+                .analog
+                .pins(part)
                 .iter()
                 .enumerate()
                 .map(|(i, &(default, name))| {
@@ -2451,6 +2456,7 @@ impl Circuit {
                             node.bits = 1;
                         }
                         let mut splitter = node.splitter.take();
+                        let mut analog_geometry = None;
                         if let Some(attrs) = child(element, "elementAttributes") {
                             for entry in attrs.children().filter(roxmltree::Node::is_element) {
                                 let mut fields =
@@ -2943,31 +2949,27 @@ impl Circuit {
                                             }
                                         }
                                         "logicraftAnalogPosition" if matches!(node.kind, Kind::Analog(part) if part.mechanical()) => {
-                                            if let (Kind::Analog(part), Ok(position)) =
-                                                (node.kind, value_text.parse::<u64>())
-                                            {
-                                                node.initial =
-                                                    position.min(part.max_switch_position());
+                                            if let Ok(position) = value_text.parse() {
+                                                node.initial = position;
+                                            }
+                                        }
+                                        "logicraftAnalogThrows"
+                                            if node.kind == Kind::Analog(AnalogPart::Spdt) =>
+                                        {
+                                            if let Ok(count) = value_text.parse() {
+                                                node.analog.set_throw_count(count);
                                             }
                                         }
                                         "logicraftAnalogGeometry"
                                             if matches!(node.kind, Kind::Analog(_)) =>
                                         {
-                                            if let Kind::Analog(part) = node.kind {
-                                                let pins: Option<Vec<_>> = value_text
-                                                    .split_whitespace()
-                                                    .map(|pair| {
-                                                        let (x, y) = pair.split_once(',')?;
-                                                        Some(Point(
-                                                            x.parse().ok()?,
-                                                            y.parse().ok()?,
-                                                        ))
-                                                    })
-                                                    .collect();
-                                                if let Some(pins) = pins {
-                                                    node.analog.set_geometry(part, &pins);
-                                                }
-                                            }
+                                            analog_geometry = value_text
+                                                .split_whitespace()
+                                                .map(|pair| {
+                                                    let (x, y) = pair.split_once(',')?;
+                                                    Some(Point(x.parse().ok()?, y.parse().ok()?))
+                                                })
+                                                .collect::<Option<Vec<_>>>();
                                         }
                                         key if key.starts_with("logicraftAnalogExtra")
                                             && matches!(node.kind, Kind::Analog(_)) =>
@@ -2999,6 +3001,14 @@ impl Circuit {
                                         }
                                     }
                                 }
+                            }
+                        }
+                        if let Kind::Analog(part) = node.kind {
+                            if part.mechanical() {
+                                node.initial = node.initial.min(node.analog.max_switch_position(part));
+                            }
+                            if let Some(pins) = analog_geometry {
+                                node.analog.set_geometry(part, &pins);
                             }
                         }
                         node.splitter = splitter.map(|spec| {
@@ -3161,8 +3171,14 @@ impl Circuit {
                         &format!("<int>{}</int>", node.initial),
                     );
                 }
+                if part == AnalogPart::Spdt && node.analog.throw_count() != 2 {
+                    attribute(
+                        "logicraftAnalogThrows",
+                        &format!("<int>{}</int>", node.analog.throw_count()),
+                    );
+                }
                 if let Some(pins) = node.analog.geometry() {
-                    let positions = pins[..part.terminals()]
+                    let positions = pins[..node.analog.pins(part).len()]
                         .iter()
                         .map(|Point(x, y)| format!("{x},{y}"))
                         .collect::<Vec<_>>()

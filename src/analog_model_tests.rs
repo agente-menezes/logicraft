@@ -559,6 +559,43 @@ fn analog_buffers_respect_delay_enable_and_output_loading() {
 }
 
 #[test]
+fn multi_throw_switch_routes_only_the_selected_contact() {
+    let common = Point(200, 0);
+    let outputs: Vec<_> = (0..10).map(|i| Point(300, i * 20)).collect();
+    let mut switch = Node::new(Kind::Analog(Part::Spdt), INPUT, "");
+    switch.analog.set_throw_count(10);
+    let pins: Vec<_> = std::iter::once(common).chain(outputs.iter().copied()).collect();
+    switch.analog.set_geometry(Part::Spdt, &pins);
+
+    for resistance in [0.0, 100.0] {
+        switch.analog.set_value(Part::Spdt, resistance);
+        switch.initial = 9;
+        let mut parts = vec![switch.clone(), rail(common, 5.0)];
+        parts.extend(outputs.iter().map(|&out| valued(Part::Resistor, &[out, GND], 1000.0)));
+        let original = circuit(parts);
+        let mut reopened = Circuit::from_xml(&original.to_xml()).unwrap();
+        assert_eq!(reopened.nodes[0].analog, switch.analog);
+        assert_eq!(reopened.nodes[0].initial, 9);
+        assert_eq!(reopened.nodes[0].pins().len(), 11);
+        let mut solver = solve(&reopened);
+        for selected in (0..10).rev() {
+            reopened.nodes[0].initial = selected as u64;
+            solver = solver.after_switch(&reopened);
+            let sample = step(&mut solver);
+            assert_eq!(sample.switches[0], Some(selected as u64));
+            let expected_current = 5.0 / (1000.0 + resistance);
+            near(sample.currents[0].unwrap(), expected_current, 1e-12);
+            near(sample.pin_currents[0][0], expected_current, 1e-12);
+            for (i, &out) in outputs.iter().enumerate() {
+                let current = if i == selected { expected_current } else { 0.0 };
+                near(sample.voltage(out).unwrap(), 1000.0 * current, 1e-9);
+                near(sample.pin_currents[0][i + 1], -current, 1e-12);
+            }
+        }
+    }
+}
+
+#[test]
 fn analog_catalog_settings_and_pin_positions_survive_save_and_reload() {
     let mut circuit = Circuit::analog_circuit();
     for (index, &part) in Part::ALL.iter().enumerate() {
@@ -568,7 +605,7 @@ fn analog_catalog_settings_and_pin_positions_survive_save_and_reload() {
             component.analog.set_extra(part, slot, field.max);
         }
         if part.mechanical() {
-            component.initial = part.max_switch_position();
+            component.initial = component.analog.max_switch_position(part);
         }
         if part.has_series_resistance() {
             component.analog.set_series_resistance(12.0);

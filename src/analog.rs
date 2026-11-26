@@ -34,7 +34,7 @@ mod parts;
 mod transistors;
 #[path = "analog_wire_flow.rs"]
 pub mod wire_flow;
-pub use parts::{PORTS, Part};
+pub use parts::{MAX_SWITCH_THROWS, PORTS, Part};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Parameters {
@@ -43,6 +43,7 @@ pub struct Parameters {
     series_resistance: u64,
     extra: [u64; parts::EXTRA_FIELDS],
     geometry: Option<[Point; PORTS]>,
+    throws: u8,
 }
 
 impl Parameters {
@@ -60,6 +61,7 @@ impl Parameters {
         Self {
             extra,
             geometry: None,
+            throws: 2,
             value: value.to_bits(),
             frequency: match kind {
                 Kind::Analog(Part::Clock) => 100.0_f64,
@@ -110,7 +112,7 @@ impl Parameters {
     }
 
     pub fn set_geometry(&mut self, part: Part, pins: &[Point]) {
-        if pins.len() == part.terminals()
+        if pins.len() == self.pins(part).len()
             && pins
                 .iter()
                 .all(|p| p.0.abs_diff(0) <= 10000 && p.1.abs_diff(0) <= 10000)
@@ -118,6 +120,56 @@ impl Parameters {
             let mut geometry = [Point(0, 0); PORTS];
             geometry[..pins.len()].copy_from_slice(pins);
             self.geometry = Some(geometry);
+        }
+    }
+
+    pub fn pins(self, part: Part) -> &'static [(Point, &'static str)] {
+        if part == Part::Spdt {
+            &parts::SPDT_PINS[..=usize::from(self.throws)]
+        } else {
+            part.pins()
+        }
+    }
+
+    pub fn throw_count(self) -> u8 {
+        self.throws
+    }
+
+    pub fn set_throw_count(&mut self, count: u8) {
+        let count = count.clamp(2, MAX_SWITCH_THROWS);
+        if let Some(pins) = &mut self.geometry {
+            let previous = usize::from(self.throws);
+            // Imported geometries can have different directions and pitches.
+            // Extend the existing row so wires on retained pins stay attached.
+            let stride = pins[2].sub(pins[1]);
+            let mut stride = Point(stride.0 / 2, stride.1 / 2);
+            if stride == Point(0, 0) {
+                stride = Point(0, crate::circuit::GRID);
+            }
+            for pin in previous + 1..=usize::from(count) {
+                let mut next = pins[pin - 1].add(stride);
+                while pins[..pin].contains(&next) {
+                    next = next.add(stride);
+                }
+                pins[pin] = next;
+            }
+        }
+        self.throws = count;
+    }
+
+    pub fn toggle_positions(self, part: Part) -> u64 {
+        if part == Part::Spdt {
+            self.throws.into()
+        } else {
+            part.toggle_positions()
+        }
+    }
+
+    pub fn max_switch_position(self, part: Part) -> u64 {
+        match part {
+            Part::Spdt if self.throws == 2 => 2, // Legacy disconnected position.
+            Part::PushSwitch => 1,
+            _ => self.toggle_positions(part).saturating_sub(1),
         }
     }
 
@@ -1021,7 +1073,7 @@ impl Solver {
             let mut internal = None;
             let position = kind.mechanical().then_some(initial);
             let closed = match kind {
-                Part::Spdt => initial < 2,
+                Part::Spdt => initial < u64::from(analog.throw_count()),
                 Part::PushSwitch | Part::Switch => initial != 0,
                 _ => false,
             };
