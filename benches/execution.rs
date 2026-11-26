@@ -7,6 +7,8 @@
 #[path = "../src/analog.rs"]
 #[allow(dead_code)]
 mod analog;
+#[path = "../src/audio.rs"]
+mod audio;
 #[path = "../src/bus.rs"]
 mod bus;
 #[path = "../src/chips.rs"]
@@ -27,6 +29,8 @@ mod package;
 mod peripherals;
 #[path = "../src/rom.rs"]
 mod rom;
+#[path = "../src/runtime.rs"]
+mod runtime;
 #[path = "../src/sdcard.rs"]
 mod sdcard;
 #[path = "../src/sim.rs"]
@@ -46,7 +50,7 @@ use peripherals::Peripherals;
 use sim::{Kernel, Simulator};
 use std::hint::black_box;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const UPDATES: usize = 4096;
 const SAMPLES: usize = 9;
@@ -556,6 +560,167 @@ fn analog_workloads() {
     }
 }
 
+fn analog_speed() {
+    use analog::{Part, Solver, TraceChannel, TraceTarget};
+    use runtime::Runtime;
+
+    const SNAPSHOT_STRIDE: usize = 128;
+    const STEPS: usize = 1_024 * SNAPSHOT_STRIDE;
+    const SUPPLY: Point = Point(0, 0);
+    const LOAD: Point = Point(80, 0);
+    const GROUND: Point = Point(0, 80);
+
+    let example = analog::examples::Example::GROUPS
+        .iter()
+        .flat_map(|(_, examples)| *examples)
+        .find(|example| example.id == "amp-invert")
+        .unwrap();
+    let amplifier = example.circuit().unwrap();
+    let amplifier_traces = example.traces(&amplifier);
+    let supply_trace = TraceChannel {
+        target: TraceTarget::Voltage(SUPPLY),
+        label: "Supply".into(),
+    };
+
+    let mut source = Node::new(Kind::Analog(Part::DcVoltage), SUPPLY, "");
+    source.rotation = 3;
+    let ground = Node::new(Kind::Analog(Part::Ground), GROUND, "");
+    let mut dc = Circuit::analog_circuit();
+    dc.nodes = vec![source, ground.clone()];
+    let mut resistor = dc.clone();
+    resistor
+        .nodes
+        .push(Node::new(Kind::Analog(Part::Resistor), SUPPLY, ""));
+    resistor.wires.push(Wire(LOAD, GROUND));
+    let mut led = resistor.clone();
+    led.wires.clear();
+    led.nodes.push(Node::new(Kind::Analog(Part::Led), LOAD, ""));
+    led.wires.push(Wire(Point(160, 0), GROUND));
+    let mut ac = dc.clone();
+    let mut source = Node::new(Kind::Analog(Part::AcVoltage), SUPPLY, "");
+    source.rotation = 3;
+    ac.nodes[0] = source;
+
+    let verify = |circuit: &Circuit, steps| {
+        let mut solver = Solver::new(circuit, circuit.analog.unwrap());
+        for _ in 0..steps {
+            assert!(
+                solver.advance(),
+                "{:?}",
+                solver.sample_with_flow(false).error
+            );
+        }
+        solver.sample_with_flow(false)
+    };
+    let dc_sample = verify(&dc, 1);
+    assert_eq!(dc_sample.voltage(SUPPLY), Some(5.0));
+    assert!(!dc_sample.active);
+    let resistor_sample = verify(&resistor, 1);
+    assert!((resistor_sample.currents[2].unwrap() - 0.005).abs() < 1e-10);
+    let led_sample = verify(&led, 1);
+    let led_voltage = led_sample.voltage(LOAD).unwrap();
+    let led_current = led_sample.currents[3].unwrap();
+    assert!((0.001..0.005).contains(&led_current));
+    assert!((led_current - (5.0 - led_voltage) / 1_000.0).abs() < 1e-10);
+    assert!(!led_sample.active);
+    let peak = verify(&amplifier, 1_250);
+    assert!(peak.active);
+    assert!(peak.measurement(amplifier_traces[1].target).unwrap() < -14.9);
+
+    println!("Raw release throughput with no worker sleeps or window drawing");
+    print_columns();
+    for (name, circuit, traces) in [
+        ("dc-source", &dc, std::slice::from_ref(&supply_trace)),
+        (
+            "dc-resistor",
+            &resistor,
+            std::slice::from_ref(&supply_trace),
+        ),
+        ("dc-led", &led, std::slice::from_ref(&supply_trace)),
+        ("ac-source", &ac, std::slice::from_ref(&supply_trace)),
+        ("amp-invert", &amplifier, amplifier_traces.as_slice()),
+    ] {
+        for (mode, capture, snapshot) in [
+            ("solver", false, None),
+            ("trace", true, None),
+            ("scope", true, Some(false)),
+            ("flow", true, Some(true)),
+        ] {
+            measure(
+                &format!("{name}/{mode}"),
+                circuit.nodes.len(),
+                || {
+                    let mut solver = Solver::new(black_box(circuit), circuit.analog.unwrap());
+                    assert!(solver.advance());
+                    if capture {
+                        for channel in traces.iter().cloned() {
+                            solver.add_trace(channel);
+                        }
+                    }
+                    solver
+                },
+                |solver| {
+                    for _ in 0..(STEPS / SNAPSHOT_STRIDE) {
+                        for _ in 0..SNAPSHOT_STRIDE {
+                            assert!(solver.advance());
+                        }
+                        if let Some(flow) = snapshot {
+                            black_box(solver.sample_with_flow(flow));
+                        }
+                    }
+                    black_box(solver.sample_with_flow(false));
+                    STEPS
+                },
+            );
+        }
+    }
+
+    println!("\nWorker measured steps/s and real-time target");
+    for (name, circuit, traces) in [
+        ("dc-led", led, std::slice::from_ref(&supply_trace)),
+        ("ac-source", ac, std::slice::from_ref(&supply_trace)),
+        ("amp-invert", amplifier, amplifier_traces.as_slice()),
+    ] {
+        let target = if name == "dc-led" {
+            0.0
+        } else {
+            1.0 / circuit.analog.unwrap().step()
+        };
+        let (notify, frames) = std::sync::mpsc::sync_channel(1);
+        let mut runtime = Runtime::spawn(circuit, false, move || {
+            let _ = notify.try_send(());
+        });
+        for channel in traces.iter().cloned() {
+            runtime.send(runtime::Command::AddAnalogTrace(channel));
+        }
+        let read = || loop {
+            if let Some(frame) = runtime.sample()
+                && runtime.is_current(&frame)
+            {
+                break frame;
+            }
+            frames
+                .recv_timeout(Duration::from_secs(1))
+                .expect("worker should publish");
+        };
+        let first = read();
+        let start = Instant::now();
+        std::thread::sleep(Duration::from_millis(1_250));
+        let last = read();
+        assert!(
+            last.analog
+                .as_ref()
+                .is_some_and(|sample| sample.error.is_none())
+        );
+        let steps = last.updates - first.updates;
+        assert_eq!(steps > 0, name != "dc-led");
+        println!(
+            "{name:<22} {:>8.0} / {target:.0} steps/s",
+            steps as f64 / start.elapsed().as_secs_f64()
+        );
+    }
+}
+
 fn print_columns() {
     println!(
         "{:<22} {:>6} {:>8} {:>11} {:>13}  {}",
@@ -565,6 +730,10 @@ fn print_columns() {
 
 fn main() {
     println!("{} · {SAMPLES} samples per fixture", std::env::consts::ARCH);
+    if std::env::args().any(|arg| arg == "--analog-speed") {
+        analog_speed();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--analog") {
         analog_workloads();
         return;

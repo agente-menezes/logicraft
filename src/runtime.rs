@@ -18,9 +18,11 @@ const CLOCK_RETRY_INTERVAL: Duration = Duration::from_millis(1);
 // audio retain their separate deadlines and can interrupt this wait.
 const MIN_EDGE_WAIT: Duration = Duration::from_millis(2);
 const TELNET_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const ANALOG_BATCH_INTERVAL: Duration = Duration::from_millis(8);
 const CLOCK_SLICE: Duration = Duration::from_millis(3);
 const MAX_CLOCK_LAG: Duration = Duration::from_millis(100);
-const HISTORY_LENGTH: usize = 96;
+pub(crate) const HISTORY_LENGTH: usize = 96;
+pub(crate) const MAX_HISTORY_LENGTH: usize = 2048;
 
 #[derive(Clone)]
 pub struct TraceChannel {
@@ -58,6 +60,7 @@ pub struct SimulationFrame {
     pub trace: VecDeque<Vec<Signal>>,
     pub trace_channels: Arc<Vec<TraceChannel>>,
     pub trace_times: VecDeque<f64>,
+    pub trace_capacity: usize,
     pub instructions: Option<VecDeque<Instruction>>,
     pub updates: u64,
     pub clock_limited: bool,
@@ -117,6 +120,7 @@ pub enum Command {
     SetInput(usize, Signal),
     PeripheralBytes(usize, Vec<u8>),
     ShowTrace(bool),
+    TraceDepth(usize),
     TraceCpu(Option<(Vec<usize>, usize)>),
     TraceNet {
         instance: Vec<usize>,
@@ -310,7 +314,7 @@ impl Clock {
 struct Engine {
     analog_flow: bool,
     analog: Option<analog::Solver>,
-    next_analog_batch: f64,
+    analog_wall_time: f64,
     circuit: Circuit,
     sim: Simulator,
     audio: Option<SpeakerOutput>,
@@ -321,6 +325,7 @@ struct Engine {
     trace_times: VecDeque<f64>,
     trace: VecDeque<Vec<Signal>>,
     capture_trace: bool,
+    trace_capacity: usize,
     updates: u64,
     running: bool,
     paused_at: Option<f64>,
@@ -348,7 +353,7 @@ impl Engine {
         let engine = Self {
             analog_flow: false,
             analog,
-            next_analog_batch: 0.0,
+            analog_wall_time: 0.0,
             clocks: automatic_clocks(&circuit),
             timing: Arc::new(timing_channels(&circuit)),
             trace_times: VecDeque::with_capacity(HISTORY_LENGTH),
@@ -359,6 +364,7 @@ impl Engine {
             network,
             trace: VecDeque::with_capacity(HISTORY_LENGTH),
             capture_trace: false,
+            trace_capacity: HISTORY_LENGTH,
             updates: 0,
             running: true,
             paused_at: None,
@@ -408,6 +414,7 @@ impl Engine {
                     self.peripherals.shift((now - pause).max(0.0));
                 }
                 if self.running != running {
+                    self.analog_wall_time = now;
                     self.running = running;
                     self.restart_audio(now);
                 }
@@ -539,6 +546,12 @@ impl Engine {
                     self.capture_trace = show;
                 }
             }
+            Command::TraceDepth(depth) => {
+                self.trace_capacity = depth.clamp(HISTORY_LENGTH, MAX_HISTORY_LENGTH);
+                let excess = self.trace.len().saturating_sub(self.trace_capacity);
+                self.trace.drain(..excess);
+                self.trace_times.drain(..excess);
+            }
             Command::TraceNet {
                 instance,
                 point,
@@ -627,7 +640,7 @@ impl Engine {
             }
             solver
         });
-        self.next_analog_batch = now + SAMPLE_INTERVAL.as_secs_f64();
+        self.analog_wall_time = now;
         let mut clocks = automatic_clocks(&circuit);
         if preserve && self.circuit.nodes.len() == circuit.nodes.len() {
             let mut previous = self.clocks.iter().peekable();
@@ -719,7 +732,7 @@ impl Engine {
         if !self.capture_trace || self.timing.is_empty() {
             return;
         }
-        let mut sample = if self.trace.len() == HISTORY_LENGTH {
+        let mut sample = if self.trace.len() == self.trace_capacity {
             self.trace.pop_front().unwrap()
         } else {
             Vec::with_capacity(self.timing.len())
@@ -735,7 +748,7 @@ impl Engine {
             .back()
             .copied()
             .map_or(now, |last| now.max(last));
-        push_bounded(&mut self.trace_times, HISTORY_LENGTH, now);
+        push_bounded(&mut self.trace_times, self.trace_capacity, now);
     }
 
     fn advance(&mut self, now: f64, stop: Option<Instant>) -> Option<f64> {
@@ -747,20 +760,33 @@ impl Engine {
             if !solver.active() {
                 return None;
             }
-            if now >= self.next_analog_batch {
-                self.next_analog_batch = now + SAMPLE_INTERVAL.as_secs_f64();
-                for _ in 0..128 {
+            let step = self.circuit.analog.unwrap().step();
+            let interval = step.max(ANALOG_BATCH_INTERVAL.as_secs_f64());
+            let elapsed = now - self.analog_wall_time;
+            if elapsed >= interval {
+                // A late wake changes the number of steps, not their simulated duration.
+                let due = (elapsed / step).floor() as usize;
+                let mut completed = 0;
+                for _ in 0..due {
                     if !solver.advance() {
-                        self.updates += 1; // Publish the solver error even on the first step.
+                        self.updates += completed as u64 + 1; // Publish even a first-step error.
                         return None;
                     }
-                    self.updates += 1;
+                    completed += 1;
                     if stop.is_some_and(|deadline| Instant::now() >= deadline) {
                         break;
                     }
                 }
+                self.updates += completed as u64;
+                // An expensive circuit falls behind wall time. Rebase the wall
+                // clock so the next batch can run without an ever-growing backlog.
+                if completed < due {
+                    self.analog_wall_time = now;
+                } else {
+                    self.analog_wall_time += completed as f64 * step;
+                }
             }
-            return Some((self.next_analog_batch - now).max(0.0));
+            return Some((self.analog_wall_time + interval - now).max(0.0));
         }
         self.peripherals.arm(now);
         for clock in &mut self.clocks {
@@ -844,6 +870,7 @@ impl Engine {
                 VecDeque::new()
             },
             trace_channels: Arc::clone(&self.timing),
+            trace_capacity: self.trace_capacity,
             instructions: self.sim.instructions().cloned(),
             trace_times: if self.capture_trace {
                 self.trace_times.clone()
@@ -1003,6 +1030,60 @@ pub fn timing_indices(circuit: &Circuit) -> impl Iterator<Item = usize> {
 mod tests {
     use super::*;
     use crate::examples::Example;
+
+    #[test]
+    fn digital_history_resizes_keep_samples_and_timestamps_aligned() {
+        let circuit = Example::AutomaticCounter.circuit();
+        let clock = circuit
+            .nodes
+            .iter()
+            .position(|node| node.kind == Kind::Clock)
+            .unwrap();
+        let mut runtime = Runtime::manual(circuit);
+        runtime.send(Command::ShowTrace(true));
+        runtime.send(Command::TraceDepth(256));
+        for step in 1..=300 {
+            runtime.set_time(f64::from(step) * 0.001);
+            runtime.send(Command::Pulse(clock));
+        }
+        let full = current(&runtime);
+        assert_eq!(full.trace.len(), 256);
+        assert_eq!(full.trace_times.len(), 256);
+        runtime.send(Command::TraceDepth(HISTORY_LENGTH));
+        let shortened = current(&runtime);
+        assert_eq!(shortened.trace.len(), HISTORY_LENGTH);
+        assert_eq!(shortened.trace_times.len(), HISTORY_LENGTH);
+        assert_eq!(shortened.trace.back(), full.trace.back());
+        assert_eq!(shortened.trace_times.back(), full.trace_times.back());
+    }
+
+    #[test]
+    fn analog_pacing_follows_the_time_step_across_late_wakes_and_pause() {
+        let example = analog::examples::Example::GROUPS
+            .iter()
+            .flat_map(|(_, examples)| *examples)
+            .find(|example| example.id == "amp-invert")
+            .unwrap();
+        let circuit = example.circuit().unwrap();
+        let step = circuit.analog.unwrap().step();
+        let mut runtime = Runtime::manual(circuit);
+        let initial = current(&runtime).analog.as_ref().unwrap().time;
+        for now in [0.003, 0.011, 0.028, 0.041] {
+            assert!(runtime.advance(now).is_some());
+        }
+        let before_pause = current(&runtime);
+        assert!((before_pause.updates as f64 - 0.041 / step).abs() <= 1.0);
+        runtime.send(Command::Run(false));
+        assert_eq!(runtime.advance(10.0), None);
+        runtime.send(Command::Run(true));
+        runtime.advance(10.012);
+        let resumed = current(&runtime);
+        assert!(((resumed.updates - before_pause.updates) as f64 - 0.012 / step).abs() <= 1.0);
+        assert!(
+            (resumed.analog.as_ref().unwrap().time - initial - resumed.updates as f64 * step).abs()
+                < 1e-10
+        );
+    }
 
     #[test]
     fn static_analog_scope_wakes_only_for_changes_and_steps() {

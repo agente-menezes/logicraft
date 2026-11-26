@@ -9,7 +9,7 @@ use std::sync::Arc;
 const MAX_UNKNOWNS: usize = 512;
 // Below this size, the portable factorization avoids LAPACK setup overhead.
 const DENSE_KERNEL_MIN_SIZE: usize = 24;
-const TRACE_SAMPLES: usize = 2048;
+pub(crate) const TRACE_SAMPLES: usize = 2048;
 pub const TRACE_CHANNELS: usize = 4;
 const FLOATING_CONDUCTANCE: f64 = 1.0 / 1e8;
 const THERMAL_VOLTAGE: f64 = 0.025865;
@@ -1710,20 +1710,49 @@ impl Solver {
 }
 
 pub fn format_quantity(value: f64, unit: &str) -> String {
-    let (scale, prefix) = match value.abs() {
-        v if v >= 1e3 => (1e3, "k"),
-        v if v >= 1.0 || v == 0.0 => (1.0, ""),
-        v if v >= 1e-3 => (1e-3, "m"),
-        v if v >= 1e-6 => (1e-6, "µ"),
-        v if v >= 1e-9 => (1e-9, "n"),
-        _ => (1e-12, "p"),
-    };
-    let scaled = value / scale;
-    if scaled.abs() < 0.0005 {
-        format!("0.000 {unit}")
-    } else {
-        format!("{scaled:.3} {prefix}{unit}")
+    const PREFIXES: [(f64, &str); 21] = [
+        (1e30, "Q"),
+        (1e27, "R"),
+        (1e24, "Y"),
+        (1e21, "Z"),
+        (1e18, "E"),
+        (1e15, "P"),
+        (1e12, "T"),
+        (1e9, "G"),
+        (1e6, "M"),
+        (1e3, "k"),
+        (1.0, ""),
+        (1e-3, "m"),
+        (1e-6, "µ"),
+        (1e-9, "n"),
+        (1e-12, "p"),
+        (1e-15, "f"),
+        (1e-18, "a"),
+        (1e-21, "z"),
+        (1e-24, "y"),
+        (1e-27, "r"),
+        (1e-30, "q"),
+    ];
+    let magnitude = value.abs();
+    if !value.is_finite() {
+        return "—".into();
     }
+    if magnitude == 0.0 {
+        return format!("0.00 {unit}");
+    }
+
+    for (scale, prefix) in PREFIXES {
+        // Promote values that would otherwise round to 1000.00 of the smaller unit.
+        let scaled = value / scale;
+        let absolute = scaled.abs();
+        if absolute >= 0.999_995 {
+            if absolute < 999.995 {
+                return format!("{scaled:.2} {prefix}{unit}");
+            }
+            break;
+        }
+    }
+    format!("{value:.2e} {unit}")
 }
 
 #[cfg(test)]
@@ -1762,6 +1791,25 @@ mod tests {
             (actual - expected).abs() <= tolerance,
             "{actual} vs {expected}"
         );
+    }
+
+    #[test]
+    fn quantities_use_two_decimals_and_normalized_si_prefixes() {
+        for (value, unit, expected) in [
+            (-0.0, "V", "0.00 V"),
+            (0.00035, "A", "350.00 µA"),
+            (-0.00035, "V", "-350.00 µV"),
+            (999.994, "Ω", "999.99 Ω"),
+            (999.995, "Ω", "1.00 kΩ"),
+            (999.999e-9, "s", "1.00 µs"),
+            (199_000.0, "Hz", "199.00 kHz"),
+            (2e9, "Hz", "2.00 GHz"),
+            (2e-27, "A", "2.00 rA"),
+            (1e-33, "V", "1.00e-33 V"),
+            (f64::NAN, "A", "—"),
+        ] {
+            assert_eq!(format_quantity(value, unit), expected);
+        }
     }
 
     #[test]

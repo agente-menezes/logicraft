@@ -599,11 +599,7 @@ impl SimulationRate {
     }
 
     fn label(&self) -> String {
-        if self.hz >= 1000.0 {
-            format!("≈{:.1} kHz", self.hz / 1000.0)
-        } else {
-            format!("≈{:.1} Hz", self.hz)
-        }
+        format!("≈{}", format_quantity(self.hz, "Hz"))
     }
 }
 
@@ -1734,6 +1730,9 @@ impl Workbench {
                 self.scope_expanded = false;
             }
             if self.circuit.analog.is_none() {
+                if !trace {
+                    self.timing_view.channels_changed();
+                }
                 self.command(Command::ShowTrace(trace));
             } else if !trace {
                 self.analog_timing_view = timing::ScopeView::default();
@@ -4605,7 +4604,7 @@ impl Workbench {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name}: {tip}"))
             });
             let response = if toggling {
-                response.on_hover_text(format!("Toggling ({} Hz)", node.frequency))
+                response.on_hover_text(toggling_label(node.frequency))
             } else {
                 response.on_hover_text(format!("{tip} · {signal_text}"))
             };
@@ -4984,6 +4983,10 @@ fn fast_clock(clock: &Node, running: bool) -> bool {
     clock.kind == Kind::Clock && clock.realtime && running && clock.frequency > 30
 }
 
+fn toggling_label(frequency: u32) -> String {
+    format!("Toggling ({})", format_quantity(f64::from(frequency), "Hz"))
+}
+
 fn clock_controls(
     ui: &mut Ui,
     clock: &mut Node,
@@ -5012,7 +5015,7 @@ fn clock_controls(
             .on_hover_text("Flip this clock once, even while paused")
             .clicked();
         if fast_clock(clock, running) {
-            text(ui, format!("Toggling ({} Hz)", clock.frequency), 12.0, MINT);
+            text(ui, toggling_label(clock.frequency), 12.0, MINT);
         } else {
             let level = match signal {
                 Signal::Bits(1, 1) => "High (1)",
@@ -5933,7 +5936,7 @@ impl Workbench {
                         if let Some(clock) = clock {
                             ui.strong(clock.display_label());
                             if fast_clock(clock, self.running) {
-                                text(ui, format!("Toggling ({} Hz)", clock.frequency), 12.0, MINT);
+                                text(ui, toggling_label(clock.frequency), 12.0, MINT);
                             }
                             text(ui, "Click to step one edge", 12.0, MUTED);
                         }
@@ -6484,8 +6487,9 @@ impl Workbench {
                             .map(|channel| channel.label.as_str()),
                     ),
                 );
-                let first_update = timing::first_update(frame);
-                for (row, sample) in frame.trace.iter().enumerate() {
+                let range = self.timing_view.export_range(frame.trace.len());
+                let first_update = timing::first_update(frame) + range.start as u64;
+                for (row, sample) in frame.trace.range(range).enumerate() {
                     csv_row(
                         &mut csv,
                         std::iter::once((first_update + row as u64).to_string())
@@ -6510,7 +6514,9 @@ impl Workbench {
     }
 
     fn save_timing_vcd(&mut self) {
-        if let Some(contents) = timing::vcd(self.timing_view.frame(&self.sample)) {
+        let frame = self.timing_view.frame(&self.sample);
+        let range = self.timing_view.export_range(frame.trace.len());
+        if let Some(contents) = timing::vcd(frame, range) {
             self.save_analysis_file(contents, "timing", "VCD waveform", "vcd");
         }
     }
@@ -6651,6 +6657,10 @@ impl Workbench {
             Some(ScopeAction::ExportCsv) if analog => self.save_analog_scope_csv(),
             Some(ScopeAction::ExportCsv) => self.save_analysis_csv(Analysis::Timing),
             Some(ScopeAction::ExportVcd) => self.save_timing_vcd(),
+            Some(ScopeAction::TraceDepth(depth)) => {
+                self.timing_view.maintain_history_depth(depth);
+                self.command(Command::TraceDepth(depth));
+            }
             None => {}
         }
     }
@@ -6769,7 +6779,7 @@ mod tests {
             );
             output.textures_delta.clear();
             output.shapes.into_iter().any(|shape| {
-                matches!(shape.shape, egui::Shape::Text(text) if text.galley.text() == "≈2.0 Hz")
+                matches!(shape.shape, egui::Shape::Text(text) if text.galley.text() == "≈2.00 Hz")
             })
         };
         assert!(!frame(&mut editor, 0.0));
@@ -7041,9 +7051,9 @@ mod tests {
             vec![key(Key::Enter, egui::Modifiers::NONE)],
         );
         assert_eq!(clock.frequency, 5000);
-        assert!(labels.iter().any(|label| label == "Toggling (5000 Hz)"));
+        assert!(labels.iter().any(|label| label == "Toggling (5.00 kHz)"));
         let (_, labels) = frame(&mut clock, true, 1, vec![]);
-        assert!(labels.iter().any(|label| label == "Toggling (5000 Hz)"));
+        assert!(labels.iter().any(|label| label == "Toggling (5.00 kHz)"));
         let (_, labels) = frame(&mut clock, false, 1, vec![]);
         assert!(labels.iter().any(|label| label == "High (1)"));
 

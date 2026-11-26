@@ -52,37 +52,60 @@ fn property_row<T>(ui: &mut Ui, title: &str, control: impl FnOnce(&mut Ui) -> T)
     control(&mut child)
 }
 
-fn property_number(value: f64, editing: bool) -> String {
-    if value == 0.0 {
-        return "0".into();
-    }
-    if !(0.0001..1e6).contains(&value.abs()) {
-        if editing {
+fn property_value(value: f64, unit: &str, editing: bool) -> String {
+    if editing {
+        // Editing uses the field's original unit and round-trippable precision.
+        let number = if value != 0.0 && !(0.0001..1e6).contains(&value.abs()) {
             format!("{value:e}")
         } else {
-            let scientific = format!("{value:.3e}");
-            let Some((mantissa, exponent)) = scientific.split_once('e') else {
-                return scientific;
-            };
-            format!(
-                "{}e{exponent}",
-                mantissa.trim_end_matches('0').trim_end_matches('.')
-            )
-        }
-    } else if editing {
-        value.to_string()
-    } else {
-        let decimals = (5 - value.abs().log10().floor() as i32).clamp(0, 8) as usize;
-        let number = format!("{value:.decimals$}");
-        if decimals == 0 {
+            value.to_string()
+        };
+        return if unit.is_empty() {
             number
         } else {
-            number
-                .trim_end_matches('0')
-                .trim_end_matches('.')
-                .to_owned()
-        }
+            format!("{number} {unit}")
+        };
     }
+    let (scale, base) = match unit {
+        "mA" => (1e-3, "A"),
+        "µF" => (1e-6, "F"),
+        "pF" => (1e-12, "F"),
+        "mH" => (1e-3, "H"),
+        "ms" => (1e-3, "s"),
+        "µs" => (1e-6, "s"),
+        "nm" => (1e-9, "m"),
+        "V/µs" => (1e6, "V/s"),
+        "V/ns" => (1e9, "V/s"),
+        "lux" => (1.0, "lx"),
+        "A" | "V" | "Ω" | "F" | "H" | "Hz" | "W" | "s" | "Ah" | "A/V" | "A/V²" => (1.0, unit),
+        _ => {
+            let value = if value == 0.0 { 0.0 } else { value };
+            let formatted = if value != 0.0 && value.abs() < 0.005 {
+                format!("{value:.2e}")
+            } else {
+                format!("{value:.2}")
+            };
+            return if unit.is_empty() {
+                formatted
+            } else {
+                format!("{formatted} {unit}")
+            };
+        }
+    };
+    format_quantity(value * scale, base)
+}
+
+fn parse_property_value(text: &str, unit: &str) -> Option<f64> {
+    let text = text.trim();
+    text.strip_suffix(unit)
+        .unwrap_or(text)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if c == '−' { '-' } else { c })
+        .collect::<String>()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
 }
 
 fn numeric_property(
@@ -100,20 +123,22 @@ fn numeric_property(
         .unwrap_or((caption, ""));
     property_row(ui, title, |ui| {
         let editing = ui.memory(|memory| memory.has_focus(ui.next_auto_id()));
-        let mut widget = egui::DragValue::new(value)
-            .range(range)
-            .speed(speed)
-            .custom_formatter(move |value, _| property_number(value, editing));
-        if !unit.is_empty() {
-            widget = widget.suffix(format!(" {unit}"));
-        }
-        let response = ui.add(widget);
+        let response = ui.add(
+            egui::DragValue::new(value)
+                .range(range)
+                .speed(speed)
+                .custom_formatter(move |value, _| property_value(value, unit, editing))
+                .custom_parser(move |text| parse_property_value(text, unit)),
+        );
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, caption));
+        let edit_hint = if unit.is_empty() {
+            "Drag to adjust or click to type a value.".into()
+        } else {
+            format!("Drag to adjust or click to type a value in {unit}.")
+        };
         response
-            .on_hover_text(format!(
-                "{caption}\nDrag to adjust or click to type a value."
-            ))
+            .on_hover_text(format!("{caption}\n{edit_hint}"))
             .changed()
     })
 }
@@ -262,17 +287,15 @@ impl Workbench {
                 return;
             };
             ui.strong("Analog solver");
-            ui.label("Time step (µs)");
             let range = Settings::STEP_RANGE;
             let mut step = f64::from(settings.step_ns) / 1_000.0;
-            if ui
-                .add(
-                    egui::DragValue::new(&mut step).speed(0.1).range(
-                        f64::from(*range.start()) / 1_000.0..=f64::from(*range.end()) / 1_000.0,
-                    ),
-                )
-                .changed()
-            {
+            if numeric_property(
+                ui,
+                "Time step (µs)",
+                &mut step,
+                f64::from(*range.start()) / 1_000.0..=f64::from(*range.end()) / 1_000.0,
+                0.1,
+            ) {
                 settings.step_ns = (step * 1_000.0).round() as u32;
             }
             ui.radio_value(&mut settings.trapezoidal, true, "Trapezoidal");
@@ -293,7 +316,7 @@ impl Workbench {
 
     pub(super) fn trace_analog(&mut self, target: TraceTarget, label: String) {
         self.set_analysis_mode(Some(Analysis::Timing));
-        self.analog_timing_view.follow();
+        self.analog_timing_view.channels_changed();
         self.command(Command::AddAnalogTrace(TraceChannel { target, label }));
     }
 
@@ -680,7 +703,7 @@ impl Workbench {
     }
 
     fn remove_analog_trace(&mut self, slot: usize) {
-        self.analog_timing_view.follow();
+        self.analog_timing_view.channels_changed();
         self.analog_timing_view.show_signal(slot);
         self.command(Command::RemoveAnalogTrace(slot));
     }
@@ -688,7 +711,13 @@ impl Workbench {
     pub(super) fn save_analog_scope_csv(&mut self) {
         if let Some(live) = &self.sample.analog {
             let capture = self.analog_timing_view.frame(live);
-            self.save_analysis_file(scope_csv(capture), "analog scope", "CSV spreadsheet", "csv");
+            let range = self.analog_timing_view.export_range(capture.trace.len());
+            self.save_analysis_file(
+                scope_csv(capture, range),
+                "analog scope",
+                "CSV spreadsheet",
+                "csv",
+            );
         }
     }
 
@@ -699,6 +728,10 @@ impl Workbench {
         let sample = Arc::clone(self.analog_timing_view.frame(live));
         if sample.trace_channels.iter().all(Option::is_none) {
             ui.label("Use the scope icon in the Inspector or right-click a wire to add a signal.");
+            return;
+        }
+        if self.analog_timing_view.waiting_for_trigger() {
+            ui.label("Waiting for a trigger and a complete sweep…");
             return;
         }
         let range = self.analog_timing_view.visible_range(sample.trace.len());
@@ -833,17 +866,38 @@ impl Workbench {
         let painter = ui.painter();
         let voltages = scope_slots(&channels, "V");
         let currents = scope_slots(&channels, "A");
-        let rows = || sample.trace.range(range.clone());
+        let trigger_time = self
+            .analog_timing_view
+            .trigger_index()
+            .map(|index| sample.trace[index].time);
+        let now = ui.input(|input| input.time);
+        let past = self.analog_timing_view.past_sweeps(now);
+        let scope = AnalogSweep {
+            sample: &sample,
+            range: range.clone(),
+            trigger_time,
+        };
         if !voltages.is_empty() && !currents.is_empty() {
             let middle = plot.center().y;
             let voltage_plot = Rect::from_min_max(plot.min, pos2(plot.right(), middle - 5.0));
             let current_plot = Rect::from_min_max(pos2(plot.left(), middle + 5.0), plot.max);
-            draw_scope_band(painter, voltage_plot, rows(), &voltages, "V", x);
-            draw_scope_band(painter, current_plot, rows(), &currents, "A", x);
+            draw_scope_band(painter, voltage_plot, &scope, &voltages, "V", x, past);
+            draw_scope_band(
+                painter,
+                current_plot,
+                &scope,
+                &currents,
+                "A",
+                x,
+                self.analog_timing_view.past_sweeps(now),
+            );
         } else if currents.is_empty() {
-            draw_scope_band(painter, plot, rows(), &voltages, "V", x);
+            draw_scope_band(painter, plot, &scope, &voltages, "V", x, past);
         } else {
-            draw_scope_band(painter, plot, rows(), &currents, "A", x);
+            draw_scope_band(painter, plot, &scope, &currents, "A", x, past);
+        }
+        if let Some(time) = trigger_time {
+            timing::paint_trigger(painter, plot, x(time));
         }
 
         for tick in 0..=4 {
@@ -863,10 +917,13 @@ impl Workbench {
                 painter,
                 pos2(egui::lerp(plot.x_range(), position), ruler.center().y),
                 align,
-                &format_quantity(time, "s"),
+                &format_quantity(time - trigger_time.unwrap_or(0.0), "s"),
                 10.5,
                 MUTED,
             );
+        }
+        if let Some(time) = trigger_time {
+            timing::paint_trigger_badge(painter, ruler, x(time));
         }
         for (area, badges) in [(plot, false), (ruler, true)] {
             timing::paint_cursors(
@@ -908,16 +965,24 @@ fn scope_slots(channels: &[(usize, &TraceChannel)], unit: &str) -> Vec<usize> {
         .collect()
 }
 
+struct AnalogSweep<'a> {
+    sample: &'a Sample,
+    range: std::ops::Range<usize>,
+    trigger_time: Option<f64>,
+}
+
 fn draw_scope_band<'a>(
     painter: &Painter,
     plot: Rect,
-    rows: impl Iterator<Item = &'a crate::analog::TraceRow> + Clone,
+    scope: &AnalogSweep<'_>,
     slots: &[usize],
     unit: &str,
     x: impl Fn(f64) -> f32,
+    past: impl Iterator<Item = (&'a timing::Sweep<Sample>, f32)>,
 ) {
+    let rows = || scope.sample.trace.range(scope.range.clone());
     let (mut low, mut high) = (0.0_f64, 0.0_f64);
-    for row in rows.clone() {
+    for row in rows() {
         for &slot in slots {
             if let Some(value) = row.values[slot] {
                 low = low.min(value);
@@ -956,18 +1021,27 @@ fn draw_scope_band<'a>(
         painter.hline(plot.x_range(), y(0.0), Stroke::new(1.0, DIM));
     }
     let painter = painter.with_clip_rect(plot);
-    for &slot in slots {
-        let stroke = Stroke::new(1.6, CHANNEL_COLORS[slot]);
-        let mut line = Vec::new();
-        for row in rows.clone() {
-            if let Some(value) = row.values[slot] {
-                line.push(pos2(x(row.time), y(value)));
-            } else if !line.is_empty() {
-                paint_scope_line(&painter, std::mem::take(&mut line), stroke);
+    let paint_rows = |sample: &Sample, range: std::ops::Range<usize>, offset: f64, opacity: f32| {
+        for &slot in slots {
+            let stroke = Stroke::new(1.6, CHANNEL_COLORS[slot].gamma_multiply(opacity));
+            let mut line = Vec::new();
+            for row in sample.trace.range(range.clone()) {
+                if let Some(value) = row.values[slot] {
+                    line.push(pos2(x(row.time + offset), y(value)));
+                } else if !line.is_empty() {
+                    paint_scope_line(&painter, std::mem::take(&mut line), stroke);
+                }
             }
+            paint_scope_line(&painter, line, stroke);
         }
-        paint_scope_line(&painter, line, stroke);
+    };
+    if let Some(trigger) = scope.trigger_time {
+        for (sweep, opacity) in past {
+            let offset = trigger - sweep.frame.trace[sweep.edge].time;
+            paint_rows(&sweep.frame, sweep.range.clone(), offset, opacity);
+        }
     }
+    paint_rows(scope.sample, scope.range.clone(), 0.0, 1.0);
 }
 
 fn paint_scope_line(painter: &Painter, line: Vec<Pos2>, stroke: Stroke) {
@@ -982,7 +1056,7 @@ fn paint_scope_line(painter: &Painter, line: Vec<Pos2>, stroke: Stroke) {
     }
 }
 
-fn scope_csv(sample: &Sample) -> String {
+fn scope_csv(sample: &Sample, range: std::ops::Range<usize>) -> String {
     let mut csv = String::new();
     let channels = sample
         .trace_channels
@@ -998,7 +1072,7 @@ fn scope_csv(sample: &Sample) -> String {
             format!("{name} {} ({unit})", channel.label)
         })),
     );
-    for row in &sample.trace {
+    for row in sample.trace.range(range) {
         csv_row(
             &mut csv,
             std::iter::once(row.time.to_string()).chain(channels.iter().map(|&(slot, _)| {
@@ -1201,18 +1275,18 @@ mod tests {
         };
         let amplitude = locate("Amplitude");
         let frequency = locate("Frequency");
-        let amplitude_value = locate("5");
-        let frequency_value = locate("40");
+        let amplitude_value = locate("5.00 V");
+        let frequency_value = locate("40.00 Hz");
         assert!((amplitude.y - amplitude_value.y).abs() < 3.0);
         assert!((frequency.y - frequency_value.y).abs() < 3.0);
         assert!((frequency.y - amplitude.y - 27.0).abs() < 1.0);
-        assert!(locate("Hz").x > frequency_value.x);
-        assert_eq!(property_number(0.0, false), "0");
+        assert_eq!(property_value(0.0, "mA", false), "0.00 A");
+        assert_eq!(property_value(0.35, "mA", false), "350.00 µA");
         let saturation = 1.7143528192808883e-7;
-        assert_eq!(property_number(saturation, false), "1.714e-7");
+        assert_eq!(property_value(saturation, "A", false), "171.44 nA");
         assert_eq!(
-            property_number(saturation, true).parse::<f64>(),
-            Ok(saturation)
+            parse_property_value(&property_value(saturation, "A", true), "A"),
+            Some(saturation)
         );
 
         let click = |pressed| egui::Event::PointerButton {
@@ -1264,7 +1338,7 @@ mod tests {
                 .iter()
                 .find_map(|shape| match &shape.shape {
                     egui::Shape::Text(text) if text.galley.text() == label => {
-                        Some(text.visual_bounding_rect())
+                        Some(Rect::from_min_size(text.pos, text.galley.size()))
                     }
                     _ => None,
                 })
@@ -1272,14 +1346,14 @@ mod tests {
         };
         let anode = locate("Anode");
         let cathode = locate("Cathode");
-        let volts = locate("0.000 V");
-        let amps = locate("0.000 A");
+        let volts = locate("0.00 V");
+        let amps = locate("0.00 A");
         let current = locate("Current");
         assert!((anode.left() - cathode.left()).abs() < 0.5);
         assert!((volts.right() - amps.right()).abs() < 0.5);
         assert!((current.center().y - amps.center().y).abs() < 1.0);
         assert!(cathode.center().y - anode.center().y < 30.0);
-        assert_eq!(format_quantity(-0.0, "V"), "0.000 V");
+        assert_eq!(format_quantity(-0.0, "V"), "0.00 V");
         frame(&mut editor, vec![egui::Event::PointerMoved(anode.center())]);
         assert_eq!(editor.inspector_pin, Some(pin));
 
@@ -1357,14 +1431,14 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        for (x, expected) in [(30, "10.000 mA"), (130, "5.000 mA")] {
+        for (x, expected) in [(30, "10.00 mA"), (130, "5.00 mA")] {
             let labels = render(&editor, x);
             assert!(labels.contains(&("Analog Wire".into(), 1)));
-            assert!(labels.contains(&("Voltage  5.000 V".into(), 1)));
+            assert!(labels.contains(&("Voltage  5.00 V".into(), 1)));
             assert!(labels.contains(&(format!("Current  {expected}"), 1)));
         }
         editor.edit(|circuit| circuit.nodes[0].analog.set_value(AnalogPart::DcRail, 0.0));
-        assert!(render(&editor, 30).contains(&("Current  0.000 A".into(), 1)));
+        assert!(render(&editor, 30).contains(&("Current  0.00 A".into(), 1)));
         editor.electron_display.enabled = true;
         assert!(render(&editor, 30).contains(&("No current flows here.".into(), 1)));
         editor.electron_display.enabled = false;
@@ -1428,7 +1502,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(scope_slots(&channels, "V"), [0, 1]);
         assert_eq!(scope_slots(&channels, "A"), [2]);
-        let csv = scope_csv(sample);
+        let csv = scope_csv(sample, 0..sample.trace.len());
         assert_eq!(
             csv.lines().next(),
             Some("Time (s),Voltage Vin (V),Voltage Vout (V),Current R1 (A)")

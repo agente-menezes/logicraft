@@ -79,3 +79,41 @@ The editor now has 79 analog part types. The 43 additions use the existing Rust 
 The battery uses the lithium-ion charge curve; its capacity and equivalent-circuit values are editable. The controlled sources have one linear sense pair. The relay has one pole and the tri-state buffer has one lane. The clocked models use the configured analog time step. Noise is reproducible per source and simulation time. The analog delay buffer rejects input changes shorter than its configured delay. The transmission line uses a bounded travelling-wave buffer and expects grounded return terminals.
 
 Remaining CircuitJS1 coverage includes custom transformers, linked relay coils and contacts, motor and motor-protection models, DIACs, TRIACs, SCRs and unijunction transistors, the LM324 op-amp models, analog multiplexers, programmable sources, wattmeters and specialized instruments, audio and data file components, native external-voltage control, analog subcircuits and regulator packages, and the 555, phase comparator, ADC, DAC, VCO and monostable. The current settings format is Logicraft's own.
+
+## Solver throughput and runtime pacing
+
+Run `cargo bench --locked --bench execution -- --analog-speed` from the app
+directory. Each raw result is the median of nine runs of 131,072 steps in a
+release build on Apple silicon. Setup, window drawing, and worker sleep are
+outside the timed loop. The benchmark checks the circuits' voltages and
+currents before measuring them. The LED has a 1 kΩ series resistor.
+
+| Circuit | Solver only (ns/step) | With trace recording (ns/step) | With scope snapshots (ns/step) | With current flow (ns/step) | Solver-only steps/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5 V DC source | 47.6 | 58.2 | 92.1 | 93.4 | 21.0 million |
+| 5 V DC source and 1 kΩ resistor | 54.7 | 66.0 | 98.8 | 101.4 | 18.3 million |
+| 5 V DC source, resistor and LED | 411.4 | 420.1 | 455.7 | 459.2 | 2.43 million |
+| AC source | 56.6 | 60.4 | 92.5 | 93.2 | 17.7 million |
+| Inverting amplifier example | 552.7 | 567.6 | 601.6 | 605.3 | 1.81 million |
+
+Trace recording uses the configured simulation-time sampling interval and
+the example's scope channels for the amplifier. The snapshot columns also
+include a snapshot every 128 steps, with current flow calculated in the final
+mode. The amplifier's raw solver accounts for about 92% of the measured
+per-step work with scope snapshots. A 128-step batch with snapshots takes
+about 77 µs in this benchmark.
+
+A second run uses the app's actual worker with trace channels enabled.
+The old 128-steps-per-display-interval schedule capped the worker at 15,360
+steps per second and measured about 12,300 on both the AC source and the
+inverting amplifier. The worker now schedules analog batches independently
+of display publication. It uses elapsed wall time to work out how many
+fixed-size integration steps are due, so the default 5 µs time step targets
+200,000 steps per second. The AC source measured 199,722 steps per second
+and the inverting amplifier measured 198,639. The DC LED circuit still took
+zero recurring steps.
+
+The worker publishes snapshots at up to 120 Hz and checks its work budget
+after each integration step. If a circuit needs more time, it falls behind
+wall time while preserving the configured time step and the order of the
+simulation steps.
