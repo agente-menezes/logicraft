@@ -290,21 +290,21 @@ impl Writer<'_> {
         put!("mirrored", *mirrored, default.mirrored);
         if let Kind::Analog(part) = *kind {
             let fresh = default.analog;
-            if part.parameter().is_some() {
-                put!("value", analog.value(), fresh.value());
+            // Bit patterns are compared so that a negative zero is stored.
+            let differs = |a: f64, b: f64| a.to_bits() != b.to_bits();
+            if part.parameter().is_some() && differs(analog.value(), fresh.value()) {
+                object.push(("value", analog.value().into()));
             }
-            if part.periodic() {
-                put!("frequency", analog.frequency(), fresh.frequency());
+            if part.periodic() && differs(analog.frequency(), fresh.frequency()) {
+                object.push(("frequency", analog.frequency().into()));
             }
-            if part.has_series_resistance() {
-                put!(
-                    "seriesResistance",
-                    analog.series_resistance(),
-                    fresh.series_resistance()
-                );
+            if part.has_series_resistance()
+                && differs(analog.series_resistance(), fresh.series_resistance())
+            {
+                object.push(("seriesResistance", analog.series_resistance().into()));
             }
             let extras = part.extras().len();
-            if (0..extras).any(|index| analog.extra(index) != fresh.extra(index)) {
+            if (0..extras).any(|index| differs(analog.extra(index), fresh.extra(index))) {
                 let values: Vec<f64> = (0..extras).map(|index| analog.extra(index)).collect();
                 object.push(("extra", values.into()));
             }
@@ -1616,6 +1616,18 @@ mod tests {
             circuit.wires.push(Wire(Point(0, 0), Point(0, 40)));
             assert_eq!(reread(&circuit), circuit, "{}", kind_id(kind));
         }
+    }
+
+    #[test]
+    fn negative_zero_and_extreme_analog_values_round_trip() {
+        let part = AnalogPart::Capacitor;
+        let mut circuit = Circuit::analog_circuit();
+        let mut node = Node::new(Kind::Analog(part), Point(0, 0), "");
+        node.analog.set_extra(part, 0, -0.0);
+        node.analog.set_value(part, 1.000_000_000_000_000_2e-6);
+        circuit.nodes.push(node);
+        assert_eq!(reread(&circuit), circuit);
+        assert!(circuit.to_json().contains("-0.0"));
     }
 
     #[test]

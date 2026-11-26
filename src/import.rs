@@ -1,5 +1,7 @@
 //! Readers for circuits saved by other applications. Every reader returns a
 //! circuit in the native model together with a report of what it dropped.
+#[path = "import/circuitjs.rs"]
+pub mod circuitjs;
 #[path = "import/digital.rs"]
 pub mod digital;
 #[path = "import/digital_fsm.rs"]
@@ -61,6 +63,7 @@ pub enum Format {
     Native,
     Digital,
     StateMachine,
+    CircuitJs,
 }
 
 impl Format {
@@ -69,12 +72,13 @@ impl Format {
             Self::Native => "Logicraft",
             Self::Digital => "Digital",
             Self::StateMachine => "Digital state machine",
+            Self::CircuitJs => "CircuitJS1",
         }
     }
 }
 
 /// File extensions offered when importing.
-pub const EXTENSIONS: &[&str] = &["dig", "fsm"];
+pub const EXTENSIONS: &[&str] = &["dig", "fsm", "txt"];
 
 /// Identifies a document by its content, using the extension only when the
 /// content is ambiguous.
@@ -98,9 +102,14 @@ pub fn detect(path: &Path, text: &str) -> Option<Format> {
             return match name.as_str() {
                 "circuit" => Some(Format::Digital),
                 "fsm" => Some(Format::StateMachine),
+                "cir" => Some(Format::CircuitJs),
                 _ => None,
             };
         }
+    }
+    // A CircuitJS1 text export starts with its `$` options line.
+    if body.starts_with("$ ") {
+        return Some(Format::CircuitJs);
     }
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
@@ -128,6 +137,9 @@ pub fn module(path: &Path) -> Result<Arc<Module>, String> {
             module.embedded = true;
             Ok(Arc::new(module))
         }
+        Format::CircuitJs => {
+            Err("Analog circuits cannot be inserted as digital subcircuits.".into())
+        }
     }
 }
 
@@ -151,6 +163,7 @@ pub fn open(path: &Path) -> Result<Opened, String> {
         Format::Native => (Circuit::load(path)?, Report::default()),
         Format::Digital => digital::load(path)?,
         Format::StateMachine => (digital_fsm::compile(&text)?, Report::default()),
+        Format::CircuitJs => circuitjs::parse(&text)?,
     };
     Ok(Opened {
         circuit,
@@ -176,6 +189,8 @@ mod tests {
         assert_eq!(detect("a.dig", ""), Some(Format::Digital));
         assert_eq!(detect("a.FSM", "garbage"), Some(Format::StateMachine));
         assert_eq!(detect("a.txt", "garbage"), None);
+        assert_eq!(detect("a.txt", "$ 1 5.0E-6 10 50 5.0\nw 0 0 16 0 0"), Some(Format::CircuitJs));
+        assert_eq!(detect("a.txt", "<cir f=\"1\">"), Some(Format::CircuitJs));
         assert_eq!(detect("a", ""), None);
     }
 
