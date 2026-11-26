@@ -7,11 +7,16 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 const MAX_UNKNOWNS: usize = 512;
+// Below this size, the portable factorization avoids LAPACK setup overhead.
+const DENSE_KERNEL_MIN_SIZE: usize = 24;
 const TRACE_SAMPLES: usize = 2048;
 pub const TRACE_CHANNELS: usize = 4;
 const FLOATING_CONDUCTANCE: f64 = 1.0 / 1e8;
 const THERMAL_VOLTAGE: f64 = 0.025865;
 
+#[cfg(target_os = "macos")]
+#[path = "analog_accelerate.rs"]
+mod accelerate;
 #[path = "analog_examples.rs"]
 pub mod examples;
 #[path = "analog_geometry.rs"]
@@ -289,6 +294,20 @@ impl Branch {
             _ => 0.0,
         }
     }
+
+    fn companion_current(self, voltage: f64, trapezoidal: bool) -> f64 {
+        if self.kind == Part::Capacitor {
+            let memory = if trapezoidal {
+                -self.history_scale * self.last_current
+            } else {
+                0.0
+            };
+            self.conductance
+                .mul_add(voltage - self.last_voltage, memory)
+        } else {
+            self.conductance.mul_add(voltage, self.history(trapezoidal))
+        }
+    }
     fn nonlinear(self) -> bool {
         self.kind.junction()
             || self.kind.transistor()
@@ -454,6 +473,12 @@ fn difference(terminals: [Option<usize>; 2], vector: &[f64]) -> f64 {
     a - b
 }
 
+fn current_agrees(actual: f64, predicted: f64) -> bool {
+    actual.is_finite()
+        && predicted.is_finite()
+        && (actual - predicted).abs() <= 1e-11 + 1e-8 * actual.abs().max(predicted.abs())
+}
+
 #[derive(Clone)]
 struct Matrix {
     size: usize,
@@ -475,6 +500,9 @@ impl Matrix {
     }
 
     fn conductance(&mut self, [a, b]: [Option<usize>; 2], g: f64) {
+        if a == b {
+            return;
+        }
         self.add(a, a, g);
         self.add(b, b, g);
         self.add(a, b, -g);
@@ -482,76 +510,263 @@ impl Matrix {
     }
 
     fn voltage_source(&mut self, [a, b]: [Option<usize>; 2], source: usize) {
+        if a == b {
+            return;
+        }
         self.add(a, Some(source), 1.0);
         self.add(b, Some(source), -1.0);
         self.add(Some(source), a, 1.0);
         self.add(Some(source), b, -1.0);
     }
 
-    fn factor(mut self) -> Option<Lu> {
+    fn factor(&self) -> Option<Lu> {
+        if self.size < DENSE_KERNEL_MIN_SIZE {
+            let kernel = self.factor_portable(self.row_maxima()?)?;
+            return Some(Lu {
+                kernel,
+                residual: None,
+            });
+        }
+
+        let (scales, residual) = ResidualRows::new(self)?;
+        #[cfg(target_os = "macos")]
+        if let Some(factor) = accelerate::Factor::new(&residual, &scales) {
+            return Some(Lu {
+                kernel: LuKernel::Accelerate(factor),
+                residual: Some(residual),
+            });
+        }
+        let kernel = self.factor_portable(scales)?;
+        Some(Lu {
+            kernel,
+            residual: Some(residual),
+        })
+    }
+
+    fn row_maxima(&self) -> Option<Vec<f64>> {
+        if self.cells.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        self.cells
+            .chunks(self.size.max(1))
+            .map(|row| {
+                let max = row.iter().fold(0.0_f64, |max, v| max.max(v.abs()));
+                (max > 0.0).then_some(max)
+            })
+            .collect()
+    }
+
+    fn check_residual(&self, rhs: &[f64], x: &[f64], out: &mut [f64]) -> bool {
+        let mut accurate = true;
+        for ((row, &rhs), correction) in self.cells.chunks(self.size.max(1)).zip(rhs).zip(out) {
+            let entries = row.iter().copied().enumerate().filter(|&(_, a)| a != 0.0);
+            accurate &= check_row(rhs, x, entries, correction);
+        }
+        accurate
+    }
+
+    fn factor_portable(&self, mut scales: Vec<f64>) -> Option<LuKernel> {
         let n = self.size;
+        let mut matrix = self.clone();
         let mut swaps = Vec::with_capacity(n);
         for k in 0..n {
             let pivot = (k..n).max_by(|&a, &b| {
-                self.cells[a * n + k]
-                    .abs()
-                    .total_cmp(&self.cells[b * n + k].abs())
+                let score = |row: usize| matrix.cells[row * n + k].abs() / scales[row];
+                score(a).total_cmp(&score(b))
             })?;
-            let diagonal = self.cells[pivot * n + k];
-            if !diagonal.is_finite() || diagonal.abs() < 1e-24 {
+            let diagonal = matrix.cells[pivot * n + k];
+            if !diagonal.is_finite() || diagonal.abs() / scales[pivot] <= f64::EPSILON {
                 return None;
             }
             swaps.push(pivot);
             if pivot != k {
+                scales.swap(k, pivot);
                 for j in 0..n {
-                    self.cells.swap(k * n + j, pivot * n + j);
+                    matrix.cells.swap(k * n + j, pivot * n + j);
                 }
             }
             for i in k + 1..n {
                 let index = i * n + k;
-                if self.cells[index] == 0.0 {
+                if matrix.cells[index] == 0.0 {
                     continue;
                 }
-                self.cells[index] /= diagonal;
-                let scale = self.cells[index];
+                matrix.cells[index] /= diagonal;
+                let scale = matrix.cells[index];
                 for j in k + 1..n {
-                    self.cells[i * n + j] -= scale * self.cells[k * n + j];
+                    matrix.cells[i * n + j] =
+                        (-scale).mul_add(matrix.cells[k * n + j], matrix.cells[i * n + j]);
                 }
             }
         }
-        Some(Lu {
-            matrix: self,
-            swaps,
-        })
+        Some(LuKernel::Portable { matrix, swaps })
     }
 }
 
+struct ResidualRows {
+    offsets: Vec<usize>,
+    entries: Vec<(usize, f64)>,
+}
+
+impl ResidualRows {
+    fn new(matrix: &Matrix) -> Option<(Vec<f64>, Self)> {
+        let mut scales = Vec::with_capacity(matrix.size);
+        let mut offsets = Vec::with_capacity(matrix.size + 1);
+        let mut entries = Vec::with_capacity(matrix.size * 4);
+        for row in matrix.cells.chunks(matrix.size.max(1)) {
+            offsets.push(entries.len());
+            let mut max = 0.0_f64;
+            for (column, &a) in row.iter().enumerate() {
+                if a != 0.0 {
+                    if !a.is_finite() {
+                        return None;
+                    }
+                    max = max.max(a.abs());
+                    entries.push((column, a));
+                }
+            }
+            if max == 0.0 {
+                return None;
+            }
+            scales.push(max);
+        }
+        offsets.push(entries.len());
+        Some((scales, Self { offsets, entries }))
+    }
+
+    fn check(&self, rhs: &[f64], x: &[f64], out: &mut [f64]) -> bool {
+        let mut accurate = true;
+        for (i, correction) in out.iter_mut().enumerate() {
+            let entries = self.entries[self.offsets[i]..self.offsets[i + 1]]
+                .iter()
+                .copied();
+            accurate &= check_row(rhs[i], x, entries, correction);
+        }
+        accurate
+    }
+}
+
+fn check_row(
+    rhs: f64,
+    x: &[f64],
+    entries: impl Iterator<Item = (usize, f64)>,
+    correction: &mut f64,
+) -> bool {
+    let mut sum = rhs;
+    let mut rounding = 0.0;
+    let mut magnitude = sum.abs();
+    for (column, a) in entries {
+        let value = x[column];
+        let term = -a * value;
+        let next = sum + term;
+        rounding += if sum.abs() >= term.abs() {
+            (sum - next) + term
+        } else {
+            (term - next) + sum
+        };
+        rounding += (-a).mul_add(value, -term);
+        magnitude += term.abs();
+        sum = next;
+    }
+    *correction = sum + rounding;
+    correction.is_finite()
+        && magnitude.is_finite()
+        && correction.abs() <= 16.0 * f64::EPSILON * magnitude
+}
+
 struct Lu {
-    matrix: Matrix,
-    swaps: Vec<usize>,
+    kernel: LuKernel,
+    residual: Option<ResidualRows>,
+}
+
+enum LuKernel {
+    Portable {
+        matrix: Matrix,
+        swaps: Vec<usize>,
+    },
+    #[cfg(target_os = "macos")]
+    Accelerate(accelerate::Factor),
 }
 
 impl Lu {
-    fn solve(&self, x: &mut [f64]) {
-        let n = self.matrix.size;
-        for (k, &pivot) in self.swaps.iter().enumerate() {
+    fn solve_checked(
+        &mut self,
+        matrix: &Matrix,
+        rhs: &[f64],
+        x: &mut [f64],
+        correction: &mut [f64],
+    ) -> bool {
+        if self.refine(matrix, rhs, x, correction) {
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(self.kernel, LuKernel::Accelerate(_))
+            && let Some(kernel) = matrix
+                .row_maxima()
+                .and_then(|scales| matrix.factor_portable(scales))
+        {
+            self.kernel = kernel;
+            return self.refine(matrix, rhs, x, correction);
+        }
+        false
+    }
+
+    fn refine(&self, matrix: &Matrix, rhs: &[f64], x: &mut [f64], correction: &mut [f64]) -> bool {
+        let check = |x: &[f64], correction: &mut [f64]| match &self.residual {
+            Some(rows) => rows.check(rhs, x, correction),
+            None => matrix.check_residual(rhs, x, correction),
+        };
+        x.copy_from_slice(rhs);
+        if !self.kernel.solve(x) {
+            return false;
+        }
+        for _ in 0..2 {
+            if x.iter().any(|value| !value.is_finite()) {
+                return false;
+            }
+            if check(x, correction) {
+                return true;
+            }
+            if !self.kernel.solve(correction) {
+                return false;
+            }
+            for (value, delta) in x.iter_mut().zip(correction.iter()) {
+                *value += delta;
+            }
+        }
+        x.iter().all(|value| value.is_finite()) && check(x, correction)
+    }
+}
+
+impl LuKernel {
+    fn solve(&self, x: &mut [f64]) -> bool {
+        let (matrix, swaps) = match self {
+            Self::Portable { matrix, swaps } => (matrix, swaps),
+            #[cfg(target_os = "macos")]
+            Self::Accelerate(factor) => return factor.solve(x),
+        };
+        let n = matrix.size;
+        for (k, &pivot) in swaps.iter().enumerate() {
             x.swap(k, pivot);
         }
         for i in 0..n {
             for j in 0..i {
-                x[i] -= self.matrix.cells[i * n + j] * x[j];
+                x[i] = (-matrix.cells[i * n + j]).mul_add(x[j], x[i]);
             }
         }
         for i in (0..n).rev() {
             for j in i + 1..n {
-                x[i] -= self.matrix.cells[i * n + j] * x[j];
+                x[i] = (-matrix.cells[i * n + j]).mul_add(x[j], x[i]);
             }
-            x[i] /= self.matrix.cells[i * n + i];
+            x[i] /= matrix.cells[i * n + i];
         }
+        true
     }
 }
 
 fn stamp_current(rhs: &mut [f64], [a, b]: [Option<usize>; 2], current: f64) {
+    if a == b {
+        return;
+    }
     if let Some(a) = a {
         rhs[a] -= current;
     }
@@ -572,6 +787,7 @@ pub struct Solver {
     solution: Vec<f64>,
     rhs: Vec<f64>,
     candidate: Vec<f64>,
+    correction: Vec<f64>,
 
     time: f64,
     error: Option<&'static str>,
@@ -596,6 +812,7 @@ impl Solver {
             solution: Vec::new(),
             rhs: Vec::new(),
             candidate: Vec::new(),
+            correction: Vec::new(),
 
             time: 0.0,
             error: None,
@@ -895,10 +1112,10 @@ impl Solver {
         self.solution.resize(size, 0.0);
         self.rhs.resize(size, 0.0);
         self.candidate.resize(size, 0.0);
+        self.correction.resize(size, 0.0);
         if !self.nonlinear {
             self.factor = Some(
                 matrix
-                    .clone()
                     .factor()
                     .ok_or("Singular circuit matrix. Check voltage source loops and shorts.")?,
             );
@@ -950,17 +1167,21 @@ impl Solver {
                 branch.history(self.settings.trapezoidal),
             );
         }
-        if let Some(factor) = &self.factor {
-            self.candidate.copy_from_slice(&self.rhs);
-            factor.solve(&mut self.candidate);
+        if let Some(factor) = &mut self.factor {
+            if !factor.solve_checked(
+                &self.base,
+                &self.rhs,
+                &mut self.candidate,
+                &mut self.correction,
+            ) {
+                self.error =
+                    Some("Analog solution could not satisfy the circuit equations accurately.");
+                return false;
+            }
         } else if !self.solve_nonlinear() {
             self.error = Some(
                 "Analog solution did not converge. Check the circuit or reduce the time step.",
             );
-            return false;
-        }
-        if self.candidate.iter().any(|v| !v.is_finite()) {
-            self.error = Some("Analog solution exceeded the numeric range.");
             return false;
         }
         std::mem::swap(&mut self.solution, &mut self.candidate);
@@ -979,9 +1200,13 @@ impl Solver {
             } else if branch.kind == Part::Vccs {
                 branch.value * difference(branch.controls, &self.solution)
             } else {
-                branch.conductance * v + branch.history(self.settings.trapezoidal)
+                branch.companion_current(v, self.settings.trapezoidal)
             };
-            branch.last_voltage = v - branch.series_resistance * branch.last_current;
+            branch.last_voltage = (-branch.series_resistance).mul_add(branch.last_current, v);
+            if !branch.last_current.is_finite() || !branch.last_voltage.is_finite() {
+                self.error = Some("Analog solution exceeded the numeric range.");
+                return false;
+            }
             if branch.kind == Part::Sweep {
                 branch.advance_sweep(self.settings.step());
             }
@@ -1011,6 +1236,7 @@ impl Solver {
                     .map_or([0.0; 3], |b| b.transistor_voltages(&self.solution))
             })
             .collect::<Vec<_>>();
+        let mut next = vec![0.0; self.rhs.len()];
         for _ in 0..100 {
             let mut matrix = self.base.clone();
             let mut rhs = self.rhs.clone();
@@ -1051,10 +1277,39 @@ impl Solver {
                     rhs[branch.source.unwrap()] = offset;
                 }
             }
-            let Some(factor) = matrix.factor() else {
+            let Some(mut factor) = matrix.factor() else {
                 return false;
             };
-            factor.solve(&mut rhs);
+            if !factor.solve_checked(&matrix, &rhs, &mut next, &mut self.correction) {
+                return false;
+            }
+            // A saturated amplifier's tangent can jump across both rails. Put
+            // the next iterate inside its linear region so feedback can settle.
+            let damping = self
+                .branches
+                .iter()
+                .flatten()
+                .fold(1.0_f64, |step, branch| {
+                    if branch.kind != Part::OpAmp {
+                        return step;
+                    }
+                    let before = difference(branch.controls, &self.candidate);
+                    let after = difference(branch.controls, &next);
+                    let half_range = (branch.extra[1] - branch.extra[0]).abs() * 0.5;
+                    if before.is_sign_positive() != after.is_sign_positive()
+                        && before.abs().min(after.abs()) * branch.value > half_range
+                    {
+                        step.min(before / (before - after))
+                    } else {
+                        step
+                    }
+                });
+            if damping < 1.0 {
+                for (value, &target) in self.candidate.iter_mut().zip(&next) {
+                    *value = damping.mul_add(target - *value, *value);
+                }
+                continue;
+            }
             let converged = self
                 .branches
                 .iter()
@@ -1065,28 +1320,28 @@ impl Solver {
                         return true;
                     };
                     if branch.kind.junction() {
-                        let actual = branch.voltage(&rhs);
-                        // A reverse-biased junction can be effectively open. In that region,
-                        // bound its current error as well as its Newton voltage update.
-                        (actual - guess).abs() <= 1e-8
-                            || (actual - guess).abs() <= 0.01
-                                && (branch.diode(actual).0 - branch.diode(*guess).0).abs() <= 1e-12
+                        let actual = branch.voltage(&next);
+                        let (current, slope) = branch.diode(*guess);
+                        let predicted =
+                            (slope + branch.extra[0] * 0.01).mul_add(actual - guess, current);
+                        let actual_current = branch.diode(actual).0;
+                        (actual - guess).abs() <= 0.01 && current_agrees(actual_current, predicted)
                     } else if branch.kind.transistor() {
                         branch.transistor_converged(
-                            branch.transistor_voltages(&rhs),
+                            branch.transistor_voltages(&next),
                             *transistor_bias,
                         )
                     } else if branch.kind == Part::AnalogSwitch {
-                        branch.switch_conductance(&rhs)
+                        branch.switch_conductance(&next)
                             == branch.switch_conductance(&self.candidate)
                     } else if branch.kind == Part::OpAmp {
-                        branch.opamp_tangent(difference(branch.controls, &rhs))
+                        branch.opamp_tangent(difference(branch.controls, &next))
                             == branch.opamp_tangent(difference(branch.controls, &self.candidate))
                     } else {
                         true
                     }
                 });
-            self.candidate.copy_from_slice(&rhs);
+            std::mem::swap(&mut self.candidate, &mut next);
             if converged {
                 return true;
             }
@@ -1284,6 +1539,102 @@ mod tests {
             (actual - expected).abs() <= tolerance,
             "{actual} vs {expected}"
         );
+    }
+
+    #[test]
+    fn matrix_checks_each_equation_at_its_own_scale() {
+        let mut matrix = Matrix::zero(2);
+        matrix.cells = vec![1e-28, 0.0, 0.0, 1e24];
+        let rhs = [2e-28, -3e24];
+        let mut x = [0.0; 2];
+        let mut correction = [0.0; 2];
+        let mut factor = matrix.factor().unwrap();
+        assert!(factor.solve_checked(&matrix, &rhs, &mut x, &mut correction));
+        approx(x[0], 2.0, 1e-15);
+        approx(x[1], -3.0, 1e-15);
+        assert!(!matrix.check_residual(&rhs, &[0.0, -3.0], &mut correction));
+
+        matrix.cells = vec![1.0, 2.0, 3.0, 6.0];
+        assert!(matrix.factor().is_none());
+
+        let large = 2.0_f64.powi(53);
+        let matrix = Matrix {
+            size: 3,
+            cells: vec![large, 1.0, -large, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        };
+        let mut correction = [0.0; 3];
+        let (_, residual) = ResidualRows::new(&matrix).unwrap();
+        assert!(residual.check(&[1.0; 3], &[1.0; 3], &mut correction));
+        assert_eq!(correction, [0.0; 3]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn lapack_solves_unsymmetric_equations_and_refines_with_the_same_scales() {
+        const N: usize = 64;
+        let mut matrix = Matrix::zero(N);
+        let expected: [f64; N] = std::array::from_fn(|i| (i % 7) as f64 - 3.0);
+        let rhs: [f64; N] = std::array::from_fn(|i| {
+            let column = (i + 1) % N;
+            let scale = 2.0_f64.powi(i as i32 - 32);
+            matrix.add(Some(i), Some(i), scale);
+            matrix.add(Some(i), Some(column), 8.0 * scale);
+            scale * (expected[i] + 8.0 * expected[column])
+        });
+        let mut factor = matrix.factor().unwrap();
+        assert!(matches!(factor.kernel, LuKernel::Accelerate(_)));
+        let mut solution = [0.0; N];
+        let mut correction = [0.0; N];
+        assert!(factor.solve_checked(&matrix, &rhs, &mut solution, &mut correction));
+        assert!(matches!(factor.kernel, LuKernel::Accelerate(_)));
+        for (actual, expected) in solution.into_iter().zip(expected) {
+            approx(actual, expected, 1e-14);
+        }
+        // Correction solves use original row numbers even after LAPACK pivots.
+        solution[0] += 0.125;
+        assert!(
+            !factor
+                .residual
+                .as_ref()
+                .unwrap()
+                .check(&rhs, &solution, &mut correction)
+        );
+        assert!(factor.kernel.solve(&mut correction));
+        approx(correction[0], -0.125, 1e-14);
+        assert!(correction[1..].iter().all(|v| v.abs() < 1e-14));
+    }
+
+    #[test]
+    fn shorted_passive_branches_do_not_erase_weaker_stamps() {
+        let pin = Some(0);
+        let mut matrix = Matrix::zero(1);
+        matrix.conductance([pin, None], 1e-12);
+        matrix.conductance([pin, pin], 1e12);
+        let mut rhs = [1e-12];
+        stamp_current(&mut rhs, [pin, pin], 1e12);
+        assert_eq!(matrix.cells, [1e-12]);
+        assert_eq!(rhs, [1e-12]);
+    }
+
+    #[test]
+    fn capacitor_retains_small_current_at_large_initial_voltage() {
+        let initial = 1000.0_f64;
+        let voltage = initial.next_up();
+        let capacitance = 1e9;
+        let mut circuit = Circuit::analog_circuit();
+        circuit.analog.as_mut().unwrap().trapezoidal = false;
+        let mut source = node(Part::DcRail, A);
+        source.analog.set_value(Part::DcRail, voltage);
+        let mut capacitor = node(Part::Capacitor, A);
+        capacitor.analog.set_value(Part::Capacitor, capacitance);
+        capacitor.analog.set_extra(Part::Capacitor, 0, initial);
+        circuit.nodes = vec![source, capacitor, node(Part::Ground, B)];
+        let mut solver = solve(&circuit);
+        assert!(solver.advance(), "{:?}", solver.sample().error);
+        let expected = 1e-6 * capacitance / solver.settings.step() * (voltage - initial);
+        approx(solver.sample().currents[1].unwrap(), expected, 1e-16);
+        assert!(solver.advance(), "{:?}", solver.sample().error);
+        approx(solver.sample().currents[1].unwrap(), 0.0, 1e-16);
     }
 
     #[test]
@@ -1550,6 +1901,36 @@ mod tests {
             approx(sample.voltage(C).unwrap(), expected_voltage, 1e-6);
             approx(sample.currents[1].unwrap(), expected_current, 1e-7);
         }
+    }
+
+    #[test]
+    fn voltage_follower_recovers_from_saturation_after_a_source_edge() {
+        let mut circuit = Circuit::analog_circuit();
+        let mut source = node(Part::SquareRail, A);
+        source.analog.set_value(Part::SquareRail, 7.5);
+        source.analog.set_frequency(20_000.0);
+        source.analog.set_extra(Part::SquareRail, 0, 12.5);
+        let mut amplifier = node(Part::OpAmp, A);
+        amplifier.analog.set_geometry(Part::OpAmp, &[B, A, C]);
+        circuit.nodes = vec![
+            source,
+            amplifier,
+            node(Part::Resistor, C),
+            node(Part::Ground, Point(240, 0)),
+        ];
+        circuit.wires = vec![Wire(B, C)];
+        let mut solver = solve(&circuit);
+        assert!(solver.advance(), "{:?}", solver.sample().error);
+        let saturated = (15.0 + 1e-4 * (20.0 - 15.0 / 100000.0)) / (1.0 + 1e-4);
+        approx(solver.sample().voltage(C).unwrap(), saturated, 1e-10);
+        for _ in 0..8 {
+            assert!(solver.advance(), "{:?}", solver.sample().error);
+        }
+        approx(
+            solver.sample().voltage(C).unwrap(),
+            5.0 * 100000.0 / 100001.0,
+            1e-10,
+        );
     }
 
     #[test]

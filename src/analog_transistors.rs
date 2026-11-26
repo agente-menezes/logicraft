@@ -1,5 +1,5 @@
 //! Three-terminal DC device models for the analog kernel.
-use super::{Branch, Matrix, Part, THERMAL_VOLTAGE, exponential, limit_forward};
+use super::{Branch, Matrix, Part, THERMAL_VOLTAGE, current_agrees, exponential, limit_forward};
 
 const BODY_SATURATION: f64 = 1.7143528192808883e-7;
 const JUNCTION_LEAKAGE: f64 = 1e-12;
@@ -57,11 +57,16 @@ impl Linearization {
         self.current[1]
     }
 
-    fn agrees_with(&self, other: &Self) -> bool {
-        self.current
-            .iter()
-            .zip(other.current)
-            .all(|(&a, b)| (a - b).abs() <= 1e-11 + a.abs().max(b.abs()) * 1e-7)
+    fn predicts(&self, other: &Self, delta: [f64; 3]) -> bool {
+        self.current.iter().zip(self.slopes).zip(other.current).all(
+            |((&current, slopes), actual)| {
+                let predicted = slopes
+                    .into_iter()
+                    .zip(delta)
+                    .fold(current, |sum, (slope, change)| slope.mul_add(change, sum));
+                current_agrees(actual, predicted)
+            },
+        )
     }
 }
 
@@ -126,9 +131,10 @@ impl Branch {
         };
         close(0, 2)
             && close(1, 2)
-            && self
-                .transistor_model(actual)
-                .agrees_with(&self.transistor_model(tangent))
+            && self.transistor_model(tangent).predicts(
+                &self.transistor_model(actual),
+                std::array::from_fn(|i| actual[i] - tangent[i]),
+            )
     }
 
     pub(super) fn transistor_model(self, v: [f64; 3]) -> Linearization {

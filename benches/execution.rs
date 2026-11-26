@@ -490,8 +490,85 @@ fn mos6502_replay(kernel: Kernel, capture: bool) {
     );
 }
 
+fn analog_workloads() {
+    use analog::{Part, Solver};
+
+    let mut fixtures: Vec<_> = analog::examples::Example::GROUPS
+        .iter()
+        .flat_map(|(_, examples)| *examples)
+        .filter(|example| ["amp-sum", "fullrectf", "ceamp"].contains(&example.id))
+        .map(|example| (example.id, example.circuit().unwrap(), 4096))
+        .collect();
+    for (name, stages, nonlinear, steps) in [
+        ("linear-ladder-24", 24, false, 4096),
+        ("linear-ladder-96", 96, false, 4096),
+        ("linear-ladder-384", 384, false, 2048),
+        ("diode-ladder-24", 24, true, 1024),
+        ("diode-ladder-96", 96, true, 512),
+        ("diode-ladder-384", 384, true, 96),
+    ] {
+        let mut circuit = Circuit::analog_circuit();
+        let point = |stage| Point(stage * 80, 0);
+        let mut source = Node::new(Kind::Analog(Part::AcRail), point(0), "");
+        source.analog.set_frequency(2000.0);
+        circuit.nodes.push(source);
+        for i in 0..stages {
+            let mut resistor = Node::new(Kind::Analog(Part::Resistor), point(i), "");
+            resistor.analog.set_value(Part::Resistor, 100.0);
+            circuit.nodes.push(resistor);
+            let mut capacitor = Node::new(Kind::Analog(Part::Capacitor), point(i + 1), "");
+            capacitor.rotation = 3;
+            capacitor.analog.set_value(Part::Capacitor, 0.01);
+            circuit.nodes.push(capacitor);
+            circuit.nodes.push(Node::new(
+                Kind::Analog(Part::Ground),
+                point(i + 1).add(Point(0, 80)),
+                "",
+            ));
+        }
+        if nonlinear {
+            let mut diode = Node::new(Kind::Analog(Part::Diode), point(1), "");
+            diode.rotation = 3;
+            circuit.nodes.push(diode);
+        }
+        fixtures.push((name, circuit, steps));
+    }
+    print_columns();
+    for (name, circuit, steps) in fixtures {
+        measure(
+            name,
+            circuit.nodes.len(),
+            || Solver::new(black_box(&circuit), circuit.analog.unwrap()),
+            |solver| {
+                for _ in 0..steps {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                let frame = solver.sample_with_flow(false);
+                assert!(frame.time > 0.0 && frame.error.is_none(), "{name}");
+                black_box(frame);
+                steps
+            },
+        );
+    }
+}
+
+fn print_columns() {
+    println!(
+        "{:<22} {:>6} {:>8} {:>11} {:>13}  {}",
+        "fixture", "nodes", "updates", "startup µs", "ns/update", "min, max ns/update"
+    );
+}
+
 fn main() {
     println!("{} · {SAMPLES} samples per fixture", std::env::consts::ARCH);
+    if std::env::args().any(|arg| arg == "--analog") {
+        analog_workloads();
+        return;
+    }
     let workloads = [
         inverter_chains("deep-dense", 16, 31, 16),
         inverter_chains("deep-sparse", 16, 31, 1),
@@ -503,10 +580,7 @@ fn main() {
     ];
     for kernel in [Kernel::FullScan, Kernel::Dirty, Kernel::Planned] {
         println!("\n{kernel:?}");
-        println!(
-            "{:<22} {:>6} {:>8} {:>11} {:>13}  {}",
-            "fixture", "nodes", "updates", "startup µs", "ns/update", "min, max ns/update"
-        );
+        print_columns();
         for workload in &workloads {
             workload.measure(kernel);
         }

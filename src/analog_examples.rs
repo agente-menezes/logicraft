@@ -212,11 +212,67 @@ mod tests {
         let load = Wire(Point(400, 200), Point(480, 200));
         assert!(sample.voltage(input.0).unwrap() > 4.0);
         assert!(sample.voltage(feedback.0).unwrap() > 4.0);
-        assert_eq!(sample.wire_current(input, 180.0), Some(0.0));
-        assert_eq!(sample.wire_current(feedback, 300.0), Some(0.0));
+        assert!(sample.wire_current(input, 180.0).unwrap().abs() < 1e-15);
+        assert!(sample.wire_current(feedback, 300.0).unwrap().abs() < 1e-15);
         let current = sample.wire_current(load, 440.0).unwrap();
         assert!((current - sample.voltage(load.1).unwrap() / 1000.0).abs() < 1e-10);
         assert!(current > 0.004);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn larger_circuits_keep_reference_waveforms_with_the_native_kernel() {
+        use crate::circuit::{Kind, Node, Point};
+
+        for example in Example::GROUPS
+            .iter()
+            .flat_map(|(_, group)| *group)
+            .filter(|example| ["follower", "fullrectf", "ceamp"].contains(&example.id))
+        {
+            let circuit = example.circuit().unwrap();
+            let mut padded = circuit.clone();
+            for offset in 0..32 {
+                let start = Point(-2000 + offset * 100, -2000);
+                padded
+                    .nodes
+                    .push(Node::new(Kind::Analog(Part::Resistor), start, ""));
+            }
+            let mut original = Solver::new(&circuit, circuit.analog.unwrap());
+            let mut expanded = Solver::new(&padded, padded.analog.unwrap());
+            assert!(expanded.base.size >= crate::analog::DENSE_KERNEL_MIN_SIZE);
+            for tick in 0..256 {
+                assert!(original.advance(), "{} at {tick}", example.id);
+                assert!(
+                    expanded.advance(),
+                    "{} at {tick}: {:?}",
+                    example.id,
+                    expanded.sample().error
+                );
+                let expected = original.sample();
+                let actual = expanded.sample();
+                for &point in original.points.keys() {
+                    let expected = expected.voltage(point).unwrap();
+                    let actual = actual.voltage(point).unwrap();
+                    assert!(
+                        (actual - expected).abs() < 1e-5,
+                        "{} at {tick}, {point:?}: {actual} vs {expected}",
+                        example.id
+                    );
+                }
+                for (expected, actual) in expected.currents.iter().zip(&actual.currents) {
+                    match (expected, actual) {
+                        (Some(expected), Some(actual)) => {
+                            assert!(
+                                (actual - expected).abs() < 1e-7,
+                                "{} at {tick}: {actual} A vs {expected} A",
+                                example.id
+                            );
+                        }
+                        _ => assert_eq!(expected, actual, "{} at {tick}", example.id),
+                    }
+                }
+            }
+        }
     }
 
     #[test]

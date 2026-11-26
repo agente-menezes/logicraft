@@ -23,6 +23,24 @@ The Rust implementation follows [CircuitJS1's internals](https://github.com/pfal
 
 Logicraft uses a fixed time step (5 µs by default), dense LU up to 512 unknowns, and a bounded analog scope. Linear circuits reuse their factorization. The simulation worker batches integration steps independently of painting. CircuitJS1's broader part library, adaptive stepping, file import and mixed analog/digital circuits are outside this port's current coverage.
 
+The solver scales pivot selection by equation and checks the residual of each solved equation against its own magnitude. It tries up to two correction solves before reporting an inaccurate result. Nonlinear steps also check the diode and transistor currents against the linearization that produced the candidate voltages. If an op-amp iteration crosses both saturation limits, the next iteration moves toward the linear region so feedback can settle.
+
+On macOS, systems with at least 24 unknowns use Apple Accelerate LAPACK for LU factorization and triangular solves. Power-of-two row scaling preserves precision during equilibration, and the residual check uses the original equations. The portable solver handles smaller systems, other platforms, and any system the native kernel cannot factor or solve within the accuracy checks. Large systems store only nonzero coefficients for the residual check.
+
+Run `cargo bench --locked --bench execution -- --analog` to reproduce the analog benchmark. On Apple silicon, the median times over nine runs were as follows, in microseconds per solver step. The measurement excludes drawing and UI work.
+
+| Circuit fixture | Before | After |
+| --- | ---: | ---: |
+| Linear RC ladder, 24 stages | 3.22 | 0.98 |
+| Linear RC ladder, 96 stages | 40.35 | 5.59 |
+| Linear RC ladder, 384 stages | 583.77 | 50.70 |
+| Diode-loaded RC ladder, 24 stages | 19.85 | 10.42 |
+| Diode-loaded RC ladder, 96 stages | 272.93 | 105.94 |
+| Diode-loaded RC ladder, 384 stages | 4,100.60 | 1,935.92 |
+| Filtered full-wave rectifier | 1.11 | 1.11 |
+| Summing amplifier | 0.81 | 0.86 |
+| Common-emitter amplifier | 2.06 | 2.12 |
+
 ## Component library and example verification
 
 **File → Browse examples → Analog** groups 28 CircuitJS1 ports across fundamentals, filters, diodes and rectifiers, amplifiers, switches and power, bipolar transistors, and MOSFETs. Each port opens with relevant scope channels already connected. The original RC scope example is still available. The ports retain the reference connections, source timing, and the saved capacitor and inductor states where used. Long legacy terminals load as compact symbols joined to their original contacts by editable wires. The minimap and selection use the symbol body bounds. The app draws its own schematic symbols.
