@@ -37,6 +37,7 @@ impl Report {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -71,6 +72,9 @@ impl Format {
         }
     }
 }
+
+/// File extensions offered when importing.
+pub const EXTENSIONS: &[&str] = &["dig", "fsm"];
 
 /// Identifies a document by its content, using the extension only when the
 /// content is ambiguous.
@@ -128,6 +132,7 @@ pub fn module(path: &Path) -> Result<Arc<Module>, String> {
 }
 
 /// Opens a native circuit or imports a foreign one, discarding the report.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn load(path: &Path) -> Result<Circuit, String> {
     open(path).map(|opened| opened.circuit)
 }

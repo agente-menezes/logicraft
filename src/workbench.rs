@@ -75,6 +75,7 @@ enum Action {
     RcExample,
     AnalogExample(crate::analog::examples::Example),
     Open,
+    Import,
     Example(Example),
     InstalledExample(usize),
     OpenModule(usize),
@@ -693,6 +694,8 @@ pub struct Workbench {
     panels: WorkspacePanels,
     rate: SimulationRate,
     notice: Option<String>,
+    /// Source format and report lines of the last import, while its dialog is open.
+    import_report: Option<(&'static str, Vec<String>)>,
     pending: Option<Action>,
     example_browser: example_browser::Browser,
     live_input: Option<LiveInput>,
@@ -806,6 +809,7 @@ impl Workbench {
             panels: WorkspacePanels::default(),
             rate: SimulationRate::default(),
             notice: None,
+            import_report: None,
             pending: None,
             example_browser: example_browser::Browser::default(),
             live_input: None,
@@ -898,16 +902,47 @@ impl Workbench {
     /// first save asks for a native file name.
     fn imported(&mut self, format: crate::import::Format, report: crate::import::Report) {
         let lines = report.lines();
-        self.notice = Some(if lines.is_empty() {
-            format!("Imported from {}. Save to keep it as a Logicraft circuit.", format.name())
-        } else {
-            format!(
-                "Imported from {} with {} items not carried over. First: {}",
-                format.name(),
-                lines.len(),
-                lines[0]
-            )
+        self.notice = Some(format!(
+            "Imported from {}. Save to keep it as a Logicraft circuit.",
+            format.name()
+        ));
+        self.import_report = (!lines.is_empty()).then(|| (format.name(), lines));
+    }
+
+    fn import_report_dialog(&mut self, ctx: &Context) {
+        let Some((format, lines)) = &self.import_report else {
+            return;
+        };
+        let mut close = false;
+        let dialog = egui::Modal::new(egui::Id::new("import report")).show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.heading(format!("Imported from {format}"));
+            ui.label(format!(
+                "{} item(s) have no counterpart and were not carried over.",
+                lines.len()
+            ));
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for line in lines {
+                        ui.label(line);
+                    }
+                });
+            ui.add_space(9.0);
+            ui.horizontal(|ui| {
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+                if ui.button("Copy report").clicked() {
+                    ui.ctx().copy_text(lines.join("\n"));
+                }
+            });
         });
+        if close || dialog.should_close() {
+            self.import_report = None;
+        }
     }
 
     fn action(&mut self, action: Action, ctx: &Context) {
@@ -978,12 +1013,30 @@ impl Workbench {
                     .get(i)
                     .and_then(|node| node.module.as_ref())
                 {
-                    self.open_path(module.path.clone());
+                    if module.embedded {
+                        // An embedded definition has no file of its own.
+                        let title = self.circuit.nodes[i].name().to_owned();
+                        self.load(module.circuit.clone(), title, None);
+                        self.notice = Some(
+                            "Opened a copy of the embedded definition. Save it to a file to reuse it."
+                                .into(),
+                        );
+                    } else {
+                        self.open_path(module.path.clone());
+                    }
                 }
             }
             Action::Open => {
                 if let Some(file) = rfd::FileDialog::new()
-                    .add_filter("Circuits", &["logicraft", "dig", "fsm"])
+                    .add_filter("Logicraft circuits", &[crate::format::EXTENSION])
+                    .pick_file()
+                {
+                    self.open_path(file);
+                }
+            }
+            Action::Import => {
+                if let Some(file) = rfd::FileDialog::new()
+                    .add_filter("Circuits from other applications", crate::import::EXTENSIONS)
                     .pick_file()
                 {
                     self.open_path(file);
@@ -1756,6 +1809,7 @@ impl Workbench {
             || self.live_input.is_some()
             || self.chip_editor.is_some()
             || self.finder.is_some()
+            || self.import_report.is_some()
         {
             return;
         }
@@ -2255,6 +2309,7 @@ impl Workbench {
             self.live_input_dialog(&ctx);
             self.chip_layout_dialog(&ctx);
             self.finder_dialog(&ctx);
+            self.import_report_dialog(&ctx);
             self.memory_dialog(&ctx);
             self.instruction_dialog(&ctx);
         }
@@ -2461,6 +2516,15 @@ impl Workbench {
             }
             if item(ui, Icon::Open, "Open…", "Open an analog or digital circuit") {
                 self.action(Action::Open, ui.ctx());
+                ui.close();
+            }
+            if item(
+                ui,
+                Icon::Open,
+                "Import…",
+                "Convert a circuit saved by another application",
+            ) {
+                self.action(Action::Import, ui.ctx());
                 ui.close();
             }
             let examples = bar_button(
@@ -3056,7 +3120,7 @@ impl Workbench {
                 .as_ref()
                 .is_some_and(|module| !module.built_in),
             true,
-            "Choose a saved Digital circuit to use as a component",
+            "Choose a saved circuit to use as a component",
         )
         .clicked()
         {
@@ -3117,7 +3181,9 @@ impl Workbench {
     }
 
     fn choose_subcircuit(&mut self) {
-        let mut dialog = rfd::FileDialog::new().add_filter("Circuits", &["logicraft", "dig"]);
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("Logicraft circuits", &[crate::format::EXTENSION])
+            .add_filter("Circuits from other applications", crate::import::EXTENSIONS);
         if let Some(directory) = self.path.as_deref().and_then(std::path::Path::parent) {
             dialog = dialog.set_directory(directory);
         }
@@ -8177,6 +8243,45 @@ mod tests {
         assert_eq!(editor.signal(0), Signal::Bits(0, 1));
         assert_eq!(editor.circuit.nodes[0].pos, Point(0, 0));
         assert!(editor.undo.is_empty());
+    }
+
+    #[test]
+    fn an_imported_circuit_is_untitled_and_a_native_one_keeps_its_path() {
+        let ctx = Context::default();
+        let mut editor = Workbench::new(&ctx, None, None);
+        let folder = tempfile::tempdir().unwrap();
+        let foreign = folder.path().join("Adder.dig");
+        std::fs::write(
+            &foreign,
+            r#"<circuit><version>1</version><visualElements><visualElement>
+            <elementName>And</elementName><elementAttributes>
+            <entry><string>futureOption</string><boolean>true</boolean></entry>
+            </elementAttributes><pos x="0" y="0"/></visualElement></visualElements><wires/></circuit>"#,
+        )
+        .unwrap();
+        editor.open_path(foreign);
+        assert_eq!(editor.title, "Adder");
+        assert!(editor.path.is_none());
+        assert_eq!(editor.circuit.nodes[0].kind, Kind::And);
+        assert_eq!(
+            editor.import_report,
+            Some(("Digital", vec!["Dropped “futureOption” on And.".to_owned()]))
+        );
+        assert!(editor.notice.as_ref().unwrap().contains("Imported from Digital"));
+
+        let native = folder.path().join("Adder.logicraft");
+        editor.circuit.save(&native).unwrap();
+        editor.import_report = None;
+        editor.open_path(native.clone());
+        assert_eq!(editor.path, Some(native));
+        assert!(editor.import_report.is_none());
+        assert_eq!(editor.circuit.nodes[0].kind, Kind::And);
+
+        let broken = folder.path().join("Broken.logicraft");
+        std::fs::write(&broken, "{\"format\": \"logicraft\", \"version\": 99}").unwrap();
+        editor.open_path(broken);
+        assert!(editor.notice.as_ref().unwrap().contains("newer file format"));
+        assert_eq!(editor.title, "Adder");
     }
 
     #[test]
