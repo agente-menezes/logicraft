@@ -50,6 +50,7 @@ A component stores `kind`, `at`, and the properties that differ from the default
 - `kind` is the lower-camel-case name of the component, such as `jkFlipFlop`, `sevenSegment` or `analog.resistor`.
 - Coordinates are integers on a 20-unit grid, within ±10 000 000.
 - A subcircuit has exactly one of `builtin` (a 74xx chip number), `definition` (a name in `definitions`) or `file` (a `.logicraft` path relative to the referring file).
+- A multi-throw analog switch stores its contact count as `throws` when it is not 2.
 - Memory contents (`rom`, `ram`) are comma-separated hexadecimal words with `count*word` runs.
 - Integers above 2⁵³ − 1 are written as `"0x…"` strings, because other JSON tools read numbers as doubles. Both forms are accepted.
 - An SD card image is a path, relative to the file when the image is in the same folder tree.
@@ -99,10 +100,10 @@ Files are identified by content: a JSON object is native, an XML root of `circui
 
 ### CircuitJS1 (text export)
 
-- Covered: wires, grounds, resistors, capacitors, inductors, voltage sources and rails (DC, AC, square; triangle, sawtooth and pulse for two-terminal sources), adjustable rails, sweeps, switches, SPDT switches, diodes, Zener diodes, LEDs, bipolar transistors, MOSFETs, op-amps, potentiometers, outputs, probes and text.
+- Covered: wires, grounds, resistors, capacitors, inductors, voltage sources and rails (DC, AC, square; triangle, sawtooth and pulse for two-terminal sources), adjustable rails, sweeps, current sources, switches, switches with 2 to 10 throws, diodes, Zener diodes, LEDs, bipolar transistors, MOSFETs, op-amps, potentiometers, outputs, probes and text.
 - Coordinates scale from the 16-unit grid by 1.25. Long component spans are shortened to native symbols and the remainder becomes wire.
 - The 28 shipped analog examples are reproduced component for component from their CircuitJS1 sources.
-- Reported: logic elements, current sources, switches with more than two throws, named diode models (replaced by the default diode), and all other element types. Of the 337 text circuits shipped with CircuitJS1, 133 import with an empty report.
+- Reported: logic elements, named diode models (replaced by the default diode), and all other element types. Of the 337 text circuits shipped with CircuitJS1, 138 import with an empty report.
 - XML exports (`<cir>`) are rejected.
 
 ## Decisions

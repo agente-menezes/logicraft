@@ -4,7 +4,7 @@
 //! a 16-unit grid and are scaled to the 20-unit grid. Terminal offsets and
 //! parameter conventions follow CircuitJS1 revision 602b43a.
 use super::Report;
-use crate::analog::{Part, Settings};
+use crate::analog::{MAX_SWITCH_THROWS, Part, Settings};
 use crate::circuit::{Circuit, GRID, Kind, Node, Point, Wire};
 
 const MAX_COORDINATE: i64 = 1_000_000;
@@ -127,7 +127,6 @@ fn leakage(forward_drop: f64) -> f64 {
 
 fn element_name(kind: &str) -> String {
     let name = match kind {
-        "i" => "current source",
         "I" => "inverter",
         "L" => "logic input",
         "M" => "logic output",
@@ -174,7 +173,7 @@ impl Reader {
     fn element(&mut self, kind: &str, tokens: &[&str]) -> Result<(), String> {
         const SUPPORTED: &[&str] = &[
             "w", "g", "r", "c", "l", "v", "R", "172", "170", "s", "S", "d", "z", "162", "t", "f",
-            "a", "174", "O", "p", "x",
+            "i", "a", "174", "O", "p", "x",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -315,18 +314,43 @@ impl Reader {
                 }
             }
             "S" => {
-                if rest.get(3).is_some_and(|&throws| throws != "2") {
+                let throws = match rest.get(3) {
+                    Some(token) => token.parse::<usize>().unwrap_or(0),
+                    None => 2,
+                };
+                if !(2..=usize::from(MAX_SWITCH_THROWS)).contains(&throws) {
                     self.report
-                        .unsupported("CircuitJS1 switch with more than two throws");
+                        .unsupported(&format!("CircuitJS1 switch with {throws} throws"));
                     return Ok(());
                 }
                 let position = match rest.first() {
                     Some(&"true") => 1,
-                    Some(token) => token.parse::<u64>().unwrap_or(0).min(1),
+                    Some(token) => token.parse::<u64>().unwrap_or(0),
                     None => 0,
                 };
-                let pins = [a, beside(a, b, b, side), beside(a, b, b, -side)];
-                self.part(Part::Spdt, &pins).initial = position;
+                // Throws fan out beside the second point, one grid interval
+                // apart. A two-throw switch has no centre contact.
+                let middle = (throws as i32 - 1) / 2;
+                let mut pins = vec![a];
+                for throw in 0..throws as i32 {
+                    let offset = if throws == 2 && throw == 0 {
+                        side
+                    } else {
+                        -side * (throw - middle)
+                    };
+                    pins.push(beside(a, b, b, offset));
+                }
+                let mut node = Node::new(Kind::Analog(Part::Spdt), a, "");
+                node.analog.set_throw_count(throws as u8);
+                let relative: Vec<Point> = pins.iter().map(|pin| pin.sub(a)).collect();
+                node.analog.set_geometry(Part::Spdt, &relative);
+                node.initial = position.min(throws as u64 - 1);
+                self.circuit.nodes.push(node);
+            }
+            "i" => {
+                // Current flows from the first point to the second.
+                let node = self.part(Part::Current, &[a, b]);
+                node.analog.set_value(Part::Current, p.or(0, 0.01) * 1e3);
             }
             "d" | "z" => {
                 let part = if kind == "z" {
@@ -539,7 +563,7 @@ mod tests {
     fn unsupported_and_malformed_input_is_reported() {
         let (circuit, report) = parse(
             "$ 1 5.0E-6 10 50 5.0\n150 0 0 64 0 0 2 5.0\nv 0 0 0 64 0 6 40 5 0\n\
-             d 0 0 64 0 2 1N4148\nS 0 0 64 0 0 0 false 0 3\nx 10 10 20 20 0 24 hello\\sworld\n\
+             d 0 0 64 0 2 1N4148\nS 0 0 64 0 0 0 false 0 11\nx 10 10 20 20 0 24 hello\\sworld\n\
              o 0 64 0 2 5.0 0.025\nr 0 0 64 0 0 470",
         )
         .unwrap();
@@ -548,7 +572,7 @@ mod tests {
             [
                 "Diode model 1N4148 was replaced by the default diode.",
                 "Unsupported component CircuitJS1 AND gate.",
-                "Unsupported component CircuitJS1 switch with more than two throws.",
+                "Unsupported component CircuitJS1 switch with 11 throws.",
                 "Unsupported component CircuitJS1 voltage source with waveform 6.",
             ]
         );
@@ -624,5 +648,54 @@ mod tests {
             }
         }
         assert!(files > 0);
+    }
+
+    #[test]
+    fn multi_throw_switches_and_current_sources_follow_circuitjs() {
+        use crate::analog::Solver;
+        // A four-throw switch at position 2: throws sit at 16, 0, −16 and
+        // −32 beside the second point, so position 2 is the third contact.
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\nR 0 0 -32 0 0 0 40 5 0\nS 0 0 64 0 0 2 false 0 4\n\
+             r 64 16 64 96 0 1000\ng 64 96 64 112 0\nO 64 16 96 16 0",
+        )
+        .unwrap();
+        assert!(report.is_empty(), "{:?}", report.lines());
+        let switch = &circuit.nodes[1];
+        assert_eq!(switch.analog.throw_count(), 4);
+        assert_eq!(switch.initial, 2);
+        let pins: Vec<Point> = switch
+            .pins()
+            .iter()
+            .map(|pin| switch.transform(pin.offset))
+            .collect();
+        assert_eq!(
+            pins,
+            [
+                Point(0, 0),
+                Point(80, -20),
+                Point(80, 0),
+                Point(80, 20),
+                Point(80, 40)
+            ]
+        );
+        let reread = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(reread, circuit);
+        let mut solver = Solver::new(&circuit, circuit.analog.unwrap());
+        assert!(solver.advance());
+        let voltage = |solver: &Solver, at| solver.sample().voltage(at).unwrap();
+        assert!((voltage(&solver, Point(80, 20)) - 5.0).abs() < 1e-6);
+
+        // 10 mA from the grounded first point to the second develops +10 V
+        // across 1 kΩ at the second point.
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\ni 0 64 0 0 0 0.01\nr 64 0 64 64 0 1000\n\
+             w 0 0 64 0 0\nw 0 64 64 64 0\ng 0 64 0 80 0",
+        )
+        .unwrap();
+        assert!(report.is_empty(), "{:?}", report.lines());
+        let mut solver = Solver::new(&circuit, circuit.analog.unwrap());
+        assert!(solver.advance());
+        assert!((voltage(&solver, Point(0, 0)) - 10.0).abs() < 1e-6);
     }
 }
