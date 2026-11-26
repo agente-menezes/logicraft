@@ -1783,6 +1783,116 @@ pub struct Circuit {
     raw_children: Vec<String>,
 }
 
+/// An inverse edit stores only the portions of a design that changed.
+pub(crate) struct CircuitEdit {
+    nodes: Option<Splice<Node>>,
+    wires: Option<Splice<Wire>>,
+    raw_children: Option<Splice<String>>,
+    analog: Option<Option<AnalogSettings>>,
+}
+
+struct Splice<T> {
+    start: usize,
+    replaced: usize,
+    values: Vec<T>,
+}
+
+impl<T: PartialEq> Splice<T> {
+    fn between(mut previous: Vec<T>, current: &[T]) -> Option<Self> {
+        let start = previous
+            .iter()
+            .zip(current)
+            .take_while(|(a, b)| a == b)
+            .count();
+        if start == previous.len() && start == current.len() {
+            return None;
+        }
+        let suffix = previous[start..]
+            .iter()
+            .rev()
+            .zip(current[start..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let end = previous.len() - suffix;
+        let mut values = Vec::with_capacity(end - start);
+        values.extend(previous.drain(start..end));
+        Some(Self {
+            start,
+            replaced: current.len() - suffix - start,
+            values,
+        })
+    }
+
+    fn apply(self, current: &mut Vec<T>) -> Self {
+        let replaced = self.values.len();
+        let values = current
+            .splice(self.start..self.start + self.replaced, self.values)
+            .collect();
+        Self {
+            start: self.start,
+            replaced,
+            values,
+        }
+    }
+}
+
+impl CircuitEdit {
+    pub(crate) fn between(previous: Circuit, current: &Circuit) -> Option<Self> {
+        let nodes = Splice::between(previous.nodes, &current.nodes);
+        let wires = Splice::between(previous.wires, &current.wires);
+        let raw_children = Splice::between(previous.raw_children, &current.raw_children);
+        let analog = (previous.analog != current.analog).then_some(previous.analog);
+        (nodes.is_some() || wires.is_some() || raw_children.is_some() || analog.is_some())
+            .then_some(Self {
+                nodes,
+                wires,
+                raw_children,
+                analog,
+            })
+    }
+
+    pub(crate) fn node(index: usize, previous: Node) -> Self {
+        Self {
+            nodes: Some(Splice {
+                start: index,
+                replaced: 1,
+                values: vec![previous],
+            }),
+            wires: None,
+            raw_children: None,
+            analog: None,
+        }
+    }
+
+    pub(crate) fn apply(self, circuit: &mut Circuit) -> Self {
+        Self {
+            nodes: self.nodes.map(|change| change.apply(&mut circuit.nodes)),
+            wires: self.wires.map(|change| change.apply(&mut circuit.wires)),
+            raw_children: self
+                .raw_children
+                .map(|change| change.apply(&mut circuit.raw_children)),
+            analog: self
+                .analog
+                .map(|previous| std::mem::replace(&mut circuit.analog, previous)),
+        }
+    }
+
+    pub(crate) fn node_positions(&self, len: usize) -> (usize, usize, usize) {
+        match &self.nodes {
+            Some(change) if change.replaced != change.values.len() => (
+                len - change.replaced + change.values.len(),
+                change.start,
+                len - change.start - change.replaced,
+            ),
+            _ => (len, len, 0),
+        }
+    }
+
+    pub(crate) fn changes_wires(&self) -> bool {
+        self.wires.is_some()
+    }
+}
+
 impl Circuit {
     pub fn half_adder() -> Self {
         let mut nodes = vec![

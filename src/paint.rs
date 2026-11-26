@@ -2,8 +2,7 @@ use crate::analog::{Part as AnalogPart, format_quantity};
 use crate::circuit::{ButtonMode, GRID, Kind, Node, NumberFormat, Point, Signal};
 use crate::keypad::{KEY_BITS, KEYS, key_cell};
 use eframe::egui::{
-    self, Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
-    Ui, Vec2, pos2, vec2,
+    self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 
 #[path = "library_icons.rs"]
@@ -2103,79 +2102,6 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, color: Color32, icon: Icon) {
             }
         }
     }
-}
-
-pub(crate) fn bar_button(
-    ui: &mut Ui,
-    symbol: Icon,
-    title: &str,
-    width: f32,
-    selected: bool,
-    enabled: bool,
-    tip: &str,
-) -> Response {
-    bar_button_sized(ui, symbol, title, vec2(width, 33.0), selected, enabled, tip)
-}
-
-pub(crate) fn bar_button_sized(
-    ui: &mut Ui,
-    symbol: Icon,
-    title: &str,
-    size: Vec2,
-    selected: bool,
-    enabled: bool,
-    tip: &str,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(
-        size,
-        if enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    let p = ui.painter();
-    let color = if !enabled {
-        DIM.gamma_multiply(0.62)
-    } else if selected {
-        MINT
-    } else {
-        MUTED
-    };
-    let fill = if selected {
-        MINT_BG
-    } else if response.hovered() && enabled {
-        SURFACE
-    } else {
-        Color32::TRANSPARENT
-    };
-    p.rect_filled(rect, 6, fill);
-    if selected {
-        p.rect_stroke(
-            rect,
-            6,
-            Stroke::new(1.0, MINT.gamma_multiply(0.32)),
-            StrokeKind::Inside,
-        );
-    }
-    let pos = if title.is_empty() {
-        rect.center()
-    } else {
-        pos2(rect.left() + 16.0, rect.center().y)
-    };
-    icon(p, pos, 16.0, color, symbol);
-    if !title.is_empty() {
-        label(
-            p,
-            pos + vec2(13.0, 0.0),
-            Align2::LEFT_CENTER,
-            title,
-            13.0,
-            if selected { MINT } else { TEXT },
-        );
-    }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tip));
-    response.on_hover_text(tip)
 }
 
 fn segment_art(painter: &Painter, node: &Node, view: &View, bits: u16, dot: bool, on: Color32) {

@@ -13,7 +13,7 @@ primer](https://www.tek.com/en/documents/primer/oscilloscope-systems-and-control
    Analog traces come from the Inspector or wire menu. Digital traces include
    built-in signal sources and net probes. The **Scope → Signals** menu hides
    or shows traces.
-2. Pick **Scope → Trigger**. Live scrolls without a trigger, Auto returns to
+2. Pick **Scope → Trigger settings…**. Live scrolls without a trigger, Auto returns to
    the rolling view after 350 ms without a new sweep, Normal holds the last
    sweep, and Single captures one new sweep after arming. Pick a rising,
    falling, or either edge. Analog sources support a level and hysteresis in

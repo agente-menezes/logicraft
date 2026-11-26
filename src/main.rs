@@ -24,6 +24,7 @@ mod subcircuit;
 mod terminal;
 mod timing;
 mod uart;
+mod ui;
 mod workbench;
 
 use eframe::egui;

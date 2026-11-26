@@ -3,8 +3,9 @@ use crate::audio::AudioStatus;
 use crate::bus::Splitter;
 use crate::chips;
 use crate::circuit::{
-    BUTTON_CYCLES, ButtonMode, Circuit, GRID, Kind, MAX_DELAY_CYCLES, MAX_RECTANGLE_STROKE, Node,
-    NumberFormat, Point, RECTANGLE_SIZE, ShiftMode, Signal, mask, number,
+    BUTTON_CYCLES, ButtonMode, Circuit, CircuitEdit, GRID, Kind, MAX_DELAY_CYCLES,
+    MAX_RECTANGLE_STROKE, Node, NumberFormat, Point, RECTANGLE_SIZE, ShiftMode, Signal, mask,
+    number,
 };
 use crate::examples::Example;
 use crate::keycapture;
@@ -13,7 +14,7 @@ use crate::matrix::{MAX_MATRIX_SIZE, MatrixProtocol, MatrixSettings};
 use crate::package::{MAX_PACKAGE_PINS, MAX_PIN_SPACING, Package};
 use crate::paint::{
     self, BG, BLUE, BORDER, CanvasBackground, DIM, Icon, MINT, MINT_BG, MUTED, ORANGE, PANEL, RED,
-    SURFACE, TEXT, TOP, View, bar_button, icon, label, mono, signal_color,
+    SURFACE, TEXT, TOP, View, icon, label, mono, signal_color,
 };
 use crate::rom::{MAX_ADDRESS_BITS, RomImage};
 use crate::runtime::{Command, Runtime, SAMPLE_INTERVAL, SimulationFrame, TruthTask};
@@ -23,11 +24,16 @@ use crate::snapshot;
 use crate::subcircuit::{self, Loader, Module};
 use crate::terminal::{self, KeyboardMode, TelnetStatus};
 use crate::timing::{self, TimingView};
+use crate::ui::{
+    bar_button, bar_button_sized, card_frame, divider, icon_button, panel_frame, property_row,
+    section, segments, settings_card, settings_group_title, settings_row, settings_window, text,
+    visible_rows,
+};
 use eframe::egui::{
     self, Align, Align2, Color32, Context, FontId, Frame, Key, Layout, Margin, Painter,
     PointerButton, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Weak};
@@ -175,6 +181,84 @@ static ANALOG_COMPONENT_GROUPS: LazyLock<Vec<(&str, Vec<Kind>)>> = LazyLock::new
         .chain([("Annotations", vec![Kind::Note, Kind::Rectangle])])
         .collect()
 });
+
+struct LibraryResults {
+    analog: bool,
+    category: Option<&'static str>,
+    filter: Library,
+    query: String,
+    groups: Arc<[LibraryGroup]>,
+}
+
+enum LibraryGroup {
+    Parts(&'static str, Library, Vec<Kind>),
+    Chips(&'static str, Vec<usize>),
+}
+
+impl LibraryResults {
+    fn new(analog: bool, category: Option<&'static str>, filter: Library, query: &str) -> Self {
+        let key = query.to_lowercase();
+        let sections = DIGITAL_COMPONENT_GROUPS
+            .iter()
+            .copied()
+            .filter(|_| !analog)
+            .chain(
+                ANALOG_COMPONENT_GROUPS
+                    .iter()
+                    .filter(|_| analog)
+                    .map(|(title, parts)| (*title, parts.as_slice(), Library::All)),
+            );
+        let mut groups = Vec::new();
+        for (name, parts, section_filter) in sections {
+            if if analog {
+                category.is_some_and(|category| category != name)
+            } else {
+                filter != Library::All && filter != section_filter
+            } {
+                continue;
+            }
+            let category_matches = key.is_empty() || name.to_lowercase().contains(&key);
+            let rows: Vec<_> = parts
+                .iter()
+                .copied()
+                .filter(|kind| {
+                    category_matches
+                        || kind.name().to_lowercase().contains(&key)
+                        || kind.id().to_lowercase().contains(&key)
+                })
+                .collect();
+            if !rows.is_empty() {
+                groups.push(LibraryGroup::Parts(name, section_filter, rows));
+            }
+        }
+        if !analog && (filter == Library::Chips || filter == Library::All && !key.is_empty()) {
+            for &name in chips::Chip::CATEGORIES {
+                let category_matches = key.is_empty() || name.to_lowercase().contains(&key);
+                let rows: Vec<_> = chips::CATALOG
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, chip)| {
+                        (chip.category() == name
+                            && (category_matches
+                                || chip.number.contains(&key)
+                                || chip.description.to_lowercase().contains(&key)))
+                        .then_some(index)
+                    })
+                    .collect();
+                if !rows.is_empty() {
+                    groups.push(LibraryGroup::Chips(name, rows));
+                }
+            }
+        }
+        Self {
+            analog,
+            category,
+            filter,
+            query: query.to_owned(),
+            groups: groups.into(),
+        }
+    }
+}
 
 struct Drag {
     index: usize,
@@ -515,6 +599,7 @@ pub struct Workbench {
     analog_flow_sampling: bool,
     circuit: Circuit,
     saved: Circuit,
+    dirty_cache: Cell<Option<bool>>,
     runtime: Runtime,
     sample: Arc<SimulationFrame>,
     title: String,
@@ -527,6 +612,7 @@ pub struct Workbench {
     library: Library,
     analog_category: Option<&'static str>,
     search: String,
+    library_results: Option<LibraryResults>,
     property: Option<PropertyDraft>,
     placing_module: Option<Arc<Module>>,
     placement_rotation: u8,
@@ -537,8 +623,8 @@ pub struct Workbench {
     pan: Vec2,
     zoom: f32,
     fit: bool,
-    undo: Vec<Circuit>,
-    redo: Vec<Circuit>,
+    undo: Vec<CircuitEdit>,
+    redo: Vec<CircuitEdit>,
     table: Option<Result<TruthTable, &'static str>>,
     truth_task: TruthTask,
     analysis: Option<Analysis>,
@@ -567,6 +653,7 @@ pub struct Workbench {
     instruction_window: Option<(u64, String)>,
     chip_editor: Option<ChipEditor>,
     allow_close: bool,
+    clocks_open: bool,
     shot: Option<Snapshot>,
 }
 
@@ -623,6 +710,7 @@ impl Workbench {
             runtime,
             sample,
             saved: circuit.clone(),
+            dirty_cache: Cell::new(Some(false)),
             circuit,
             title: example.title().into(),
             example: Some(example),
@@ -634,6 +722,7 @@ impl Workbench {
             library: Library::All,
             analog_category: None,
             search: String::new(),
+            library_results: None,
             property: None,
             placing_module: None,
             placement_rotation: 0,
@@ -676,6 +765,7 @@ impl Workbench {
             instruction_window: None,
             chip_editor: None,
             allow_close: false,
+            clocks_open: false,
             shot: screenshot.map(|path| Snapshot {
                 path,
                 frames: 0,
@@ -689,7 +779,12 @@ impl Workbench {
     }
 
     fn dirty(&self) -> bool {
-        self.circuit != self.saved
+        if let Some(dirty) = self.dirty_cache.get() {
+            return dirty;
+        }
+        let dirty = self.circuit != self.saved;
+        self.dirty_cache.set(Some(dirty));
+        dirty
     }
     fn displayed_title(&self) -> &str {
         &self.title
@@ -703,8 +798,10 @@ impl Workbench {
             self.search.clear();
             self.library = Library::All;
         }
+        self.clocks_open = false;
         self.circuit = circuit;
         self.saved = self.circuit.clone();
+        self.dirty_cache.set(Some(false));
         self.title = title;
         self.example = None;
         self.path = path;
@@ -854,6 +951,7 @@ impl Workbench {
                 self.path = Some(path);
                 self.example = None;
                 self.saved = self.circuit.clone();
+                self.dirty_cache.set(Some(false));
                 self.notice = Some("Circuit saved.".into());
                 true
             }
@@ -877,10 +975,10 @@ impl Workbench {
         self.release_control();
         let previous = self.circuit.clone();
         action(&mut self.circuit);
-        if self.circuit != previous {
-            self.reconcile_module_tabs(&previous);
+        if let Some(edit) = CircuitEdit::between(previous, &self.circuit) {
+            self.reconcile_module_tabs(&edit);
             self.rebuild(true, preview);
-            self.record_edit(previous);
+            self.record_edit(edit);
         }
     }
 
@@ -892,17 +990,17 @@ impl Workbench {
         let geometry_changed = original.pos != draft.pos
             || original.dimensions != draft.dimensions
             || original.label != draft.label;
-        let previous = self.circuit.clone();
         self.command(Command::UpdateRectangle(index, Box::new(draft.clone())));
-        self.circuit.nodes[index] = draft;
+        let previous = std::mem::replace(&mut self.circuit.nodes[index], draft);
         if geometry_changed {
             self.scene = Scene::new(&self.circuit);
         }
-        self.record_edit(previous);
+        self.record_edit(CircuitEdit::node(index, previous));
     }
 
-    fn record_edit(&mut self, previous: Circuit) {
-        self.undo.push(previous);
+    fn record_edit(&mut self, edit: CircuitEdit) {
+        self.dirty_cache.set(None);
+        self.undo.push(edit);
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
@@ -937,7 +1035,8 @@ impl Workbench {
             &mut self.undo
         };
         if let Some(previous) = source.pop() {
-            let before = std::mem::replace(&mut self.circuit, previous);
+            let before = previous.apply(&mut self.circuit);
+            self.dirty_cache.set(None);
             self.reconcile_module_tabs(&before);
             let target = if reverse {
                 &mut self.undo
@@ -1247,32 +1346,11 @@ impl Workbench {
         self.restore_tab(self.tabs.len() - 1);
     }
 
-    fn reconcile_module_tabs(&mut self, before: &Circuit) {
+    fn reconcile_module_tabs(&mut self, edit: &CircuitEdit) {
         let after = &self.circuit;
-        let old = before.nodes.len();
         let new = after.nodes.len();
-        let (prefix, suffix) = if old == new {
-            (old, 0)
-        } else {
-            let prefix = before
-                .nodes
-                .iter()
-                .zip(&after.nodes)
-                .take_while(|(a, b)| a == b)
-                .count();
-            let suffix = before.nodes[prefix..]
-                .iter()
-                .rev()
-                .zip(after.nodes[prefix..].iter().rev())
-                .take_while(|(a, b)| a == b)
-                .count();
-            (prefix, suffix)
-        };
-        let wires_changed = self
-            .tabs
-            .iter()
-            .any(|tab| tab.target.is_none() && matches!(tab.selected, Some(Selected::Wire(_))))
-            && before.wires != after.wires;
+        let (old, prefix, suffix) = edit.node_positions(new);
+        let wires_changed = edit.changes_wires();
         let active_id = self.tabs[self.active_tab].id;
         let previous_tab_count = self.tabs.len();
         // Drop deleted instances in a single pass, adjusting the paths of surviving siblings.
@@ -1985,7 +2063,7 @@ impl Workbench {
         if self.held_control.is_some() && !ctx.input(|input| input.focused) {
             self.release_control();
         }
-        if !self.allow_close && self.dirty() && ctx.input(|i| i.viewport().close_requested()) {
+        if !self.allow_close && ctx.input(|i| i.viewport().close_requested()) && self.dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Action::Quit);
         }
@@ -2138,27 +2216,6 @@ fn configure(ctx: &Context) {
     });
 }
 
-fn panel_frame(fill: Color32, x: i8, y: i8) -> Frame {
-    Frame::NONE
-        .fill(fill)
-        .inner_margin(Margin::symmetric(x, y))
-        .stroke(Stroke::NONE)
-}
-
-fn text(ui: &mut Ui, value: impl Into<String>, size: f32, color: Color32) {
-    ui.label(RichText::new(value).size(size).color(color));
-}
-
-fn section(ui: &mut Ui, value: &str) {
-    ui.label(
-        RichText::new(value)
-            .size(10.5)
-            .monospace()
-            .strong()
-            .color(MUTED),
-    );
-}
-
 fn shortcut_menu(ui: &mut Ui) {
     let command = if cfg!(target_os = "macos") {
         "⌘"
@@ -2200,11 +2257,7 @@ fn shortcut_menu(ui: &mut Ui) {
 }
 
 fn box_frame() -> Frame {
-    Frame::NONE
-        .fill(SURFACE)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(7)
-        .inner_margin(10)
+    card_frame(SURFACE, 7, Margin::same(10))
 }
 
 const TOOLBAR_HEIGHT: f32 = if cfg!(target_os = "macos") {
@@ -2229,7 +2282,7 @@ fn toolbar_button(
     enabled: bool,
     tip: &str,
 ) -> Response {
-    paint::bar_button_sized(
+    bar_button_sized(
         ui,
         symbol,
         title,
@@ -2291,12 +2344,6 @@ fn chip(p: &Painter, center: Pos2, value: &str, color: Color32) {
     p.rect_filled(rect, 4.0, color.gamma_multiply(0.16));
     let caption = paint::one_line(p, value, FontId::monospace(11.5), color, w - 10.0);
     p.galley(center - caption.size() / 2.0, caption, color);
-}
-
-fn divider(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(9.0, 24.0), Sense::hover());
-    ui.painter()
-        .vline(rect.center().x, rect.y_range(), Stroke::new(1.0, BORDER));
 }
 
 impl Workbench {
@@ -2401,12 +2448,13 @@ impl Workbench {
             ui.label(RichText::new("Analog").size(11.5).strong().color(MINT))
                 .on_hover_text("CircuitJS1-based analog kernel");
         }
-        let caption = if self.dirty() {
+        let dirty = self.dirty();
+        let caption = if dirty {
             format!("{title} *")
         } else {
             title.to_owned()
         };
-        let tooltip = if self.dirty() {
+        let tooltip = if dirty {
             format!("{title} (unsaved changes)")
         } else if self.example.is_some() {
             format!("{title} (example)")
@@ -2614,14 +2662,32 @@ impl Workbench {
                         Icon::Clock,
                         "Clocks",
                         76.0,
-                        false,
+                        self.clocks_open,
                         editable,
                         "Add a clock or change its settings",
                     );
-                    egui::Popup::menu(&clock_menu)
-                        .width(248.0)
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                        .show(|ui| self.clock_menu(ui));
+                    if clock_menu.clicked() {
+                        self.clocks_open = !self.clocks_open;
+                    }
+                    if editable && self.clocks_open {
+                        let mut open = self.clocks_open;
+                        let width = 310.0;
+                        let origin = pos2(
+                            (clock_menu.rect.right() - width).max(ui.ctx().content_rect().left()),
+                            clock_menu.rect.bottom() + 7.0,
+                        );
+                        let dismiss = settings_window(
+                            ui.ctx(),
+                            ui.id().with("clock settings"),
+                            "Clocks",
+                            origin,
+                            width,
+                            &mut open,
+                            |ui| self.clock_panel(ui),
+                        )
+                        .unwrap_or(false);
+                        self.clocks_open = open && !dismiss;
+                    }
                 }
                 if run_button(ui, self.running).clicked() {
                     self.toggle_run();
@@ -2631,46 +2697,74 @@ impl Workbench {
         });
     }
 
-    fn clock_menu(&mut self, ui: &mut Ui) {
-        if ui.button("Add clock").clicked() {
+    fn clock_panel(&mut self, ui: &mut Ui) -> bool {
+        if bar_button_sized(
+            ui,
+            Icon::Plus,
+            "Add clock",
+            vec2(ui.available_width(), 28.0),
+            false,
+            true,
+            "Place a clock on the canvas",
+        )
+        .clicked()
+        {
             self.change_tool(Tool::Place(Kind::Clock));
-            ui.close();
+            return true;
         }
         let indices: Vec<_> = self
             .circuit
             .nodes
             .iter()
             .enumerate()
-            .filter_map(|(i, node)| (node.kind == Kind::Clock).then_some(i))
+            .filter_map(|(index, node)| (node.kind == Kind::Clock).then_some(index))
             .collect();
         if indices.is_empty() {
-            text(
-                ui,
-                "Place a clock on the grid to start ticking.",
-                12.0,
-                MUTED,
-            );
+            text(ui, "No clocks in this circuit.", 12.0, MUTED);
+            return false;
         }
+        let mut dismiss = false;
         egui::ScrollArea::vertical()
-            .max_height(370.0)
+            .max_height(385.0)
             .show(ui, |ui| {
                 for index in indices {
                     ui.push_id(index, |ui| {
-                        ui.separator();
                         let mut clock = self.circuit.nodes[index].clone();
                         let before = (clock.realtime, clock.frequency, clock.duty);
-                        if ui.link(clock.display_label()).clicked() {
+                        let mut select = false;
+                        let name = clock.display_label().to_owned();
+                        let pulse = settings_card(
+                            ui,
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    settings_group_title(ui, &name);
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        select = icon_button(
+                                            ui,
+                                            Icon::Arrow,
+                                            false,
+                                            true,
+                                            "Select clock on the canvas",
+                                        )
+                                        .clicked();
+                                    });
+                                });
+                            },
+                            |ui| {
+                                clock_controls(
+                                    ui,
+                                    &mut clock,
+                                    self.signal(index),
+                                    self.running,
+                                    (index, self.runtime.revision()),
+                                )
+                            },
+                        );
+                        if select {
                             self.select(Some(Selected::Node(index)));
                             self.signals_tab = false;
-                            ui.close();
+                            dismiss = true;
                         }
-                        let pulse = clock_controls(
-                            ui,
-                            &mut clock,
-                            self.signal(index),
-                            self.running,
-                            (index, self.runtime.revision()),
-                        );
                         if before != (clock.realtime, clock.frequency, clock.duty) {
                             self.edit(|circuit| circuit.set_node(index, clock));
                             ui.ctx().request_repaint();
@@ -2681,6 +2775,7 @@ impl Workbench {
                     });
                 }
             });
+        dismiss
     }
 
     fn library(&mut self, ui: &mut Ui) {
@@ -2694,27 +2789,22 @@ impl Workbench {
             }
         });
         ui.add_space(4.0);
-        Frame::NONE
-            .fill(BG)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(6)
-            .inner_margin(Margin::symmetric(9, 1))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(16., 28.), Sense::hover());
-                    icon(ui.painter(), rect.center(), 16.0, DIM, Icon::Search);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text(if self.library == Library::Chips {
-                                "Find a 74xx chip"
-                            } else {
-                                "Find a component"
-                            })
-                            .frame(Frame::NONE)
-                            .desired_width(f32::INFINITY),
-                    );
-                });
+        card_frame(BG, 6, Margin::symmetric(9, 1)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(16., 28.), Sense::hover());
+                icon(ui.painter(), rect.center(), 16.0, DIM, Icon::Search);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text(if self.library == Library::Chips {
+                            "Find a 74xx chip"
+                        } else {
+                            "Find a component"
+                        })
+                        .frame(Frame::NONE)
+                        .desired_width(f32::INFINITY),
+                );
             });
+        });
         ui.add_space(3.0);
         let analog = self.circuit.analog.is_some();
         if !analog {
@@ -2769,134 +2859,107 @@ impl Workbench {
         ui.add_space(4.0);
         let footer_height = if analog { 0.0 } else { 44.0 };
         let full = ui.available_height();
+        let query = self.search.trim();
+        if self.library_results.as_ref().is_none_or(|results| {
+            results.analog != analog
+                || results.category != self.analog_category
+                || results.filter != self.library
+                || results.query != query
+        }) {
+            self.library_results = Some(LibraryResults::new(
+                analog,
+                self.analog_category,
+                self.library,
+                query,
+            ));
+        }
+        let groups = Arc::clone(&self.library_results.as_ref().unwrap().groups);
         egui::ScrollArea::vertical()
             .max_height((full - footer_height).max(50.0))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let query = self.search.trim().to_lowercase();
-                let mut found = false;
-                let digital = if analog {
-                    &[]
-                } else {
-                    DIGITAL_COMPONENT_GROUPS
-                };
-                let sections = digital.iter().copied().chain(
-                    ANALOG_COMPONENT_GROUPS
-                        .iter()
-                        .filter(|_| analog)
-                        .map(|(title, parts)| (*title, parts.as_slice(), Library::All)),
-                );
-                for (name, set, filter) in sections {
-                    if if analog {
-                        self.analog_category
-                            .is_some_and(|category| category != name)
-                    } else {
-                        self.library != Library::All && self.library != filter
-                    } {
-                        continue;
-                    }
-                    let matches_category = name.to_lowercase().contains(&query);
-                    let mut parts = set
-                        .iter()
-                        .filter(|kind| {
-                            matches_category
-                                || kind.name().to_lowercase().contains(&query)
-                                || kind.id().to_lowercase().contains(&query)
-                        })
-                        .peekable();
-                    if parts.peek().is_none() {
-                        continue;
-                    }
-                    found = true;
+                for group in &*groups {
                     ui.add_space(4.0);
-                    section(ui, name);
-                    ui.add_space(1.0);
-                    ui.scope(|ui| {
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        for &kind in parts {
-                            let (rect, res) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 29.0),
-                                Sense::click(),
-                            );
-                            if !ui.is_rect_visible(rect) {
-                                continue;
-                            }
-                            let selected = self.tool == Tool::Place(kind);
-                            let tint = if selected || filter == Library::Io {
-                                MINT
-                            } else {
-                                BLUE
-                            };
-                            let p = library_row(ui, rect, kind, tint, selected, res.hovered());
-                            let title = paint::one_line(
-                                &p,
-                                kind.name(),
-                                FontId::proportional(13.0),
-                                TEXT,
-                                (rect.width() - 42.0).max(1.0),
-                            );
-                            p.galley(
-                                pos2(
-                                    rect.left() + LIBRARY_LABEL_X,
-                                    rect.center().y - title.size().y / 2.0,
-                                ),
-                                title,
-                                TEXT,
-                            );
-                            res.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    true,
-                                    kind.name(),
-                                )
+                    match group {
+                        LibraryGroup::Parts(name, filter, parts) => {
+                            section(ui, name);
+                            ui.add_space(1.0);
+                            ui.scope(|ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                visible_rows(ui, 29.0, parts.len(), |ui, row| {
+                                    let kind = parts[row];
+                                    let (rect, response) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), 29.0),
+                                        Sense::click(),
+                                    );
+                                    let selected = self.tool == Tool::Place(kind);
+                                    let tint = if selected || *filter == Library::Io {
+                                        MINT
+                                    } else {
+                                        BLUE
+                                    };
+                                    let painter = library_row(
+                                        ui,
+                                        rect,
+                                        kind,
+                                        tint,
+                                        selected,
+                                        response.hovered(),
+                                    );
+                                    let title = paint::one_line(
+                                        &painter,
+                                        kind.name(),
+                                        FontId::proportional(13.0),
+                                        TEXT,
+                                        (rect.width() - 42.0).max(1.0),
+                                    );
+                                    painter.galley(
+                                        pos2(
+                                            rect.left() + LIBRARY_LABEL_X,
+                                            rect.center().y - title.size().y / 2.0,
+                                        ),
+                                        title,
+                                        TEXT,
+                                    );
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            true,
+                                            kind.name(),
+                                        )
+                                    });
+                                    if response
+                                        .on_hover_ui(|ui| {
+                                            ui.strong(kind.name());
+                                            ui.label(kind.description());
+                                        })
+                                        .clicked()
+                                    {
+                                        self.change_tool(Tool::Place(kind));
+                                    }
+                                });
                             });
-                            if res
-                                .on_hover_ui(|ui| {
-                                    ui.strong(kind.name());
-                                    ui.label(kind.description());
-                                })
-                                .clicked()
-                            {
-                                self.change_tool(Tool::Place(kind));
-                            }
+                            ui.add_space(5.0);
                         }
-                    });
-                    ui.add_space(5.0);
-                }
-                if !analog
-                    && (self.library == Library::Chips
-                        || self.library == Library::All && !query.is_empty())
-                {
-                    for &category in chips::Chip::CATEGORIES {
-                        let mut entries = chips::CATALOG
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, chip)| {
-                                chip.category() == category
-                                    && (category.to_lowercase().contains(&query)
-                                        || chip.number.contains(&query)
-                                        || chip.description.to_lowercase().contains(&query))
-                            })
-                            .peekable();
-                        if entries.peek().is_some() {
-                            ui.add_space(4.0);
-                            section(ui, category);
-                        }
-                        for (index, chip) in entries {
-                            found = true;
-                            let placing = self.placing_module.as_ref().is_some_and(|m| {
-                                m.built_in
-                                    && m.path.file_stem().and_then(|p| p.to_str())
-                                        == Some(chip.number)
+                        LibraryGroup::Chips(name, entries) => {
+                            section(ui, name);
+                            visible_rows(ui, 36.0, entries.len(), |ui, row| {
+                                let index = entries[row];
+                                let chip = &chips::CATALOG[index];
+                                let placing = self.placing_module.as_ref().is_some_and(|module| {
+                                    module.built_in
+                                        && module.path.file_stem().and_then(|part| part.to_str())
+                                            == Some(chip.number)
+                                });
+                                if chip_library_item(ui, chip, placing).clicked() {
+                                    self.change_tool(Tool::Place(Kind::Subcircuit));
+                                    self.placing_module = Some(chips::definition(index));
+                                }
                             });
-                            if chip_library_item(ui, chip, placing).clicked() {
-                                self.change_tool(Tool::Place(Kind::Subcircuit));
-                                self.placing_module = Some(chips::definition(index));
-                            }
                         }
                     }
                 }
-                if !found {
+                if groups.is_empty() {
                     text(ui, "No matching components.", 13.0, MUTED);
                 }
             });
@@ -4994,10 +5057,18 @@ fn clock_controls(
     running: bool,
     identity: (usize, u64),
 ) -> bool {
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut clock.realtime, true, "Automatic");
-        ui.selectable_value(&mut clock.realtime, false, "Manual");
-    });
+    segments(
+        ui,
+        &mut clock.realtime,
+        &[
+            (
+                true,
+                "Automatic",
+                "Tick at the configured frequency when the simulation runs",
+            ),
+            (false, "Manual", "Advance this clock one edge at a time"),
+        ],
+    );
     if clock.realtime {
         clock.frequency = clock_number(
             ui,
@@ -5010,10 +5081,6 @@ fn clock_controls(
         clock.duty = clock_number(ui, identity, "High time", "%", u32::from(clock.duty), 99) as u8;
     }
     ui.horizontal(|ui| {
-        let pulse = ui
-            .button("Step edge")
-            .on_hover_text("Flip this clock once, even while paused")
-            .clicked();
         if fast_clock(clock, running) {
             text(ui, toggling_label(clock.frequency), 12.0, MINT);
         } else {
@@ -5024,7 +5091,19 @@ fn clock_controls(
             };
             text(ui, level, 12.0, signal_color(signal));
         }
-        pulse
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            bar_button_sized(
+                ui,
+                Icon::Step,
+                "Step edge",
+                vec2(91.0, 24.0),
+                false,
+                true,
+                "Flip this clock once, even while paused",
+            )
+            .clicked()
+        })
+        .inner
     })
     .inner
 }
@@ -5042,50 +5121,51 @@ fn clock_number(
         .data_mut(|data| data.get_temp::<(u64, String)>(id))
         .filter(|(saved_revision, _)| *saved_revision == revision)
         .map_or_else(|| current.to_string(), |(_, entry)| entry);
-    let invalid = ui
-        .horizontal(|ui| {
-            let hint = if unit == "%" {
-                "Percentage of each clock cycle spent high. The remaining time is low."
-            } else {
-                "Complete high-low cycles per second."
-            };
-            ui.label(RichText::new(caption).size(12.0).color(MUTED))
-                .on_hover_text(hint);
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut entry)
-                    .id(id)
-                    .desired_width(84.0),
-            );
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::TextEdit,
-                    true,
-                    format!("{caption} ({unit})"),
-                )
-            });
-            text(ui, unit, 12.0, MUTED);
-            let candidate = entry
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|&value| (1..=max).contains(&value));
-            let enter = (response.has_focus() || response.lost_focus())
-                && ui.input(|input| input.key_pressed(Key::Enter));
-            let set = ui
-                .add_enabled(
-                    candidate.is_some_and(|value| value != current),
-                    egui::Button::new("Set").small(),
-                )
+    let invalid = settings_row(ui, caption, |ui| {
+        let width = ui.available_width();
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().interact_size.x = 0.0;
+        let response = ui.add_sized(
+            [(width - 68.0).max(24.0), 24.0],
+            egui::TextEdit::singleline(&mut entry)
+                .id(id)
+                .horizontal_align(Align::Max),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::TextEdit,
+                true,
+                format!("{caption} ({unit})"),
+            )
+        });
+        let hint = if unit == "%" {
+            "Percentage of each clock cycle spent high."
+        } else {
+            "Complete high-low cycles per second."
+        };
+        ui.label(RichText::new(unit).size(11.5).color(MUTED))
+            .on_hover_text(hint);
+        let candidate = entry
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&value| (1..=max).contains(&value));
+        let enter = (response.has_focus() || response.lost_focus())
+            && ui.input(|input| input.key_pressed(Key::Enter));
+        let set = if candidate.is_some_and(|value| value != current) {
+            ui.add_sized([38.0, 24.0], egui::Button::new("Set").small())
                 .on_hover_text("Apply the value. You can also press Return.")
-                .clicked();
-            if (enter || set)
-                && let Some(value) = candidate
-            {
-                current = value;
-            }
-            candidate.is_none()
-        })
-        .inner;
+                .clicked()
+        } else {
+            false
+        };
+        if (enter || set)
+            && let Some(value) = candidate
+        {
+            current = value;
+        }
+        candidate.is_none()
+    });
     if invalid {
         text(
             ui,
@@ -5141,13 +5221,6 @@ fn splitter_editor(ui: &mut Ui, splitter: &mut Splitter) -> bool {
         || enter && splitter.ports.is_ok()
 }
 
-fn property_row(ui: &mut Ui, title: &str, edit: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        text(ui, title, 12.0, MUTED);
-        ui.with_layout(Layout::right_to_left(Align::Center), edit);
-    });
-}
-
 impl Workbench {
     fn fit_canvas(&mut self, rect: Rect) {
         let bounds = self.visible_scene().bounds;
@@ -5179,11 +5252,11 @@ impl Workbench {
         let point = view.world(pos);
         let margin = 5.0 / view.zoom;
         let nodes = &self.visible_circuit().nodes;
-        self.visible_scene()
-            .parts
-            .iter()
-            .enumerate()
-            .rfind(|&(index, part)| {
+        let scene = self.visible_scene();
+        scene
+            .parts_in(Rect::from_pos(point).expand(margin))
+            .rfind(|&index| {
+                let part = &scene.parts[index];
                 part.body.expand(margin).contains(point)
                     && (nodes[index].kind != Kind::Rectangle
                         || !part
@@ -5191,7 +5264,6 @@ impl Workbench {
                             .shrink(margin.max(f32::from(nodes[index].rectangle.stroke_width)))
                             .contains(point))
             })
-            .map(|(index, _)| index)
     }
 
     fn resize_handle_at(&self, view: &View, pointer: Pos2) -> Option<(usize, [bool; 2])> {
@@ -5219,19 +5291,18 @@ impl Workbench {
         &self,
         view: &View,
         pos: Pos2,
-    ) -> Option<(&Node, crate::circuit::Pin, Point)> {
+    ) -> Option<(usize, crate::circuit::Pin, Point)> {
         let point = view.world(pos);
         let radius = 10.0 / view.zoom;
-        let nodes = &self.visible_circuit().nodes;
-        self.visible_scene()
-            .parts
-            .iter()
-            .zip(nodes)
-            .filter(|(part, _)| part.extent.expand(radius).contains(point))
-            .flat_map(|(part, node)| {
-                part.pins
+        let scene = self.visible_scene();
+        scene
+            .parts_in(Rect::from_pos(point).expand(radius))
+            .filter(|&index| scene.parts[index].extent.expand(radius).contains(point))
+            .flat_map(|index| {
+                scene.parts[index]
+                    .pins
                     .iter()
-                    .map(move |&(pin, position)| (node, pin, position))
+                    .map(move |&(pin, position)| (index, pin, position))
             })
             .map(|entry| (world_pos(entry.2).distance_sq(point), entry))
             .filter(|(distance, _)| *distance <= radius * radius)
@@ -5246,13 +5317,13 @@ impl Workbench {
     fn hit_wire(&self, view: &View, pos: Pos2) -> Option<usize> {
         let point = view.world(pos);
         let radius = 8.0 / view.zoom;
-        self.visible_circuit()
-            .wires
-            .iter()
-            .zip(&self.visible_scene().wires)
-            .enumerate()
-            .filter(|(_, (_, bounds))| bounds.expand(radius).contains(point))
-            .map(|(index, (wire, _))| {
+        let circuit = self.visible_circuit();
+        let scene = self.visible_scene();
+        scene
+            .wires_in(Rect::from_pos(point).expand(radius))
+            .filter(|&index| scene.wires[index].expand(radius).contains(point))
+            .map(|index| {
+                let wire = circuit.wires[index];
                 (
                     index,
                     paint::segment_distance(point, world_pos(wire.0), world_pos(wire.1)),
@@ -5317,8 +5388,11 @@ impl Workbench {
                     .or_else(|| {
                         self.pin_at_pointer(view, pointer)
                             .and_then(|(_, _, p)| {
-                                self.visible_scene().parts.iter().rposition(|part| {
-                                    part.extent.contains(world_pos(p))
+                                let scene = self.visible_scene();
+                                let position = world_pos(p);
+                                scene.parts_in(Rect::from_pos(position)).rfind(|&index| {
+                                    let part = &scene.parts[index];
+                                    part.extent.contains(position)
                                         && part.pins.iter().any(|(_, pin)| *pin == p)
                                 })
                             })
@@ -5664,7 +5738,8 @@ impl Workbench {
                 .filter(|_| response.secondary_clicked())
                 .and_then(|pointer| {
                     self.pin_at_pointer(&view, pointer)
-                        .map(|(node, pin, point)| {
+                        .map(|(index, pin, point)| {
+                            let node = &self.visible_circuit().nodes[index];
                             (
                                 point,
                                 format!("{} {}", node.display_label(), node.pin_name(&pin)),
@@ -5879,13 +5954,13 @@ impl Workbench {
         let tooltip_pointer = pointer.filter(|_| {
             response.hovered() && !over_nav && matches!(self.tool, Tool::Select | Tool::Wire)
         });
+        let hovered_pin = tooltip_pointer.and_then(|pos| self.pin_at_pointer(&view, pos));
         let hovered_wire = tooltip_pointer
-            .filter(|&pos| self.pin_at_pointer(&view, pos).is_none())
+            .filter(|_| hovered_pin.is_none())
             .and_then(|pos| self.hit_wire(&view, pos))
             .map(|index| self.visible_circuit().wires[index]);
         self.update_analog_flow_sampling(hovered_wire.is_some());
         if let Some(pos) = tooltip_pointer {
-            let hovered_pin = self.pin_at_pointer(&view, pos);
             let control = (editable && self.tool == Tool::Select)
                 .then(|| self.hit_node(&view, pos))
                 .flatten()
@@ -5907,7 +5982,8 @@ impl Workbench {
                         if let Some(wire) = hovered_wire {
                             self.wire_tooltip(ui, wire, &view, pos);
                         }
-                        if let Some((node, pin, point)) = hovered_pin {
+                        if let Some((index, pin, point)) = hovered_pin {
+                            let node = &self.visible_circuit().nodes[index];
                             ui.label(RichText::new(node.pin_name(&pin)).strong());
                             if self.circuit.analog.is_some() {
                                 ui.label(self.voltage_at(point));
@@ -6002,9 +6078,20 @@ impl Workbench {
             })
         };
         let clip = painter.clip_rect();
-        let wire_clip =
-            Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(9.0 / view.zoom);
+        let world_clip = Rect::from_min_max(view.world(clip.min), view.world(clip.max));
+        let wire_clip = world_clip.expand(9.0 / view.zoom);
         let drag = self.drag.as_ref();
+        let parts = scene.drawn_parts(world_clip, view.zoom);
+        let mut parts: Vec<_> = parts.collect();
+        for active in rectangle_preview
+            .map(|(index, _)| index)
+            .into_iter()
+            .chain(drag.map(|drag| drag.index))
+        {
+            if let Err(at) = parts.binary_search(&active) {
+                parts.insert(at, active);
+            }
+        }
         let dragged_pins: HashSet<_> = drag
             .into_iter()
             .flat_map(|drag| scene.parts[drag.index].pins.iter().map(|&(_, pin)| pin))
@@ -6019,7 +6106,8 @@ impl Workbench {
             }
         };
 
-        for (index, (node, part)) in circuit.nodes.iter().zip(&scene.parts).enumerate() {
+        for &index in &parts {
+            let (node, part) = (&circuit.nodes[index], &scene.parts[index]);
             if node.kind == Kind::Rectangle {
                 if let Some((_, draft)) = rectangle_preview.filter(|(active, _)| *active == index) {
                     paint::node(painter, view, draft, Signal::Z, false, false, |_| Signal::Z);
@@ -6045,7 +6133,13 @@ impl Workbench {
             }
         };
         let mut layers: [Vec<_>; 5] = std::array::from_fn(|_| Vec::new());
-        for (index, wire) in circuit.wires.iter().enumerate() {
+        let wires = if drag.is_some() {
+            crate::scene::Candidates::All(0..circuit.wires.len())
+        } else {
+            scene.wires_in(wire_clip)
+        };
+        for index in wires {
+            let wire = circuit.wires[index];
             let (a, b) = (shifted(wire.0), shifted(wire.1));
             let bounds = if a == wire.0 && b == wire.1 {
                 scene.wires[index]
@@ -6106,7 +6200,13 @@ impl Workbench {
                 }
             }
         }
-        for &(point, count) in &scene.junctions {
+        let junctions = if drag.is_some() {
+            crate::scene::Candidates::All(0..scene.junctions.len())
+        } else {
+            scene.junctions_in(wire_clip)
+        };
+        for index in junctions {
+            let (point, count) = scene.junctions[index];
             let shifted = shifted(point);
             if wire_clip.contains(world_pos(shifted)) {
                 let radius = if count >= 3 {
@@ -6118,7 +6218,8 @@ impl Workbench {
             }
         }
 
-        for (index, (node, part)) in circuit.nodes.iter().zip(&scene.parts).enumerate() {
+        for index in parts {
+            let (node, part) = (&circuit.nodes[index], &scene.parts[index]);
             let selected = matches!(self.selected, Some(Selected::Node(i)) if i == index);
             if node.kind == Kind::Rectangle {
                 continue;
@@ -6318,18 +6419,10 @@ impl Workbench {
             MUTED,
         );
         let map_painter = painter.with_clip_rect(inner);
-        let circuit = self.visible_circuit();
-        let wire_stride = circuit.wires.len().div_ceil(1500).max(1);
-        let node_stride = circuit.nodes.len().div_ceil(1000).max(1);
-        for wire in circuit.wires.iter().step_by(wire_stride) {
-            map_painter.line_segment(
-                [map_view.at(wire.0), map_view.at(wire.1)],
-                Stroke::new(1.0, DIM),
-            );
-        }
-        for part in self.visible_scene().parts.iter().step_by(node_stride) {
-            let rect = map_view.project_rect(part.body);
-            map_painter.rect_filled(rect.expand(0.65), 1.0, BLUE);
+        let scene = self.visible_scene();
+        let mesh = scene.map_mesh(self.visible_circuit(), inner, &map_view);
+        if !mesh.is_empty() {
+            map_painter.add(egui::Shape::Mesh(mesh));
         }
         let half = canvas.size() / self.zoom * scale / 2.0;
         let current = Rect::from_center_size(origin - self.pan / self.zoom * scale, half * 2.0);
@@ -6669,6 +6762,39 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_and_redo_restore_the_saved_design_status_across_edit_types() {
+        let ctx = Context::default();
+        let mut editor = Workbench::new(&ctx, None, None);
+        let mut initial = Circuit::default();
+        initial
+            .nodes
+            .push(Node::new(Kind::Rectangle, Point(0, 0), "Annotation"));
+        editor.load(initial.clone(), "Design history".into(), None);
+        assert!(!editor.dirty());
+        let mut styled = initial.nodes[0].clone();
+        styled.rectangle.stroke_width += 1;
+        editor.edit_rectangle(0, styled.clone());
+        assert!(editor.dirty());
+        editor.edit(|circuit| {
+            circuit.nodes.push(Node::new(Kind::And, Point(100, 0), ""));
+            circuit
+                .wires
+                .push(crate::circuit::Wire(Point(100, 0), Point(200, 0)));
+        });
+        let final_circuit = editor.circuit.clone();
+        editor.undo(false);
+        assert_eq!(editor.circuit.nodes, [styled]);
+        assert!(editor.circuit.wires.is_empty() && editor.dirty());
+        editor.undo(false);
+        assert_eq!(editor.circuit, initial);
+        assert!(!editor.dirty());
+        editor.undo(true);
+        assert!(editor.dirty());
+        editor.undo(true);
+        assert_eq!(editor.circuit, final_circuit);
+    }
 
     #[test]
     fn automatic_counter_keeps_its_clock_phase_through_pause_and_resume() {

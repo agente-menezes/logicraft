@@ -1,0 +1,450 @@
+//! Shared editor widgets and layouts.
+use crate::analog::format_quantity;
+use crate::paint::{
+    BG, BORDER, DIM, Icon, MINT, MINT_BG, MUTED, PANEL, SURFACE, TEXT, icon, label,
+};
+use eframe::egui::{
+    self, Align, Align2, Color32, Context, FontId, Frame, Id, Layout, Margin, Pos2, Rect, Response,
+    RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
+
+pub(crate) fn visible_rows(
+    ui: &mut Ui,
+    height: f32,
+    count: usize,
+    mut draw: impl FnMut(&mut Ui, usize),
+) {
+    let top = ui.cursor().top();
+    let spacing = ui.spacing().item_spacing.y;
+    let stride = height + spacing;
+    let first = (((ui.clip_rect().top() - top) / stride).floor() as usize).min(count);
+    let end = (((ui.clip_rect().bottom() - top) / stride).ceil() as usize).clamp(first, count);
+    let skip = |ui: &mut Ui, rows| {
+        if rows > 0 {
+            ui.allocate_space(vec2(0.0, stride * rows as f32 - spacing));
+            ui.skip_ahead_auto_ids(rows - 1);
+        }
+    };
+    skip(ui, first);
+    for row in first..end {
+        draw(ui, row);
+    }
+    skip(ui, count - end);
+}
+
+pub(crate) fn panel_frame(fill: Color32, x: i8, y: i8) -> Frame {
+    Frame::NONE
+        .fill(fill)
+        .inner_margin(Margin::symmetric(x, y))
+        .stroke(Stroke::NONE)
+}
+
+pub(crate) fn text(ui: &mut Ui, value: impl Into<String>, size: f32, color: Color32) {
+    ui.label(RichText::new(value).size(size).color(color));
+}
+
+pub(crate) fn section(ui: &mut Ui, value: &str) {
+    ui.label(
+        RichText::new(value)
+            .size(10.5)
+            .monospace()
+            .strong()
+            .color(MUTED),
+    );
+}
+
+pub(crate) fn divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(9.0, 24.0), Sense::hover());
+    ui.painter()
+        .vline(rect.center().x, rect.y_range(), Stroke::new(1.0, BORDER));
+}
+
+pub(crate) fn property_row(ui: &mut Ui, title: &str, edit: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        text(ui, title, 12.0, MUTED);
+        ui.with_layout(Layout::right_to_left(Align::Center), edit);
+    });
+}
+
+pub(crate) fn bar_button(
+    ui: &mut Ui,
+    symbol: Icon,
+    title: &str,
+    width: f32,
+    selected: bool,
+    enabled: bool,
+    tip: &str,
+) -> Response {
+    bar_button_sized(ui, symbol, title, vec2(width, 33.0), selected, enabled, tip)
+}
+
+pub(crate) fn bar_button_sized(
+    ui: &mut Ui,
+    symbol: Icon,
+    title: &str,
+    size: Vec2,
+    selected: bool,
+    enabled: bool,
+    tip: &str,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(
+        size,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let p = ui.painter();
+    let color = if !enabled {
+        DIM.gamma_multiply(0.62)
+    } else if selected {
+        MINT
+    } else {
+        MUTED
+    };
+    let fill = if selected {
+        MINT_BG
+    } else if response.hovered() && enabled {
+        SURFACE
+    } else {
+        Color32::TRANSPARENT
+    };
+    p.rect_filled(rect, 6, fill);
+    if selected {
+        p.rect_stroke(
+            rect,
+            6,
+            Stroke::new(1.0, MINT.gamma_multiply(0.32)),
+            StrokeKind::Inside,
+        );
+    }
+    let pos = if title.is_empty() {
+        rect.center()
+    } else {
+        pos2(rect.left() + 16.0, rect.center().y)
+    };
+    icon(p, pos, 16.0, color, symbol);
+    if !title.is_empty() {
+        label(
+            p,
+            pos + vec2(13.0, 0.0),
+            Align2::LEFT_CENTER,
+            title,
+            13.0,
+            if selected { MINT } else { TEXT },
+        );
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tip));
+    response.on_hover_text(tip)
+}
+
+fn property_value(value: f64, unit: &str, editing: bool) -> String {
+    if editing {
+        // Editing uses the field's original unit and round-trippable precision.
+        let number = if value != 0.0 && !(0.0001..1e6).contains(&value.abs()) {
+            format!("{value:e}")
+        } else {
+            value.to_string()
+        };
+        return if unit.is_empty() {
+            number
+        } else {
+            format!("{number} {unit}")
+        };
+    }
+    let (scale, base) = match unit {
+        "mA" => (1e-3, "A"),
+        "µF" => (1e-6, "F"),
+        "pF" => (1e-12, "F"),
+        "mH" => (1e-3, "H"),
+        "ms" => (1e-3, "s"),
+        "µs" => (1e-6, "s"),
+        "nm" => (1e-9, "m"),
+        "V/µs" => (1e6, "V/s"),
+        "V/ns" => (1e9, "V/s"),
+        "lux" => (1.0, "lx"),
+        "A" | "V" | "Ω" | "F" | "H" | "Hz" | "W" | "s" | "Ah" | "A/V" | "A/V²" => (1.0, unit),
+        _ => {
+            let value = if value == 0.0 { 0.0 } else { value };
+            let formatted = if value != 0.0 && value.abs() < 0.005 {
+                format!("{value:.2e}")
+            } else {
+                format!("{value:.2}")
+            };
+            return if unit.is_empty() {
+                formatted
+            } else {
+                format!("{formatted} {unit}")
+            };
+        }
+    };
+    format_quantity(value * scale, base)
+}
+
+fn parse_property_value(text: &str, unit: &str) -> Option<f64> {
+    let text = text.trim();
+    text.strip_suffix(unit)
+        .unwrap_or(text)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if c == '−' { '-' } else { c })
+        .collect::<String>()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
+pub(crate) fn quantity_drag<'a>(
+    ui: &mut Ui,
+    caption: &str,
+    value: &'a mut f64,
+    unit: &'a str,
+    range: std::ops::RangeInclusive<f64>,
+    speed: f64,
+) -> Response {
+    let editing = ui.memory(|memory| memory.has_focus(ui.next_auto_id()));
+    let response = ui.add(
+        egui::DragValue::new(value)
+            .range(range)
+            .speed(speed)
+            .custom_formatter(move |value, _| property_value(value, unit, editing))
+            .custom_parser(move |text| parse_property_value(text, unit)),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, caption));
+    let hint = if unit.is_empty() {
+        "Drag to adjust or click to type a value.".into()
+    } else {
+        format!("Drag to adjust or click to type a value in {unit}.")
+    };
+    response.on_hover_text(format!("{caption}\n{hint}"))
+}
+
+pub(crate) fn segments<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    value: &mut T,
+    options: &[(T, &str, &str)],
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().interact_size.x = 0.0;
+        ui.spacing_mut().button_padding = vec2(4.0, 2.0);
+        let width =
+            (ui.available_width() - 3.0 * (options.len() - 1) as f32) / options.len() as f32;
+        for &(option, title, hint) in options {
+            let selected = *value == option;
+            let button = egui::Button::new(RichText::new(title).size(11.5).color(if selected {
+                MINT
+            } else {
+                TEXT
+            }))
+            .fill(if selected { MINT_BG } else { SURFACE })
+            .stroke(Stroke::new(
+                1.0,
+                if selected {
+                    MINT.gamma_multiply(0.45)
+                } else {
+                    BORDER
+                },
+            ))
+            .selected(selected);
+            let response: Response = ui.add_sized([width, 24.0], button).on_hover_text(hint);
+            if response.clicked() {
+                *value = option;
+            }
+        }
+    });
+}
+
+pub(crate) fn card_frame(fill: Color32, radius: u8, margin: Margin) -> Frame {
+    Frame::NONE
+        .fill(fill)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(radius)
+        .inner_margin(margin)
+}
+
+pub(crate) fn inspector_card(ui: &mut Ui, rows: impl FnOnce(&mut Ui)) {
+    card_frame(BG, 6, Margin::symmetric(9, 4)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        rows(ui);
+    });
+}
+
+pub(crate) fn settings_group(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui)) {
+    settings_card(ui, |ui| settings_group_title(ui, title), contents);
+}
+
+pub(crate) fn settings_card<T>(
+    ui: &mut Ui,
+    header: impl FnOnce(&mut Ui),
+    contents: impl FnOnce(&mut Ui) -> T,
+) -> T {
+    let width = ui.available_width();
+    card_frame(BG, 7, Margin::symmetric(9, 6))
+        .show(ui, |ui| {
+            ui.set_min_width((width - 20.0).max(0.0));
+            ui.spacing_mut().item_spacing.y = 3.0;
+            header(ui);
+            contents(ui)
+        })
+        .inner
+}
+
+pub(crate) fn settings_group_title(ui: &mut Ui, title: &str) {
+    ui.label(RichText::new(title).size(11.0).strong().color(MUTED));
+}
+
+pub(crate) fn inspector_row<T>(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui) -> T) -> T {
+    form_row(ui, title, Form::Inspector, contents)
+}
+
+pub(crate) fn settings_row<T>(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui) -> T) -> T {
+    form_row(ui, title, Form::Settings, contents)
+}
+
+enum Form {
+    Inspector,
+    Settings,
+}
+
+fn form_row<T>(ui: &mut Ui, title: &str, form: Form, contents: impl FnOnce(&mut Ui) -> T) -> T {
+    let width = ui.available_width();
+    let (field_width, height, gap, font, layout, padding) = match form {
+        Form::Inspector => (
+            (width * 0.45).clamp(76.0, 110.0),
+            26.0_f32,
+            9.0,
+            12.5,
+            Layout::right_to_left(Align::Center),
+            6.0,
+        ),
+        Form::Settings => (
+            (width - 98.0).max(1.0),
+            24.0,
+            7.0,
+            12.0,
+            Layout::left_to_right(Align::Center),
+            5.0,
+        ),
+    };
+    let title_width = (width - field_width - gap).max(1.0);
+    let caption = ui
+        .painter()
+        .layout(title.into(), FontId::proportional(font), MUTED, title_width);
+    let (row, _) = ui.allocate_exact_size(
+        vec2(width, height.max(caption.size().y + 5.0)),
+        Sense::hover(),
+    );
+    ui.painter().galley(
+        pos2(row.left(), row.center().y - caption.size().y / 2.0),
+        caption,
+        MUTED,
+    );
+    let field = Rect::from_min_size(
+        pos2(row.right() - field_width, row.center().y - height * 0.5),
+        vec2(field_width, height),
+    );
+    let mut builder = egui::UiBuilder::new().max_rect(field).layout(layout);
+    if matches!(form, Form::Settings) {
+        builder = builder.id_salt(title);
+    }
+    let mut child = ui.new_child(builder);
+    child.set_clip_rect(child.clip_rect().intersect(row));
+    child.spacing_mut().interact_size = field.size();
+    child.spacing_mut().button_padding = vec2(padding, 2.0);
+    if matches!(form, Form::Inspector) {
+        child.style_mut().drag_value_text_style = egui::TextStyle::Monospace;
+        child
+            .style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Monospace, FontId::monospace(12.0));
+    }
+    contents(&mut child)
+}
+
+pub(crate) fn icon_button(
+    ui: &mut Ui,
+    symbol: Icon,
+    selected: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> Response {
+    bar_button_sized(ui, symbol, "", vec2(25.0, 24.0), selected, enabled, tooltip)
+}
+
+pub(crate) fn settings_window<T>(
+    ctx: &Context,
+    id: Id,
+    title: &str,
+    default_pos: Pos2,
+    width: f32,
+    open: &mut bool,
+    contents: impl FnOnce(&mut Ui) -> T,
+) -> Option<T> {
+    let style = ctx.style_of(egui::Theme::Dark);
+    let (value, close) = egui::Window::new(title)
+        .id(id)
+        .open(open)
+        .default_pos(default_pos)
+        .default_width(width)
+        .min_width(width)
+        .max_width(width)
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .frame(
+            Frame::window(&style)
+                .fill(PANEL)
+                .stroke(Stroke::new(1.0, BORDER))
+                .inner_margin(Margin::same(12)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            let close = ui
+                .horizontal(|ui| {
+                    ui.label(RichText::new(title).size(15.0).strong().color(TEXT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        icon_button(
+                            ui,
+                            Icon::Close,
+                            false,
+                            true,
+                            &format!("Close {}", title.to_lowercase()),
+                        )
+                        .clicked()
+                    })
+                    .inner
+                })
+                .inner;
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let inactive = &mut ui.visuals_mut().widgets.inactive;
+            inactive.bg_fill = SURFACE;
+            inactive.weak_bg_fill = SURFACE;
+            inactive.bg_stroke = Stroke::new(1.0, BORDER);
+            (contents(ui), close)
+        })
+        .and_then(|response| response.inner)?;
+    if close {
+        *open = false;
+        ctx.request_repaint();
+    }
+    Some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantity_fields_keep_si_display_and_exact_edit_values() {
+        assert_eq!(property_value(0.0, "mA", false), "0.00 A");
+        assert_eq!(property_value(0.35, "mA", false), "350.00 µA");
+        let saturation = 1.7143528192808883e-7;
+        assert_eq!(property_value(saturation, "A", false), "171.44 nA");
+        assert_eq!(
+            parse_property_value(&property_value(saturation, "A", true), "A"),
+            Some(saturation)
+        );
+    }
+}

@@ -1,112 +1,8 @@
 use super::*;
 use crate::analog::{Sample, Settings, TRACE_CHANNELS, TraceChannel, TraceTarget};
+use crate::ui::{inspector_card, inspector_row, quantity_drag};
 const CHANNEL_COLORS: [Color32; TRACE_CHANNELS] =
     [MINT, BLUE, ORANGE, Color32::from_rgb(200, 151, 250)];
-
-fn inspector_card(ui: &mut Ui, rows: impl FnOnce(&mut Ui)) {
-    Frame::NONE
-        .fill(BG)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(6)
-        .inner_margin(Margin::symmetric(9, 4))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            rows(ui);
-        });
-}
-
-fn property_row<T>(ui: &mut Ui, title: &str, control: impl FnOnce(&mut Ui) -> T) -> T {
-    const HEIGHT: f32 = 26.0;
-    let width = ui.available_width();
-    let field_width = (width * 0.45).clamp(76.0, 110.0);
-    let title_width = (width - field_width - 9.0).max(1.0);
-    let caption = ui
-        .painter()
-        .layout(title.into(), FontId::proportional(12.5), MUTED, title_width);
-    let (row, _) = ui.allocate_exact_size(
-        vec2(width, HEIGHT.max(caption.size().y + 5.0)),
-        Sense::hover(),
-    );
-    ui.painter().galley(
-        pos2(row.left(), row.center().y - caption.size().y / 2.0),
-        caption,
-        MUTED,
-    );
-    let field = Rect::from_min_size(
-        pos2(row.right() - field_width, row.center().y - HEIGHT * 0.5),
-        vec2(field_width, HEIGHT),
-    );
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(field)
-            .layout(Layout::right_to_left(Align::Center)),
-    );
-    child.set_clip_rect(child.clip_rect().intersect(row));
-    child.spacing_mut().interact_size = field.size();
-    child.spacing_mut().button_padding = vec2(6.0, 2.0);
-    child.style_mut().drag_value_text_style = egui::TextStyle::Monospace;
-    child
-        .style_mut()
-        .text_styles
-        .insert(egui::TextStyle::Monospace, FontId::monospace(12.0));
-    control(&mut child)
-}
-
-fn property_value(value: f64, unit: &str, editing: bool) -> String {
-    if editing {
-        // Editing uses the field's original unit and round-trippable precision.
-        let number = if value != 0.0 && !(0.0001..1e6).contains(&value.abs()) {
-            format!("{value:e}")
-        } else {
-            value.to_string()
-        };
-        return if unit.is_empty() {
-            number
-        } else {
-            format!("{number} {unit}")
-        };
-    }
-    let (scale, base) = match unit {
-        "mA" => (1e-3, "A"),
-        "µF" => (1e-6, "F"),
-        "pF" => (1e-12, "F"),
-        "mH" => (1e-3, "H"),
-        "ms" => (1e-3, "s"),
-        "µs" => (1e-6, "s"),
-        "nm" => (1e-9, "m"),
-        "V/µs" => (1e6, "V/s"),
-        "V/ns" => (1e9, "V/s"),
-        "lux" => (1.0, "lx"),
-        "A" | "V" | "Ω" | "F" | "H" | "Hz" | "W" | "s" | "Ah" | "A/V" | "A/V²" => (1.0, unit),
-        _ => {
-            let value = if value == 0.0 { 0.0 } else { value };
-            let formatted = if value != 0.0 && value.abs() < 0.005 {
-                format!("{value:.2e}")
-            } else {
-                format!("{value:.2}")
-            };
-            return if unit.is_empty() {
-                formatted
-            } else {
-                format!("{formatted} {unit}")
-            };
-        }
-    };
-    format_quantity(value * scale, base)
-}
-
-fn parse_property_value(text: &str, unit: &str) -> Option<f64> {
-    let text = text.trim();
-    text.strip_suffix(unit)
-        .unwrap_or(text)
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| if c == '−' { '-' } else { c })
-        .collect::<String>()
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
-}
 
 fn numeric_property(
     ui: &mut Ui,
@@ -121,30 +17,13 @@ fn numeric_property(
         .map(|(title, unit)| (title, unit.split_once(',').map_or(unit, |(unit, _)| unit)))
         .filter(|(_, unit)| unit.chars().count() <= 5)
         .unwrap_or((caption, ""));
-    property_row(ui, title, |ui| {
-        let editing = ui.memory(|memory| memory.has_focus(ui.next_auto_id()));
-        let response = ui.add(
-            egui::DragValue::new(value)
-                .range(range)
-                .speed(speed)
-                .custom_formatter(move |value, _| property_value(value, unit, editing))
-                .custom_parser(move |text| parse_property_value(text, unit)),
-        );
-        response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, caption));
-        let edit_hint = if unit.is_empty() {
-            "Drag to adjust or click to type a value.".into()
-        } else {
-            format!("Drag to adjust or click to type a value in {unit}.")
-        };
-        response
-            .on_hover_text(format!("{caption}\n{edit_hint}"))
-            .changed()
+    inspector_row(ui, title, |ui| {
+        quantity_drag(ui, caption, value, unit, range, speed).changed()
     })
 }
 
 fn boolean_property(ui: &mut Ui, caption: &str, enabled: &mut bool) -> bool {
-    property_row(ui, caption, |ui| {
+    inspector_row(ui, caption, |ui| {
         let label = if *enabled { "On" } else { "Off" };
         let response = ui.add(
             egui::Button::new(RichText::new(label).size(12.5))
@@ -516,7 +395,7 @@ impl Workbench {
         draft: &mut Node,
         part: AnalogPart,
     ) {
-        property_row(ui, "Label", |ui| {
+        inspector_row(ui, "Label", |ui| {
             let width = ui.spacing().interact_size.x;
             ui.add(
                 egui::TextEdit::singleline(&mut draft.label)
@@ -586,7 +465,7 @@ impl Workbench {
                 draft.initial = u64::from(closed);
             }
         } else if !positions.is_empty() {
-            property_row(ui, "Start position", |ui| {
+            inspector_row(ui, "Start position", |ui| {
                 egui::ComboBox::from_id_salt("analog switch position")
                     .width(ui.spacing().interact_size.x)
                     .selected_text(name(draft.initial))
@@ -616,7 +495,7 @@ impl Workbench {
                     "Click to advance to the next switch position",
                 )
             };
-            if property_row(ui, caption, |ui| {
+            if inspector_row(ui, caption, |ui| {
                 ui.add(
                     egui::Button::new(RichText::new(button).size(12.5))
                         .min_size(ui.spacing().interact_size),
@@ -1280,15 +1159,6 @@ mod tests {
         assert!((amplitude.y - amplitude_value.y).abs() < 3.0);
         assert!((frequency.y - frequency_value.y).abs() < 3.0);
         assert!((frequency.y - amplitude.y - 27.0).abs() < 1.0);
-        assert_eq!(property_value(0.0, "mA", false), "0.00 A");
-        assert_eq!(property_value(0.35, "mA", false), "350.00 µA");
-        let saturation = 1.7143528192808883e-7;
-        assert_eq!(property_value(saturation, "A", false), "171.44 nA");
-        assert_eq!(
-            parse_property_value(&property_value(saturation, "A", true), "A"),
-            Some(saturation)
-        );
-
         let click = |pressed| egui::Event::PointerButton {
             pos: amplitude_value,
             button: PointerButton::Primary,

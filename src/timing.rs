@@ -1,12 +1,14 @@
 mod acquisition;
 mod decode;
 mod measurements;
+mod trigger_panel;
 
 use crate::circuit::Signal;
 use crate::paint::{self, BG, BLUE, BORDER, DIM, Icon, MUTED, ORANGE, TEXT};
 use crate::runtime::{HISTORY_LENGTH, MAX_HISTORY_LENGTH, SimulationFrame, TraceChannel};
+use crate::ui::icon_button;
 pub(crate) use acquisition::Sweep;
-use acquisition::{Acquisition, Edge, Mode, Persistence};
+use acquisition::{Acquisition, Mode, Persistence};
 use eframe::egui::{self, Align2, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -18,16 +20,6 @@ const VALUE_GUTTER: f32 = 53.0;
 const MIN_VISIBLE_SAMPLES: usize = 4;
 pub const NO_VISIBLE_SIGNALS: &str = "Choose signals under Scope → Signals to show waveforms.";
 pub const CURSOR_HELP: &str = "Click to place cursor A. Shift-click to place cursor B.";
-
-pub fn control_button(
-    ui: &mut Ui,
-    icon: Icon,
-    selected: bool,
-    enabled: bool,
-    tooltip: &str,
-) -> egui::Response {
-    paint::bar_button_sized(ui, icon, "", vec2(25.0, 24.0), selected, enabled, tooltip)
-}
 
 pub trait Capture {
     const TITLE: &'static str;
@@ -144,6 +136,7 @@ pub struct ScopeView<T> {
     hidden: HashSet<usize>,
     acquisition: Acquisition<T>,
     decoder: decode::Decoder,
+    trigger_open: bool,
     digital_axis: AxisMode,
 }
 
@@ -284,7 +277,7 @@ impl<T: Capture> ScopeView<T> {
             let capture = Arc::clone(self.frame(live));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if control_button(ui, Icon::Close, false, true, "Close scope").clicked() {
+                if icon_button(ui, Icon::Close, false, true, "Close scope").clicked() {
                     action = Some(ScopeAction::Close);
                 }
                 let (toggle, tip) = if *expanded {
@@ -296,7 +289,7 @@ impl<T: Capture> ScopeView<T> {
                     *expanded = !*expanded;
                     ui.ctx().request_repaint();
                 }
-                let output = control_button(ui, Icon::Download, false, capture.sample_count() > 0 && !self.waiting_for_trigger(), "Export the capture");
+                let output = icon_button(ui, Icon::Download, false, capture.sample_count() > 0 && !self.waiting_for_trigger(), "Export the capture");
                 egui::Popup::menu(&output).width(200.0).show(|ui| {
                     if ui.button("Export CSV…").clicked() {
                         action = Some(ScopeAction::ExportCsv);
@@ -311,9 +304,12 @@ impl<T: Capture> ScopeView<T> {
                         ui.close();
                     }
                 });
-                ui.menu_button("Scope", |ui| {
+                let scope = ui.menu_button("Scope", |ui| {
+                    if ui.button("Trigger settings…").clicked() {
+                        self.trigger_open = true;
+                        ui.close();
+                    }
                     ui.menu_button("Signals", |ui| self.signal_picker(ui, capture.channels()));
-                    ui.menu_button("Trigger", |ui| self.trigger_settings(ui, live));
                     ui.menu_button("Persistence", |ui| self.persistence_settings(ui));
                     ui.menu_button("Measurements", |ui| {
                         if self.waiting_for_trigger() {
@@ -339,130 +335,31 @@ impl<T: Capture> ScopeView<T> {
                         ui.menu_button("Decode", |ui| decode::settings(ui, &mut self.decoder, live.channels().filter(|(column, _)| live.trigger_unit(*column).is_some())));
                     }
                 });
+                if matches!(action, Some(ScopeAction::Close)) {
+                    self.trigger_open = false;
+                }
+                if self.trigger_open {
+                    self.trigger_settings(ui, live, scope.response.rect);
+                }
             });
         });
         action
     }
 
-    fn trigger_settings(&mut self, ui: &mut Ui, live: &Arc<T>) {
+    fn trigger_settings(&mut self, ui: &Ui, live: &Arc<T>, anchor: Rect) {
         let previous = self.acquisition.trigger;
         let trigger = &mut self.acquisition.trigger;
-        ui.horizontal(|ui| {
-            for mode in [Mode::Live, Mode::Auto, Mode::Normal, Mode::Single] {
-                ui.selectable_value(&mut trigger.mode, mode, mode.label());
-            }
-        });
-        ui.label("Live rolls freely; Auto rolls when idle; Normal holds the last sweep.");
-        let sources: Vec<_> = live
-            .channels()
-            .filter(|(channel, _)| live.trigger_unit(*channel).is_some())
-            .collect();
-        if !sources
-            .iter()
-            .any(|(channel, _)| *channel == trigger.channel)
-            && let Some((channel, _)) = sources.first()
-        {
-            trigger.channel = *channel;
-        }
-        egui::ComboBox::from_label("Source")
-            .selected_text(
-                sources
-                    .iter()
-                    .find(|(channel, _)| *channel == trigger.channel)
-                    .map_or("No eligible signals", |(_, name)| *name),
-            )
-            .show_ui(ui, |ui| {
-                for (channel, name) in sources {
-                    let response = ui.selectable_value(&mut trigger.channel, channel, name);
-                    if response.changed() {
-                        trigger.level = 0.0;
-                        trigger.hysteresis = 0.0;
-                    }
-                }
-            });
-        ui.horizontal(|ui| {
-            for (edge, label) in [
-                (Edge::Rising, "Rising"),
-                (Edge::Falling, "Falling"),
-                (Edge::Either, "Either"),
-            ] {
-                ui.selectable_value(&mut trigger.edge, edge, label);
-            }
-        });
-        if let Some(unit) = live
-            .trigger_unit(trigger.channel)
-            .filter(|unit| !unit.is_empty())
-        {
-            ui.horizontal(|ui| {
-                ui.label("Level");
-                ui.add(
-                    egui::DragValue::new(&mut trigger.level)
-                        .speed(0.01)
-                        .suffix(format!(" {unit}")),
-                );
-                ui.label("Hysteresis");
-                ui.add(
-                    egui::DragValue::new(&mut trigger.hysteresis)
-                        .speed(0.01)
-                        .range(0.0..=1e6)
-                        .suffix(format!(" {unit}")),
-                );
-            });
-        }
-        egui::ComboBox::from_label("Record length")
-            .selected_text(format!(
-                "{} samples",
-                if trigger.samples == 0 {
-                    T::DEFAULT_SWEEP
-                } else {
-                    trigger.samples
-                }
-            ))
-            .show_ui(ui, |ui| {
-                let choices: &[usize] = if T::SUPPORTS_VCD {
-                    &[
-                        4,
-                        8,
-                        16,
-                        32,
-                        64,
-                        96,
-                        128,
-                        256,
-                        512,
-                        1024,
-                        MAX_HISTORY_LENGTH,
-                    ]
-                } else {
-                    &[64, 128, 256, 512, 1024, 1536]
-                };
-                for &samples in choices
-                    .iter()
-                    .filter(|&&samples| samples <= live.capacity())
-                {
-                    ui.selectable_value(
-                        &mut trigger.samples,
-                        samples,
-                        format!("{samples} samples"),
-                    );
-                }
-            });
-        ui.add(
-            egui::Slider::new(&mut trigger.pretrigger, 0..=90)
-                .text("Pre-trigger")
-                .suffix("%"),
+        let armed = self.acquisition.latest.is_none();
+        let rearm = trigger_panel::show(
+            ui.ctx(),
+            ui.id().with("trigger settings"),
+            anchor,
+            &mut self.trigger_open,
+            trigger,
+            live.as_ref(),
+            armed,
         );
-        ui.horizontal(|ui| {
-            ui.label("Holdoff");
-            ui.add(
-                egui::DragValue::new(&mut trigger.holdoff_ms)
-                    .range(0.0..=60_000.0)
-                    .speed(0.1)
-                    .suffix(" ms"),
-            );
-        });
         let single = trigger.mode == Mode::Single;
-        let rearm = single && ui.button("Arm single acquisition").clicked();
         if *trigger != previous || rearm {
             self.follow();
             self.visible_samples = None;
@@ -506,7 +403,7 @@ impl<T: Capture> ScopeView<T> {
                 "Freeze this capture while simulation continues",
             )
         };
-        if control_button(ui, icon, frozen, length > 0, hint).clicked() {
+        if icon_button(ui, icon, frozen, length > 0, hint).clicked() {
             if frozen {
                 self.follow();
             } else {
@@ -516,7 +413,7 @@ impl<T: Capture> ScopeView<T> {
         let frame = Arc::clone(self.frame(live));
         let length = frame.sample_count();
         let range = self.visible_range(length);
-        if control_button(
+        if icon_button(
             ui,
             Icon::Minus,
             false,
@@ -527,7 +424,7 @@ impl<T: Capture> ScopeView<T> {
         {
             self.zoom(length, false);
         }
-        if control_button(
+        if icon_button(
             ui,
             Icon::Plus,
             false,
@@ -538,7 +435,7 @@ impl<T: Capture> ScopeView<T> {
         {
             self.zoom(length, true);
         }
-        if control_button(
+        if icon_button(
             ui,
             Icon::Fit,
             false,
@@ -551,7 +448,7 @@ impl<T: Capture> ScopeView<T> {
             self.end = None;
         }
         let shift = (range.len() / 2).max(1) as isize;
-        if control_button(
+        if icon_button(
             ui,
             Icon::Previous,
             false,
@@ -562,7 +459,7 @@ impl<T: Capture> ScopeView<T> {
         {
             self.move_window(&frame, -shift);
         }
-        if control_button(
+        if icon_button(
             ui,
             Icon::Next,
             false,
