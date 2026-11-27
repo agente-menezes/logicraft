@@ -91,6 +91,13 @@ impl Component<'_> {
             .unwrap_or(default)
     }
 
+    /// A native component at this location, carrying the label.
+    fn node(&self, kind: Kind, rotation: u8) -> Node {
+        let mut node = Node::new(kind, self.at, self.text("label").unwrap_or_default());
+        node.rotation = rotation % 4;
+        node
+    }
+
     fn bits(&self) -> u8 {
         self.integer("width", 1).clamp(1, 64) as u8
     }
@@ -213,6 +220,49 @@ fn gate_inputs(inputs: usize, size: i32, axis: i32, negated: u64) -> Vec<Point> 
             Point(-(axis + bubble), y)
         })
         .collect()
+}
+
+/// A seven-segment display with one bus pin or one pin per segment.
+fn seven_segment(component: &Component) -> Placement {
+    let at = component.at;
+    let mut node = component.node(Kind::SevenSegment, 0);
+    node.display.decimal_point = component.text("decimalPoint") != Some("false");
+    node.display.active_low = component.text("active") == Some("false");
+    node.display.color = component
+        .text("color")
+        .and_then(crate::format::read_rgb)
+        .or(Some([240, 0, 0]));
+    if component.text("inputmode") == Some("bus") {
+        let (side, pin) = match component.text("busside") {
+            Some("east") => (BusSide::Right, Point(40, 30)),
+            Some("north") => (BusSide::Top, Point(10, 0)),
+            Some("south") => (BusSide::Bottom, Point(10, 60)),
+            _ => (BusSide::Left, Point(-10, 30)),
+        };
+        node.display.bus_side = Some(side);
+        return Placement::single(node, at.add(Point(pin.0 * SCALE, pin.1 * SCALE)));
+    }
+    let pins = [
+        (20, 0),
+        (30, 0),
+        (20, 60),
+        (10, 60),
+        (0, 60),
+        (10, 0),
+        (0, 0),
+        (30, 60),
+    ]
+    .into_iter()
+    .take(if node.display.decimal_point { 8 } else { 7 })
+    .enumerate()
+    .map(|(index, (x, y))| (at.add(Point(x * SCALE, y * SCALE)), index))
+    .collect();
+    Placement {
+        node,
+        pins,
+        anchor: 0,
+        low: Vec::new(),
+    }
 }
 
 impl<'a> Project<'a> {
@@ -402,55 +452,26 @@ impl<'a> Project<'a> {
         depth: usize,
     ) -> Option<Placement> {
         let at = component.at;
-        let label = component.text("label").unwrap_or_default();
-        let simple = |kind: Kind, rotation: u8| {
-            let mut node = Node::new(kind, at, label);
-            node.rotation = rotation % 4;
-            node
-        };
         if component.library.is_empty() {
-            let module = match self.module(component.name, depth + 1) {
-                Ok(module) => module,
-                Err(error) => {
-                    self.report.note(format!(
-                        "Subcircuit {} was skipped: {error}",
-                        component.name
-                    ));
-                    return None;
-                }
-            };
-            let mut node = subcircuit::component(Arc::clone(&module), at);
-            node.original_id = component.name.to_owned();
-            node.label = label.to_owned();
-            node.rotation = component.facing(0);
-            let pins = node
-                .pins()
-                .iter()
-                .enumerate()
-                .map(|(index, pin)| (node.transform(pin.offset), index))
-                .collect();
-            return Some(Placement {
-                node,
-                pins,
-                anchor: 0,
-                low: Vec::new(),
-            });
+            return self.place_subcircuit(component, depth);
         }
         let placement = match (component.library, component.name) {
             ("#Wiring", "Pin") => {
                 let output = component.text("type") == Some("output")
                     || component.text("output") == Some("true");
                 let mut node = if output {
-                    simple(Kind::Output, component.facing(0) + 2)
+                    component.node(Kind::Output, component.facing(0) + 2)
                 } else {
-                    simple(Kind::Input, component.facing(0))
+                    component.node(Kind::Input, component.facing(0))
                 };
                 node.bits = component.bits();
                 Placement::single(node, at)
             }
-            ("#Wiring", "Clock") => Placement::single(simple(Kind::Clock, component.facing(0)), at),
+            ("#Wiring", "Clock") => {
+                Placement::single(component.node(Kind::Clock, component.facing(0)), at)
+            }
             ("#Wiring", "Constant") => {
-                let mut node = simple(Kind::Constant, component.facing(0));
+                let mut node = component.node(Kind::Constant, component.facing(0));
                 node.bits = component.bits();
                 node.initial = component.text("value").and_then(number).unwrap_or(1);
                 if node.bits < 64 {
@@ -460,7 +481,7 @@ impl<'a> Project<'a> {
                 Placement::single(node, at)
             }
             ("#Wiring", "Tunnel") => {
-                let mut node = simple(Kind::Tunnel, component.facing(2) + 2);
+                let mut node = component.node(Kind::Tunnel, component.facing(2) + 2);
                 node.bits = component.bits();
                 Placement::single(node, at)
             }
@@ -474,7 +495,7 @@ impl<'a> Project<'a> {
                     }
                     _ => Kind::PullDown,
                 };
-                Placement::single(simple(kind, 0), at)
+                Placement::single(component.node(kind, 0), at)
             }
             ("#Wiring", "Power") | ("#Wiring", "Ground") => {
                 let kind = if component.name == "Power" {
@@ -482,56 +503,18 @@ impl<'a> Project<'a> {
                 } else {
                     Kind::Ground
                 };
-                let mut node = simple(kind, 0);
+                let mut node = component.node(kind, 0);
                 node.bits = component.bits();
                 Placement::single(node, at)
             }
-            ("#Wiring", "Probe") => Placement::single(simple(Kind::Probe, 0), at),
-            ("#I/O", "LED") => Placement::single(simple(Kind::Led, component.facing(2) + 2), at),
-            ("#I/O", "Button") => Placement::single(simple(Kind::Button, component.facing(0)), at),
-            ("#I/O", "7-Segment Display") => {
-                let mut node = simple(Kind::SevenSegment, 0);
-                node.display.decimal_point = component.text("decimalPoint") != Some("false");
-                node.display.active_low = component.text("active") == Some("false");
-                node.display.color = component
-                    .text("color")
-                    .and_then(crate::format::read_rgb)
-                    .or(Some([240, 0, 0]));
-                if component.text("inputmode") == Some("bus") {
-                    let (side, pin) = match component.text("busside") {
-                        Some("east") => (BusSide::Right, Point(40, 30)),
-                        Some("north") => (BusSide::Top, Point(10, 0)),
-                        Some("south") => (BusSide::Bottom, Point(10, 60)),
-                        _ => (BusSide::Left, Point(-10, 30)),
-                    };
-                    node.display.bus_side = Some(side);
-                    return Some(Placement::single(
-                        node,
-                        at.add(Point(pin.0 * SCALE, pin.1 * SCALE)),
-                    ));
-                }
-                let pins = [
-                    (20, 0),
-                    (30, 0),
-                    (20, 60),
-                    (10, 60),
-                    (0, 60),
-                    (10, 0),
-                    (0, 0),
-                    (30, 60),
-                ]
-                .into_iter()
-                .take(if node.display.decimal_point { 8 } else { 7 })
-                .enumerate()
-                .map(|(index, (x, y))| (at.add(Point(x * SCALE, y * SCALE)), index))
-                .collect();
-                Placement {
-                    node,
-                    pins,
-                    anchor: 0,
-                    low: Vec::new(),
-                }
+            ("#Wiring", "Probe") => Placement::single(component.node(Kind::Probe, 0), at),
+            ("#I/O", "LED") => {
+                Placement::single(component.node(Kind::Led, component.facing(2) + 2), at)
             }
+            ("#I/O", "Button") => {
+                Placement::single(component.node(Kind::Button, component.facing(0)), at)
+            }
+            ("#I/O", "7-Segment Display") => seven_segment(component),
             ("#Base", "Text") => {
                 let text = component.text("text").unwrap_or_default();
                 if text.trim().is_empty() {
@@ -553,7 +536,8 @@ impl<'a> Project<'a> {
                 } else {
                     20
                 };
-                let mut node = simple(if inverter { Kind::Not } else { Kind::Buffer }, facing);
+                let mut node =
+                    component.node(if inverter { Kind::Not } else { Kind::Buffer }, facing);
                 node.bits = component.bits();
                 node.wide = inverter && size >= 30;
                 let input = at.add(rotate(Point(-size * SCALE, 0), facing));
@@ -564,147 +548,11 @@ impl<'a> Project<'a> {
                     low: Vec::new(),
                 }
             }
-            ("#Gates", gate) => {
-                let (kind, bonus, negates) = match gate {
-                    "AND Gate" => (Kind::And, 0, false),
-                    "OR Gate" => (Kind::Or, 0, false),
-                    "NAND Gate" => (Kind::Nand, 0, true),
-                    "NOR Gate" => (Kind::Nor, 0, true),
-                    "XOR Gate" => (Kind::Xor, 10, false),
-                    "XNOR Gate" => (Kind::Xnor, 10, true),
-                    other => {
-                        self.report.unsupported(&format!("Logisim {other}"));
-                        return None;
-                    }
-                };
-                let facing = component.facing(0);
-                let inputs = component.integer("inputs", 2).clamp(2, 62) as usize;
-                let size = component.integer("size", 50) as i32;
-                let negated = (0..inputs)
-                    .filter(|index| component.text(&format!("negate{index}")) == Some("true"))
-                    .fold(0u64, |mask, index| mask | 1 << index);
-                let axis = size + bonus + if negates { 10 } else { 0 };
-                // West and south facings mirror the inputs instead of
-                // rotating them, which keeps input 0 at the top or left.
-                let original: Vec<Point> = gate_inputs(inputs, size, axis, negated)
-                    .into_iter()
-                    .map(|Point(x, y)| {
-                        let y = if facing >= 2 { -y } else { y };
-                        at.add(rotate(Point(x * SCALE, y * SCALE), facing))
-                    })
-                    .collect();
-                // Logisim ignores gate inputs that nothing is connected to.
-                let mut live: Vec<usize> = (0..inputs)
-                    .filter(|&index| connected(original[index]))
-                    .collect();
-                if live.len() < 2 {
-                    if live.len() < inputs.min(2) {
-                        self.report.note(format!(
-                            "A {gate} has fewer than two connected inputs and may read as undefined."
-                        ));
-                    }
-                    live = (0..2).collect();
-                }
-                if matches!(kind, Kind::Xor | Kind::Xnor)
-                    && live.len() > 2
-                    && component.text("xor") != Some("odd")
-                {
-                    self.report.note(format!(
-                        "A {gate} with more than two inputs tests odd parity instead of exactly one input."
-                    ));
-                }
-                let mut node = simple(kind, facing);
-                node.bits = component.bits();
-                node.inputs = live.len() as u8;
-                // The wide symbol is one grid interval longer, which matches
-                // Logisim's exclusive-or gates and medium symbols best.
-                node.wide = size + bonus >= 40;
-                // Native inputs run top to bottom in the unrotated symbol.
-                let mut order: Vec<usize> = (0..live.len()).collect();
-                if facing >= 2 {
-                    order.reverse();
-                }
-                let mut pins = Vec::new();
-                for (native, &source) in order.iter().zip(&live) {
-                    if negated >> source & 1 == 1 {
-                        node.async_invert |= 1 << native;
-                    }
-                    pins.push((original[source], *native));
-                }
-                pins.push((at, live.len()));
-                Placement {
-                    anchor: pins.len() - 1,
-                    node,
-                    pins,
-                    low: Vec::new(),
-                }
-            }
+            ("#Gates", gate) => return self.place_gate(component, gate, connected),
             ("#Memory", "D Flip-Flop")
             | ("#Memory", "T Flip-Flop")
             | ("#Memory", "J-K Flip-Flop")
-            | ("#Memory", "S-R Flip-Flop") => {
-                let data = if matches!(component.name, "D Flip-Flop" | "T Flip-Flop") {
-                    1
-                } else {
-                    2
-                };
-                let classic = component.text("appearance") == Some("classic");
-                let ports: Vec<Point> = flip_flop_ports(data, classic)
-                    .into_iter()
-                    .map(|offset| at.add(offset))
-                    .collect();
-                let (clock, q, not_q, reset, preset) =
-                    (data, data + 1, data + 2, data + 3, data + 4);
-                let asynchronous = connected(ports[reset]) || connected(ports[preset]);
-                // Native pin indices: data inputs, clock, Q, ¬Q, clear, set.
-                let (kind, map): (Kind, [usize; 7]) = match (component.name, asynchronous) {
-                    ("D Flip-Flop", false) => (Kind::Dff, [0, 0, 1, 2, 3, 9, 9]),
-                    ("D Flip-Flop", true) => (Kind::DffAsync, [1, 0, 2, 4, 5, 3, 0]),
-                    ("J-K Flip-Flop", false) => (Kind::JkFlipFlop, [0, 2, 1, 3, 4, 9, 9]),
-                    ("J-K Flip-Flop", true) => (Kind::JkAsync, [1, 3, 2, 5, 6, 4, 0]),
-                    ("T Flip-Flop", _) => (Kind::TFlipFlop, [0, 0, 1, 2, 3, 9, 9]),
-                    _ => (Kind::SrFlipFlop, [0, 2, 1, 3, 4, 9, 9]),
-                };
-                if asynchronous && !matches!(kind, Kind::DffAsync | Kind::JkAsync) {
-                    self.report.note(format!(
-                        "The preset and reset inputs of a {} were dropped.",
-                        component.name
-                    ));
-                }
-                let mut node = simple(kind, 0);
-                match component.text("trigger") {
-                    None | Some("rising") => {}
-                    Some("falling") => node.async_invert |= 1 << map[2],
-                    Some(other) => self.report.note(format!(
-                        "A {} with {other}-level trigger was imported as rising-edge.",
-                        component.name
-                    )),
-                }
-                let mut pins = vec![(ports[0], map[0])];
-                if data == 2 {
-                    pins.push((ports[1], map[1]));
-                }
-                pins.push((ports[clock], map[2]));
-                pins.push((ports[q], map[3]));
-                pins.push((ports[not_q], map[4]));
-                let mut low = Vec::new();
-                for (port, native) in [(reset, map[5]), (preset, map[6])] {
-                    if native == 9 {
-                        continue;
-                    }
-                    if connected(ports[port]) {
-                        pins.push((ports[port], native));
-                    } else {
-                        low.push(native);
-                    }
-                }
-                Placement {
-                    anchor: if data == 2 { 3 } else { 2 },
-                    node,
-                    pins,
-                    low,
-                }
-            }
+            | ("#Memory", "S-R Flip-Flop") => self.place_flip_flop(component, connected),
             (library, name) => {
                 let library = library.trim_start_matches('#');
                 self.report
@@ -713,6 +561,189 @@ impl<'a> Project<'a> {
             }
         };
         Some(placement)
+    }
+
+    fn place_subcircuit(&mut self, component: &Component, depth: usize) -> Option<Placement> {
+        let at = component.at;
+        let label = component.text("label").unwrap_or_default();
+        let module = match self.module(component.name, depth + 1) {
+            Ok(module) => module,
+            Err(error) => {
+                self.report.note(format!(
+                    "Subcircuit {} was skipped: {error}",
+                    component.name
+                ));
+                return None;
+            }
+        };
+        let mut node = subcircuit::component(Arc::clone(&module), at);
+        node.original_id = component.name.to_owned();
+        node.label = label.to_owned();
+        node.rotation = component.facing(0);
+        let pins = node
+            .pins()
+            .iter()
+            .enumerate()
+            .map(|(index, pin)| (node.transform(pin.offset), index))
+            .collect();
+        Some(Placement {
+            node,
+            pins,
+            anchor: 0,
+            low: Vec::new(),
+        })
+    }
+
+    fn place_gate(
+        &mut self,
+        component: &Component,
+        gate: &str,
+        connected: &dyn Fn(Point) -> bool,
+    ) -> Option<Placement> {
+        let at = component.at;
+        let (kind, bonus, negates) = match gate {
+            "AND Gate" => (Kind::And, 0, false),
+            "OR Gate" => (Kind::Or, 0, false),
+            "NAND Gate" => (Kind::Nand, 0, true),
+            "NOR Gate" => (Kind::Nor, 0, true),
+            "XOR Gate" => (Kind::Xor, 10, false),
+            "XNOR Gate" => (Kind::Xnor, 10, true),
+            other => {
+                self.report.unsupported(&format!("Logisim {other}"));
+                return None;
+            }
+        };
+        let facing = component.facing(0);
+        let inputs = component.integer("inputs", 2).clamp(2, 62) as usize;
+        let size = component.integer("size", 50) as i32;
+        let negated = (0..inputs)
+            .filter(|index| component.text(&format!("negate{index}")) == Some("true"))
+            .fold(0u64, |mask, index| mask | 1 << index);
+        let axis = size + bonus + if negates { 10 } else { 0 };
+        // West and south facings mirror the inputs instead of
+        // rotating them, which keeps input 0 at the top or left.
+        let original: Vec<Point> = gate_inputs(inputs, size, axis, negated)
+            .into_iter()
+            .map(|Point(x, y)| {
+                let y = if facing >= 2 { -y } else { y };
+                at.add(rotate(Point(x * SCALE, y * SCALE), facing))
+            })
+            .collect();
+        // Logisim ignores gate inputs that nothing is connected to.
+        let mut live: Vec<usize> = (0..inputs)
+            .filter(|&index| connected(original[index]))
+            .collect();
+        if live.len() < 2 {
+            if live.len() < inputs.min(2) {
+                self.report.note(format!(
+                    "A {gate} has fewer than two connected inputs and may read as undefined."
+                ));
+            }
+            live = (0..2).collect();
+        }
+        if matches!(kind, Kind::Xor | Kind::Xnor)
+            && live.len() > 2
+            && component.text("xor") != Some("odd")
+        {
+            self.report.note(format!(
+                "A {gate} with more than two inputs tests odd parity instead of exactly one input."
+            ));
+        }
+        let mut node = component.node(kind, facing);
+        node.bits = component.bits();
+        node.inputs = live.len() as u8;
+        // The wide symbol is one grid interval longer, which matches
+        // Logisim's exclusive-or gates and medium symbols best.
+        node.wide = size + bonus >= 40;
+        // Native inputs run top to bottom in the unrotated symbol.
+        let mut order: Vec<usize> = (0..live.len()).collect();
+        if facing >= 2 {
+            order.reverse();
+        }
+        let mut pins = Vec::new();
+        for (native, &source) in order.iter().zip(&live) {
+            if negated >> source & 1 == 1 {
+                node.async_invert |= 1 << native;
+            }
+            pins.push((original[source], *native));
+        }
+        pins.push((at, live.len()));
+        Some(Placement {
+            anchor: pins.len() - 1,
+            node,
+            pins,
+            low: Vec::new(),
+        })
+    }
+
+    fn place_flip_flop(
+        &mut self,
+        component: &Component,
+        connected: &dyn Fn(Point) -> bool,
+    ) -> Placement {
+        /// Marks a flip-flop input that the native kind does not have.
+        const ABSENT: usize = usize::MAX;
+        let at = component.at;
+        let data = if matches!(component.name, "D Flip-Flop" | "T Flip-Flop") {
+            1
+        } else {
+            2
+        };
+        let classic = component.text("appearance") == Some("classic");
+        let ports: Vec<Point> = flip_flop_ports(data, classic)
+            .into_iter()
+            .map(|offset| at.add(offset))
+            .collect();
+        let (clock, q, not_q, reset, preset) = (data, data + 1, data + 2, data + 3, data + 4);
+        let asynchronous = connected(ports[reset]) || connected(ports[preset]);
+        // Native pin indices: data inputs, clock, Q, ¬Q, clear, set.
+        let (kind, map): (Kind, [usize; 7]) = match (component.name, asynchronous) {
+            ("D Flip-Flop", false) => (Kind::Dff, [0, 0, 1, 2, 3, ABSENT, ABSENT]),
+            ("D Flip-Flop", true) => (Kind::DffAsync, [1, 0, 2, 4, 5, 3, 0]),
+            ("J-K Flip-Flop", false) => (Kind::JkFlipFlop, [0, 2, 1, 3, 4, ABSENT, ABSENT]),
+            ("J-K Flip-Flop", true) => (Kind::JkAsync, [1, 3, 2, 5, 6, 4, 0]),
+            ("T Flip-Flop", _) => (Kind::TFlipFlop, [0, 0, 1, 2, 3, ABSENT, ABSENT]),
+            _ => (Kind::SrFlipFlop, [0, 2, 1, 3, 4, ABSENT, ABSENT]),
+        };
+        if asynchronous && !matches!(kind, Kind::DffAsync | Kind::JkAsync) {
+            self.report.note(format!(
+                "The preset and reset inputs of a {} were dropped.",
+                component.name
+            ));
+        }
+        let mut node = component.node(kind, 0);
+        match component.text("trigger") {
+            None | Some("rising") => {}
+            Some("falling") => node.async_invert |= 1 << map[2],
+            Some(other) => self.report.note(format!(
+                "A {} with {other}-level trigger was imported as rising-edge.",
+                component.name
+            )),
+        }
+        let mut pins = vec![(ports[0], map[0])];
+        if data == 2 {
+            pins.push((ports[1], map[1]));
+        }
+        pins.push((ports[clock], map[2]));
+        pins.push((ports[q], map[3]));
+        pins.push((ports[not_q], map[4]));
+        let mut low = Vec::new();
+        for (port, native) in [(reset, map[5]), (preset, map[6])] {
+            if native == ABSENT {
+                continue;
+            }
+            if connected(ports[port]) {
+                pins.push((ports[port], native));
+            } else {
+                low.push(native);
+            }
+        }
+        Placement {
+            anchor: if data == 2 { 3 } else { 2 },
+            node,
+            pins,
+            low,
+        }
     }
 
     /// Joins each original pin location to the native pin that replaced it.
@@ -772,68 +803,38 @@ impl<'a> Project<'a> {
         name: &str,
         originals: &HashMap<String, String>,
     ) {
-        let ports: Vec<(usize, Point, bool, u8)> = circuit
+        let ports: Vec<Port> = circuit
             .nodes
             .iter()
-            .enumerate()
-            .filter(|(_, node)| matches!(node.kind, Kind::Input | Kind::Output))
-            .map(|(index, node)| {
+            .filter(|node| matches!(node.kind, Kind::Input | Kind::Output))
+            .map(|node| {
                 let output = node.kind == Kind::Output;
-                // An output pin was turned around to face its wire.
-                let facing = if output {
-                    node.rotation + 2
-                } else {
-                    node.rotation
-                } % 4;
-                (index, node.pos, output, facing)
+                Port {
+                    label: node.label.clone(),
+                    width: originals
+                        .get(&node.label)
+                        .unwrap_or(&node.label)
+                        .chars()
+                        .count() as i32
+                        * 8,
+                    at: node.pos,
+                    output,
+                    // An output pin was turned around to face its wire.
+                    facing: (node.rotation + if output { 2 } else { 0 }) % 4,
+                }
             })
             .collect();
-        let mut pins = BTreeMap::new();
         let custom = element.children().find(|node| node.has_tag_name("appear"));
-        let centre = |node: Xml| -> Option<Point> {
-            let value = |name: &str| node.attribute(name)?.trim().parse::<f64>().ok();
-            let (x, y) = (value("x")?, value("y")?);
-            let (w, h) = (
-                value("width").unwrap_or(0.0),
-                value("height").unwrap_or(0.0),
-            );
-            Some(Point(
-                (x + w / 2.0).round() as i32 * SCALE,
-                (y + h / 2.0).round() as i32 * SCALE,
-            ))
-        };
-        match (style, custom) {
-            (Some("custom"), Some(appear)) => {
-                let anchor = appear
-                    .descendants()
-                    .find(|node| {
-                        node.has_tag_name("circ-anchor") || node.has_tag_name("circ-origin")
-                    })
-                    .and_then(centre);
-                let Some(anchor) = anchor else {
+        let pins = match (style, custom) {
+            (Some("custom"), Some(appear)) => match custom_symbol(appear, &ports) {
+                Some(pins) => pins,
+                None => {
                     self.report
                         .note(format!("The custom symbol of {name} has no anchor."));
                     return;
-                };
-                for port in appear.descendants().filter(|n| n.has_tag_name("circ-port")) {
-                    let pin = port
-                        .attribute("pin")
-                        .and_then(|pin| location(&format!("({pin})")));
-                    let (Some(pin), Some(at)) = (pin, centre(port)) else {
-                        continue;
-                    };
-                    if let Some(&(index, ..)) = ports.iter().find(|(_, pos, ..)| *pos == pin) {
-                        pins.insert(circuit.nodes[index].label.clone(), at.sub(anchor));
-                    }
                 }
-            }
+            },
             (Some("logisim_evolution"), _) => {
-                let side = |output: bool| {
-                    let mut side: Vec<_> = ports.iter().filter(|port| port.2 == output).collect();
-                    side.sort_by_key(|(_, Point(x, y), ..)| (*y, *x));
-                    side
-                };
-                let (west, east) = (side(false), side(true));
                 let fixed = element
                     .children()
                     .find(|node| {
@@ -842,102 +843,16 @@ impl<'a> Project<'a> {
                     })
                     .and_then(|node| node.attribute("val"))
                     != Some("false");
-                let longest = |side: &[&(usize, Point, bool, u8)]| {
-                    side.iter()
-                        .map(|(index, ..)| {
-                            let label = &circuit.nodes[*index].label;
-                            originals.get(label).unwrap_or(label).chars().count()
-                        })
-                        .max()
-                        .unwrap_or(0) as i32
-                        * 8
-                };
-                let text = if fixed {
-                    200
-                } else {
-                    (longest(&west) + longest(&east) + 35).max(name.chars().count() as i32 * 8 + 15)
-                };
-                let width = (text / 10) * 10 + 20;
-                // The anchor is the first output, or the first input.
-                let shift = if east.is_empty() { 0 } else { -width };
-                for (row, (index, ..)) in west.iter().enumerate() {
-                    let at = Point(shift * SCALE, row as i32 * 20 * SCALE);
-                    pins.insert(circuit.nodes[*index].label.clone(), at);
-                }
-                for (row, (index, ..)) in east.iter().enumerate() {
-                    let at = Point(0, row as i32 * 20 * SCALE);
-                    pins.insert(circuit.nodes[*index].label.clone(), at);
-                }
+                evolution_symbol(&ports, fixed, name)
             }
-            (None | Some("classic"), _) => {
-                // A pin sits on the edge opposite to the way it faces.
-                let edge = |facing: u8| -> Vec<usize> {
-                    let mut side: Vec<_> = ports.iter().filter(|port| port.3 == facing).collect();
-                    if facing % 2 == 0 {
-                        side.sort_by_key(|(_, Point(x, y), ..)| (*y, *x));
-                    } else {
-                        side.sort_by_key(|(_, Point(x, y), ..)| (*x, *y));
-                    }
-                    side.into_iter().map(|(index, ..)| *index).collect()
-                };
-                // Pins facing east sit on the west edge, and so on.
-                let (west, south, east, north) = (edge(0), edge(1), edge(2), edge(3));
-                let dimension = |this: usize, others: usize| match (this, others) {
-                    (0..=2, _) => 30,
-                    (this, 0) => 10 * this as i32,
-                    (this, _) => 10 * this as i32 + 10,
-                };
-                let offset = |facing: usize, opposite: usize, others: usize| {
-                    let this = facing.max(opposite);
-                    let base = match this {
-                        0 | 1 if others == 0 => 15,
-                        0..=2 => 10,
-                        _ if others == 0 => 5,
-                        _ => 10,
-                    };
-                    base + 10 * ((this - facing) / 2) as i32
-                };
-                let vertical = north.len().max(south.len());
-                let horizontal = east.len().max(west.len());
-                let (width, height) = (
-                    dimension(vertical, horizontal),
-                    dimension(horizontal, vertical),
-                );
-                let north_at = offset(north.len(), south.len(), horizontal);
-                let south_at = offset(south.len(), north.len(), horizontal);
-                let east_at = offset(east.len(), west.len(), vertical);
-                let west_at = offset(west.len(), east.len(), vertical);
-                let anchor = if !east.is_empty() {
-                    Point(width, east_at)
-                } else if !north.is_empty() {
-                    Point(north_at, 0)
-                } else if !west.is_empty() {
-                    Point(0, west_at)
-                } else {
-                    Point(south_at, height)
-                };
-                let mut put = |side: &[usize], start: Point, step: Point| {
-                    for (row, index) in side.iter().enumerate() {
-                        let row = row as i32;
-                        let at = Point(start.0 + step.0 * row, start.1 + step.1 * row).sub(anchor);
-                        pins.insert(
-                            circuit.nodes[*index].label.clone(),
-                            Point(at.0 * SCALE, at.1 * SCALE),
-                        );
-                    }
-                };
-                put(&west, Point(0, west_at), Point(0, 10));
-                put(&east, Point(width, east_at), Point(0, 10));
-                put(&north, Point(north_at, 0), Point(10, 0));
-                put(&south, Point(south_at, height), Point(10, 0));
-            }
+            (None | Some("classic"), _) => classic_symbol(&ports),
             (Some(other), _) => {
                 self.report.note(format!(
                     "The {other} symbol of {name} is not supported. Its instances may be connected wrongly."
                 ));
                 return;
             }
-        }
+        };
         if circuit.nodes.iter().any(|node| node.kind == Kind::Clock) {
             self.report.note(format!(
                 "A clock inside {name} is not supported. Its instances are marked as unsupported."
@@ -946,6 +861,147 @@ impl<'a> Project<'a> {
         circuit.symbol.layout = SymbolLayout::Custom;
         circuit.symbol.custom_pins = pins;
     }
+}
+
+/// A pin of a circuit as its symbol sees it.
+struct Port {
+    label: String,
+    /// Width of the label as Logisim first saved it, at 8 units a character.
+    width: i32,
+    /// Location inside the circuit, which a custom symbol refers to.
+    at: Point,
+    output: bool,
+    /// Quarter turns counter-clockwise from east.
+    facing: u8,
+}
+
+type SymbolPins = BTreeMap<String, Point>;
+
+/// Pin offsets of a symbol drawn in the appearance editor, or `None` when it
+/// has no anchor. Each offset runs from the anchor to a port marker.
+fn custom_symbol(appear: Xml, ports: &[Port]) -> Option<SymbolPins> {
+    let centre = |node: Xml| -> Option<Point> {
+        let value = |name: &str| node.attribute(name)?.trim().parse::<f64>().ok();
+        let (x, y) = (value("x")?, value("y")?);
+        // Older files store the corner and size of a marker.
+        let (w, h) = (
+            value("width").unwrap_or(0.0),
+            value("height").unwrap_or(0.0),
+        );
+        Some(Point(
+            (x + w / 2.0).round() as i32 * SCALE,
+            (y + h / 2.0).round() as i32 * SCALE,
+        ))
+    };
+    let anchor = appear
+        .descendants()
+        .find(|node| node.has_tag_name("circ-anchor") || node.has_tag_name("circ-origin"))
+        .and_then(centre)?;
+    let mut pins = SymbolPins::new();
+    for marker in appear.descendants().filter(|n| n.has_tag_name("circ-port")) {
+        let pin = marker
+            .attribute("pin")
+            .and_then(|pin| location(&format!("({pin})")));
+        let (Some(pin), Some(at)) = (pin, centre(marker)) else {
+            continue;
+        };
+        if let Some(port) = ports.iter().find(|port| port.at == pin) {
+            pins.insert(port.label.clone(), at.sub(anchor));
+        }
+    }
+    Some(pins)
+}
+
+/// Pin offsets of the current default symbol: inputs down the west edge and
+/// outputs down the east edge of a named box, 20 units apart. The anchor is
+/// the first output, or the first input when there is no output.
+fn evolution_symbol(ports: &[Port], fixed: bool, name: &str) -> SymbolPins {
+    let side = |output: bool| {
+        let mut side: Vec<&Port> = ports.iter().filter(|port| port.output == output).collect();
+        side.sort_by_key(|port| (port.at.1, port.at.0));
+        side
+    };
+    let (west, east) = (side(false), side(true));
+    let longest = |side: &[&Port]| side.iter().map(|port| port.width).max().unwrap_or(0);
+    let text = if fixed {
+        200
+    } else {
+        (longest(&west) + longest(&east) + 35).max(name.chars().count() as i32 * 8 + 15)
+    };
+    let width = (text / 10) * 10 + 20;
+    let shift = if east.is_empty() { 0 } else { -width };
+    let mut pins = SymbolPins::new();
+    for (side, x) in [(west, shift), (east, 0)] {
+        for (row, port) in side.into_iter().enumerate() {
+            let at = Point(x * SCALE, row as i32 * 20 * SCALE);
+            pins.insert(port.label.clone(), at);
+        }
+    }
+    pins
+}
+
+/// Pin offsets of the classic symbol, after `DefaultClassicAppearance`: a
+/// pin sits on the edge opposite to the way it faces, 10 units apart.
+fn classic_symbol(ports: &[Port]) -> SymbolPins {
+    let edge = |facing: u8| -> Vec<&Port> {
+        let mut side: Vec<&Port> = ports.iter().filter(|port| port.facing == facing).collect();
+        if facing % 2 == 0 {
+            side.sort_by_key(|port| (port.at.1, port.at.0));
+        } else {
+            side.sort_by_key(|port| (port.at.0, port.at.1));
+        }
+        side
+    };
+    // Pins facing east sit on the west edge, and so on.
+    let (west, south, east, north) = (edge(0), edge(1), edge(2), edge(3));
+    let dimension = |this: usize, others: usize| match (this, others) {
+        (0..=2, _) => 30,
+        (this, 0) => 10 * this as i32,
+        (this, _) => 10 * this as i32 + 10,
+    };
+    let offset = |facing: usize, opposite: usize, others: usize| {
+        let this = facing.max(opposite);
+        let base = match this {
+            0 | 1 if others == 0 => 15,
+            0..=2 => 10,
+            _ if others == 0 => 5,
+            _ => 10,
+        };
+        base + 10 * ((this - facing) / 2) as i32
+    };
+    let vertical = north.len().max(south.len());
+    let horizontal = east.len().max(west.len());
+    let (width, height) = (
+        dimension(vertical, horizontal),
+        dimension(horizontal, vertical),
+    );
+    let north_at = offset(north.len(), south.len(), horizontal);
+    let south_at = offset(south.len(), north.len(), horizontal);
+    let east_at = offset(east.len(), west.len(), vertical);
+    let west_at = offset(west.len(), east.len(), vertical);
+    let anchor = if !east.is_empty() {
+        Point(width, east_at)
+    } else if !north.is_empty() {
+        Point(north_at, 0)
+    } else if !west.is_empty() {
+        Point(0, west_at)
+    } else {
+        Point(south_at, height)
+    };
+    let mut pins = SymbolPins::new();
+    for (side, start, step) in [
+        (west, Point(0, west_at), Point(0, 10)),
+        (east, Point(width, east_at), Point(0, 10)),
+        (north, Point(north_at, 0), Point(10, 0)),
+        (south, Point(south_at, height), Point(10, 0)),
+    ] {
+        for (row, port) in side.into_iter().enumerate() {
+            let row = row as i32;
+            let at = Point(start.0 + step.0 * row, start.1 + step.1 * row).sub(anchor);
+            pins.insert(port.label.clone(), Point(at.0 * SCALE, at.1 * SCALE));
+        }
+    }
+    pins
 }
 
 #[cfg(test)]
