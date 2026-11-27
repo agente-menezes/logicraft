@@ -50,546 +50,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
         match item.tag_name().name() {
             "visualElements" => {
                 for element in item.children().filter(roxmltree::Node::is_element) {
-                    let id = child(element, "elementName")
-                        .and_then(|n| n.text())
-                        .ok_or("A component is missing its type.")?;
-                    let pos = point(child(element, "pos"))?;
-                    let mut node = Node::new(kind_of(id), pos, "");
-                    if matches!(node.kind, Kind::Subcircuit | Kind::Other) {
-                        node.original_id = id.into();
-                    }
-                    node.select_active_low = id == "DriverInvSel";
-                    if id == "DipSwitch" {
-                        node.bits = 1;
-                    }
-                    let mut splitter = node.splitter.take();
-                    let mut analog_geometry = None;
-                    if let Some(attrs) = child(element, "elementAttributes") {
-                        for entry in attrs.children().filter(roxmltree::Node::is_element) {
-                            let mut fields = entry.children().filter(roxmltree::Node::is_element);
-                            if let (Some(key), Some(value)) =
-                                (fields.next().and_then(|n| n.text()), fields.next())
-                            {
-                                let value = resolve_reference(value).ok_or_else(|| {
-                                    format!("Could not resolve the {key} property on {id}.")
-                                })?;
-                                let value_text = value.text().unwrap_or_default();
-                                match key {
-                                    "Input Splitting" | "Output Splitting"
-                                    | "splitterSpreading"
-                                        if splitter.is_some() =>
-                                    {
-                                        let spec = splitter.as_mut().unwrap();
-                                        match key {
-                                            "Input Splitting" => spec.inputs = value_text.into(),
-                                            "Output Splitting" => spec.outputs = value_text.into(),
-                                            _ => {
-                                                spec.spacing = value_text
-                                                    .parse::<i32>()
-                                                    .unwrap_or(1)
-                                                    .clamp(1, 20)
-                                                    as u8
-                                            }
-                                        }
-                                    }
-                                    "NetName" if node.kind == Kind::Tunnel => {
-                                        node.label = value_text.into()
-                                    }
-                                    "Size" if node.kind.display() => {
-                                        node.display.size =
-                                            value_text.parse::<u8>().unwrap_or(1).min(5)
-                                    }
-                                    "commonCathode" if node.kind == Kind::SevenSegment => {
-                                        node.display.common = value_text == "true"
-                                    }
-                                    "commonConnectionType" if node.kind == Kind::SevenSegment => {
-                                        node.display.anode = value_text == "anode"
-                                    }
-                                    "Color" if node.kind.light_color() => {
-                                        node.display.color = color(value)
-                                    }
-                                    "intFormat" if node.kind.number_format() => {
-                                        if let Some(format) = number_format(value_text) {
-                                            node.number_format = format;
-                                        } else {
-                                            report.dropped(id, key);
-                                        }
-                                    }
-                                    "dipDefault" if id == "DipSwitch" => {
-                                        node.initial = u64::from(value_text == "true");
-                                    }
-                                    "shapeType" if node.kind == Kind::Subcircuit => {
-                                        node.module_layout =
-                                            Some(SymbolLayout::from_id(value_text));
-                                    }
-                                    "logicraftBuiltinChip"
-                                        if node.kind == Kind::Subcircuit
-                                            && value_text == "true" =>
-                                    {
-                                        node.module =
-                                            crate::chips::find(id).map(crate::chips::definition);
-                                    }
-                                    PIN_SPACING_KEY
-                                        if node.kind == Kind::Subcircuit
-                                            || node.supports_chip_view() =>
-                                    {
-                                        node.chip_pin_spacing = parse_pin_spacing(value_text);
-                                    }
-                                    "logicraftChip" if node.supports_chip_view() => {
-                                        node.chip_view = value_text == "true";
-                                    }
-                                    "pinNumber" if node.kind.public_port() => {
-                                        node.pin_number = value_text
-                                            .trim()
-                                            .parse::<u16>()
-                                            .ok()
-                                            .filter(|&n| (1..=MAX_PACKAGE_PINS).contains(&n));
-                                        if node.pin_number.is_none() {
-                                            report.dropped(id, key);
-                                        }
-                                    }
-                                    "inverterConfig"
-                                        if node.kind.fan_in()
-                                            || !node.kind.inverted_pin_names().is_empty() =>
-                                    {
-                                        for pin in
-                                            value.children().filter(roxmltree::Node::is_element)
-                                        {
-                                            let name = pin.text().unwrap_or_default();
-                                            let index = if node.kind.fan_in() {
-                                                name.strip_prefix("In_")
-                                                    .and_then(|number| number.parse::<usize>().ok())
-                                                    .filter(|number| (1..=62).contains(number))
-                                                    .map(|number| number - 1)
-                                            } else {
-                                                node.kind
-                                                    .inverted_pin_names()
-                                                    .iter()
-                                                    .position(|&pin| !pin.is_empty() && pin == name)
-                                            };
-                                            if let Some(index) = index {
-                                                node.async_invert |= 1 << index;
-                                            } else {
-                                                node.unsupported_options = true;
-                                                report.dropped(id, key);
-                                            }
-                                        }
-                                    }
-                                    "withEnable" if node.kind == Kind::TFlipFlop => {
-                                        node.with_enable = value_text != "false";
-                                    }
-                                    "Label" if !matches!(node.kind, Kind::Note | Kind::Tunnel) => {
-                                        node.label = value_text.into()
-                                    }
-                                    "Description" if node.kind == Kind::Note => {
-                                        node.label = value_text.into()
-                                    }
-                                    "rotation" => {
-                                        node.rotation = value
-                                            .attribute("rotation")
-                                            .and_then(|v| v.parse::<u8>().ok())
-                                            .unwrap_or(0)
-                                            % 4
-                                    }
-                                    "Bits" if node.kind == Kind::DigitKeypad => {}
-                                    "Bits" if node.kind.width_editable() => {
-                                        node.bits =
-                                            value_text.parse::<u8>().unwrap_or(1).clamp(1, 64)
-                                    }
-                                    "inputBits" if node.kind == Kind::BitExtend => {
-                                        node.bits =
-                                            value_text.parse::<u8>().unwrap_or(8).clamp(1, 64);
-                                    }
-                                    "outputBits" if node.kind == Kind::BitExtend => {
-                                        node.output_bits =
-                                            value_text.parse::<u8>().unwrap_or(16).clamp(1, 64);
-                                    }
-                                    "direction" if node.kind == Kind::Shift => {
-                                        node.shift_right = value_text == "right";
-                                    }
-                                    "barrelSigned" if node.kind == Kind::Shift => {
-                                        node.signed = value_text == "true";
-                                    }
-                                    "barrelShifterMode" if node.kind == Kind::Shift => {
-                                        node.shift_mode = match value_text {
-                                            "arithmetic" => ShiftMode::Arithmetic,
-                                            "rotate" => ShiftMode::Rotate,
-                                            _ => ShiftMode::Logical,
-                                        };
-                                    }
-                                    "remainderPositive" if node.kind == Kind::DigitalDivide => {
-                                        node.remainder_positive = value_text == "true";
-                                    }
-                                    "Signed" if node.kind.signed_arithmetic() => {
-                                        node.signed = value_text == "true";
-                                    }
-                                    "maxValue" if node.kind == Kind::CounterPreset => {
-                                        node.count_max =
-                                            value_text.parse::<i32>().unwrap_or(0) as u32;
-                                    }
-                                    "AddrBits"
-                                        if node.kind.writable_memory()
-                                            || matches!(node.kind, Kind::Rom | Kind::RomDual) =>
-                                    {
-                                        node.address_bits = value_text
-                                            .parse::<u8>()
-                                            .unwrap_or(2)
-                                            .clamp(1, MAX_ADDRESS_BITS);
-                                    }
-                                    "logicraftSdImage" if node.kind == Kind::SdCard => {
-                                        node.sd_card.image = value_text.into();
-                                    }
-                                    "logicraftSdSizeMiB" if node.kind == Kind::SdCard => {
-                                        node.sd_card.size_mib = value_text
-                                            .parse::<u32>()
-                                            .unwrap_or(SdSettings::default().size_mib)
-                                            .clamp(1, MAX_SIZE_MIB);
-                                    }
-                                    "logicraftPinLayout" => {
-                                        node.pin_layout = PinLayout::ALL
-                                            .into_iter()
-                                            .find(|layout| layout.id() == value_text)
-                                            .unwrap_or_default();
-                                    }
-                                    "Data" if node.kind.read_only_memory() => {
-                                        match rom_image(value) {
-                                            Ok(image) => node.rom = Some(Arc::new(image)),
-                                            Err(_) => {
-                                                node.unsupported_options = true;
-                                                report.dropped(id, key);
-                                            }
-                                        }
-                                    }
-                                    "Data" if node.kind == Kind::Eeprom => {
-                                        node.ram_image = Some(Arc::new(rom_image(value)?));
-                                    }
-                                    "splitterSpreading" if node.kind == Kind::BusTransceiver => {
-                                        node.bus_spacing =
-                                            value_text.parse::<u8>().unwrap_or(1).clamp(1, 16);
-                                    }
-                                    "termWidth" if node.kind == Kind::ParallelTerminal => {
-                                        node.terminal.columns = value_text
-                                            .parse::<u8>()
-                                            .unwrap_or(node.terminal.columns)
-                                            .clamp(
-                                                *crate::terminal::COLUMNS.start(),
-                                                *crate::terminal::COLUMNS.end(),
-                                            );
-                                    }
-                                    "termHeight" if node.kind == Kind::ParallelTerminal => {
-                                        node.terminal.rows = value_text
-                                            .parse::<u8>()
-                                            .unwrap_or(node.terminal.rows)
-                                            .clamp(
-                                                *crate::terminal::ROWS.start(),
-                                                *crate::terminal::ROWS.end(),
-                                            );
-                                    }
-                                    "logicraftRamData" if node.kind.writable_memory() => {
-                                        match rom_image(value) {
-                                            Ok(image) => node.ram_image = Some(Arc::new(image)),
-                                            Err(_) => {
-                                                node.unsupported_options = true;
-                                                report.dropped(id, key);
-                                            }
-                                        }
-                                    }
-                                    "autoReload"
-                                        if matches!(node.kind, Kind::Rom | Kind::RomDual) =>
-                                    {
-                                        node.unsupported_options |= value_text == "true";
-                                        report.dropped(id, key);
-                                    }
-                                    "blown" if node.kind.can_blow() => {
-                                        node.initial = u64::from(value_text == "true");
-                                    }
-                                    "invertOutput" if node.kind == Kind::StartupReset => {
-                                        node.invert_output = value_text == "true";
-                                    }
-                                    "Inputs" if node.kind == Kind::LookupTable => {
-                                        node.address_bits =
-                                            value_text.parse::<u8>().unwrap_or(2).clamp(2, 20);
-                                    }
-                                    "invertDriverOutput" if node.kind == Kind::Driver => {
-                                        node.invert_output = value_text == "true";
-                                    }
-                                    "Inputs" if node.kind.fan_in() => {
-                                        node.inputs =
-                                            value_text.parse::<u8>().unwrap_or(2).clamp(2, 62)
-                                    }
-                                    "Default"
-                                        if node.kind.initial_storage_value()
-                                            || node.kind == Kind::Demux =>
-                                    {
-                                        node.initial = number(value_text).unwrap_or(0)
-                                    }
-                                    "Value" if node.kind == Kind::Constant => {
-                                        node.initial = number(value_text).unwrap_or(1)
-                                    }
-                                    "Selector Bits"
-                                        if node.kind.has_selector()
-                                            || matches!(
-                                                node.kind,
-                                                Kind::BitSelect | Kind::PinPriorityEncoder
-                                            ) =>
-                                    {
-                                        node.selector_bits = value_text
-                                            .parse::<u8>()
-                                            .unwrap_or(1)
-                                            .clamp(1, MAX_SELECTOR_BITS);
-                                    }
-                                    "flipSelPos"
-                                        if node.kind.has_selector()
-                                            || matches!(
-                                                node.kind,
-                                                Kind::Driver | Kind::BitSelect
-                                            ) =>
-                                    {
-                                        node.flip_selector = value_text == "true"
-                                    }
-                                    "InDefault"
-                                        if matches!(node.kind, Kind::Input | Kind::DipSwitch) =>
-                                    {
-                                        node.initial =
-                                            value.attribute("v").and_then(number).unwrap_or(0);
-                                        node.high_z = value.attribute("z") == Some("true");
-                                    }
-                                    "logicraftInOut" if node.kind == Kind::Input => {
-                                        node.bidirectional = match value_text {
-                                            "true" => Some(true),
-                                            "false" => Some(false),
-                                            _ => None,
-                                        };
-                                    }
-                                    "isHighZ" if node.kind == Kind::Input => {
-                                        node.three_state = value_text == "true"
-                                    }
-                                    "avoidActiveLow" if node.kind == Kind::Input => {
-                                        node.avoid_active_low = value_text == "true"
-                                    }
-                                    "Frequency" if node.kind == Kind::Clock => {
-                                        node.frequency =
-                                            value_text.parse::<i32>().unwrap_or(1).max(1) as u32
-                                    }
-                                    "logicraftDuty" if node.kind == Kind::Clock => {
-                                        node.duty =
-                                            value_text.parse::<u8>().unwrap_or(50).clamp(1, 99);
-                                    }
-                                    "delayTime" if node.kind == Kind::PropagationDelay => {
-                                        node.delay_cycles =
-                                            value_text.parse::<u16>().unwrap_or(1).clamp(1, 20);
-                                    }
-                                    "logicraftDelayCycles" if node.kind == Kind::DelayedBuffer => {
-                                        node.delay_cycles = value_text
-                                            .parse::<i32>()
-                                            .unwrap_or(1)
-                                            .clamp(1, i32::from(MAX_DELAY_CYCLES))
-                                            as u16;
-                                    }
-                                    "logicraftVolume" if node.kind == Kind::Speaker => {
-                                        node.volume =
-                                            value_text.parse::<u8>().unwrap_or(50).min(100);
-                                    }
-                                    "logicraftSpeakerBuffer" if node.kind == Kind::Speaker => {
-                                        node.speaker_buffer_ms = value_text
-                                            .parse::<u16>()
-                                            .unwrap_or(DEFAULT_SPEAKER_BUFFER_MS)
-                                            .clamp(
-                                                *SPEAKER_BUFFER_MS.start(),
-                                                *SPEAKER_BUFFER_MS.end(),
-                                            );
-                                    }
-                                    "logicraftMatrixWidth" if node.kind == Kind::MatrixDisplay => {
-                                        node.matrix.width = value_text
-                                            .parse::<u16>()
-                                            .unwrap_or(node.matrix.width)
-                                            .clamp(1, MAX_MATRIX_SIZE);
-                                    }
-                                    "logicraftMatrixHeight" if node.kind == Kind::MatrixDisplay => {
-                                        node.matrix.height = value_text
-                                            .parse::<u16>()
-                                            .unwrap_or(node.matrix.height)
-                                            .clamp(1, MAX_MATRIX_SIZE);
-                                    }
-                                    "logicraftMatrixDepth" if node.kind == Kind::MatrixDisplay => {
-                                        if let Ok(depth) = value_text.parse::<u8>()
-                                            && MatrixSettings::DEPTHS
-                                                .iter()
-                                                .any(|&(supported, _)| supported == depth)
-                                        {
-                                            node.matrix.depth = depth;
-                                        }
-                                    }
-                                    "logicraftMatrixProtocol"
-                                        if node.kind == Kind::MatrixDisplay =>
-                                    {
-                                        node.matrix.protocol = match value_text {
-                                            "serial" => MatrixProtocol::Serial,
-                                            "ili9341" => MatrixProtocol::Ili9341,
-                                            _ => MatrixProtocol::Parallel,
-                                        };
-                                    }
-                                    "logicraftTerminal"
-                                        if matches!(node.kind, Kind::Terminal | Kind::Keyboard) =>
-                                    {
-                                        node.terminal =
-                                            terminal_settings(value_text).unwrap_or_default();
-                                    }
-                                    "logicraftKeypadMode" if node.kind == Kind::DigitKeypad => {
-                                        node.keypad_mode = match value_text {
-                                            "tone" => KeypadMode::Tone,
-                                            _ => KeypadMode::Bus,
-                                        };
-                                    }
-                                    "activeLow" if node.kind.button() => {
-                                        node.button.active_low = value_text == "true";
-                                    }
-                                    "logicraftButtonMode" if node.kind.button() => {
-                                        node.button.mode = match value_text {
-                                            "toggle" => ButtonMode::Toggle,
-                                            "clocked" => ButtonMode::Clocked,
-                                            _ => ButtonMode::Hold,
-                                        };
-                                    }
-                                    "logicraftButtonCycles" if node.kind.button() => {
-                                        node.button.cycles = value_text
-                                            .parse::<u16>()
-                                            .unwrap_or(1)
-                                            .clamp(*BUTTON_CYCLES.start(), *BUTTON_CYCLES.end());
-                                    }
-                                    "runRealTime" if node.kind == Kind::Clock => {
-                                        node.realtime = value_text == "true"
-                                    }
-                                    "wideShape" if Kind::GATES.contains(&node.kind) => {
-                                        node.wide = value_text == "true"
-                                    }
-                                    "RectWidth" if node.kind == Kind::Rectangle => {
-                                        node.dimensions.0 = value_text
-                                            .parse::<i32>()
-                                            .unwrap_or(3)
-                                            .clamp(*RECTANGLE_SIZE.start(), *RECTANGLE_SIZE.end());
-                                    }
-                                    "RectHeight" if node.kind == Kind::Rectangle => {
-                                        node.dimensions.1 = value_text
-                                            .parse::<i32>()
-                                            .unwrap_or(3)
-                                            .clamp(*RECTANGLE_SIZE.start(), *RECTANGLE_SIZE.end());
-                                    }
-                                    "logicraftRectStroke" if node.kind == Kind::Rectangle => {
-                                        node.rectangle.stroke = parse_rgba(value_text);
-                                    }
-                                    "logicraftRectStrokeWidth" if node.kind == Kind::Rectangle => {
-                                        node.rectangle.stroke_width = value_text
-                                            .parse::<u8>()
-                                            .unwrap_or(1)
-                                            .min(MAX_RECTANGLE_STROKE);
-                                    }
-                                    "logicraftRectFill" if node.kind == Kind::Rectangle => {
-                                        node.rectangle.fill =
-                                            parse_rgba(value_text).unwrap_or_default();
-                                    }
-                                    "logicraftAnalogValue"
-                                        if matches!(node.kind, Kind::Analog(_)) =>
-                                    {
-                                        if let (Kind::Analog(part), Ok(value)) =
-                                            (node.kind, value_text.parse())
-                                        {
-                                            node.analog.set_value(part, value);
-                                        }
-                                    }
-                                    "logicraftAnalogFrequency" if matches!(node.kind, Kind::Analog(part) if part.periodic()) => {
-                                        if let Ok(value) = value_text.parse() {
-                                            node.analog.set_frequency(value);
-                                        }
-                                    }
-                                    "logicraftAnalogSeriesResistance" if matches!(node.kind, Kind::Analog(part) if part.has_series_resistance()) => {
-                                        if let Ok(value) = value_text.parse() {
-                                            node.analog.set_series_resistance(value);
-                                        }
-                                    }
-                                    "logicraftAnalogPosition" if matches!(node.kind, Kind::Analog(part) if part.mechanical()) => {
-                                        if let Ok(position) = value_text.parse() {
-                                            node.initial = position;
-                                        }
-                                    }
-                                    "logicraftAnalogThrows"
-                                        if node.kind == Kind::Analog(AnalogPart::Spdt) =>
-                                    {
-                                        if let Ok(count) = value_text.parse() {
-                                            node.analog.set_throw_count(count);
-                                        }
-                                    }
-                                    "logicraftAnalogGeometry"
-                                        if matches!(node.kind, Kind::Analog(_)) =>
-                                    {
-                                        analog_geometry = value_text
-                                            .split_whitespace()
-                                            .map(|pair| {
-                                                let (x, y) = pair.split_once(',')?;
-                                                Some(Point(x.parse().ok()?, y.parse().ok()?))
-                                            })
-                                            .collect::<Option<Vec<_>>>();
-                                    }
-                                    key if key.starts_with("logicraftAnalogExtra")
-                                        && matches!(node.kind, Kind::Analog(_)) =>
-                                    {
-                                        if let (Kind::Analog(part), Ok(index), Ok(value)) = (
-                                            node.kind,
-                                            key["logicraftAnalogExtra".len()..].parse(),
-                                            value_text.parse(),
-                                        ) {
-                                            node.analog.set_extra(part, index, value);
-                                        }
-                                    }
-                                    "logicraftAnalogClosed"
-                                        if node.kind == Kind::Analog(AnalogPart::Switch) =>
-                                    {
-                                        node.initial = u64::from(value_text == "true");
-                                    }
-                                    "Testdata" if node.kind == Kind::Test => {
-                                        node.test_data = value
-                                            .descendants()
-                                            .find(|n| n.has_tag_name("dataString"))
-                                            .and_then(|n| n.text())
-                                            .map(Arc::from);
-                                    }
-                                    "mirror" => node.mirrored = value_text == "true",
-                                    _ => {
-                                        if key == "inverterConfig"
-                                            || key == "ledPersistence"
-                                                && node.kind == Kind::SevenSegment
-                                                && value_text == "true"
-                                        {
-                                            node.unsupported_options = true;
-                                        }
-                                        report.dropped(id, key);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // Throw count, position and geometry can arrive in any order.
-                    if let Kind::Analog(part) = node.kind {
-                        if part.mechanical() {
-                            node.initial = node.initial.min(node.analog.max_switch_position(part));
-                        }
-                        if let Some(pins) = analog_geometry {
-                            node.analog.set_geometry(part, &pins);
-                        }
-                    }
-                    node.splitter = splitter.map(|spec| {
-                        Box::new(Splitter::new(spec.inputs, spec.outputs, spec.spacing))
-                    });
-                    for extra in element.children().filter(roxmltree::Node::is_element) {
-                        let tag = extra.tag_name().name();
-                        if !matches!(tag, "elementName" | "pos" | "elementAttributes") {
-                            report.dropped(id, tag);
-                        }
-                    }
-                    if node.kind == Kind::Other {
-                        report.unsupported(id);
-                    }
-                    circuit.nodes.push(node);
+                    circuit.nodes.push(read_element(element, &mut report)?);
                 }
             }
             "wires" => {
@@ -764,6 +225,479 @@ fn terminal_settings(text: &str) -> Option<TerminalSettings> {
         port,
         keyboard_mode,
     })
+}
+
+/// Element state that depends on several attributes, applied once all of
+/// them are read.
+struct Pending {
+    splitter: Option<Box<Splitter>>,
+    analog_geometry: Option<Vec<Point>>,
+}
+
+/// Reads one `visualElement`.
+fn read_element(element: roxmltree::Node<'_, '_>, report: &mut Report) -> Result<Node, String> {
+    let id = child(element, "elementName")
+        .and_then(|n| n.text())
+        .ok_or("A component is missing its type.")?;
+    let pos = point(child(element, "pos"))?;
+    let mut node = Node::new(kind_of(id), pos, "");
+    if matches!(node.kind, Kind::Subcircuit | Kind::Other) {
+        node.original_id = id.into();
+    }
+    node.select_active_low = id == "DriverInvSel";
+    if id == "DipSwitch" {
+        node.bits = 1;
+    }
+    let mut pending = Pending {
+        splitter: node.splitter.take(),
+        analog_geometry: None,
+    };
+    if let Some(attrs) = child(element, "elementAttributes") {
+        for entry in attrs.children().filter(roxmltree::Node::is_element) {
+            let mut fields = entry.children().filter(roxmltree::Node::is_element);
+            if let (Some(key), Some(value)) = (fields.next().and_then(|n| n.text()), fields.next())
+            {
+                let value = resolve_reference(value)
+                    .ok_or_else(|| format!("Could not resolve the {key} property on {id}."))?;
+                apply_attribute(&mut node, &mut pending, id, key, value, report)?;
+            }
+        }
+    }
+    // Throw count, position and geometry can arrive in any order.
+    if let Kind::Analog(part) = node.kind {
+        if part.mechanical() {
+            node.initial = node.initial.min(node.analog.max_switch_position(part));
+        }
+        if let Some(pins) = pending.analog_geometry {
+            node.analog.set_geometry(part, &pins);
+        }
+    }
+    node.splitter = pending
+        .splitter
+        .map(|spec| Box::new(Splitter::new(spec.inputs, spec.outputs, spec.spacing)));
+    for extra in element.children().filter(roxmltree::Node::is_element) {
+        let tag = extra.tag_name().name();
+        if !matches!(tag, "elementName" | "pos" | "elementAttributes") {
+            report.dropped(id, tag);
+        }
+    }
+    if node.kind == Kind::Other {
+        report.unsupported(id);
+    }
+    Ok(node)
+}
+
+/// Applies one entry of an element's attribute list to the component.
+fn apply_attribute(
+    node: &mut Node,
+    pending: &mut Pending,
+    id: &str,
+    key: &str,
+    value: roxmltree::Node<'_, '_>,
+    report: &mut Report,
+) -> Result<(), String> {
+    let value_text = value.text().unwrap_or_default();
+    match key {
+        "Input Splitting" | "Output Splitting" | "splitterSpreading"
+            if pending.splitter.is_some() =>
+        {
+            let spec = pending.splitter.as_mut().unwrap();
+            match key {
+                "Input Splitting" => spec.inputs = value_text.into(),
+                "Output Splitting" => spec.outputs = value_text.into(),
+                _ => spec.spacing = value_text.parse::<i32>().unwrap_or(1).clamp(1, 20) as u8,
+            }
+        }
+        "NetName" if node.kind == Kind::Tunnel => node.label = value_text.into(),
+        "Size" if node.kind.display() => {
+            node.display.size = value_text.parse::<u8>().unwrap_or(1).min(5)
+        }
+        "commonCathode" if node.kind == Kind::SevenSegment => {
+            node.display.common = value_text == "true"
+        }
+        "commonConnectionType" if node.kind == Kind::SevenSegment => {
+            node.display.anode = value_text == "anode"
+        }
+        "Color" if node.kind.light_color() => node.display.color = color(value),
+        "intFormat" if node.kind.number_format() => {
+            if let Some(format) = number_format(value_text) {
+                node.number_format = format;
+            } else {
+                report.dropped(id, key);
+            }
+        }
+        "dipDefault" if id == "DipSwitch" => {
+            node.initial = u64::from(value_text == "true");
+        }
+        "shapeType" if node.kind == Kind::Subcircuit => {
+            node.module_layout = Some(SymbolLayout::from_id(value_text));
+        }
+        "logicraftBuiltinChip" if node.kind == Kind::Subcircuit && value_text == "true" => {
+            node.module = crate::chips::find(id).map(crate::chips::definition);
+        }
+        PIN_SPACING_KEY if node.kind == Kind::Subcircuit || node.supports_chip_view() => {
+            node.chip_pin_spacing = parse_pin_spacing(value_text);
+        }
+        "logicraftChip" if node.supports_chip_view() => {
+            node.chip_view = value_text == "true";
+        }
+        "pinNumber" if node.kind.public_port() => {
+            node.pin_number = value_text
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|&n| (1..=MAX_PACKAGE_PINS).contains(&n));
+            if node.pin_number.is_none() {
+                report.dropped(id, key);
+            }
+        }
+        "inverterConfig" if node.kind.fan_in() || !node.kind.inverted_pin_names().is_empty() => {
+            for pin in value.children().filter(roxmltree::Node::is_element) {
+                let name = pin.text().unwrap_or_default();
+                let index = if node.kind.fan_in() {
+                    name.strip_prefix("In_")
+                        .and_then(|number| number.parse::<usize>().ok())
+                        .filter(|number| (1..=62).contains(number))
+                        .map(|number| number - 1)
+                } else {
+                    node.kind
+                        .inverted_pin_names()
+                        .iter()
+                        .position(|&pin| !pin.is_empty() && pin == name)
+                };
+                if let Some(index) = index {
+                    node.async_invert |= 1 << index;
+                } else {
+                    node.unsupported_options = true;
+                    report.dropped(id, key);
+                }
+            }
+        }
+        "withEnable" if node.kind == Kind::TFlipFlop => {
+            node.with_enable = value_text != "false";
+        }
+        "Label" if !matches!(node.kind, Kind::Note | Kind::Tunnel) => {
+            node.label = value_text.into()
+        }
+        "Description" if node.kind == Kind::Note => node.label = value_text.into(),
+        "rotation" => {
+            node.rotation = value
+                .attribute("rotation")
+                .and_then(|v| v.parse::<u8>().ok())
+                .unwrap_or(0)
+                % 4
+        }
+        "Bits" if node.kind == Kind::DigitKeypad => {}
+        "Bits" if node.kind.width_editable() => {
+            node.bits = value_text.parse::<u8>().unwrap_or(1).clamp(1, 64)
+        }
+        "inputBits" if node.kind == Kind::BitExtend => {
+            node.bits = value_text.parse::<u8>().unwrap_or(8).clamp(1, 64);
+        }
+        "outputBits" if node.kind == Kind::BitExtend => {
+            node.output_bits = value_text.parse::<u8>().unwrap_or(16).clamp(1, 64);
+        }
+        "direction" if node.kind == Kind::Shift => {
+            node.shift_right = value_text == "right";
+        }
+        "barrelSigned" if node.kind == Kind::Shift => {
+            node.signed = value_text == "true";
+        }
+        "barrelShifterMode" if node.kind == Kind::Shift => {
+            node.shift_mode = match value_text {
+                "arithmetic" => ShiftMode::Arithmetic,
+                "rotate" => ShiftMode::Rotate,
+                _ => ShiftMode::Logical,
+            };
+        }
+        "remainderPositive" if node.kind == Kind::DigitalDivide => {
+            node.remainder_positive = value_text == "true";
+        }
+        "Signed" if node.kind.signed_arithmetic() => {
+            node.signed = value_text == "true";
+        }
+        "maxValue" if node.kind == Kind::CounterPreset => {
+            node.count_max = value_text.parse::<i32>().unwrap_or(0) as u32;
+        }
+        "AddrBits"
+            if node.kind.writable_memory() || matches!(node.kind, Kind::Rom | Kind::RomDual) =>
+        {
+            node.address_bits = value_text
+                .parse::<u8>()
+                .unwrap_or(2)
+                .clamp(1, MAX_ADDRESS_BITS);
+        }
+        "logicraftSdImage" if node.kind == Kind::SdCard => {
+            node.sd_card.image = value_text.into();
+        }
+        "logicraftSdSizeMiB" if node.kind == Kind::SdCard => {
+            node.sd_card.size_mib = value_text
+                .parse::<u32>()
+                .unwrap_or(SdSettings::default().size_mib)
+                .clamp(1, MAX_SIZE_MIB);
+        }
+        "logicraftPinLayout" => {
+            node.pin_layout = PinLayout::ALL
+                .into_iter()
+                .find(|layout| layout.id() == value_text)
+                .unwrap_or_default();
+        }
+        "Data" if node.kind.read_only_memory() => match rom_image(value) {
+            Ok(image) => node.rom = Some(Arc::new(image)),
+            Err(_) => {
+                node.unsupported_options = true;
+                report.dropped(id, key);
+            }
+        },
+        "Data" if node.kind == Kind::Eeprom => {
+            node.ram_image = Some(Arc::new(rom_image(value)?));
+        }
+        "splitterSpreading" if node.kind == Kind::BusTransceiver => {
+            node.bus_spacing = value_text.parse::<u8>().unwrap_or(1).clamp(1, 16);
+        }
+        "termWidth" if node.kind == Kind::ParallelTerminal => {
+            node.terminal.columns = value_text
+                .parse::<u8>()
+                .unwrap_or(node.terminal.columns)
+                .clamp(
+                    *crate::terminal::COLUMNS.start(),
+                    *crate::terminal::COLUMNS.end(),
+                );
+        }
+        "termHeight" if node.kind == Kind::ParallelTerminal => {
+            node.terminal.rows = value_text
+                .parse::<u8>()
+                .unwrap_or(node.terminal.rows)
+                .clamp(*crate::terminal::ROWS.start(), *crate::terminal::ROWS.end());
+        }
+        "logicraftRamData" if node.kind.writable_memory() => match rom_image(value) {
+            Ok(image) => node.ram_image = Some(Arc::new(image)),
+            Err(_) => {
+                node.unsupported_options = true;
+                report.dropped(id, key);
+            }
+        },
+        "autoReload" if matches!(node.kind, Kind::Rom | Kind::RomDual) => {
+            node.unsupported_options |= value_text == "true";
+            report.dropped(id, key);
+        }
+        "blown" if node.kind.can_blow() => {
+            node.initial = u64::from(value_text == "true");
+        }
+        "invertOutput" if node.kind == Kind::StartupReset => {
+            node.invert_output = value_text == "true";
+        }
+        "Inputs" if node.kind == Kind::LookupTable => {
+            node.address_bits = value_text.parse::<u8>().unwrap_or(2).clamp(2, 20);
+        }
+        "invertDriverOutput" if node.kind == Kind::Driver => {
+            node.invert_output = value_text == "true";
+        }
+        "Inputs" if node.kind.fan_in() => {
+            node.inputs = value_text.parse::<u8>().unwrap_or(2).clamp(2, 62)
+        }
+        "Default" if node.kind.initial_storage_value() || node.kind == Kind::Demux => {
+            node.initial = number(value_text).unwrap_or(0)
+        }
+        "Value" if node.kind == Kind::Constant => node.initial = number(value_text).unwrap_or(1),
+        "Selector Bits"
+            if node.kind.has_selector()
+                || matches!(node.kind, Kind::BitSelect | Kind::PinPriorityEncoder) =>
+        {
+            node.selector_bits = value_text
+                .parse::<u8>()
+                .unwrap_or(1)
+                .clamp(1, MAX_SELECTOR_BITS);
+        }
+        "flipSelPos"
+            if node.kind.has_selector() || matches!(node.kind, Kind::Driver | Kind::BitSelect) =>
+        {
+            node.flip_selector = value_text == "true"
+        }
+        "InDefault" if matches!(node.kind, Kind::Input | Kind::DipSwitch) => {
+            node.initial = value.attribute("v").and_then(number).unwrap_or(0);
+            node.high_z = value.attribute("z") == Some("true");
+        }
+        "logicraftInOut" if node.kind == Kind::Input => {
+            node.bidirectional = match value_text {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            };
+        }
+        "isHighZ" if node.kind == Kind::Input => node.three_state = value_text == "true",
+        "avoidActiveLow" if node.kind == Kind::Input => {
+            node.avoid_active_low = value_text == "true"
+        }
+        "Frequency" if node.kind == Kind::Clock => {
+            node.frequency = value_text.parse::<i32>().unwrap_or(1).max(1) as u32
+        }
+        "logicraftDuty" if node.kind == Kind::Clock => {
+            node.duty = value_text.parse::<u8>().unwrap_or(50).clamp(1, 99);
+        }
+        "delayTime" if node.kind == Kind::PropagationDelay => {
+            node.delay_cycles = value_text.parse::<u16>().unwrap_or(1).clamp(1, 20);
+        }
+        "logicraftDelayCycles" if node.kind == Kind::DelayedBuffer => {
+            node.delay_cycles = value_text
+                .parse::<i32>()
+                .unwrap_or(1)
+                .clamp(1, i32::from(MAX_DELAY_CYCLES)) as u16;
+        }
+        "logicraftVolume" if node.kind == Kind::Speaker => {
+            node.volume = value_text.parse::<u8>().unwrap_or(50).min(100);
+        }
+        "logicraftSpeakerBuffer" if node.kind == Kind::Speaker => {
+            node.speaker_buffer_ms = value_text
+                .parse::<u16>()
+                .unwrap_or(DEFAULT_SPEAKER_BUFFER_MS)
+                .clamp(*SPEAKER_BUFFER_MS.start(), *SPEAKER_BUFFER_MS.end());
+        }
+        "logicraftMatrixWidth" if node.kind == Kind::MatrixDisplay => {
+            node.matrix.width = value_text
+                .parse::<u16>()
+                .unwrap_or(node.matrix.width)
+                .clamp(1, MAX_MATRIX_SIZE);
+        }
+        "logicraftMatrixHeight" if node.kind == Kind::MatrixDisplay => {
+            node.matrix.height = value_text
+                .parse::<u16>()
+                .unwrap_or(node.matrix.height)
+                .clamp(1, MAX_MATRIX_SIZE);
+        }
+        "logicraftMatrixDepth" if node.kind == Kind::MatrixDisplay => {
+            if let Ok(depth) = value_text.parse::<u8>()
+                && MatrixSettings::DEPTHS
+                    .iter()
+                    .any(|&(supported, _)| supported == depth)
+            {
+                node.matrix.depth = depth;
+            }
+        }
+        "logicraftMatrixProtocol" if node.kind == Kind::MatrixDisplay => {
+            node.matrix.protocol = match value_text {
+                "serial" => MatrixProtocol::Serial,
+                "ili9341" => MatrixProtocol::Ili9341,
+                _ => MatrixProtocol::Parallel,
+            };
+        }
+        "logicraftTerminal" if matches!(node.kind, Kind::Terminal | Kind::Keyboard) => {
+            node.terminal = terminal_settings(value_text).unwrap_or_default();
+        }
+        "logicraftKeypadMode" if node.kind == Kind::DigitKeypad => {
+            node.keypad_mode = match value_text {
+                "tone" => KeypadMode::Tone,
+                _ => KeypadMode::Bus,
+            };
+        }
+        "activeLow" if node.kind.button() => {
+            node.button.active_low = value_text == "true";
+        }
+        "logicraftButtonMode" if node.kind.button() => {
+            node.button.mode = match value_text {
+                "toggle" => ButtonMode::Toggle,
+                "clocked" => ButtonMode::Clocked,
+                _ => ButtonMode::Hold,
+            };
+        }
+        "logicraftButtonCycles" if node.kind.button() => {
+            node.button.cycles = value_text
+                .parse::<u16>()
+                .unwrap_or(1)
+                .clamp(*BUTTON_CYCLES.start(), *BUTTON_CYCLES.end());
+        }
+        "runRealTime" if node.kind == Kind::Clock => node.realtime = value_text == "true",
+        "wideShape" if Kind::GATES.contains(&node.kind) => node.wide = value_text == "true",
+        "RectWidth" if node.kind == Kind::Rectangle => {
+            node.dimensions.0 = value_text
+                .parse::<i32>()
+                .unwrap_or(3)
+                .clamp(*RECTANGLE_SIZE.start(), *RECTANGLE_SIZE.end());
+        }
+        "RectHeight" if node.kind == Kind::Rectangle => {
+            node.dimensions.1 = value_text
+                .parse::<i32>()
+                .unwrap_or(3)
+                .clamp(*RECTANGLE_SIZE.start(), *RECTANGLE_SIZE.end());
+        }
+        "logicraftRectStroke" if node.kind == Kind::Rectangle => {
+            node.rectangle.stroke = parse_rgba(value_text);
+        }
+        "logicraftRectStrokeWidth" if node.kind == Kind::Rectangle => {
+            node.rectangle.stroke_width = value_text
+                .parse::<u8>()
+                .unwrap_or(1)
+                .min(MAX_RECTANGLE_STROKE);
+        }
+        "logicraftRectFill" if node.kind == Kind::Rectangle => {
+            node.rectangle.fill = parse_rgba(value_text).unwrap_or_default();
+        }
+        "logicraftAnalogValue" if matches!(node.kind, Kind::Analog(_)) => {
+            if let (Kind::Analog(part), Ok(value)) = (node.kind, value_text.parse()) {
+                node.analog.set_value(part, value);
+            }
+        }
+        "logicraftAnalogFrequency" if matches!(node.kind, Kind::Analog(part) if part.periodic()) => {
+            if let Ok(value) = value_text.parse() {
+                node.analog.set_frequency(value);
+            }
+        }
+        "logicraftAnalogSeriesResistance" if matches!(node.kind, Kind::Analog(part) if part.has_series_resistance()) => {
+            if let Ok(value) = value_text.parse() {
+                node.analog.set_series_resistance(value);
+            }
+        }
+        "logicraftAnalogPosition" if matches!(node.kind, Kind::Analog(part) if part.mechanical()) => {
+            if let Ok(position) = value_text.parse() {
+                node.initial = position;
+            }
+        }
+        "logicraftAnalogThrows" if node.kind == Kind::Analog(AnalogPart::Spdt) => {
+            if let Ok(count) = value_text.parse() {
+                node.analog.set_throw_count(count);
+            }
+        }
+        "logicraftAnalogGeometry" if matches!(node.kind, Kind::Analog(_)) => {
+            pending.analog_geometry = value_text
+                .split_whitespace()
+                .map(|pair| {
+                    let (x, y) = pair.split_once(',')?;
+                    Some(Point(x.parse().ok()?, y.parse().ok()?))
+                })
+                .collect::<Option<Vec<_>>>();
+        }
+        key if key.starts_with("logicraftAnalogExtra") && matches!(node.kind, Kind::Analog(_)) => {
+            if let (Kind::Analog(part), Ok(index), Ok(value)) = (
+                node.kind,
+                key["logicraftAnalogExtra".len()..].parse(),
+                value_text.parse(),
+            ) {
+                node.analog.set_extra(part, index, value);
+            }
+        }
+        "logicraftAnalogClosed" if node.kind == Kind::Analog(AnalogPart::Switch) => {
+            node.initial = u64::from(value_text == "true");
+        }
+        "Testdata" if node.kind == Kind::Test => {
+            node.test_data = value
+                .descendants()
+                .find(|n| n.has_tag_name("dataString"))
+                .and_then(|n| n.text())
+                .map(Arc::from);
+        }
+        "mirror" => node.mirrored = value_text == "true",
+        _ => {
+            if key == "inverterConfig"
+                || key == "ledPersistence"
+                    && node.kind == Kind::SevenSegment
+                    && value_text == "true"
+            {
+                node.unsupported_options = true;
+            }
+            report.dropped(id, key);
+        }
+    }
+    Ok(())
 }
 
 fn attribute<'a, 'input>(
