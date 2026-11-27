@@ -56,51 +56,6 @@ impl Default for TerminalSettings {
     }
 }
 
-impl TerminalSettings {
-    pub fn decode(text: &str) -> Option<Self> {
-        let mut fields = text.split(',');
-        let columns = fields
-            .next()?
-            .parse::<u8>()
-            .ok()?
-            .clamp(*COLUMNS.start(), *COLUMNS.end());
-        let rows = fields
-            .next()?
-            .parse::<u8>()
-            .ok()?
-            .clamp(*ROWS.start(), *ROWS.end());
-        let depth = match fields.next()? {
-            "1" => 1,
-            "8" => 8,
-            _ => 4,
-        };
-        let baud = fields
-            .next()?
-            .parse::<u32>()
-            .ok()?
-            .clamp(*BAUD_RANGE.start(), *BAUD_RANGE.end());
-        let flags = fields.next()?.parse::<u8>().ok()?;
-        let port = fields.next()?.parse::<u16>().ok()?.max(1);
-        let keyboard_mode = match fields.next()? {
-            "ps2" => KeyboardMode::Ps2,
-            "matrix" => KeyboardMode::Matrix,
-            _ => KeyboardMode::Uart,
-        };
-        Some(Self {
-            columns,
-            rows,
-            depth,
-            baud,
-            rx: flags & 1 != 0,
-            tx: flags & 2 != 0,
-            local_echo: flags & 4 != 0,
-            telnet: flags & 8 != 0,
-            port,
-            keyboard_mode,
-        })
-    }
-}
-
 #[derive(Clone, Copy)]
 pub struct Cell {
     pub byte: u8,

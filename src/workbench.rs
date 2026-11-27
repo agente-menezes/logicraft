@@ -3843,7 +3843,11 @@ impl Workbench {
                 draft.module_layout = if chip == inherited_chip {
                     None
                 } else {
-                    Some(if chip { "DIL" } else { "SIMPLE" }.into())
+                    Some(if chip {
+                        crate::circuit::SymbolLayout::Dil
+                    } else {
+                        crate::circuit::SymbolLayout::Simple
+                    })
                 };
             }
         }
@@ -4090,7 +4094,7 @@ impl Workbench {
         if draft.kind == Kind::Driver {
             let mut low = draft.active_low_driver();
             if ui.checkbox(&mut low, "Enable when select is low").changed() {
-                draft.original_id = if low { "DriverInvSel" } else { "Driver" }.into();
+                draft.select_active_low = low;
             }
             ui.checkbox(&mut draft.invert_output, "Invert the output");
             ui.checkbox(&mut draft.flip_selector, "Select pin below");

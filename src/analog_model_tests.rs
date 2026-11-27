@@ -564,14 +564,20 @@ fn multi_throw_switch_routes_only_the_selected_contact() {
     let outputs: Vec<_> = (0..10).map(|i| Point(300, i * 20)).collect();
     let mut switch = Node::new(Kind::Analog(Part::Spdt), INPUT, "");
     switch.analog.set_throw_count(10);
-    let pins: Vec<_> = std::iter::once(common).chain(outputs.iter().copied()).collect();
+    let pins: Vec<_> = std::iter::once(common)
+        .chain(outputs.iter().copied())
+        .collect();
     switch.analog.set_geometry(Part::Spdt, &pins);
 
     for resistance in [0.0, 100.0] {
         switch.analog.set_value(Part::Spdt, resistance);
         switch.initial = 9;
         let mut parts = vec![switch.clone(), rail(common, 5.0)];
-        parts.extend(outputs.iter().map(|&out| valued(Part::Resistor, &[out, GND], 1000.0)));
+        parts.extend(
+            outputs
+                .iter()
+                .map(|&out| valued(Part::Resistor, &[out, GND], 1000.0)),
+        );
         let original = circuit(parts);
         let mut reopened = Circuit::from_json(&original.to_json()).unwrap();
         assert_eq!(reopened.nodes[0].analog, switch.analog);

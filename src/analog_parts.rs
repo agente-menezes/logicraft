@@ -146,7 +146,9 @@ impl Part {
     pub fn search_aliases(self) -> &'static str {
         match self {
             Self::Current => "constant current source dc current sources",
-            Self::Spdt => "spdt switch single pole double throw rotary switch multi throw switches multi-throw switches",
+            Self::Spdt => {
+                "spdt switch single pole double throw rotary switch multi throw switches multi-throw switches"
+            }
             Self::Dpdt => "dpdt switch double pole double throw",
             _ => "",
         }

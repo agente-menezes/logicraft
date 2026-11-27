@@ -24,17 +24,6 @@ impl Default for DisplaySettings {
 }
 
 impl DisplaySettings {
-    pub fn read_color(node: roxmltree::Node<'_, '_>) -> Option<[u8; 3]> {
-        let channel = |name| {
-            node.children()
-                .find(|n| n.has_tag_name(name))?
-                .text()?
-                .parse()
-                .ok()
-        };
-        Some([channel("red")?, channel("green")?, channel("blue")?])
-    }
-
     pub fn pins(self, kind: Kind) -> Vec<Pin> {
         let input = |x, y, name, bits| Pin {
             offset: Point(x, y),

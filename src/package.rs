@@ -1,4 +1,4 @@
-use crate::circuit::{GRID, Point};
+use crate::circuit::{GRID, Point, Symbol};
 use std::collections::HashSet;
 
 pub const MAX_PACKAGE_PINS: u16 = 2048;
@@ -19,15 +19,17 @@ pub struct Package {
 }
 
 impl Package {
-    pub fn from_symbol(symbol: &crate::circuit::Symbol) -> Self {
+    pub fn from_symbol(symbol: &Symbol) -> Self {
         Self {
-            width: symbol.width.clamp(
-                *crate::circuit::Symbol::WIDTH.start(),
-                *crate::circuit::Symbol::WIDTH.end(),
-            ),
+            width: symbol
+                .width
+                .clamp(*Symbol::WIDTH.start(), *Symbol::WIDTH.end()),
             count: symbol.pin_count.min(MAX_PACKAGE_PINS),
-            spacing: parse_pin_spacing(&symbol.pin_spacing.to_string())
-                .unwrap_or(DEFAULT_PIN_SPACING),
+            spacing: if (1..=MAX_PIN_SPACING).contains(&symbol.pin_spacing) {
+                symbol.pin_spacing
+            } else {
+                DEFAULT_PIN_SPACING
+            },
         }
     }
 

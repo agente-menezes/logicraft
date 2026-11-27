@@ -139,14 +139,12 @@ fn signal_card(
         .min(badge_limit)
         .max(value.size().x + margin);
     let badge_center = if horizontal {
-        pos2(
-            bbox.right() - margin - badge_width / 2.0,
-            bbox.center().y,
-        )
+        pos2(bbox.right() - margin - badge_width / 2.0, bbox.center().y)
     } else {
         bbox.center() + vec2(0.0, (bbox.height() * 0.17).min(17.0 * zoom))
     };
-    let badge = Rect::from_center_size(badge_center, vec2(badge_width, value.size().y + 4.0 * zoom));
+    let badge =
+        Rect::from_center_size(badge_center, vec2(badge_width, value.size().y + 4.0 * zoom));
     painter.rect_filled(badge, 4.0, tint.gamma_multiply(0.19));
     let value_pos = if horizontal {
         Align2::RIGHT_CENTER

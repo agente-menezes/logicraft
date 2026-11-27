@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 pub const MAX_ADDRESS_BITS: u8 = 24;
-const CAPACITY: u32 = 1 << MAX_ADDRESS_BITS;
+pub(crate) const CAPACITY: u32 = 1 << MAX_ADDRESS_BITS;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RomImage {
@@ -88,38 +88,11 @@ impl RomImage {
         Ok(image)
     }
 
-    pub fn from_xml(value: roxmltree::Node<'_, '_>) -> Result<Self, &'static str> {
-        let mut fields = value.children().filter(roxmltree::Node::is_element);
-        let Some(length) = fields.next() else {
-            return Self::from_text(value.text().unwrap_or_default());
-        };
-        let length = length
-            .text()
-            .and_then(|s| s.parse::<u32>().ok())
-            .filter(|&n| n <= CAPACITY)
-            .ok_or("Invalid ROM length.")?;
-        let mut image = Self::default();
-        for field in fields {
-            let word = field
-                .text()
-                .and_then(|s| s.parse::<i64>().ok())
-                .ok_or("Invalid ROM word.")?;
-            image.push(1, word as u64)?;
-        }
-        if image.len() > length {
-            return Err("ROM data exceeds its declared length.");
-        }
-        if image.len() < length {
-            image.push(length - image.len(), 0)?;
-        }
-        Ok(image)
-    }
-
     pub fn len(&self) -> u32 {
         self.runs.last().map_or(0, |&(end, _)| end)
     }
 
-    fn push(&mut self, count: u32, word: u64) -> Result<(), &'static str> {
+    pub(crate) fn push(&mut self, count: u32, word: u64) -> Result<(), &'static str> {
         let end = self
             .len()
             .checked_add(count)

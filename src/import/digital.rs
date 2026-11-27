@@ -8,14 +8,13 @@ use crate::circuit::{
     MAX_RECTANGLE_STROKE, MAX_SELECTOR_BITS, Node, NumberFormat, PinLayout, Point, RECTANGLE_SIZE,
     SPEAKER_BUFFER_MS, ShiftMode, Symbol, SymbolLayout, Wire, number, parse_rgba,
 };
-use crate::displays::DisplaySettings;
 use crate::keypad::KeypadMode;
 use crate::matrix::{MAX_MATRIX_SIZE, MatrixProtocol, MatrixSettings};
 use crate::package::{MAX_PACKAGE_PINS, parse_pin_spacing};
 use crate::rom::{MAX_ADDRESS_BITS, RomImage};
 use crate::sdcard::{MAX_SIZE_MIB, Settings as SdSettings};
 use crate::subcircuit::Module;
-use crate::terminal::TerminalSettings;
+use crate::terminal::{BAUD_RANGE, COLUMNS, KeyboardMode, ROWS, TerminalSettings};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -55,8 +54,11 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                         .and_then(|n| n.text())
                         .ok_or("A component is missing its type.")?;
                     let pos = point(child(element, "pos"))?;
-                    let mut node = Node::new(Kind::from_id(id), pos, "");
-                    node.original_id = id.into();
+                    let mut node = Node::new(kind_of(id), pos, "");
+                    if matches!(node.kind, Kind::Subcircuit | Kind::Other) {
+                        node.original_id = id.into();
+                    }
+                    node.select_active_low = id == "DriverInvSel";
                     if id == "DipSwitch" {
                         node.bits = 1;
                     }
@@ -104,13 +106,10 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                         node.display.anode = value_text == "anode"
                                     }
                                     "Color" if node.kind.light_color() => {
-                                        node.display.color = DisplaySettings::read_color(value)
+                                        node.display.color = color(value)
                                     }
                                     "intFormat" if node.kind.number_format() => {
-                                        if let Some(format) = NumberFormat::ALL
-                                            .into_iter()
-                                            .find(|format| format.xml() == value_text)
-                                        {
+                                        if let Some(format) = number_format(value_text) {
                                             node.number_format = format;
                                         } else {
                                             report.dropped(id, key);
@@ -120,7 +119,8 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                         node.initial = u64::from(value_text == "true");
                                     }
                                     "shapeType" if node.kind == Kind::Subcircuit => {
-                                        node.module_layout = Some(value_text.into());
+                                        node.module_layout =
+                                            Some(SymbolLayout::from_id(value_text));
                                     }
                                     "logicraftBuiltinChip"
                                         if node.kind == Kind::Subcircuit
@@ -252,7 +252,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                             .unwrap_or_default();
                                     }
                                     "Data" if node.kind.read_only_memory() => {
-                                        match RomImage::from_xml(value) {
+                                        match rom_image(value) {
                                             Ok(image) => node.rom = Some(Arc::new(image)),
                                             Err(_) => {
                                                 node.unsupported_options = true;
@@ -261,7 +261,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                         }
                                     }
                                     "Data" if node.kind == Kind::Eeprom => {
-                                        node.ram_image = Some(Arc::new(RomImage::from_xml(value)?));
+                                        node.ram_image = Some(Arc::new(rom_image(value)?));
                                     }
                                     "splitterSpreading" if node.kind == Kind::BusTransceiver => {
                                         node.bus_spacing =
@@ -286,7 +286,7 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                             );
                                     }
                                     "logicraftRamData" if node.kind.writable_memory() => {
-                                        match RomImage::from_xml(value) {
+                                        match rom_image(value) {
                                             Ok(image) => node.ram_image = Some(Arc::new(image)),
                                             Err(_) => {
                                                 node.unsupported_options = true;
@@ -432,8 +432,8 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                                     "logicraftTerminal"
                                         if matches!(node.kind, Kind::Terminal | Kind::Keyboard) =>
                                     {
-                                        node.terminal = TerminalSettings::decode(value_text)
-                                            .unwrap_or_default();
+                                        node.terminal =
+                                            terminal_settings(value_text).unwrap_or_default();
                                     }
                                     "logicraftKeypadMode" if node.kind == Kind::DigitKeypad => {
                                         node.keypad_mode = match value_text {
@@ -640,6 +640,130 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
         crate::analog::geometry::separate_legacy_leads(&mut circuit);
     }
     Ok((circuit, report))
+}
+
+/// The component kind that a Digital element name stands for.
+fn kind_of(id: &str) -> Kind {
+    if let Some(part) = AnalogPart::ALL.iter().copied().find(|part| part.id() == id) {
+        return Kind::Analog(part);
+    }
+    match id {
+        "DipSwitch" => return Kind::DipSwitch,
+        "DriverInvSel" => return Kind::Driver,
+        _ => {}
+    }
+    Kind::IO
+        .iter()
+        .chain(Kind::GATES)
+        .chain(Kind::ADVANCED)
+        .chain(Kind::MORE)
+        .copied()
+        .chain([Kind::Test])
+        .find(|kind| kind.id() == id)
+        .unwrap_or_else(|| {
+            if id.to_ascii_lowercase().ends_with(".dig") {
+                Kind::Subcircuit
+            } else {
+                Kind::Other
+            }
+        })
+}
+
+fn number_format(name: &str) -> Option<NumberFormat> {
+    Some(match name {
+        "def" => NumberFormat::Automatic,
+        "dec" => NumberFormat::Decimal,
+        "bin" => NumberFormat::Binary,
+        "hex" => NumberFormat::Hexadecimal,
+        "oct" => NumberFormat::Octal,
+        _ => return None,
+    })
+}
+
+/// An `awt-color` element.
+fn color(node: roxmltree::Node<'_, '_>) -> Option<[u8; 3]> {
+    let channel = |name| {
+        node.children()
+            .find(|n| n.has_tag_name(name))?
+            .text()?
+            .parse()
+            .ok()
+    };
+    Some([channel("red")?, channel("green")?, channel("blue")?])
+}
+
+/// Memory contents, either as Digital's word list or as the run-length text
+/// that earlier Logicraft versions stored.
+fn rom_image(value: roxmltree::Node<'_, '_>) -> Result<RomImage, &'static str> {
+    let mut fields = value.children().filter(roxmltree::Node::is_element);
+    let Some(length) = fields.next() else {
+        return RomImage::from_text(value.text().unwrap_or_default());
+    };
+    let length = length
+        .text()
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&n| n <= crate::rom::CAPACITY)
+        .ok_or("Invalid ROM length.")?;
+    let mut image = RomImage::default();
+    for field in fields {
+        let word = field
+            .text()
+            .and_then(|s| s.parse::<i64>().ok())
+            .ok_or("Invalid ROM word.")?;
+        image.push(1, word as u64)?;
+    }
+    if image.len() > length {
+        return Err("ROM data exceeds its declared length.");
+    }
+    if image.len() < length {
+        image.push(length - image.len(), 0)?;
+    }
+    Ok(image)
+}
+
+/// Terminal settings in the comma-separated form that earlier Logicraft
+/// versions stored: columns, rows, depth, baud, flags, port, keyboard mode.
+fn terminal_settings(text: &str) -> Option<TerminalSettings> {
+    let mut fields = text.split(',');
+    let columns = fields
+        .next()?
+        .parse::<u8>()
+        .ok()?
+        .clamp(*COLUMNS.start(), *COLUMNS.end());
+    let rows = fields
+        .next()?
+        .parse::<u8>()
+        .ok()?
+        .clamp(*ROWS.start(), *ROWS.end());
+    let depth = match fields.next()? {
+        "1" => 1,
+        "8" => 8,
+        _ => 4,
+    };
+    let baud = fields
+        .next()?
+        .parse::<u32>()
+        .ok()?
+        .clamp(*BAUD_RANGE.start(), *BAUD_RANGE.end());
+    let flags = fields.next()?.parse::<u8>().ok()?;
+    let port = fields.next()?.parse::<u16>().ok()?.max(1);
+    let keyboard_mode = match fields.next()? {
+        "ps2" => KeyboardMode::Ps2,
+        "matrix" => KeyboardMode::Matrix,
+        _ => KeyboardMode::Uart,
+    };
+    Some(TerminalSettings {
+        columns,
+        rows,
+        depth,
+        baud,
+        rx: flags & 1 != 0,
+        tx: flags & 2 != 0,
+        local_echo: flags & 4 != 0,
+        telnet: flags & 8 != 0,
+        port,
+        keyboard_mode,
+    })
 }
 
 fn attribute<'a, 'input>(
@@ -866,7 +990,7 @@ fn apply_stored_roms(circuit: &mut Circuit, xml: &str) -> Result<(), String> {
         let Some(data) = attribute(Some(roms), &node.label) else {
             continue;
         };
-        let image = Arc::new(crate::rom::RomImage::from_xml(data)?);
+        let image = Arc::new(rom_image(data)?);
         if node.kind.read_only_memory() {
             node.rom = Some(image);
         } else if node.kind == Kind::Eeprom {

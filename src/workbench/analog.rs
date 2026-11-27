@@ -1,11 +1,13 @@
 use super::*;
-use crate::analog::{MAX_SWITCH_THROWS, Sample, Settings, TRACE_CHANNELS, TraceChannel, TraceTarget};
+use crate::analog::{
+    MAX_SWITCH_THROWS, Sample, Settings, TRACE_CHANNELS, TraceChannel, TraceTarget,
+};
 use crate::ui::{inspector_card, inspector_row, quantity_drag};
 const CHANNEL_COLORS: [Color32; TRACE_CHANNELS] =
     [MINT, BLUE, ORANGE, Color32::from_rgb(200, 151, 250)];
 const THROW_NAMES: [&str; MAX_SWITCH_THROWS as usize] = [
-    "Throw 1", "Throw 2", "Throw 3", "Throw 4", "Throw 5",
-    "Throw 6", "Throw 7", "Throw 8", "Throw 9", "Throw 10",
+    "Throw 1", "Throw 2", "Throw 3", "Throw 4", "Throw 5", "Throw 6", "Throw 7", "Throw 8",
+    "Throw 9", "Throw 10",
 ];
 
 fn numeric_property(

@@ -153,6 +153,8 @@ fn keypad_mode_id(mode: KeypadMode) -> &'static str {
 /// Embedded definitions gathered while a document is written.
 struct Writer<'a> {
     directory: Option<&'a Path>,
+    /// Writes every property, including those at their default.
+    explicit: bool,
     definitions: Vec<(String, Arc<Module>)>,
 }
 
@@ -212,6 +214,7 @@ impl Writer<'_> {
             async_invert,
             with_enable,
             flip_selector,
+            select_active_low,
             signed,
             remainder_positive,
             count_max,
@@ -244,15 +247,16 @@ impl Writer<'_> {
             unsupported_options,
             test_data,
         } = node;
+        let explicit = self.explicit;
         let mut object: Object = vec![("kind", kind_id(*kind).into()), ("at", point(*pos))];
         macro_rules! put {
             ($key:literal, $value:expr, $default:expr) => {
-                if $value != $default {
+                if explicit || $value != $default {
                     object.push(($key, Value::from($value)));
                 }
             };
             ($key:literal, $value:expr, $default:expr, $encode:expr) => {
-                if $value != $default {
+                if explicit || $value != $default {
                     object.push(($key, ($encode)($value)));
                 }
             };
@@ -283,11 +287,9 @@ impl Writer<'_> {
                 None => object.push(("file", original_id.clone().into())),
             }
         } else {
-            put!(
-                "element",
-                original_id.as_str(),
-                default.original_id.as_str()
-            );
+            if *kind == Kind::Other && !original_id.is_empty() {
+                object.push(("element", original_id.as_str().into()));
+            }
         }
         put!("label", label.as_str(), "");
         put!("rotation", *rotation, default.rotation);
@@ -295,7 +297,7 @@ impl Writer<'_> {
         if let Kind::Analog(part) = *kind {
             let fresh = default.analog;
             // Bit patterns are compared so that a negative zero is stored.
-            let differs = |a: f64, b: f64| a.to_bits() != b.to_bits();
+            let differs = |a: f64, b: f64| explicit || a.to_bits() != b.to_bits();
             if part.parameter().is_some() && differs(analog.value(), fresh.value()) {
                 object.push(("value", analog.value().into()));
             }
@@ -312,7 +314,7 @@ impl Writer<'_> {
                 let values: Vec<f64> = (0..extras).map(|index| analog.extra(index)).collect();
                 object.push(("extra", values.into()));
             }
-            if analog.throw_count() != fresh.throw_count() {
+            if explicit && part == AnalogPart::Spdt || analog.throw_count() != fresh.throw_count() {
                 object.push(("throws", analog.throw_count().into()));
             }
             if let Some(pins) = analog.geometry() {
@@ -331,10 +333,15 @@ impl Writer<'_> {
         put!("inputs", *inputs, default.inputs);
         put!("selectorBits", *selector_bits, default.selector_bits);
         put!("flipSelector", *flip_selector, default.flip_selector);
+        put!(
+            "selectActiveLow",
+            *select_active_low,
+            default.select_active_low
+        );
         put!("addressBits", *address_bits, default.address_bits);
         put!("busSpacing", *bus_spacing, default.bus_spacing);
         if let Some(splitter) = splitter
-            && Some(splitter) != default.splitter.as_ref()
+            && (explicit || Some(splitter) != default.splitter.as_ref())
         {
             let mut value = Map::new();
             value.insert("inputs".into(), splitter.inputs.clone().into());
@@ -387,7 +394,7 @@ impl Writer<'_> {
             object.push(("pinNumber", (*number).into()));
         }
         if let Some(layout) = module_layout {
-            object.push(("symbol", layout.clone().into()));
+            object.push(("symbol", layout.id().into()));
         }
         put!("chipView", *chip_view, default.chip_view);
         if let Some(spacing) = chip_pin_spacing {
@@ -399,19 +406,19 @@ impl Writer<'_> {
         if let Some(color) = display.color {
             object.push(("color", rgb(color)));
         }
-        if *matrix != default.matrix {
+        if explicit && *kind == Kind::MatrixDisplay || *matrix != default.matrix {
             let fresh = default.matrix;
             let mut value = Map::new();
-            if matrix.width != fresh.width {
+            if explicit || matrix.width != fresh.width {
                 value.insert("width".into(), matrix.width.into());
             }
-            if matrix.height != fresh.height {
+            if explicit || matrix.height != fresh.height {
                 value.insert("height".into(), matrix.height.into());
             }
-            if matrix.depth != fresh.depth {
+            if explicit || matrix.depth != fresh.depth {
                 value.insert("depth".into(), matrix.depth.into());
             }
-            if matrix.protocol != fresh.protocol {
+            if explicit || matrix.protocol != fresh.protocol {
                 value.insert(
                     "protocol".into(),
                     matrix_protocol_id(matrix.protocol).into(),
@@ -419,12 +426,18 @@ impl Writer<'_> {
             }
             object.push(("matrix", value.into()));
         }
-        if *terminal != default.terminal {
+        if explicit
+            && matches!(
+                kind,
+                Kind::Terminal | Kind::Keyboard | Kind::ParallelTerminal
+            )
+            || *terminal != default.terminal
+        {
             let fresh = default.terminal;
             let mut value = Map::new();
             macro_rules! member {
                 ($key:literal, $field:ident) => {
-                    if terminal.$field != fresh.$field {
+                    if explicit || terminal.$field != fresh.$field {
                         value.insert($key.into(), terminal.$field.into());
                     }
                 };
@@ -438,7 +451,7 @@ impl Writer<'_> {
             member!("localEcho", local_echo);
             member!("telnet", telnet);
             member!("port", port);
-            if terminal.keyboard_mode != fresh.keyboard_mode {
+            if explicit || terminal.keyboard_mode != fresh.keyboard_mode {
                 value.insert(
                     "keyboardMode".into(),
                     keyboard_mode_id(terminal.keyboard_mode).into(),
@@ -641,6 +654,7 @@ fn write_body(out: &mut String, body: Body, indent: &str, trailing: bool) {
 fn write_document(circuit: &Circuit, directory: Option<&Path>) -> String {
     let mut writer = Writer {
         directory,
+        explicit: false,
         definitions: Vec::new(),
     };
     let top = writer.circuit(circuit, true);
@@ -953,7 +967,12 @@ impl Scope<'_> {
                 Err(error) => node.module_error = Some(error),
             }
         } else if let Some(element) = members.text("element")? {
-            node.original_id = element;
+            if kind == Kind::Other {
+                node.original_id = element;
+            } else if element == "DriverInvSel" {
+                // Written by the first builds of this format.
+                node.select_active_low = true;
+            }
         }
         if let Some(label) = members.text("label")? {
             node.label = label;
@@ -1034,6 +1053,7 @@ impl Scope<'_> {
         number!("inputs", node.inputs, 2u8, 62u8);
         number!("selectorBits", node.selector_bits, 1u8, MAX_SELECTOR_BITS);
         flag!("flipSelector", node.flip_selector);
+        flag!("selectActiveLow", node.select_active_low);
         if kind == Kind::LookupTable {
             number!("addressBits", node.address_bits, 2u8, 20u8);
         } else {
@@ -1089,7 +1109,9 @@ impl Scope<'_> {
         node.pin_number = members
             .clamped("pinNumber", 1, u64::from(MAX_PACKAGE_PINS))?
             .map(|number| number as u16);
-        node.module_layout = members.text("symbol")?;
+        node.module_layout = members
+            .text("symbol")?
+            .map(|layout| SymbolLayout::from_id(&layout));
         flag!("chipView", node.chip_view);
         node.chip_pin_spacing = members
             .clamped("pinSpacing", 1, u64::from(MAX_PIN_SPACING))?
@@ -1494,30 +1516,66 @@ mod tests {
         ] {
             assert_eq!(kind_id(kind), id);
         }
-        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-        for byte in ids.join(",").bytes() {
-            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-        }
-        assert_eq!(hash, KIND_IDS_HASH, "the set of kind identifiers changed");
     }
 
-    /// FNV-1a of every kind identifier. See `kind_identifiers_are_unique_and_pinned`.
-    const KIND_IDS_HASH: u64 = 831_166_495_859_630_443;
-    /// FNV-1a of every kind's default component. See `defaults_are_pinned`.
-    const DEFAULTS_HASH: u64 = 10_882_691_666_293_374_924;
+    /// Every property of every kind at its default, one kind per line.
+    fn explicit_defaults() -> Vec<String> {
+        let mut writer = Writer {
+            directory: None,
+            explicit: true,
+            definitions: Vec::new(),
+        };
+        all_kinds()
+            .filter(|&kind| kind != Kind::Subcircuit)
+            .map(|kind| {
+                let mut line = String::new();
+                inline_object(&mut line, &writer.node(&Node::new(kind, Point(0, 0), "")));
+                line
+            })
+            .collect()
+    }
 
     #[test]
-    fn defaults_are_pinned() {
-        // A component stores only what differs from its kind's defaults, so a
-        // changed default silently changes existing files. Bump `VERSION` and
-        // migrate before updating this hash.
-        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-        for kind in all_kinds() {
-            for byte in format!("{:?}", Node::new(kind, Point(0, 0), "")).bytes() {
-                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    fn defaults_and_kind_identifiers_match_the_pinned_schema() {
+        // A component stores only what differs from its kind's defaults, so
+        // a changed default, a renamed kind or a renamed property silently
+        // changes existing files. Each needs a `VERSION` bump with a
+        // migration. New kinds and new properties only extend the fixture:
+        // run the tests once with LOGICRAFT_UPDATE_FIXTURES=1.
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/format/defaults-v1.jsonl"
+        );
+        let current = explicit_defaults();
+        let pinned = std::fs::read_to_string(path).unwrap_or_default();
+        for line in pinned.lines() {
+            let pinned: Map<String, Value> = serde_json::from_str(line).unwrap();
+            let kind = pinned["kind"].as_str().unwrap();
+            let now = current
+                .iter()
+                .map(|line| serde_json::from_str::<Map<String, Value>>(line).unwrap())
+                .find(|now| now["kind"] == pinned["kind"])
+                .unwrap_or_else(|| panic!("the kind {kind} was renamed or removed"));
+            for (property, value) in &pinned {
+                assert_eq!(
+                    now.get(property),
+                    Some(value),
+                    "the default of {property} on {kind} changed"
+                );
             }
         }
-        assert_eq!(hash, DEFAULTS_HASH, "a component default or field changed");
+        let extended = pinned.lines().count() != current.len()
+            || pinned
+                .lines()
+                .zip(&current)
+                .any(|(pinned, now)| pinned != now);
+        if extended {
+            if std::env::var_os("LOGICRAFT_UPDATE_FIXTURES").is_some() {
+                std::fs::write(path, current.join("\n") + "\n").unwrap();
+            } else {
+                panic!("kinds or properties were added; rerun with LOGICRAFT_UPDATE_FIXTURES=1");
+            }
+        }
     }
 
     #[test]
@@ -1595,7 +1653,8 @@ mod tests {
         node.number_format = NumberFormat::Hexadecimal;
         node.pin_layout = PinLayout::Split;
         node.pin_number = Some(14);
-        node.module_layout = Some("SIMPLE".into());
+        node.module_layout = Some(SymbolLayout::Simple);
+        node.select_active_low = true;
         node.chip_view = true;
         node.chip_pin_spacing = Some(3);
         node.display.size = 4;

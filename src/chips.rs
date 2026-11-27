@@ -392,9 +392,7 @@ impl ChipBuilder {
 
     fn tri_state(&mut self, data: Point, enable: Point, active_low: bool, invert: bool) -> Point {
         let mut driver = Node::new(Kind::Driver, Point::default(), "");
-        if active_low {
-            driver.original_id = "DriverInvSel".into();
-        }
+        driver.select_active_low = active_low;
         driver.invert_output = invert;
         self.place(driver, &[data, enable])[0]
     }

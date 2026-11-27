@@ -441,32 +441,6 @@ impl Kind {
             Self::Other => "",
         }
     }
-    pub(crate) fn from_id(id: &str) -> Self {
-        if let Some(part) = AnalogPart::ALL.iter().copied().find(|part| part.id() == id) {
-            return Self::Analog(part);
-        }
-        if id == "DipSwitch" {
-            return Self::DipSwitch;
-        }
-        if id == "DriverInvSel" {
-            return Self::Driver;
-        }
-        Self::IO
-            .iter()
-            .chain(Self::GATES)
-            .chain(Self::ADVANCED)
-            .chain(Self::MORE)
-            .copied()
-            .chain([Self::Test])
-            .find(|k| k.id() == id)
-            .unwrap_or_else(|| {
-                if id.to_ascii_lowercase().ends_with(".dig") {
-                    Self::Subcircuit
-                } else {
-                    Self::Other
-                }
-            })
-    }
     pub fn source(self) -> bool {
         matches!(
             self,
@@ -881,16 +855,6 @@ impl NumberFormat {
             Self::Octal => 2 + width.div_ceil(3),
         }
     }
-
-    pub(crate) fn xml(self) -> &'static str {
-        match self {
-            Self::Automatic => "def",
-            Self::Decimal => "dec",
-            Self::Binary => "bin",
-            Self::Hexadecimal => "hex",
-            Self::Octal => "oct",
-        }
-    }
 }
 
 impl Signal {
@@ -1001,6 +965,8 @@ impl PinLayout {
 pub struct Node {
     pub analog: AnalogParameters,
     pub kind: Kind,
+    /// The file or definition a subcircuit refers to, or the foreign name of
+    /// an unsupported part. Other kinds keep their kind name here.
     pub original_id: String,
     pub label: String,
     pub pos: Point,
@@ -1016,13 +982,16 @@ pub struct Node {
     pub number_format: NumberFormat,
     pub module: Option<Arc<Module>>,
     pub module_error: Option<String>,
-    pub module_layout: Option<String>,
+    /// Overrides the symbol layout that the definition asks for.
+    pub module_layout: Option<SymbolLayout>,
     pub chip_view: bool,
     pub chip_pin_spacing: Option<u16>,
     pub pin_number: Option<u16>,
     pub async_invert: u64,
     pub with_enable: bool,
     pub flip_selector: bool,
+    /// A driver that conducts while its select input is low.
+    pub select_active_low: bool,
     pub signed: bool,
     pub remainder_positive: bool,
     pub count_max: u32,
@@ -1137,6 +1106,7 @@ impl Node {
             with_enable: true,
             splitter: (kind == Kind::Splitter).then(|| Box::new(Splitter::default())),
             flip_selector: false,
+            select_active_low: false,
             signed: false,
             remainder_positive: true,
             count_max: 0,
@@ -1259,7 +1229,7 @@ impl Node {
     }
 
     pub fn active_low_driver(&self) -> bool {
-        self.original_id == "DriverInvSel"
+        self.select_active_low
     }
 
     pub fn transform(&self, offset: Point) -> Point {
@@ -1277,15 +1247,15 @@ impl Node {
     }
 
     pub fn module_simple(&self) -> bool {
-        self.module_layout.as_deref() == Some("SIMPLE")
+        self.module_layout == Some(SymbolLayout::Simple)
     }
 
     pub fn module_chip(&self) -> bool {
         self.module
             .as_ref()
-            .is_some_and(|module| match self.module_layout.as_deref() {
-                Some("DIL") => true,
-                None | Some("DEFAULT") => module.chip_default,
+            .is_some_and(|module| match &self.module_layout {
+                Some(SymbolLayout::Dil) => true,
+                None | Some(SymbolLayout::Default) => module.chip_default,
                 _ => false,
             })
     }
@@ -1331,8 +1301,8 @@ impl Node {
                 && (self.module_simple()
                     || self.module_chip()
                     || matches!(
-                        self.module_layout.as_deref(),
-                        None | Some("DEFAULT" | "CUSTOM")
+                        self.module_layout,
+                        None | Some(SymbolLayout::Default | SymbolLayout::Custom)
                     ) && module.supported_layout)
         })
     }

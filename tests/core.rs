@@ -1460,7 +1460,7 @@ fn tri_state_buffers_can_share_a_bus_and_detect_contention() {
     first.bits = 4;
     let mut second = Node::new(Kind::Driver, Point(0, 80), "");
     second.bits = 4;
-    second.original_id = "DriverInvSel".into();
+    second.select_active_low = true;
     second.invert_output = true;
     second.flip_selector = true;
     let mut nodes = circuit_with_sources(first).nodes;
@@ -1763,7 +1763,7 @@ fn custom_package_layout_survives_save_and_keeps_pin_identity_through_view_chang
     };
     exercise(&circuit);
     let mut simple = instance.clone();
-    simple.module_layout = Some("SIMPLE".into());
+    simple.module_layout = Some(circuit::SymbolLayout::Simple);
     circuit.set_node(0, simple);
     exercise(&circuit);
     let mut tight = instance.clone();
