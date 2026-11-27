@@ -37,6 +37,7 @@ impl Report {
         }
     }
 
+    #[cfg(any(test, feature = "internals"))]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -151,6 +152,7 @@ pub fn module(path: &Path) -> Result<Arc<Module>, String> {
 }
 
 /// Opens a native circuit or imports a foreign one, discarding the report.
+#[cfg(any(test, feature = "internals"))]
 pub fn load(path: &Path) -> Result<Circuit, String> {
     open(path).map(|opened| opened.circuit)
 }

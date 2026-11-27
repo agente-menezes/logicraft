@@ -3,6 +3,10 @@ name = "logic-workbench"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Exposes every module to the integration tests and the benchmark.
+internals = []
+
 [[bench]]
 name = "execution"
 harness = false
@@ -18,3 +22,7 @@ tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = { version = "0.30", default-features = false }
+
+[dev-dependencies]
+# Enables `internals` whenever tests or benchmarks are built.
+logic-workbench = { path = ".", features = ["internals"] }

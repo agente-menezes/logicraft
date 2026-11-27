@@ -1336,6 +1336,7 @@ dependencies = [
  "eframe",
  "emu198x-mos-6502",
  "image",
+ "logic-workbench",
  "rfd",
  "roxmltree",
  "serde_json",

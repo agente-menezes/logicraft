@@ -153,7 +153,7 @@ cargo bench --locked --bench execution -- --analog   # analog fixtures
 | Path | Contents |
 | --- | --- |
 | `src/main.rs` | Argument parsing and window setup. |
-| `src/lib.rs` | Library crate with every module; the binary, the integration tests and the benchmark link against it. |
+| `src/lib.rs` | Library crate with every module. The binary uses `workbench` and `snapshot`; the other modules are public only with the `internals` feature, which Cargo enables for tests and benchmarks, so a normal build still reports unused code. |
 | `src/workbench.rs`, `src/workbench/` | Editor application: menus, canvas interaction, example browser, memory editor. |
 | `src/circuit.rs`, `src/circuit_connections.rs` | Circuit model and shared connectivity. |
 | `src/format.rs`, `src/format/` | Native `.logicraft` reader and writer. |

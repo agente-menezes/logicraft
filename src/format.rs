@@ -144,6 +144,7 @@ pub fn read_text(path: &Path) -> Result<String, String> {
 impl Circuit {
     /// The native document for this circuit. External subcircuit references
     /// keep the text they were loaded with.
+    #[cfg(any(test, feature = "internals"))]
     pub fn to_json(&self) -> String {
         write_document(self, None)
     }

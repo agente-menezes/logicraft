@@ -25,6 +25,7 @@ use std::{
 const PIN_SPACING_KEY: &str = "logicraftPinSpacing";
 
 /// Reads one Digital circuit document and discards the import report.
+#[cfg(any(test, feature = "internals"))]
 pub fn from_xml(xml: &str) -> Result<Circuit, String> {
     parse(xml).map(|(circuit, _)| circuit)
 }
