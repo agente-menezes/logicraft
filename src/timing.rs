@@ -1025,7 +1025,10 @@ fn draw_trace(
                 Signal::Bits(_, _) => plot.top() + 6.0,
                 _ => plot.center().y,
             };
-            let stroke = Stroke::new(trace_width, paint::signal_color(signal).gamma_multiply(opacity));
+            let stroke = Stroke::new(
+                trace_width,
+                paint::signal_color(signal).gamma_multiply(opacity),
+            );
             if let Some(old_y) = previous {
                 painter.line_segment([pos2(x, old_y), pos2(x, y)], stroke);
             }
@@ -1273,7 +1276,10 @@ mod tests {
             if freeze {
                 view.freeze(live);
             }
-            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
             let mut output = ctx.run_ui(input, |ui| {
                 view.toolbar(ui, live, &mut false);
                 view.show(ui, live);
@@ -1283,7 +1289,9 @@ mod tests {
                 .shapes
                 .iter()
                 .filter_map(|shape| match &shape.shape {
-                    egui::Shape::LineSegment { stroke, .. } if stroke.width == 2.65 => Some(stroke.color),
+                    egui::Shape::LineSegment { stroke, .. } if stroke.width == 2.65 => {
+                        Some(stroke.color)
+                    }
                     _ => None,
                 })
                 .collect::<Vec<_>>()

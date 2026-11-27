@@ -236,7 +236,9 @@ fn map_symbols<'a>(
                 (paint::MUTED, None)
             });
         } else {
-            paint::node(&capture, &unit, node, Signal::Z, false, false, |_| Signal::Z);
+            paint::node(&capture, &unit, node, Signal::Z, false, false, |_| {
+                Signal::Z
+            });
         }
     }
     let list = ctx.graphics_mut(|layers| std::mem::take(layers.entry(layer)));
@@ -409,8 +411,14 @@ mod tests {
     fn dense_navigation_map_does_not_pad_component_sizes() {
         let mut circuit = Circuit::default();
         for index in 0..65 {
-            let kind = if index % 2 == 0 { Kind::Input } else { Kind::And };
-            circuit.nodes.push(Node::new(kind, Point(index * 80, 0), ""));
+            let kind = if index % 2 == 0 {
+                Kind::Input
+            } else {
+                Kind::And
+            };
+            circuit
+                .nodes
+                .push(Node::new(kind, Point(index * 80, 0), ""));
         }
         let scene = Scene::new(&circuit);
         let ctx = egui::Context::default();
@@ -422,7 +430,12 @@ mod tests {
             let mesh = scene.map_mesh(ui.painter(), &circuit, &view);
             assert_eq!(mesh.vertices.len(), scene.parts.len() * 4);
             for (vertices, part) in mesh.vertices.chunks_exact(4).zip(&scene.parts) {
-                let positions = [vertices[0].pos, vertices[1].pos, vertices[2].pos, vertices[3].pos];
+                let positions = [
+                    vertices[0].pos,
+                    vertices[1].pos,
+                    vertices[2].pos,
+                    vertices[3].pos,
+                ];
                 let actual = Rect::from_points(&positions);
                 assert_eq!(actual, view.project_rect(part.body));
             }

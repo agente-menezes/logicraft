@@ -786,21 +786,32 @@ impl Workbench {
             range: range.clone(),
             anchor: sample.trace[self.analog_timing_view.persistence_anchor(&range)].time,
         };
-        let past = self.analog_timing_view.past_sweeps(now).map(|(sweep, opacity)| {
-            (
-                AnalogSweep {
-                    sample: &sweep.frame,
-                    range: sweep.range.clone(),
-                    anchor: sweep.frame.trace[sweep.edge].time,
-                },
-                opacity,
-            )
-        });
+        let past = self
+            .analog_timing_view
+            .past_sweeps(now)
+            .map(|(sweep, opacity)| {
+                (
+                    AnalogSweep {
+                        sample: &sweep.frame,
+                        range: sweep.range.clone(),
+                        anchor: sweep.frame.trace[sweep.edge].time,
+                    },
+                    opacity,
+                )
+            });
         if !voltages.is_empty() && !currents.is_empty() {
             let middle = plot.center().y;
             let voltage_plot = Rect::from_min_max(plot.min, pos2(plot.right(), middle - 5.0));
             let current_plot = Rect::from_min_max(pos2(plot.left(), middle + 5.0), plot.max);
-            draw_scope_band(painter, voltage_plot, &scope, &voltages, "V", x, past.clone());
+            draw_scope_band(
+                painter,
+                voltage_plot,
+                &scope,
+                &voltages,
+                "V",
+                x,
+                past.clone(),
+            );
             draw_scope_band(painter, current_plot, &scope, &currents, "A", x, past);
         } else if currents.is_empty() {
             draw_scope_band(painter, plot, &scope, &voltages, "V", x, past);
@@ -894,7 +905,9 @@ fn draw_scope_band<'a>(
 ) {
     let (mut low, mut high) = (0.0_f64, 0.0_f64);
     let current = scope.sample.trace.range(scope.range.clone());
-    let history = past.clone().flat_map(|(sweep, _)| sweep.sample.trace.range(sweep.range));
+    let history = past
+        .clone()
+        .flat_map(|(sweep, _)| sweep.sample.trace.range(sweep.range));
     for row in current.chain(history) {
         for &slot in slots {
             if let Some(value) = row.values[slot] {
@@ -1049,8 +1062,16 @@ mod tests {
         let plot = Rect::from_min_max(pos2(100.0, 40.0), pos2(300.0, 150.0));
         let ctx = Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let current = AnalogSweep { sample: &live, range: 0..3, anchor: 12.0 };
-            let history = AnalogSweep { sample: &previous, range: 0..3, anchor: 2.0 };
+            let current = AnalogSweep {
+                sample: &live,
+                range: 0..3,
+                anchor: 12.0,
+            };
+            let history = AnalogSweep {
+                sample: &previous,
+                range: 0..3,
+                anchor: 2.0,
+            };
             draw_scope_band(
                 ui.painter(),
                 plot,

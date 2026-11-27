@@ -1191,10 +1191,12 @@ mod tests {
         let mut runtime = Runtime::spawn(circuit, false, move || {
             let _ = wake.send(());
         });
-        let quiet = || assert_eq!(
-            events.recv_timeout(SAMPLE_INTERVAL * 4),
-            Err(RecvTimeoutError::Timeout)
-        );
+        let quiet = || {
+            assert_eq!(
+                events.recv_timeout(SAMPLE_INTERVAL * 4),
+                Err(RecvTimeoutError::Timeout)
+            )
+        };
         events.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(current(&runtime).signals.at(to), Signal::Conflict);
         quiet();

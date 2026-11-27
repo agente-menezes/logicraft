@@ -2114,15 +2114,8 @@ impl Workbench {
                         action = Some(TabAction::Duplicate(self.active_tab));
                     }
                     if fit.hidden > 0 {
-                        let more = bar_button(
-                            ui,
-                            Icon::More,
-                            "",
-                            MORE_WIDTH,
-                            false,
-                            true,
-                            "More views",
-                        );
+                        let more =
+                            bar_button(ui, Icon::More, "", MORE_WIDTH, false, true, "More views");
                         egui::Popup::menu(&more).show(|ui| {
                             ui.set_min_width(180.0);
                             ui.label(RichText::new("More views").strong());
@@ -2136,7 +2129,8 @@ impl Workbench {
                                         if ui
                                             .add_sized(
                                                 [180.0, 23.0],
-                                                egui::Button::new(self.tabs[index].label()).truncate(),
+                                                egui::Button::new(self.tabs[index].label())
+                                                    .truncate(),
                                             )
                                             .clicked()
                                         {
@@ -4301,8 +4295,11 @@ impl Workbench {
                     ui.checkbox(&mut draft.avoid_active_low, "Skip low when cycling from Z");
                 }
             } else if draft.kind == Kind::DipSwitch
-                && ui.checkbox(&mut draft.remember_dip, "Remember switch positions")
-                    .on_hover_text("Use the current positions when resetting or after saving and reopening.")
+                && ui
+                    .checkbox(&mut draft.remember_dip, "Remember switch positions")
+                    .on_hover_text(
+                        "Use the current positions when resetting or after saving and reopening.",
+                    )
                     .changed()
                 && draft.remember_dip
                 && let Signal::Bits(value, _) = self.sample.signals.source_value(index)
@@ -7088,7 +7085,10 @@ mod tests {
         bank.remember_dip = true;
         circuit.nodes.push(bank);
         editor.load(circuit, "Switch positions".into(), None);
-        let view = View { origin: pos2(140.0, 60.0), zoom: 1.0 };
+        let view = View {
+            origin: pos2(140.0, 60.0),
+            zoom: 1.0,
+        };
         editor.canvas_click(&view, view.at(Point(-2 * GRID, 0)), false);
         assert_eq!(editor.signal(0), Signal::Bits(2, 4));
         assert!(editor.dirty());
@@ -7993,18 +7993,24 @@ mod tests {
         assert!(locate(&right, "Circuit").is_some());
         assert!(locate(&right, "View 38").is_none());
         let active = locate(&right, "View 40").unwrap();
-        let close = right.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::LineSegment { points: [a, b], stroke }
-                if *stroke == Stroke::new(1.3, MUTED)
+        let close = right
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::LineSegment {
+                    points: [a, b],
+                    stroke,
+                } if *stroke == Stroke::new(1.3, MUTED)
                     && (b.x - a.x).abs() == 6.0
                     && (b.y - a.y).abs() == 6.0
                     && a.x > active.x
                     && ((a.y + b.y) * 0.5 - active.y).abs() < 3.0 =>
-            {
-                Some(a.lerp(*b, 0.5))
-            }
-            _ => None,
-        }).unwrap();
+                {
+                    Some(a.lerp(*b, 0.5))
+                }
+                _ => None,
+            })
+            .unwrap();
         let click = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: PointerButton::Primary,
@@ -8018,21 +8024,31 @@ mod tests {
         let output = frame(&mut editor, vec![click(close, false)]);
         assert_eq!(editor.tabs.len(), 39);
         assert_eq!(editor.tabs[editor.active_tab].label(), "View 39");
-        let more = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Circle(circle)
-                if (circle.radius - 16.0 * 0.085).abs() < 0.01
-                    && circle.center.x > close.x
-                    && (circle.center.y - active.y).abs() < 3.0 =>
-            {
-                Some(circle.center)
-            }
-            _ => None,
-        }).unwrap();
-        frame(&mut editor, vec![egui::Event::PointerMoved(more), click(more, true)]);
+        let more = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle)
+                    if (circle.radius - 16.0 * 0.085).abs() < 0.01
+                        && circle.center.x > close.x
+                        && (circle.center.y - active.y).abs() < 3.0 =>
+                {
+                    Some(circle.center)
+                }
+                _ => None,
+            })
+            .unwrap();
+        frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(more), click(more, true)],
+        );
         frame(&mut editor, vec![click(more, false)]);
         let popup = frame(&mut editor, vec![]);
         let hidden = locate(&popup, "View 8").unwrap() + vec2(14.0, 0.0);
-        frame(&mut editor, vec![egui::Event::PointerMoved(hidden), click(hidden, true)]);
+        frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(hidden), click(hidden, true)],
+        );
         frame(&mut editor, vec![click(hidden, false)]);
         assert_eq!(editor.tabs[editor.active_tab].label(), "View 8");
         let output = frame(&mut editor, vec![]);

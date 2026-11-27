@@ -1001,7 +1001,11 @@ pub fn node(
         let (Point(left, top), Point(right, bottom)) = local_bounds(node);
         for (index, pin) in pins.into_iter().enumerate() {
             let Point(x, y) = pin.offset;
-            let side = if index == 0 { node.display.bus_side } else { None };
+            let side = if index == 0 {
+                node.display.bus_side
+            } else {
+                None
+            };
             let target = match side {
                 Some(BusSide::Left) => Point(left, y),
                 Some(BusSide::Right) => Point(right, y),
@@ -3861,10 +3865,17 @@ impl AmplifierSymbol {
 
     fn draw(&self, painter: &Painter, pins: &[Pos2], stroke: Stroke, leads: &[AnalogLead]) {
         let tip = self.triangle[2];
-        for (i, contact) in [self.inputs[0], self.inputs[1], tip].into_iter().enumerate() {
+        for (i, contact) in [self.inputs[0], self.inputs[1], tip]
+            .into_iter()
+            .enumerate()
+        {
             leads[i].draw_route(painter, self.route(pins[i], contact));
         }
-        painter.add(Shape::convex_polygon(self.triangle.to_vec(), SURFACE, stroke));
+        painter.add(Shape::convex_polygon(
+            self.triangle.to_vec(),
+            SURFACE,
+            stroke,
+        ));
 
         let mark_stroke = Stroke::new(stroke.width.max(1.2), stroke.color);
         let half = 3.2 * self.mark_scale;
