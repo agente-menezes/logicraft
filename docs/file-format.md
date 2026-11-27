@@ -2,7 +2,7 @@
 
 Logicraft saves digital and analog circuits in one JSON format with the `.logicraft` extension. Circuits from Digital, Logisim-evolution and CircuitJS1 are imported: an import opens as an untitled circuit with a report of what was not carried over, and is saved in the native format.
 
-- Reader and writer: [`src/format.rs`](../src/format.rs)
+- Reader and writer: [`src/format.rs`](../src/format.rs), [`src/format/`](../src/format)
 - Format detection and importers: [`src/import.rs`](../src/import.rs), [`src/import/`](../src/import)
 
 ## Native format
@@ -72,7 +72,7 @@ Saving writes a temporary file in the target folder, syncs it, and renames it ov
 
 ### Compatibility
 
-`tests/fixtures/format/defaults-v1.jsonl` lists every property of every kind at its default. The test `defaults_and_kind_identifiers_match_the_pinned_schema` in `src/format.rs` compares it with the current build:
+`tests/fixtures/format/defaults-v1.jsonl` lists every property of every kind at its default. The test `defaults_and_kind_identifiers_match_the_pinned_schema` in `src/format/tests.rs` compares it with the current build:
 
 - A changed default, a renamed or removed kind, or a renamed or removed property fails. Omitted properties mean "default", so each of these changes the meaning of existing files and needs a `version` bump with a migration.
 - A new kind or property asks for the fixture to be extended: run the tests once with `LOGICRAFT_UPDATE_FIXTURES=1`.

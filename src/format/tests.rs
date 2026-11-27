@@ -1,0 +1,526 @@
+use super::write::{Writer, inline_object};
+use super::*;
+use crate::subcircuit;
+
+fn domain_of(kind: Kind) -> Circuit {
+    if matches!(kind, Kind::Analog(_)) {
+        Circuit::analog_circuit()
+    } else {
+        Circuit::default()
+    }
+}
+
+fn reread(circuit: &Circuit) -> Circuit {
+    let text = circuit.to_json();
+    let reread = Circuit::from_json(&text).unwrap_or_else(|error| panic!("{error}\n{text}"));
+    assert_eq!(reread.to_json(), text, "writing is not stable");
+    reread
+}
+
+#[test]
+fn kind_identifiers_are_unique_and_pinned() {
+    let ids: Vec<String> = all_kinds().map(kind_id).collect();
+    let unique: HashSet<&String> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len());
+    for kind in all_kinds() {
+        assert_eq!(kind_from_id(&kind_id(kind)), Some(kind));
+    }
+    // Renaming a `Kind` variant renames it in every saved file. Bump
+    // `VERSION` and migrate before changing an entry here.
+    for (kind, id) in [
+        (Kind::Input, "input"),
+        (Kind::And, "and"),
+        (Kind::JkFlipFlop, "jkFlipFlop"),
+        (Kind::SevenSegment, "sevenSegment"),
+        (Kind::Mos6502, "mos6502"),
+        (Kind::SdCard, "sdCard"),
+        (Kind::Subcircuit, "subcircuit"),
+        (Kind::Other, "other"),
+        (Kind::Analog(AnalogPart::Resistor), "analog.resistor"),
+        (Kind::Analog(AnalogPart::DcVoltage), "analog.dcVoltage"),
+    ] {
+        assert_eq!(kind_id(kind), id);
+    }
+}
+
+/// Every property of every kind at its default, one kind per line.
+fn explicit_defaults() -> Vec<String> {
+    let mut writer = Writer {
+        directory: None,
+        explicit: true,
+        definitions: Vec::new(),
+    };
+    all_kinds()
+        .filter(|&kind| kind != Kind::Subcircuit)
+        .map(|kind| {
+            let mut line = String::new();
+            inline_object(&mut line, &writer.node(&Node::new(kind, Point(0, 0), "")));
+            line
+        })
+        .collect()
+}
+
+#[test]
+fn defaults_and_kind_identifiers_match_the_pinned_schema() {
+    // A component stores only what differs from its kind's defaults, so
+    // a changed default, a renamed kind or a renamed property silently
+    // changes existing files. Each needs a `VERSION` bump with a
+    // migration. New kinds and new properties only extend the fixture:
+    // run the tests once with LOGICRAFT_UPDATE_FIXTURES=1.
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/format/defaults-v1.jsonl"
+    );
+    let current = explicit_defaults();
+    let pinned = std::fs::read_to_string(path).unwrap_or_default();
+    for line in pinned.lines() {
+        let pinned: Map<String, Value> = serde_json::from_str(line).unwrap();
+        let kind = pinned["kind"].as_str().unwrap();
+        let now = current
+            .iter()
+            .map(|line| serde_json::from_str::<Map<String, Value>>(line).unwrap())
+            .find(|now| now["kind"] == pinned["kind"])
+            .unwrap_or_else(|| panic!("the kind {kind} was renamed or removed"));
+        for (property, value) in &pinned {
+            assert_eq!(
+                now.get(property),
+                Some(value),
+                "the default of {property} on {kind} changed"
+            );
+        }
+    }
+    let extended = pinned.lines().count() != current.len()
+        || pinned
+            .lines()
+            .zip(&current)
+            .any(|(pinned, now)| pinned != now);
+    if extended {
+        if std::env::var_os("LOGICRAFT_UPDATE_FIXTURES").is_some() {
+            std::fs::write(path, current.join("\n") + "\n").unwrap();
+        } else {
+            panic!("kinds or properties were added; rerun with LOGICRAFT_UPDATE_FIXTURES=1");
+        }
+    }
+}
+
+#[test]
+fn every_default_component_is_written_as_kind_and_position() {
+    for kind in all_kinds().filter(|&kind| kind != Kind::Subcircuit) {
+        let mut circuit = domain_of(kind);
+        circuit.nodes.push(Node::new(kind, Point(-40, 60), ""));
+        let text = circuit.to_json();
+        let line = text.lines().find(|line| line.contains("\"kind\"")).unwrap();
+        assert_eq!(
+            line.trim(),
+            format!("{{ \"kind\": \"{}\", \"at\": [-40, 60] }}", kind_id(kind))
+        );
+        assert_eq!(reread(&circuit), circuit);
+    }
+}
+
+fn exercised(kind: Kind) -> Node {
+    let mut node = Node::new(kind, Point(120, -80), "Lábel \"quoted\"\n");
+    node.rotation = 3;
+    node.mirrored = true;
+    if let Kind::Analog(part) = kind {
+        if let Some((_, value, range)) = part.parameter() {
+            node.analog
+                .set_value(part, (value * 1.37).clamp(*range.start(), *range.end()));
+        }
+        if part.periodic() {
+            node.analog.set_frequency(123.456);
+        }
+        if part.has_series_resistance() {
+            node.analog.set_series_resistance(0.1 + 0.2);
+        }
+        for (index, field) in part.extras().iter().enumerate() {
+            node.analog
+                .set_extra(part, index, (field.min + field.max) / 3.0);
+        }
+        if part == AnalogPart::Spdt {
+            node.analog.set_throw_count(5);
+        }
+        let pins: Vec<Point> = (0..node.analog.pins(part).len() as i32)
+            .map(|index| Point(index * 40, index * -20))
+            .collect();
+        node.analog.set_geometry(part, &pins);
+        node.initial = node.analog.max_switch_position(part).min(1);
+        return node;
+    }
+    node.bits = 13;
+    node.output_bits = 31;
+    node.inputs = 5;
+    node.selector_bits = 3;
+    node.flip_selector = true;
+    node.address_bits = 9;
+    node.bus_spacing = 4;
+    if kind == Kind::Splitter {
+        node.splitter = Some(Box::new(Splitter::new("1*8".into(), "0-3,4-7".into(), 2)));
+    }
+    node.initial = u64::MAX - 5;
+    node.high_z = true;
+    node.three_state = true;
+    node.bidirectional = Some(false);
+    node.avoid_active_low = true;
+    node.async_invert = 0b1011;
+    node.invert_output = !node.invert_output;
+    node.with_enable = false;
+    node.signed = true;
+    node.remainder_positive = false;
+    node.count_max = 77;
+    node.shift_right = true;
+    node.shift_mode = ShiftMode::Rotate;
+    node.frequency = 44_100;
+    node.duty = 25;
+    node.realtime = true;
+    node.delay_cycles = 7;
+    node.wide = true;
+    node.number_format = NumberFormat::Hexadecimal;
+    node.pin_layout = PinLayout::Split;
+    node.pin_number = Some(14);
+    node.module_layout = Some(SymbolLayout::Simple);
+    node.select_active_low = true;
+    node.chip_view = true;
+    node.chip_pin_spacing = Some(3);
+    node.display.size = 4;
+    node.display.common = true;
+    node.display.anode = true;
+    node.display.color = Some([1, 2, 255]);
+    node.matrix.width = 64;
+    node.matrix.height = 48;
+    node.matrix.depth = MatrixSettings::DEPTHS[1].0;
+    node.matrix.protocol = MatrixProtocol::Ili9341;
+    node.terminal.baud = 19_200;
+    node.terminal.columns = 40;
+    node.terminal.rows = 12;
+    node.terminal.depth = 8;
+    node.terminal.rx = !node.terminal.rx;
+    node.terminal.tx = !node.terminal.tx;
+    node.terminal.local_echo = !node.terminal.local_echo;
+    node.terminal.telnet = !node.terminal.telnet;
+    node.terminal.port = 2323;
+    node.terminal.keyboard_mode = KeyboardMode::Ps2;
+    node.keypad_mode = KeypadMode::Tone;
+    node.button.mode = ButtonMode::Clocked;
+    node.button.active_low = !node.button.active_low;
+    node.button.cycles = 9;
+    node.volume = 80;
+    node.speaker_buffer_ms = 120;
+    node.rom = Some(Arc::new(RomImage::from_text("3*ff,0,1234").unwrap()));
+    node.ram_image = Some(Arc::new(RomImage::from_text("1,2,3").unwrap()));
+    node.sd_card.image = "/tmp/card.img".into();
+    node.sd_card.size_mib = 64;
+    node.dimensions = Point(12, 7);
+    node.rectangle.stroke = Some([1, 2, 3, 4]);
+    node.rectangle.stroke_width = 3;
+    node.rectangle.fill = [9, 8, 7, 6];
+    node.unsupported_options = true;
+    node.test_data = Some("A B Y\n0 0 0\n".into());
+    if kind == Kind::Other {
+        node.original_id = "ForeignPart".into();
+    }
+    node
+}
+
+#[test]
+fn every_property_of_every_kind_round_trips() {
+    for kind in all_kinds().filter(|&kind| kind != Kind::Subcircuit) {
+        let mut circuit = domain_of(kind);
+        circuit.nodes.push(exercised(kind));
+        circuit.wires.push(Wire(Point(0, 0), Point(0, 40)));
+        assert_eq!(reread(&circuit), circuit, "{}", kind_id(kind));
+    }
+}
+
+#[test]
+fn negative_zero_and_extreme_analog_values_round_trip() {
+    let part = AnalogPart::Capacitor;
+    let mut circuit = Circuit::analog_circuit();
+    let mut node = Node::new(Kind::Analog(part), Point(0, 0), "");
+    node.analog.set_extra(part, 0, -0.0);
+    node.analog.set_value(part, 1.000_000_000_000_000_2e-6);
+    circuit.nodes.push(node);
+    assert_eq!(reread(&circuit), circuit);
+    assert!(circuit.to_json().contains("-0.0"));
+}
+
+#[test]
+fn symbol_and_simulation_settings_round_trip() {
+    let mut circuit = Circuit::default();
+    circuit.symbol = Symbol {
+        generic: true,
+        layout: SymbolLayout::Custom,
+        width: 7,
+        pin_count: 16,
+        pin_spacing: 3,
+        custom_pins: [
+            ("A".to_owned(), Point(0, 20)),
+            ("Q".to_owned(), Point(80, 0)),
+        ]
+        .into(),
+    };
+    assert_eq!(reread(&circuit), circuit);
+    circuit.symbol.layout = SymbolLayout::Unsupported("LAYOUT".into());
+    assert_eq!(reread(&circuit), circuit);
+
+    let mut analog = Circuit::analog_circuit();
+    analog.analog = Some(AnalogSettings {
+        step_ns: 400,
+        trapezoidal: false,
+    });
+    assert_eq!(reread(&analog), analog);
+}
+
+fn inverter(label: &str) -> Circuit {
+    let mut circuit = Circuit::default();
+    circuit.nodes = vec![
+        Node::new(Kind::Input, Point(0, 0), "A"),
+        Node::new(Kind::Not, Point(0, 0), ""),
+        Node::new(Kind::Output, Point(40, 0), label),
+    ];
+    circuit
+}
+
+fn embedded(name: &str, circuit: Circuit) -> Arc<Module> {
+    let mut module = Module::from_circuit(name.into(), circuit).unwrap();
+    module.embedded = true;
+    Arc::new(module)
+}
+
+#[test]
+fn embedded_definitions_are_shared_nested_and_renamed_on_collision() {
+    let inner = embedded("Inverter", inverter("Y"));
+    let mut middle = inverter("Y");
+    middle.nodes[1] = subcircuit::component(Arc::clone(&inner), Point(0, 0));
+    let middle = embedded("Wrapper", middle);
+    let other = embedded("Inverter", inverter("Z"));
+    let mut circuit = Circuit::default();
+    circuit.nodes = vec![
+        subcircuit::component(Arc::clone(&inner), Point(0, 0)),
+        subcircuit::component(Arc::clone(&inner), Point(0, 100)),
+        subcircuit::component(middle, Point(0, 200)),
+        subcircuit::component(other, Point(0, 300)),
+        subcircuit::component(crate::chips::definition(0), Point(0, 400)),
+    ];
+    let text = circuit.to_json();
+    assert_eq!(text.matches("\"Inverter\": {").count(), 1);
+    assert_eq!(text.matches("\"Inverter 2\": {").count(), 1);
+    assert_eq!(text.matches("\"Wrapper\": {").count(), 1);
+    assert!(text.contains("\"builtin\": \"7400\""));
+    let reread = reread(&circuit);
+    assert_eq!(reread.unsupported(), 0);
+    let modules: Vec<_> = reread
+        .nodes
+        .iter()
+        .map(|node| node.module.clone().unwrap())
+        .collect();
+    assert!(Arc::ptr_eq(&modules[0], &modules[1]));
+    assert_eq!(modules[0].circuit, inner.circuit);
+    assert_eq!(modules[3].circuit.nodes[2].label, "Z");
+    assert!(modules[4].built_in);
+    let nested = modules[2].circuit.nodes[1].module.as_ref().unwrap();
+    assert_eq!(nested.circuit, inner.circuit);
+}
+
+fn document(body: &str) -> String {
+    format!("{{\"format\":\"logicraft\",\"version\":1,\"domain\":\"digital\",{body}}}")
+}
+
+#[test]
+fn a_definition_that_contains_itself_is_reported_on_the_component() {
+    let text = document(
+        r#""components":[{"kind":"subcircuit","at":[0,0],"definition":"Loop"},
+                         {"kind":"subcircuit","at":[0,80],"definition":"Absent"}],
+           "definitions":{"Loop":{"components":[
+               {"kind":"input","at":[0,0],"label":"A"},
+               {"kind":"subcircuit","at":[0,40],"definition":"Loop"}]}}"#,
+    );
+    let circuit = Circuit::from_json(&text).unwrap();
+    assert_eq!(circuit.unsupported(), 2);
+    let inner = circuit.nodes[0].module.as_ref().unwrap();
+    assert!(
+        inner.circuit.nodes[1]
+            .module_error
+            .as_ref()
+            .unwrap()
+            .contains("contains itself")
+    );
+    assert!(
+        circuit.nodes[1]
+            .module_error
+            .as_ref()
+            .unwrap()
+            .contains("missing")
+    );
+    // The references survive a save, so the file can be repaired.
+    assert!(circuit.to_json().contains("\"file\": \"Absent\""));
+}
+
+#[test]
+fn external_files_resolve_relative_to_the_referring_file_and_detect_cycles() {
+    let folder = tempfile::tempdir().unwrap();
+    let parts = folder.path().join("parts");
+    std::fs::create_dir(&parts).unwrap();
+    let leaf = parts.join("Leaf.logicraft");
+    inverter("Y").save(&leaf).unwrap();
+    let mut top = Circuit::default();
+    top.nodes.push(subcircuit::component(
+        crate::import::module(&leaf).unwrap(),
+        Point(0, 0),
+    ));
+    let top_path = folder.path().join("Top.logicraft");
+    top.save(&top_path).unwrap();
+    let text = std::fs::read_to_string(&top_path).unwrap();
+    assert!(
+        text.contains("\"file\": \"parts/Leaf.logicraft\""),
+        "{text}"
+    );
+    assert!(!text.contains("definitions"));
+    let reopened = Circuit::load(&top_path).unwrap();
+    assert_eq!(reopened.unsupported(), 0);
+    assert_eq!(reopened, top);
+
+    std::fs::write(
+        &leaf,
+        document(r#""components":[{"kind":"subcircuit","at":[0,0],"file":"../Top.logicraft"}]"#),
+    )
+    .unwrap();
+    let cyclic = Circuit::load(&top_path).unwrap();
+    assert_eq!(cyclic.unsupported(), 1);
+}
+
+#[test]
+fn malformed_documents_are_rejected_with_a_reason() {
+    for (text, reason) in [
+        ("".to_owned(), "not valid JSON"),
+        ("[]".to_owned(), "not a Logicraft circuit"),
+        (
+            "{\"format\":\"other\",\"version\":1}".to_owned(),
+            "not a Logicraft circuit",
+        ),
+        (
+            "{\"format\":\"logicraft\"}".to_owned(),
+            "no valid format version",
+        ),
+        (
+            "{\"format\":\"logicraft\",\"version\":0}".to_owned(),
+            "no valid format version",
+        ),
+        (
+            "{\"format\":\"logicraft\",\"version\":2}".to_owned(),
+            "newer file format",
+        ),
+        (
+            "{\"format\":\"logicraft\",\"version\":1}".to_owned(),
+            "needs a “domain”",
+        ),
+        (document("\"extra\":1"), "Unknown property “extra”"),
+        (document("\"components\":{}"), "“components”"),
+        (document("\"components\":[1]"), "must be an object"),
+        (document("\"components\":[{}]"), "needs a “kind”"),
+        (
+            document("\"components\":[{\"kind\":\"warp\",\"at\":[0,0]}]"),
+            "Unknown component kind",
+        ),
+        (
+            document("\"components\":[{\"kind\":\"and\"}]"),
+            "“at” is missing",
+        ),
+        (
+            document("\"components\":[{\"kind\":\"and\",\"at\":[0]}]"),
+            "“at”",
+        ),
+        (
+            document("\"components\":[{\"kind\":\"and\",\"at\":[0,1e9]}]"),
+            "“at”",
+        ),
+        (
+            document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"bitz\":2}]"),
+            "Unknown property “bitz”",
+        ),
+        (
+            document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"bits\":\"x\"}]"),
+            "“bits”",
+        ),
+        (
+            document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"bits\":-1}]"),
+            "“bits”",
+        ),
+        (
+            document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"wide\":1}]"),
+            "“wide”",
+        ),
+        (
+            document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"shiftMode\":\"up\"}]"),
+            "“shiftMode”",
+        ),
+        (
+            document("\"components\":[{\"kind\":\"rom\",\"at\":[0,0],\"rom\":\"zz\"}]"),
+            "“rom”",
+        ),
+        (
+            document("\"components\":[{\"kind\":\"subcircuit\",\"at\":[0,0]}]"),
+            "exactly one of",
+        ),
+        (
+            document("\"components\":[{\"kind\":\"analog.resistor\",\"at\":[0,0]}]"),
+            "another execution kernel",
+        ),
+        (document("\"wires\":[[0,0,1]]"), "“wires”"),
+        (document("\"wires\":[[0,0,1,\"2\"]]"), "“wires”"),
+        (document("\"simulation\":{}"), "“simulation”"),
+        (
+            document("\"symbol\":{\"shape\":1}"),
+            "Unknown property “shape”",
+        ),
+    ] {
+        let error = Circuit::from_json(&text).expect_err(&text);
+        assert!(error.contains(reason), "{text}\n→ {error}");
+    }
+}
+
+#[test]
+fn out_of_range_numbers_are_clamped_and_large_integers_keep_every_bit() {
+    let circuit = Circuit::from_json(&document(
+        r#""components":[
+            {"kind":"and","at":[0,0],"bits":900,"inputs":1,"rotation":7},
+            {"kind":"constant","at":[0,80],"bits":64,"initial":"0xfedcba9876543210"},
+            {"kind":"constant","at":[0,160],"bits":64,"initial":18446744073709551615}],
+           "wires":[[0,0,0,0],[0,0,20,0]]"#,
+    ))
+    .unwrap();
+    assert_eq!(
+        (
+            circuit.nodes[0].bits,
+            circuit.nodes[0].inputs,
+            circuit.nodes[0].rotation
+        ),
+        (64, 2, 3)
+    );
+    assert_eq!(circuit.nodes[1].initial, 0xfedc_ba98_7654_3210);
+    assert_eq!(circuit.nodes[2].initial, u64::MAX);
+    assert_eq!(circuit.wires, [Wire(Point(0, 0), Point(20, 0))]);
+    assert!(
+        circuit
+            .to_json()
+            .contains("\"initial\": \"0xfedcba9876543210\"")
+    );
+}
+
+#[test]
+fn a_saved_document_has_one_component_per_line() {
+    let text = Circuit::half_adder().to_json();
+    assert!(text.starts_with(
+        "{\n  \"format\": \"logicraft\",\n  \"version\": 1,\n  \"domain\": \"digital\",\n  \"components\": [\n    { \"kind\": \"input\", \"at\": [0, 0], \"label\": \"A\", \"initial\": 1 },\n"
+    ), "{text}");
+    assert!(
+        text.ends_with("    [260, 140, 380, 140]\n  ]\n}\n"),
+        "{text}"
+    );
+    let empty = Circuit::default().to_json();
+    assert!(
+        empty.ends_with("  \"components\": [],\n  \"wires\": []\n}\n"),
+        "{empty}"
+    );
+    assert!(serde_json::from_str::<Value>(&text).is_ok());
+}

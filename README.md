@@ -156,7 +156,7 @@ cargo bench --locked --bench execution -- --analog   # analog fixtures
 | `src/lib.rs` | Library crate with every module; the binary, the integration tests and the benchmark link against it. |
 | `src/workbench.rs`, `src/workbench/` | Editor application: menus, canvas interaction, example browser, memory editor. |
 | `src/circuit.rs`, `src/circuit_connections.rs` | Circuit model and shared connectivity. |
-| `src/format.rs` | Native `.logicraft` reader and writer. |
+| `src/format.rs`, `src/format/` | Native `.logicraft` reader and writer. |
 | `src/import.rs`, `src/import/` | Format detection and the Digital, Logisim-evolution and CircuitJS1 importers. |
 | `src/sim.rs`, `src/sim/` | Digital simulator and its three kernels, 6502 integration. |
 | `src/runtime.rs` | Clock worker and real-time pacing. |
