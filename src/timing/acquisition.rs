@@ -1,5 +1,5 @@
 use super::Capture;
-use std::{collections::VecDeque, ops::Range, sync::Arc};
+use std::{collections::VecDeque, ops::Range, sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Mode {
@@ -71,12 +71,16 @@ pub(crate) struct Sweep<T> {
     acquired_at: f64,
 }
 
+struct Afterglow<T> {
+    sweep: Sweep<T>,
+    retired_at: f64,
+}
+
 pub(super) struct Acquisition<T> {
     pub trigger: Trigger,
     pub persistence: Persistence,
-    pub visible: bool,
     pub latest: Option<Sweep<T>>,
-    pub past: VecDeque<Sweep<T>>,
+    past: VecDeque<Afterglow<T>>,
     pub digital_time_span: Option<f64>,
     last_edge: Option<(f64, f64)>,
     arm_after: Option<f64>,
@@ -88,7 +92,6 @@ impl<T> Default for Acquisition<T> {
         Self {
             trigger: Trigger::default(),
             persistence: Persistence::Off,
-            visible: false,
             latest: None,
             past: VecDeque::new(),
             digital_time_span: None,
@@ -102,6 +105,7 @@ impl<T> Default for Acquisition<T> {
 const AUTO_TIMEOUT: f64 = 0.35;
 const FADE_SECONDS: f64 = 0.75;
 const HISTORY: usize = 6;
+const FADE_RECORD_INTERVAL: f64 = FADE_SECONDS / HISTORY as f64;
 
 impl<T: Capture> Acquisition<T> {
     pub fn reset(&mut self, arm_after: Option<f64>) {
@@ -113,14 +117,26 @@ impl<T: Capture> Acquisition<T> {
         };
     }
 
-    pub fn advance(&mut self, frame: &Arc<T>, now: f64) {
-        let mode = self.trigger.mode;
-        if mode == Mode::Live {
-            return;
+    pub fn clear_persistence(&mut self) {
+        self.past.clear();
+        if self.trigger.mode == Mode::Live {
+            self.latest = None;
         }
+    }
+
+    pub fn expire_persistence(&mut self, now: f64) {
         if self.persistence == Persistence::Fade {
             self.past
-                .retain(|sweep| now - sweep.acquired_at < FADE_SECONDS);
+                .retain(|past| now - past.retired_at < FADE_SECONDS);
+        }
+    }
+
+    pub fn advance(&mut self, frame: &Arc<T>, now: f64, live_width: Option<usize>) {
+        self.expire_persistence(now);
+        let mode = self.trigger.mode;
+        if mode == Mode::Live {
+            self.advance_live(frame, now, live_width);
+            return;
         }
         if (mode != Mode::Single || self.latest.is_none())
             && !self.last_frame.ptr_eq(&Arc::downgrade(frame))
@@ -144,20 +160,74 @@ impl<T: Capture> Acquisition<T> {
                     }
                 }
                 self.last_edge = Some((frame.event_key(sweep.edge), frame.event_time(sweep.edge)));
-                if let Some(previous) = self.latest.replace(sweep)
-                    && self.persistence != Persistence::Off
-                {
-                    self.past.push_back(previous);
-                    if self.past.len() > HISTORY {
-                        self.past.pop_front();
-                    }
+                if let Some(previous) = self.latest.replace(sweep) {
+                    self.remember(previous, now);
                 }
             }
         }
-        self.visible = self
+        if mode == Mode::Auto
+            && self
+                .latest
+                .as_ref()
+                .is_some_and(|sweep| now - sweep.acquired_at >= AUTO_TIMEOUT)
+        {
+            let previous = self.latest.take().unwrap();
+            let retired_at = previous.acquired_at + AUTO_TIMEOUT;
+            self.remember(previous, retired_at);
+        }
+    }
+
+    pub fn triggered_sweep(&self) -> Option<&Sweep<T>> {
+        self.latest
+            .as_ref()
+            .filter(|_| self.trigger.mode != Mode::Live)
+    }
+
+    fn advance_live(&mut self, frame: &Arc<T>, now: f64, width: Option<usize>) {
+        if self.persistence == Persistence::Off || frame.sample_count() == 0 {
+            return;
+        }
+        let end = frame.sample_count();
+        let key = frame.event_key(end - 1);
+        let previous_key = self
             .latest
             .as_ref()
-            .is_some_and(|sweep| mode != Mode::Auto || now - sweep.acquired_at <= AUTO_TIMEOUT);
+            .map(|sweep| sweep.frame.event_key(sweep.edge));
+        if previous_key == Some(key) {
+            return;
+        }
+        if previous_key.is_some_and(|previous| key < previous) {
+            self.clear_persistence();
+        }
+        let sweep = Sweep {
+            frame: Arc::clone(frame),
+            range: end.saturating_sub(width.unwrap_or(end))..end,
+            edge: end - 1,
+            acquired_at: now,
+        };
+        if let Some(previous) = self.latest.replace(sweep) {
+            self.remember(previous, now);
+        }
+    }
+
+    fn remember(&mut self, sweep: Sweep<T>, retired_at: f64) {
+        if self.persistence == Persistence::Off {
+            return;
+        }
+        // Spread the six fading records over the fade interval. At high
+        // capture rates, six consecutive records cover only a few frames.
+        if self.persistence == Persistence::Fade
+            && self
+                .past
+                .back()
+                .is_some_and(|past| retired_at - past.retired_at < FADE_RECORD_INTERVAL)
+        {
+            return;
+        }
+        if self.past.len() == HISTORY {
+            self.past.pop_front();
+        }
+        self.past.push_back(Afterglow { sweep, retired_at });
     }
 
     fn acquire(&self, frame: &Arc<T>, now: f64) -> Option<Sweep<T>> {
@@ -222,28 +292,30 @@ impl<T: Capture> Acquisition<T> {
         found
     }
 
-    pub fn past_sweeps(&self, now: f64) -> impl Iterator<Item = (&Sweep<T>, f32)> {
-        self.past.iter().filter_map(move |sweep| {
+    pub fn past_sweeps(&self, now: f64) -> impl Iterator<Item = (&Sweep<T>, f32)> + Clone {
+        self.past.iter().filter_map(move |past| {
             let strength = match self.persistence {
                 Persistence::Off => return None,
                 Persistence::Fade => {
-                    (1.0 - (now - sweep.acquired_at) / FADE_SECONDS).clamp(0.0, 1.0) as f32
+                    (1.0 - (now - past.retired_at) / FADE_SECONDS).clamp(0.0, 1.0) as f32
                 }
                 Persistence::Hold => 1.0,
             };
-            (strength > 0.0 && self.visible).then_some((sweep, 0.42 * strength))
+            (strength > 0.0).then_some((&past.sweep, 0.62 * strength))
         })
     }
 
-    pub fn repaint_after(&self, now: f64) -> Option<std::time::Duration> {
-        if self.visible && self.persistence == Persistence::Fade && !self.past.is_empty() {
-            return Some(std::time::Duration::from_millis(40));
-        }
-        (self.visible && self.trigger.mode == Mode::Auto).then(|| {
-            std::time::Duration::from_secs_f64(
-                (AUTO_TIMEOUT - (now - self.latest.as_ref().unwrap().acquired_at)).max(0.001),
-            )
-        })
+    pub fn repaint_after(&self, now: f64, frozen: bool) -> Option<Duration> {
+        let fade = (self.persistence == Persistence::Fade && !self.past.is_empty())
+            .then_some(Duration::from_millis(40));
+        let timeout = self
+            .latest
+            .as_ref()
+            .filter(|_| !frozen && self.trigger.mode == Mode::Auto)
+            .map(|sweep| {
+                Duration::from_secs_f64((sweep.acquired_at + AUTO_TIMEOUT - now).max(0.001))
+            });
+        fade.into_iter().chain(timeout).min()
     }
 }
 
@@ -278,21 +350,21 @@ mod tests {
         capture.trigger.holdoff_ms = 8.0;
         capture.persistence = Persistence::Hold;
         let frame = digital(0, &[0, 0, 0, 1, 1, 1, 1, 0, 0]);
-        capture.advance(&frame, 0.0);
+        capture.advance(&frame, 0.0, None);
         let first = capture.latest.as_ref().unwrap();
         assert_eq!(first.range, 1..9);
         assert_eq!(first.edge - first.range.start, 2);
         let early = digital(4, &[0, 0, 0, 0, 1, 1, 0, 0, 0, 0]);
-        capture.advance(&early, 0.1);
+        capture.advance(&early, 0.1, None);
         assert!(Arc::ptr_eq(&capture.latest.as_ref().unwrap().frame, &frame));
         let later = digital(9, &[0, 0, 0, 1, 1, 1, 0, 0, 0]);
-        capture.advance(&later, 0.2);
+        capture.advance(&later, 0.2, None);
         assert!(Arc::ptr_eq(&capture.latest.as_ref().unwrap().frame, &later));
         assert_eq!(capture.past_sweeps(5.0).count(), 1);
-        capture.advance(&later, 0.3);
+        capture.advance(&later, 0.3, None);
         assert_eq!(capture.past.len(), 1);
         capture.persistence = Persistence::Fade;
-        capture.advance(&later, 1.0);
+        capture.advance(&later, 1.0, None);
         assert!(capture.past.is_empty());
     }
 
@@ -302,26 +374,80 @@ mod tests {
         capture.trigger.samples = 4;
         capture.trigger.mode = Mode::Auto;
         let first = digital(20, &[0, 0, 1, 1, 1]);
-        capture.advance(&first, 0.0);
-        assert!(capture.visible);
-        capture.advance(&first, 0.4);
-        assert!(!capture.visible);
+        capture.advance(&first, 0.0, None);
+        assert!(capture.triggered_sweep().is_some());
+        capture.advance(&first, 0.4, None);
+        assert!(capture.triggered_sweep().is_none());
         capture.trigger.mode = Mode::Single;
         capture.reset(Some(24.0));
-        capture.advance(&first, 0.5);
+        capture.advance(&first, 0.5, None);
         assert!(capture.latest.is_none());
         let second = digital(23, &[1, 0, 0, 1, 1, 1]);
-        capture.advance(&second, 0.6);
+        capture.advance(&second, 0.6, None);
         assert_eq!(capture.latest.as_ref().unwrap().edge, 3);
         let third = digital(33, &[0, 0, 1, 1, 1]);
-        capture.advance(&third, 1.0);
+        capture.advance(&third, 1.0, None);
         assert!(Arc::ptr_eq(
             &capture.latest.as_ref().unwrap().frame,
             &second
         ));
         capture.reset(Some(28.0));
-        capture.advance(&third, 1.1);
+        capture.advance(&third, 1.1, None);
         assert!(Arc::ptr_eq(&capture.latest.as_ref().unwrap().frame, &third));
+    }
+
+    #[test]
+    fn fast_live_records_keep_history_long_enough_to_fade() {
+        let mut capture = Acquisition::<SimulationFrame>::default();
+        capture.persistence = Persistence::Fade;
+        for update in 0..=120 {
+            let frame = digital(update, &[0, 1, 0, 1, 0, 1, 0, 1]);
+            capture.advance(&frame, update as f64 / 120.0, Some(4));
+        }
+        let history: Vec<_> = capture.past_sweeps(1.0).collect();
+        assert!((5..=HISTORY).contains(&history.len()));
+        assert!(
+            history
+                .iter()
+                .all(|(sweep, _)| sweep.range == (4..8) && sweep.edge == 7)
+        );
+        assert!(history.first().unwrap().1 < history.last().unwrap().1 * 0.5);
+        let newest = capture.past.back().unwrap().retired_at;
+        let latest = Arc::clone(&capture.latest.as_ref().unwrap().frame);
+        capture.advance(&latest, 1.05, Some(4));
+        assert_eq!(capture.past.back().unwrap().retired_at, newest);
+        assert!(capture.repaint_after(1.05, true).is_some());
+        capture.expire_persistence(1.8);
+        assert!(capture.past.is_empty());
+        assert!(capture.repaint_after(1.8, true).is_none());
+    }
+
+    #[test]
+    fn auto_analog_sweep_glows_after_rolling_view_returns() {
+        let frame = Arc::new(Sample {
+            trace: [-1.0, -1.0, 1.0, 2.0, 1.0]
+                .into_iter()
+                .enumerate()
+                .map(|(i, value)| TraceRow {
+                    time: i as f64 * 1e-3,
+                    values: [Some(value), None, None, None],
+                })
+                .collect(),
+            ..Sample::default()
+        });
+        let mut capture = Acquisition::<Sample>::default();
+        capture.trigger.mode = Mode::Auto;
+        capture.trigger.samples = 4;
+        capture.persistence = Persistence::Fade;
+        capture.advance(&frame, 0.0, None);
+        assert!(capture.triggered_sweep().is_some());
+        capture.advance(&frame, 0.4, None);
+        assert!(capture.triggered_sweep().is_none());
+        let (sweep, opacity) = capture.past_sweeps(0.4).next().unwrap();
+        assert_eq!(sweep.edge, 2);
+        assert!(opacity > 0.5);
+        assert!(capture.past_sweeps(0.8).next().unwrap().1 < opacity);
+        assert!(capture.past_sweeps(1.1).next().is_none());
     }
 
     #[test]
@@ -354,7 +480,7 @@ mod tests {
                 .collect(),
             ..Sample::default()
         });
-        capture.advance(&sample, 0.0);
+        capture.advance(&sample, 0.0, None);
         let sweep = capture.latest.as_ref().unwrap();
         assert_eq!(sweep.edge, 8);
         assert_eq!(sweep.range, 7..11);

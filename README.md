@@ -39,6 +39,7 @@ Then:
 | Analog editor, solver, component library and verification | [docs/analog.md](docs/analog.md) |
 | Oscilloscope: current features and roadmap | [docs/oscilloscope.md](docs/oscilloscope.md) |
 | Native file format and importers | [docs/file-format.md](docs/file-format.md) |
+| Logisim-evolution 5.1.0 fixes and feature comparison | [docs/logisim-5.1-review.md](docs/logisim-5.1-review.md) |
 | Paused-editor CPU and memory profile | [docs/editor-performance.md](docs/editor-performance.md) |
 | Provenance and licence of the analog examples | [examples/analog/README.md](examples/analog/README.md) |
 

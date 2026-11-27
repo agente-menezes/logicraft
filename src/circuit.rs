@@ -785,7 +785,7 @@ impl Kind {
             Self::Splitter => "Split a bus into smaller groups or join groups into one bus.",
             Self::Tunnel => "Connect wires that have the same tunnel name.",
             Self::SevenSegment => {
-                "Drive each of the seven segments and the decimal point separately."
+                "Drive the segments and optional decimal point with individual pins or one bus."
             }
             Self::HexDisplay => {
                 "Show a hexadecimal digit from four bits, with a separate decimal point."
@@ -1005,6 +1005,7 @@ pub struct Node {
     pub pin_layout: PinLayout,
     pub invert_output: bool,
     pub initial: u64,
+    pub remember_dip: bool,
     pub high_z: bool,
     pub three_state: bool,
     pub bidirectional: Option<bool>,
@@ -1120,6 +1121,7 @@ impl Node {
             pin_layout: PinLayout::Default,
             invert_output: kind == Kind::StartupReset,
             initial: u64::from(kind == Kind::Constant),
+            remember_dip: false,
             high_z: false,
             three_state: false,
             bidirectional: None,

@@ -781,26 +781,27 @@ impl Workbench {
             .trigger_index()
             .map(|index| sample.trace[index].time);
         let now = ui.input(|input| input.time);
-        let past = self.analog_timing_view.past_sweeps(now);
         let scope = AnalogSweep {
             sample: &sample,
             range: range.clone(),
-            trigger_time,
+            anchor: sample.trace[self.analog_timing_view.persistence_anchor(&range)].time,
         };
+        let past = self.analog_timing_view.past_sweeps(now).map(|(sweep, opacity)| {
+            (
+                AnalogSweep {
+                    sample: &sweep.frame,
+                    range: sweep.range.clone(),
+                    anchor: sweep.frame.trace[sweep.edge].time,
+                },
+                opacity,
+            )
+        });
         if !voltages.is_empty() && !currents.is_empty() {
             let middle = plot.center().y;
             let voltage_plot = Rect::from_min_max(plot.min, pos2(plot.right(), middle - 5.0));
             let current_plot = Rect::from_min_max(pos2(plot.left(), middle + 5.0), plot.max);
-            draw_scope_band(painter, voltage_plot, &scope, &voltages, "V", x, past);
-            draw_scope_band(
-                painter,
-                current_plot,
-                &scope,
-                &currents,
-                "A",
-                x,
-                self.analog_timing_view.past_sweeps(now),
-            );
+            draw_scope_band(painter, voltage_plot, &scope, &voltages, "V", x, past.clone());
+            draw_scope_band(painter, current_plot, &scope, &currents, "A", x, past);
         } else if currents.is_empty() {
             draw_scope_band(painter, plot, &scope, &voltages, "V", x, past);
         } else {
@@ -875,10 +876,11 @@ fn scope_slots(channels: &[(usize, &TraceChannel)], unit: &str) -> Vec<usize> {
         .collect()
 }
 
+#[derive(Clone)]
 struct AnalogSweep<'a> {
     sample: &'a Sample,
     range: std::ops::Range<usize>,
-    trigger_time: Option<f64>,
+    anchor: f64,
 }
 
 fn draw_scope_band<'a>(
@@ -888,11 +890,12 @@ fn draw_scope_band<'a>(
     slots: &[usize],
     unit: &str,
     x: impl Fn(f64) -> f32,
-    past: impl Iterator<Item = (&'a timing::Sweep<Sample>, f32)>,
+    past: impl Iterator<Item = (AnalogSweep<'a>, f32)> + Clone,
 ) {
-    let rows = || scope.sample.trace.range(scope.range.clone());
     let (mut low, mut high) = (0.0_f64, 0.0_f64);
-    for row in rows() {
+    let current = scope.sample.trace.range(scope.range.clone());
+    let history = past.clone().flat_map(|(sweep, _)| sweep.sample.trace.range(sweep.range));
+    for row in current.chain(history) {
         for &slot in slots {
             if let Some(value) = row.values[slot] {
                 low = low.min(value);
@@ -931,11 +934,12 @@ fn draw_scope_band<'a>(
         painter.hline(plot.x_range(), y(0.0), Stroke::new(1.0, DIM));
     }
     let painter = painter.with_clip_rect(plot);
-    let paint_rows = |sample: &Sample, range: std::ops::Range<usize>, offset: f64, opacity: f32| {
+    let paint_rows = |sweep: &AnalogSweep<'_>, opacity: f32, width: f32| {
+        let offset = scope.anchor - sweep.anchor;
         for &slot in slots {
-            let stroke = Stroke::new(1.6, CHANNEL_COLORS[slot].gamma_multiply(opacity));
+            let stroke = Stroke::new(width, CHANNEL_COLORS[slot].gamma_multiply(opacity));
             let mut line = Vec::new();
-            for row in sample.trace.range(range.clone()) {
+            for row in sweep.sample.trace.range(sweep.range.clone()) {
                 if let Some(value) = row.values[slot] {
                     line.push(pos2(x(row.time + offset), y(value)));
                 } else if !line.is_empty() {
@@ -945,13 +949,10 @@ fn draw_scope_band<'a>(
             paint_scope_line(&painter, line, stroke);
         }
     };
-    if let Some(trigger) = scope.trigger_time {
-        for (sweep, opacity) in past {
-            let offset = trigger - sweep.frame.trace[sweep.edge].time;
-            paint_rows(&sweep.frame, sweep.range.clone(), offset, opacity);
-        }
+    for (sweep, opacity) in past {
+        paint_rows(&sweep, opacity, 2.4);
     }
-    paint_rows(scope.sample, scope.range.clone(), 0.0, 1.0);
+    paint_rows(scope, 1.0, 1.6);
 }
 
 fn paint_scope_line(painter: &Painter, line: Vec<Pos2>, stroke: Stroke) {
@@ -1029,6 +1030,46 @@ pub(super) fn rc_example() -> (Circuit, Point, Point) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analog_afterglow_preserves_the_scale_of_earlier_peaks() {
+        let sample = |values: [f64; 3], start: f64| Sample {
+            trace: values
+                .into_iter()
+                .enumerate()
+                .map(|(i, value)| crate::analog::TraceRow {
+                    time: start + i as f64,
+                    values: [Some(value), None, None, None],
+                })
+                .collect(),
+            ..Sample::default()
+        };
+        let live = sample([0.0, 0.0, 0.0], 10.0);
+        let previous = sample([0.0, 5.0, 0.0], 0.0);
+        let plot = Rect::from_min_max(pos2(100.0, 40.0), pos2(300.0, 150.0));
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let current = AnalogSweep { sample: &live, range: 0..3, anchor: 12.0 };
+            let history = AnalogSweep { sample: &previous, range: 0..3, anchor: 2.0 };
+            draw_scope_band(
+                ui.painter(),
+                plot,
+                &current,
+                &[0],
+                "V",
+                |time| egui::lerp(plot.x_range(), ((time - 10.0) / 2.0) as f32),
+                std::iter::once((history, 0.4)),
+            );
+        });
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|entry| matches!(
+            &entry.shape,
+            egui::Shape::Path(path) if path.stroke.width == 2.4
+                && path.points.iter().all(|&point| plot.contains(point))
+                && (path.points[1].x - plot.center().x).abs() < 0.01
+                && path.points[1].y < plot.center().y
+        )));
+    }
 
     #[test]
     fn both_scopes_restore_docked_height_and_analog_cursors_freeze_samples() {

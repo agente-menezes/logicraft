@@ -5,8 +5,8 @@ use crate::paint::{
 };
 use eframe::egui::emath::GuiRounding;
 use eframe::egui::{
-    self, Align, Align2, Color32, Context, FontId, Frame, Id, Layout, Margin, Pos2, Rect, Response,
-    RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    self, Align, Align2, Color32, Context, FontId, Frame, Id, Layout, Margin, Painter, Pos2, Rect,
+    Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
 pub(crate) fn visible_rows(
@@ -31,6 +31,65 @@ pub(crate) fn visible_rows(
         draw(ui, row);
     }
     skip(ui, count - end);
+}
+
+/// Fit equally sized tabs before moving the excess into the menu.
+/// Inspired by Craft UI's tab fitting policy for keeping the selected tab visible.
+pub(crate) struct TabStrip {
+    pub width: f32,
+    pub visible: usize,
+    pub hidden: usize,
+    promoted: Option<usize>,
+}
+
+impl TabStrip {
+    pub fn fit(count: usize, active: usize, available: f32, overflow_space: f32) -> Self {
+        const PREFERRED_WIDTH: f32 = 126.0;
+        const MIN_WIDTH: f32 = 92.0;
+        let available = available.max(0.0);
+        if count == 0 {
+            return Self {
+                width: 0.0,
+                visible: 0,
+                hidden: 0,
+                promoted: None,
+            };
+        }
+        let overflow = count > 1 && available < count as f32 * MIN_WIDTH;
+        let budget = if overflow {
+            (available - overflow_space).max(0.0)
+        } else {
+            available
+        };
+        let visible = if overflow {
+            ((budget / MIN_WIDTH) as usize).clamp(1, count)
+        } else {
+            count
+        };
+        Self {
+            width: (budget / visible as f32).min(PREFERRED_WIDTH),
+            visible,
+            hidden: count - visible,
+            promoted: (active >= visible && active < count).then_some(active),
+        }
+    }
+
+    pub fn visible_index(&self, slot: usize) -> usize {
+        if slot + 1 == self.visible {
+            self.promoted.unwrap_or(slot)
+        } else {
+            slot
+        }
+    }
+
+    pub fn hidden_index(&self, row: usize) -> usize {
+        if let Some(active) = self.promoted {
+            let index = self.visible - 1 + row;
+            index + usize::from(index >= active)
+        } else {
+            self.visible + row
+        }
+    }
 }
 
 pub(crate) fn panel_frame(fill: Color32, x: i8, y: i8) -> Frame {
@@ -67,6 +126,17 @@ pub(crate) fn property_row(ui: &mut Ui, title: &str, edit: impl FnOnce(&mut Ui))
     });
 }
 
+pub(crate) fn focus_outline(painter: &Painter, rect: Rect, response: &Response) {
+    if response.enabled() && response.has_focus() && rect.width() > 4.0 && rect.height() > 4.0 {
+        painter.rect_stroke(
+            rect.shrink(1.0),
+            5.0,
+            Stroke::new(1.0, MINT),
+            StrokeKind::Inside,
+        );
+    }
+}
+
 pub(crate) fn bar_button(
     ui: &mut Ui,
     symbol: Icon,
@@ -88,6 +158,7 @@ pub(crate) fn bar_button_sized(
     enabled: bool,
     tip: &str,
 ) -> Response {
+    let enabled = enabled && ui.is_enabled();
     let (rect, response) = ui.allocate_exact_size(
         size,
         if enabled {
@@ -136,7 +207,10 @@ pub(crate) fn bar_button_sized(
             if selected { MINT } else { TEXT },
         );
     }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tip));
+    focus_outline(p, rect, &response);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, selected, tip)
+    });
     response.on_hover_text(tip)
 }
 

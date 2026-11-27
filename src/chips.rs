@@ -27,7 +27,7 @@ enum Function {
     Decoder,
     Mux,
     Register,
-    SerialLatch,
+    SerialLatch { tri_state: bool },
     Buffer,
     Transceiver { invert: bool },
     Adder,
@@ -83,7 +83,7 @@ impl Chip {
                 Self::CATEGORIES[1]
             }
             Function::Adder => Self::CATEGORIES[2],
-            Function::Register | Function::SerialLatch => Self::CATEGORIES[3],
+            Function::Register | Function::SerialLatch { .. } => Self::CATEGORIES[3],
         }
     }
 
@@ -96,7 +96,7 @@ impl Chip {
             Function::Decoder => Kind::Decoder,
             Function::Mux => Kind::Mux,
             Function::Register => Kind::Register,
-            Function::SerialLatch => Kind::ShiftRegister,
+            Function::SerialLatch { .. } => Kind::ShiftRegister,
             Function::Buffer => Kind::Driver,
             Function::Transceiver { invert: true } => Kind::Not,
             Function::Transceiver { invert: false } => Kind::Splitter,
@@ -105,8 +105,9 @@ impl Chip {
     }
 
     pub fn datasheet(&self) -> String {
-        if matches!(self.function, Function::SerialLatch) {
-            return "https://www.ti.com/lit/ds/symlink/sn74hc595.pdf".into();
+        if let Function::SerialLatch { tri_state } = self.function {
+            let suffix = if tri_state { 595 } else { 594 };
+            return format!("https://www.ti.com/lit/ds/symlink/sn74hc{suffix}.pdf");
         }
         let suffix = self.number.strip_prefix("74").expect("74xx catalog part");
         let suffix = if suffix == "86" { "86a" } else { suffix };
@@ -133,8 +134,11 @@ impl Chip {
             Function::Register => {
                 "A rising clock edge stores all four D inputs. Each channel provides Q and its inverse. Driving the shared clear low resets Q immediately."
             }
-            Function::SerialLatch => {
+            Function::SerialLatch { tri_state: true } => {
                 "SRCLK shifts SER into the eight-bit register. RCLK copies it to the storage register. SRCLR low clears the shift register. OE high disconnects QA–QH and QH′ remains driven."
+            }
+            Function::SerialLatch { tri_state: false } => {
+                "SRCLK shifts SER into the eight-bit register. RCLK copies it to QA–QH. SRCLR low clears only the shift register, and RCLR low clears only QA–QH. QH′ provides the serial output for cascading."
             }
             Function::Buffer => {
                 "Each active-low enable controls four channels. With the enable low, each output follows its input. With it high, those outputs disconnect from the bus."
@@ -158,7 +162,7 @@ impl Chip {
             Function::Decoder => builder.decoder(),
             Function::Mux => builder.multiplexer(),
             Function::Register => builder.register(),
-            Function::SerialLatch => builder.serial_latch(),
+            Function::SerialLatch { tri_state } => builder.serial_latch(tri_state),
             Function::Buffer => builder.buffer(),
             Function::Transceiver { invert } => builder.transceiver(invert),
             Function::Adder => builder.adder(),
@@ -214,7 +218,7 @@ pub const CATALOG: &[Chip] = &[
         "74HC595",
         "8-bit shift and storage register with tri-state outputs",
         16,
-        Function::SerialLatch,
+        Function::SerialLatch { tri_state: true },
     ),
     Chip::new("74244", "Octal tri-state buffer", 20, Function::Buffer),
     Chip::new(
@@ -229,6 +233,12 @@ pub const CATALOG: &[Chip] = &[
         "Octal inverting bus transceiver",
         20,
         Function::Transceiver { invert: true },
+    ),
+    Chip::new(
+        "74594",
+        "8-bit shift and storage register with separate clears",
+        16,
+        Function::SerialLatch { tri_state: false },
     ),
 ];
 
@@ -397,19 +407,25 @@ impl ChipBuilder {
         self.place(driver, &[data, enable])[0]
     }
 
-    fn serial_latch(&mut self) {
+    fn serial_latch(&mut self, tri_state: bool) {
         let mut serial = self.input(14, "SER");
         let shift = self.input(11, "SRCLK");
         let latch = self.input(12, "RCLK");
         let clear = self.input(10, "~SRCLR");
-        let disable = self.input(13, "~OE");
+        let control = self.input(13, if tri_state { "~OE" } else { "~RCLR" });
         let ground = self.part(Kind::Ground, 1, &[])[0];
         for (pin, bit) in [15, 1, 2, 3, 4, 5, 6, 7].into_iter().zip('A'..='H') {
             let mut shift_bit = Node::new(Kind::DffAsync, Point::default(), "");
             shift_bit.async_invert = 8;
             serial = self.place(shift_bit, &[ground, serial, shift, clear])[0];
-            let value = self.part(Kind::Dff, 1, &[serial, latch])[0];
-            let driven = self.tri_state(value, disable, true, false);
+            let driven = if tri_state {
+                let value = self.part(Kind::Dff, 1, &[serial, latch])[0];
+                self.tri_state(value, control, true, false)
+            } else {
+                let mut storage = Node::new(Kind::DffAsync, Point::default(), "");
+                storage.async_invert = 8;
+                self.place(storage, &[ground, serial, latch, control])[0]
+            };
             self.output(pin, format!("Q{bit}"), driven);
         }
         self.output(9, "QH′", serial);
