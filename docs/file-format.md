@@ -70,12 +70,12 @@ Saving writes a temporary file in the target folder, syncs it, and renames it ov
 
 ### Compatibility
 
-Two tests in `src/format.rs` pin the schema:
+`tests/fixtures/format/defaults-v1.jsonl` lists every property of every kind at its default. The test `defaults_and_kind_identifiers_match_the_pinned_schema` in `src/format.rs` compares it with the current build:
 
-- `kind_identifiers_are_unique_and_pinned` fails when a `Kind` variant is renamed, added or removed.
-- `defaults_are_pinned` fails when a component default or field changes. Omitted properties mean "default", so a changed default changes the meaning of existing files.
+- A changed default, a renamed or removed kind, or a renamed or removed property fails. Omitted properties mean "default", so each of these changes the meaning of existing files and needs a `version` bump with a migration.
+- A new kind or property asks for the fixture to be extended: run the tests once with `LOGICRAFT_UPDATE_FIXTURES=1`.
 
-Either failure requires a `version` bump with a migration, or a deliberate update of the pinned hash when only new kinds or fields were added.
+Spellings written by earlier builds of version 1 are still read: `"element": "DriverInvSel"` on a driver (now `selectActiveLow`) and upper-case layout names in a subcircuit's `symbol`.
 
 ## Importers
 
