@@ -1,6 +1,8 @@
-use crate::circuit::{Circuit, Kind, Pin, Point};
+use crate::circuit::{Circuit, Kind, Node, Pin, Point, Signal};
 use crate::paint::{self, View};
-use eframe::egui::{Mesh, Pos2, Rect, Vec2, pos2, vec2};
+use eframe::egui::emath::TSTransform;
+use eframe::egui::epaint::{TessellationOptions, Tessellator};
+use eframe::egui::{self, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -41,7 +43,13 @@ pub struct Scene {
     part_index: BoundsIndex,
     wire_index: BoundsIndex,
     junction_index: BoundsIndex,
-    map: RefCell<Option<(Rect, Arc<Mesh>)>>,
+    map: RefCell<Option<MapMesh>>,
+}
+
+struct MapMesh {
+    projection: TSTransform,
+    pixels_per_point: f32,
+    mesh: Arc<Mesh>,
 }
 
 impl Scene {
@@ -143,20 +151,35 @@ impl Scene {
         self.junction_index.candidates(area, self.junctions.len())
     }
 
-    pub fn map_mesh(&self, circuit: &Circuit, inner: Rect, view: &View) -> Arc<Mesh> {
+    pub fn map_mesh(&self, painter: &Painter, circuit: &Circuit, view: &View) -> Arc<Mesh> {
+        let pixels_per_point = painter.pixels_per_point();
+        let projection = TSTransform::new(view.origin.to_vec2(), view.zoom);
         let mut cached = self.map.borrow_mut();
-        if let Some((bounds, mesh)) = &*cached
-            && *bounds == inner
+        if let Some(entry) = &*cached
+            && entry.projection == projection
+            && entry.pixels_per_point == pixels_per_point
         {
-            return Arc::clone(mesh);
+            return Arc::clone(&entry.mesh);
         }
         let mut mesh = Mesh::default();
         let wire_stride = circuit.wires.len().div_ceil(1500).max(1);
         let node_stride = self.parts.len().div_ceil(1000).max(1);
+        // Once a grid interval is only a couple of points wide, internal
+        // symbol details run together. Keep the same scale in the dense view.
+        let detailed = view.zoom * crate::circuit::GRID as f32 >= 2.0 || self.parts.len() <= 64;
+        let nodes = circuit.nodes.iter().step_by(node_stride);
+        if detailed {
+            map_symbols(
+                painter,
+                nodes.clone().filter(|node| node.kind == Kind::Rectangle),
+                projection,
+                &mut mesh,
+            );
+        }
         for wire in circuit.wires.iter().step_by(wire_stride) {
             let from = view.at(wire.0);
             let to = view.at(wire.1);
-            let normal = (to - from).normalized().rot90() * 0.5;
+            let normal = (to - from).normalized().rot90() * 0.35;
             let base = mesh.vertices.len() as u32;
             for point in [from + normal, to + normal, to - normal, from - normal] {
                 mesh.colored_vertex(point, paint::DIM);
@@ -164,12 +187,73 @@ impl Scene {
             mesh.add_triangle(base, base + 1, base + 2);
             mesh.add_triangle(base, base + 2, base + 3);
         }
-        for part in self.parts.iter().step_by(node_stride) {
-            mesh.add_colored_rect(view.project_rect(part.body).expand(0.65), paint::BLUE);
+        if detailed {
+            map_symbols(
+                painter,
+                nodes.filter(|node| !matches!(node.kind, Kind::Rectangle | Kind::Note)),
+                projection,
+                &mut mesh,
+            );
+        } else {
+            for (node, part) in circuit.nodes.iter().zip(&self.parts).step_by(node_stride) {
+                if !matches!(node.kind, Kind::Rectangle | Kind::Note) {
+                    mesh.add_colored_rect(view.project_rect(part.body), paint::BLUE);
+                }
+            }
         }
         let mesh = Arc::new(mesh);
-        *cached = Some((inner, Arc::clone(&mesh)));
+        *cached = Some(MapMesh {
+            projection,
+            pixels_per_point,
+            mesh: Arc::clone(&mesh),
+        });
         mesh
+    }
+}
+
+fn map_symbols<'a>(
+    painter: &Painter,
+    nodes: impl Iterator<Item = &'a Node>,
+    projection: TSTransform,
+    mesh: &mut Mesh,
+) {
+    let mut nodes = nodes.peekable();
+    if nodes.peek().is_none() {
+        return;
+    }
+    let ctx = painter.ctx();
+    let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("map symbol capture"));
+    let capture = Painter::new(ctx.clone(), layer, Rect::EVERYTHING);
+    let unit = View {
+        origin: Pos2::ZERO,
+        zoom: 1.0,
+    };
+    // Render at unit scale, then project the finished shapes. Drawing directly
+    // at map zoom would apply the canvas's minimum sizes for strokes and pins.
+    for node in nodes {
+        if matches!(node.kind, Kind::Analog(_)) {
+            paint::analog_node(&capture, &unit, node, false, node.initial, None, |_, _| {
+                (paint::MUTED, None)
+            });
+        } else {
+            paint::node(&capture, &unit, node, Signal::Z, false, false, |_| Signal::Z);
+        }
+    }
+    let list = ctx.graphics_mut(|layers| std::mem::take(layers.entry(layer)));
+    let options = TessellationOptions {
+        round_line_segments_to_pixels: false,
+        round_rects_to_pixels: false,
+        prerasterized_discs: false,
+        ..Default::default()
+    };
+    let mut tessellator = Tessellator::new(painter.pixels_per_point(), options, [1, 1], vec![]);
+    for entry in list.all_entries() {
+        if matches!(entry.shape, Shape::Text(_)) {
+            continue;
+        }
+        let mut shape = entry.shape.clone();
+        shape.transform(projection);
+        tessellator.tessellate_shape(shape, mesh);
     }
 }
 
@@ -288,6 +372,63 @@ impl DoubleEndedIterator for Candidates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_map_reuses_symbol_geometry_and_invalidates_on_rescale() {
+        let mut circuit = Circuit::analog_circuit();
+        circuit.nodes.push(Node::new(
+            Kind::Analog(crate::analog::Part::OpAmp),
+            Point(40, 40),
+            "Amplifier",
+        ));
+        let scene = Scene::new(&circuit);
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut view = View {
+                origin: pos2(20.0, 20.0),
+                zoom: 0.25,
+            };
+            let mesh = scene.map_mesh(ui.painter(), &circuit, &view);
+            assert!(mesh.vertices.len() > 4);
+            assert!(mesh.is_valid());
+            assert!(Arc::ptr_eq(
+                &mesh,
+                &scene.map_mesh(ui.painter(), &circuit, &view)
+            ));
+            view.zoom *= 2.0;
+            let larger = scene.map_mesh(ui.painter(), &circuit, &view);
+            assert!(!Arc::ptr_eq(&mesh, &larger));
+            assert!(larger.calc_bounds().width() > mesh.calc_bounds().width());
+        });
+        output.textures_delta.clear();
+        // Captured world-size text and shapes must never leak onto the canvas.
+        assert!(output.shapes.is_empty());
+    }
+
+    #[test]
+    fn dense_navigation_map_does_not_pad_component_sizes() {
+        let mut circuit = Circuit::default();
+        for index in 0..65 {
+            let kind = if index % 2 == 0 { Kind::Input } else { Kind::And };
+            circuit.nodes.push(Node::new(kind, Point(index * 80, 0), ""));
+        }
+        let scene = Scene::new(&circuit);
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let view = View {
+                origin: pos2(20.0, 20.0),
+                zoom: 0.05,
+            };
+            let mesh = scene.map_mesh(ui.painter(), &circuit, &view);
+            assert_eq!(mesh.vertices.len(), scene.parts.len() * 4);
+            for (vertices, part) in mesh.vertices.chunks_exact(4).zip(&scene.parts) {
+                let positions = [vertices[0].pos, vertices[1].pos, vertices[2].pos, vertices[3].pos];
+                let actual = Rect::from_points(&positions);
+                assert_eq!(actual, view.project_rect(part.body));
+            }
+        });
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn spatial_candidates_preserve_order_and_include_crossing_geometry() {

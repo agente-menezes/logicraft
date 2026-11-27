@@ -1,5 +1,6 @@
 use crate::analog::{Part as AnalogPart, format_quantity};
 use crate::circuit::{ButtonMode, GRID, Kind, Node, NumberFormat, Point, Signal};
+use crate::displays::BusSide;
 use crate::keypad::{KEY_BITS, KEYS, key_cell};
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
@@ -288,14 +289,7 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
         3 * GRID
     };
     if node.kind.display() {
-        let scale = node.display.scale();
-        return (
-            Point(
-                (70.0 - 80.0 * scale).round() as i32,
-                (139.0 - 139.0 * scale).round() as i32,
-            ),
-            Point(70, 139),
-        );
+        return node.display.body();
     }
     if node.kind == Kind::BusTransceiver {
         return (
@@ -543,6 +537,14 @@ fn analog_body_bounds(node: &Node, part: AnalogPart) -> (Point, Point) {
         .collect::<Vec<_>>();
     let [a, b] = [pins[0], pins[1]];
     let midpoint = (a + b) * 0.5;
+    if matches!(part, AnalogPart::OpAmp | AnalogPart::Comparator) {
+        let symbol = AmplifierSymbol::new([a.to_pos2(), b.to_pos2(), pins[2].to_pos2()], 1.0);
+        let bounds = Rect::from_points(&symbol.triangle).expand(2.0);
+        return (
+            Point(bounds.min.x.floor() as i32, bounds.min.y.floor() as i32),
+            Point(bounds.max.x.ceil() as i32, bounds.max.y.ceil() as i32),
+        );
+    }
     let (min, max) = if part.terminals() == 2 || part == AnalogPart::Potentiometer {
         let delta = b - a;
         let length = delta.length();
@@ -576,9 +578,7 @@ fn analog_body_bounds(node: &Node, part: AnalogPart) -> (Point, Point) {
         let margin = vec2(4.0, 4.0);
         (min.to_vec2() - margin, max.to_vec2() + margin)
     } else {
-        let center = if matches!(part, AnalogPart::OpAmp | AnalogPart::Comparator) {
-            (midpoint + pins[2]) * 0.5
-        } else if part.transistor() {
+        let center = if part.transistor() {
             a + ((b + pins[2]) * 0.5 - a) * 0.52
         } else {
             pins.iter().fold(Vec2::ZERO, |sum, pin| sum + *pin) / pins.len() as f32
@@ -1000,11 +1000,18 @@ pub fn node(
             .lit(kind, |i| pin_signal(node.transform(pins[i].offset)));
         painter.rect(bbox, 4.0, BG, Stroke::new(1.2, BORDER), StrokeKind::Inside);
         segment_art(painter, node, view, bits, dot, on_color);
-        for pin in pins {
+        let (Point(left, top), Point(right, bottom)) = local_bounds(node);
+        for (index, pin) in pins.into_iter().enumerate() {
             let Point(x, y) = pin.offset;
-            let (Point(left, top), Point(right, bottom)) = local_bounds(node);
-            let target_y = if y == 0 { top } else { bottom };
-            let other = map(x.clamp(left, right), target_y);
+            let side = if index == 0 { node.display.bus_side } else { None };
+            let target = match side {
+                Some(BusSide::Left) => Point(left, y),
+                Some(BusSide::Right) => Point(right, y),
+                Some(BusSide::Top) => Point(x, top),
+                Some(BusSide::Bottom) => Point(x, bottom),
+                None => Point(x.clamp(left, right), if y == 0 { top } else { bottom }),
+            };
+            let other = map(target.0, target.1);
             painter.line_segment([map(x, y), other], outline);
         }
     } else if kind == Kind::PowerCheck {
@@ -2079,6 +2086,7 @@ pub enum Icon {
     Speaker,
     Minus,
     Plus,
+    More,
 }
 
 pub fn icon(p: &Painter, center: Pos2, size: f32, color: Color32, icon: Icon) {
@@ -2308,6 +2316,11 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, color: Color32, icon: Icon) {
             line(&[(-0.19, -0.02), (0.0, 0.18), (0.19, -0.02)]);
             line(&[(-0.35, 0.08), (-0.35, 0.36), (0.35, 0.36), (0.35, 0.08)]);
         }
+        More => {
+            for x in [-0.25, 0.0, 0.25] {
+                p.circle_filled(v(x, 0.0), size * 0.085, color);
+            }
+        }
         Minus | Plus => {
             line(&[(-0.35, 0.0), (0.35, 0.0)]);
             if matches!(icon, Plus) {
@@ -2375,11 +2388,13 @@ fn segment_art(painter: &Painter, node: &Node, view: &View, bits: u16, dot: bool
         ];
         painter.add(Shape::convex_polygon(polygon, fill, Stroke::NONE));
     }
-    painter.circle_filled(
-        project(pos2(0.91, 0.90)),
-        (3.1 * scale * view.zoom).max(1.0),
-        if dot { on } else { off },
-    );
+    if node.kind != Kind::SevenSegment || node.display.decimal_point {
+        painter.circle_filled(
+            project(pos2(0.91, 0.90)),
+            (3.1 * scale * view.zoom).max(1.0),
+            if dot { on } else { off },
+        );
+    }
 }
 
 pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
@@ -2911,6 +2926,43 @@ mod tests {
     }
 
     #[test]
+    fn amplifier_symbol_routes_to_the_original_pins_in_every_orientation() {
+        let view = View {
+            origin: pos2(170.0, 130.0),
+            zoom: 1.5,
+        };
+        for part in [AnalogPart::OpAmp, AnalogPart::Comparator] {
+            let mut node = Node::new(Kind::Analog(part), Point(0, 0), "");
+            node.analog
+                .set_geometry(part, &[Point(-10, -25), Point(0, 20), Point(90, 8)]);
+            for mirrored in [false, true] {
+                node.mirrored = mirrored;
+                for rotation in 0..4 {
+                    node.rotation = rotation;
+                    let pins: Vec<_> = node
+                        .positioned_pins()
+                        .map(|(_, point)| view.at(point))
+                        .collect();
+                    let symbol = AmplifierSymbol::new([pins[0], pins[1], pins[2]], view.zoom);
+                    let bounds = node_rect(&view, &node);
+                    assert!(symbol.triangle.iter().all(|point| bounds.contains(*point)));
+                    assert!((symbol.inputs[1] - symbol.inputs[0]).dot(pins[1] - pins[0]) > 0.0);
+                    let contacts = [symbol.inputs[0], symbol.inputs[1], symbol.triangle[2]];
+                    for (&pin, contact) in pins.iter().zip(contacts) {
+                        let route = symbol.route(pin, contact);
+                        assert_eq!(route[0], pin);
+                        assert_eq!(route[3], contact);
+                        assert!(route.windows(2).all(|leg| {
+                            let delta = leg[1] - leg[0];
+                            delta.x.abs() < 0.001 || delta.y.abs() < 0.001
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn canvas_backgrounds_share_grid_alignment_and_none_stays_plain() {
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(70.0, 70.0));
@@ -3261,12 +3313,23 @@ mod tests {
 pub const ELECTRON_SPACING: f32 = 16.0;
 
 pub fn electron_dots(painter: &Painter, [start, end]: [Pos2; 2], phase: f32) {
-    let delta = end - start;
-    let length = delta.length();
-    if length < 2.0 {
-        return;
+    let length = start.distance(end);
+    if length >= 2.0 {
+        // Fit a whole animation cycle on a single short lead.
+        let spacing = ELECTRON_SPACING.min(length);
+        let offset = (phase / ELECTRON_SPACING).rem_euclid(1.0) * spacing;
+        spaced_electrons(painter, [start, end], length, offset, spacing);
     }
-    let axis = delta / length;
+}
+
+fn spaced_electrons(
+    painter: &Painter,
+    [start, end]: [Pos2; 2],
+    length: f32,
+    offset: f32,
+    spacing: f32,
+) {
+    let axis = (end - start) / length;
     let clip = painter.clip_rect().expand(3.0);
     let projection = [
         clip.left_top(),
@@ -3283,10 +3346,7 @@ pub fn electron_dots(painter: &Painter, [start, end]: [Pos2; 2], phase: f32) {
         .into_iter()
         .fold(f32::NEG_INFINITY, f32::max)
         .min(length);
-    // On a short lead, fit one full cycle to its length so it always has a dot.
-    let spacing = ELECTRON_SPACING.min(length);
-    let phase = (phase / ELECTRON_SPACING).rem_euclid(1.0) * spacing;
-    let mut distance = phase + ((min - phase) / spacing).ceil() * spacing;
+    let mut distance = offset + ((min - offset) / spacing).ceil() * spacing;
     while distance <= max && distance < length {
         let pos = start + axis * distance;
         if clip.contains(pos) {
@@ -3307,6 +3367,28 @@ impl AnalogLead {
         painter.line_segment(points, self.stroke);
         if let Some(phase) = self.phase {
             electron_dots(painter, points, phase);
+        }
+    }
+
+    fn draw_route(self, painter: &Painter, route: [Pos2; 4]) {
+        let segments = [
+            [route[0], route[1]],
+            [route[1], route[2]],
+            [route[2], route[3]],
+        ];
+        let lengths = segments.map(|[a, b]| a.distance(b));
+        let spacing = ELECTRON_SPACING.min(lengths.iter().sum());
+        let mut offset = self
+            .phase
+            .map(|phase| (phase / ELECTRON_SPACING).rem_euclid(1.0) * spacing);
+        for (segment, length) in segments.into_iter().zip(lengths) {
+            if length > 0.0 {
+                painter.line_segment(segment, self.stroke);
+                if let Some(offset) = &mut offset {
+                    spaced_electrons(painter, segment, length, *offset, spacing);
+                    *offset -= length;
+                }
+            }
         }
     }
 }
@@ -3665,6 +3747,8 @@ pub fn analog_node(
         std::borrow::Cow::Borrowed(node.label.as_str())
     } else if part == AnalogPart::Spdt && throws > 2 {
         std::borrow::Cow::Owned(format!("SP{throws}T"))
+    } else if part == AnalogPart::OpAmp {
+        std::borrow::Cow::Borrowed("Op amp")
     } else {
         std::borrow::Cow::Borrowed(part.symbol())
     };
@@ -3727,6 +3811,75 @@ fn analog_between(
 fn switch_contacts(common: Pos2, first: Pos2, last: Pos2) -> (Pos2, impl Fn(Pos2) -> Pos2) {
     let pivot = common.lerp(first.lerp(last, 0.5), 0.35);
     (pivot, move |pin| pin.lerp(pivot, 0.34))
+}
+
+struct AmplifierSymbol {
+    triangle: [Pos2; 3],
+    axis: Vec2,
+    inputs: [Pos2; 2],
+    mark_scale: f32,
+}
+
+impl AmplifierSymbol {
+    fn new([negative, positive, output]: [Pos2; 3], zoom: f32) -> Self {
+        let input_center = negative.lerp(positive, 0.5);
+        let span = output - input_center;
+        let separation = positive - negative;
+        let horizontal = span.x.abs() > span.y.abs()
+            || span.x.abs() == span.y.abs() && separation.y.abs() >= separation.x.abs();
+        let axis = if horizontal {
+            vec2(span.x.signum(), 0.0)
+        } else {
+            vec2(0.0, span.y.signum())
+        };
+        let distance = span.dot(axis);
+        let normal = axis.rot90();
+        let scale = (distance / 60.0).clamp(zoom * 0.2, zoom);
+        let base = input_center + axis * (distance * 0.5 - 20.0 * scale);
+        let side = if separation.dot(normal) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        Self {
+            triangle: [
+                base - normal * (18.0 * scale),
+                base + normal * (18.0 * scale),
+                base + axis * (38.0 * scale),
+            ],
+            axis,
+            inputs: [
+                base - normal * (9.0 * scale * side),
+                base + normal * (9.0 * scale * side),
+            ],
+            mark_scale: scale,
+        }
+    }
+
+    fn route(&self, terminal: Pos2, contact: Pos2) -> [Pos2; 4] {
+        let run = self.axis * ((contact - terminal).dot(self.axis) * 0.5);
+        [terminal, terminal + run, contact - run, contact]
+    }
+
+    fn draw(&self, painter: &Painter, pins: &[Pos2], stroke: Stroke, leads: &[AnalogLead]) {
+        let tip = self.triangle[2];
+        for (i, contact) in [self.inputs[0], self.inputs[1], tip].into_iter().enumerate() {
+            leads[i].draw_route(painter, self.route(pins[i], contact));
+        }
+        painter.add(Shape::convex_polygon(self.triangle.to_vec(), SURFACE, stroke));
+
+        let mark_stroke = Stroke::new(stroke.width.max(1.2), stroke.color);
+        let half = 3.2 * self.mark_scale;
+        for (index, contact) in self.inputs.into_iter().enumerate() {
+            let center = contact + self.axis * (8.5 * self.mark_scale);
+            let horizontal = vec2(half, 0.0);
+            painter.line_segment([center - horizontal, center + horizontal], mark_stroke);
+            if index == 1 {
+                let vertical = vec2(0.0, half);
+                painter.line_segment([center - vertical, center + vertical], mark_stroke);
+            }
+        }
+    }
 }
 
 fn analog_multiport(
@@ -3811,37 +3964,7 @@ fn analog_multiport(
         return;
     }
     if matches!(part, AnalogPart::OpAmp | AnalogPart::Comparator) {
-        let input = pins[0] + (pins[1] - pins[0]) * 0.5;
-        let axis = (pins[2] - input).normalized();
-        let normal = axis.rot90();
-        let origin = input + (pins[2] - input) * 0.5;
-        let upper = origin - axis * size - normal * size;
-        let lower = origin - axis * size + normal * size;
-        let tip = origin + axis * (size * 1.15);
-        painter.add(Shape::convex_polygon(
-            vec![upper, lower, tip],
-            SURFACE,
-            stroke,
-        ));
-        let direction = if (pins[0] - input).dot(normal) < 0.0 {
-            -1.0
-        } else {
-            1.0
-        };
-        for (index, polarity) in ["−", "+"].into_iter().enumerate() {
-            let signed = if index == 0 { direction } else { -direction };
-            let target = origin - axis * size + normal * (signed * size * 0.53);
-            leads[index].draw(painter, [pins[index], target]);
-            label(
-                painter,
-                target + axis * (size * 0.42),
-                Align2::CENTER_CENTER,
-                polarity,
-                (zoom * 11.5).clamp(8.0, 18.0),
-                stroke.color,
-            );
-        }
-        leads[2].draw(painter, [pins[2], tip]);
+        AmplifierSymbol::new([pins[0], pins[1], pins[2]], zoom).draw(painter, pins, stroke, leads);
         return;
     }
     let body = Rect::from_center_size(center, vec2(size * 2.55, size * 1.6));

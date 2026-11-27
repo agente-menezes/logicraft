@@ -1176,6 +1176,35 @@ mod tests {
     }
 
     #[test]
+    fn mismatched_bus_stays_visible_without_continuous_worker_updates() {
+        use crate::circuit::Wire;
+        let from = Point(0, 0);
+        let to = Point(100, 0);
+        let mut source = Node::new(Kind::Input, from, "Byte");
+        source.bits = 8;
+        let mut output = Node::new(Kind::Output, to, "Nibble");
+        output.bits = 4;
+        let mut circuit = Circuit::default();
+        circuit.nodes.extend([source, output]);
+        circuit.wires.push(Wire(from, to));
+        let (wake, events) = mpsc::channel();
+        let mut runtime = Runtime::spawn(circuit, false, move || {
+            let _ = wake.send(());
+        });
+        let quiet = || assert_eq!(
+            events.recv_timeout(SAMPLE_INTERVAL * 4),
+            Err(RecvTimeoutError::Timeout)
+        );
+        events.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(current(&runtime).signals.at(to), Signal::Conflict);
+        quiet();
+        runtime.send(Command::SetInput(0, Signal::Bits(0x9a, 8)));
+        events.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(current(&runtime).signals.at(to), Signal::Conflict);
+        quiet();
+    }
+
+    #[test]
     fn capture_556_hz_from_the_live_audio_worker() {
         let Some(folder) = std::env::var_os("LOGICRAFT_556_CAPTURE") else {
             return;

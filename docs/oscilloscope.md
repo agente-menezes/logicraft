@@ -24,8 +24,11 @@ primer](https://www.tek.com/en/documents/primer/oscilloscope-systems-and-control
    view anchors the first complete record's time scale until the trigger is
    reconfigured. Both scopes retain the existing zoom, freeze and A/B
    cursors. Triggered CSV and VCD exports include the captured window.
-4. Pick **Scope → Persistence** to fade earlier trigger-aligned sweeps or
-   hold up to six. The foreground sweep and the history use the same scale.
+4. Pick **Scope → Persistence** to fade earlier waveforms over 750 ms or
+   hold up to six. Live mode aligns history at the newest sample, and
+   triggered modes align it at the trigger. Fading continues when you pause
+   the simulation or freeze the foreground capture. The foreground and
+   history use the same scale so earlier analog peaks remain visible.
    The measurements menu reports analog min, max, peak-to-peak, sample mean,
    and RMS, or digital time spent high. Frequency uses the time between
    observed rising crossings.

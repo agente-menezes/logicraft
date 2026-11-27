@@ -7,6 +7,7 @@ use crate::circuit::{
     MAX_SELECTOR_BITS, Node, NumberFormat, PinLayout, Point, RECTANGLE_SIZE, SPEAKER_BUFFER_MS,
     ShiftMode, Symbol, SymbolLayout, Wire,
 };
+use crate::displays::BusSide;
 use crate::keypad::KeypadMode;
 use crate::matrix::{MAX_MATRIX_SIZE, MatrixProtocol, MatrixSettings};
 use crate::package::{MAX_PACKAGE_PINS, MAX_PIN_SPACING};
@@ -225,6 +226,7 @@ impl Writer<'_> {
             pin_layout,
             invert_output,
             initial,
+            remember_dip,
             high_z,
             three_state,
             bidirectional,
@@ -343,6 +345,7 @@ impl Writer<'_> {
             object.push(("splitter", value.into()));
         }
         put!("initial", *initial, default.initial, integer);
+        put!("rememberSwitches", *remember_dip, default.remember_dip);
         put!("highZ", *high_z, default.high_z);
         put!("threeState", *three_state, default.three_state);
         if let Some(bidirectional) = bidirectional {
@@ -396,6 +399,19 @@ impl Writer<'_> {
         put!("size", display.size, default.display.size);
         put!("commonPin", display.common, default.display.common);
         put!("commonAnode", display.anode, default.display.anode);
+        if let Some(side) = display.bus_side {
+            object.push(("segmentBus", side.id().into()));
+        }
+        put!(
+            "decimalPoint",
+            display.decimal_point,
+            default.display.decimal_point
+        );
+        put!(
+            "segmentsActiveLow",
+            display.active_low,
+            default.display.active_low
+        );
         if let Some(color) = display.color {
             object.push(("color", rgb(color)));
         }
@@ -800,7 +816,7 @@ fn read_point(value: &Value) -> Option<Point> {
     }
 }
 
-fn read_rgb(text: &str) -> Option<[u8; 3]> {
+pub(crate) fn read_rgb(text: &str) -> Option<[u8; 3]> {
     let hex = text.strip_prefix('#').filter(|hex| hex.len() == 6)?;
     let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
     Some([r, g, b])
@@ -1054,6 +1070,7 @@ impl Scope<'_> {
         if let Some(initial) = members.unsigned("initial")? {
             node.initial = initial;
         }
+        flag!("rememberSwitches", node.remember_dip);
         flag!("highZ", node.high_z);
         flag!("threeState", node.three_state);
         node.bidirectional = members.boolean("bidirectional")?;
@@ -1097,6 +1114,9 @@ impl Scope<'_> {
         number!("size", node.display.size, 1u8, 5u8);
         flag!("commonPin", node.display.common);
         flag!("commonAnode", node.display.anode);
+        node.display.bus_side = members.choice("segmentBus", &BusSide::ALL, BusSide::id)?;
+        flag!("decimalPoint", node.display.decimal_point);
+        flag!("segmentsActiveLow", node.display.active_low);
         if let Some(color) = members.text("color")? {
             match read_rgb(&color) {
                 Some(color) => node.display.color = Some(color),
@@ -1504,7 +1524,8 @@ mod tests {
     /// FNV-1a of every kind identifier. See `kind_identifiers_are_unique_and_pinned`.
     const KIND_IDS_HASH: u64 = 831_166_495_859_630_443;
     /// FNV-1a of every kind's default component. See `defaults_are_pinned`.
-    const DEFAULTS_HASH: u64 = 10_882_691_666_293_374_924;
+    // New opt-in display and DIP settings leave old files' defaults unchanged.
+    const DEFAULTS_HASH: u64 = 133_597_213_227_212_174;
 
     #[test]
     fn defaults_are_pinned() {

@@ -27,8 +27,9 @@ use crate::subcircuit::{self, Module};
 use crate::terminal::{self, KeyboardMode, TelnetStatus};
 use crate::timing::{self, TimingView};
 use crate::ui::{
-    bar_button, bar_button_sized, card_frame, divider, icon_button, panel_frame, property_row,
-    section, segments, settings_card, settings_row, settings_window, text, visible_rows,
+    TabStrip, bar_button, bar_button_sized, card_frame, divider, focus_outline, icon_button,
+    panel_frame, property_row, section, segments, settings_card, settings_row, settings_window,
+    text, visible_rows,
 };
 use eframe::egui::{
     self, Align, Align2, Color32, Context, FontId, Frame, Key, Layout, Margin, Painter,
@@ -539,7 +540,11 @@ fn tab_widget(
     };
     let selected = ui.interact(main, id, Sense::click());
     let close_response = closable.then(|| ui.interact(close, id.with("close"), Sense::click()));
-    let hot = selected.hovered() || close_response.as_ref().is_some_and(Response::hovered);
+    let hot = selected.hovered()
+        || selected.has_focus()
+        || close_response
+            .as_ref()
+            .is_some_and(|response| response.hovered() || response.has_focus());
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
     let surface = rect.shrink2(vec2(1.5, 1.0));
     if active || hot {
@@ -571,6 +576,7 @@ fn tab_widget(
     selected.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, title)
     });
+    focus_outline(&painter, surface.intersect(main), &selected);
     let mut action = selected.clicked().then_some(TabAction::Activate(index));
     if let Some(response) = close_response {
         if active || hot {
@@ -585,6 +591,7 @@ fn tab_widget(
                 );
             }
         }
+        focus_outline(&painter, close, &response);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close view")
         });
@@ -686,8 +693,6 @@ pub struct Workbench {
     tabs: Vec<CanvasTab>,
     active_tab: usize,
     next_view_id: usize,
-    tab_scroll: f32,
-    reveal_tab: bool,
     scene: Scene,
     matrix_textures: RefCell<HashMap<(usize, usize), MatrixTexture>>,
     keyboard_capture: Option<keycapture::Capture>,
@@ -799,8 +804,6 @@ impl Workbench {
             tabs: vec![CanvasTab::new(1, "Circuit", None)],
             active_tab: 0,
             next_view_id: 2,
-            tab_scroll: 0.0,
-            reveal_tab: false,
             scene,
             matrix_textures: RefCell::default(),
             keyboard_capture: None,
@@ -866,8 +869,6 @@ impl Workbench {
         self.tabs = vec![CanvasTab::new(1, "Circuit", None)];
         self.active_tab = 0;
         self.next_view_id = 2;
-        self.tab_scroll = 0.0;
-        self.reveal_tab = true;
         self.selected = None;
         self.property = None;
         self.change_tool(Tool::Select);
@@ -1386,7 +1387,6 @@ impl Workbench {
 
     fn restore_tab(&mut self, index: usize) {
         self.active_tab = index;
-        self.reveal_tab = true;
         let tab = &self.tabs[index];
         self.pan = tab.pan;
         self.zoom = tab.zoom;
@@ -1425,7 +1425,6 @@ impl Workbench {
         }
         self.save_tab();
         self.tabs.remove(index);
-        self.reveal_tab = true;
         if self.active_tab == index {
             self.restore_tab(index - 1);
         } else if self.active_tab > index {
@@ -1485,7 +1484,6 @@ impl Workbench {
         let (old, prefix, suffix) = edit.node_positions(new);
         let wires_changed = edit.changes_wires();
         let active_id = self.tabs[self.active_tab].id;
-        let previous_tab_count = self.tabs.len();
         // Drop deleted instances in a single pass, adjusting the paths of surviving siblings.
         self.tabs.retain_mut(|tab| {
             let Some(target) = &mut tab.target else {
@@ -1518,7 +1516,6 @@ impl Workbench {
         });
         if let Some(index) = self.tabs.iter().position(|tab| tab.id == active_id) {
             self.active_tab = index;
-            self.reveal_tab |= self.tabs.len() != previous_tab_count;
         } else {
             self.restore_tab(0);
         }
@@ -1763,6 +1760,25 @@ impl Workbench {
         } else {
             self.command(Command::ToggleInput(index));
         }
+    }
+
+    fn set_live_input(&mut self, index: usize, signal: Signal) {
+        let node = &mut self.circuit.nodes[index];
+        if node.kind == Kind::DipSwitch
+            && node.remember_dip
+            && let Signal::Bits(value, _) = signal
+            && value != node.initial
+        {
+            let previous = node.clone();
+            node.initial = value;
+            if matches!(self.selected, Some(Selected::Node(selected)) if selected == index)
+                && let Some(fields) = &mut self.property
+            {
+                fields.value = format!("0x{value:X}");
+            }
+            self.record_edit(CircuitEdit::node(index, previous));
+        }
+        self.command(Command::SetInput(index, signal));
     }
 
     fn step(&mut self) {
@@ -2047,7 +2063,6 @@ impl eframe::App for Workbench {
 
 impl Workbench {
     fn view_tabs(&mut self, ui: &mut Ui) {
-        const TAB_WIDTH: f32 = 126.0;
         const TAB_HEIGHT: f32 = 30.0;
         let mut action = None;
         Frame::NONE
@@ -2056,48 +2071,34 @@ impl Workbench {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let total = self.tabs.len() as f32 * TAB_WIDTH;
-                    let overflow = total > (ui.available_width() - 126.0).max(1.0);
-                    let controls = if overflow { 157.0 } else { 126.0 };
-                    let width = total.min((ui.available_width() - controls).max(1.0));
-                    let mut strip = egui::ScrollArea::horizontal()
-                        .id_salt("workspace tabs")
-                        .max_width(width)
-                        .max_height(TAB_HEIGHT)
-                        .auto_shrink([false, true])
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                    const ADD_AND_OPTIONS_SPACE: f32 = 126.0;
+                    const MORE_WIDTH: f32 = 30.0;
+                    let fit = TabStrip::fit(
+                        self.tabs.len(),
+                        self.active_tab,
+                        ui.available_width() - ADD_AND_OPTIONS_SPACE,
+                        MORE_WIDTH + ui.spacing().item_spacing.x,
+                    );
+                    let (strip, _) = ui.allocate_exact_size(
+                        vec2(fit.width * fit.visible as f32, TAB_HEIGHT),
+                        Sense::hover(),
+                    );
+                    for slot in 0..fit.visible {
+                        let index = fit.visible_index(slot);
+                        let rect = Rect::from_min_size(
+                            strip.min + vec2(slot as f32 * fit.width, 0.0),
+                            vec2(fit.width, TAB_HEIGHT),
                         );
-                    if std::mem::take(&mut self.reveal_tab) {
-                        let left = self.active_tab as f32 * TAB_WIDTH;
-                        let leftmost = (left + TAB_WIDTH - width).min(left);
-                        let offset = self.tab_scroll.clamp(leftmost, left);
-                        strip = strip
-                            .horizontal_scroll_offset(offset.clamp(0.0, (total - width).max(0.0)));
-                    }
-                    let output = strip.show_viewport(ui, |ui, viewport| {
-                        let origin = ui.max_rect().min;
-                        ui.set_min_size(vec2(total, TAB_HEIGHT));
-                        let first = (viewport.left() / TAB_WIDTH).floor() as usize;
-                        let last =
-                            ((viewport.right() / TAB_WIDTH).ceil() as usize).min(self.tabs.len());
-                        for index in first..last {
-                            let rect = Rect::from_min_size(
-                                origin + vec2(index as f32 * TAB_WIDTH, 0.0),
-                                vec2(TAB_WIDTH, TAB_HEIGHT),
-                            );
-                            if let Some(pressed) = tab_widget(
-                                ui,
-                                rect,
-                                &mut self.tabs[index],
-                                index,
-                                self.active_tab == index,
-                            ) {
-                                action = Some(pressed);
-                            }
+                        if let Some(pressed) = tab_widget(
+                            ui,
+                            rect,
+                            &mut self.tabs[index],
+                            index,
+                            self.active_tab == index,
+                        ) {
+                            action = Some(pressed);
                         }
-                    });
-                    self.tab_scroll = output.state.offset.x;
+                    }
 
                     if bar_button(
                         ui,
@@ -2112,24 +2113,30 @@ impl Workbench {
                     {
                         action = Some(TabAction::Duplicate(self.active_tab));
                     }
-                    if overflow {
-                        ui.menu_button("▾", |ui| {
+                    if fit.hidden > 0 {
+                        let more = bar_button(
+                            ui,
+                            Icon::More,
+                            "",
+                            MORE_WIDTH,
+                            false,
+                            true,
+                            "More views",
+                        );
+                        egui::Popup::menu(&more).show(|ui| {
                             ui.set_min_width(180.0);
-                            ui.label(RichText::new("Open views").strong());
+                            ui.label(RichText::new("More views").strong());
                             egui::ScrollArea::vertical().max_height(288.0).show_rows(
                                 ui,
                                 23.0,
-                                self.tabs.len(),
+                                fit.hidden,
                                 |ui, rows| {
-                                    for index in rows {
+                                    for row in rows {
+                                        let index = fit.hidden_index(row);
                                         if ui
                                             .add_sized(
                                                 [180.0, 23.0],
-                                                egui::Button::selectable(
-                                                    index == self.active_tab,
-                                                    self.tabs[index].label(),
-                                                )
-                                                .truncate(),
+                                                egui::Button::new(self.tabs[index].label()).truncate(),
                                             )
                                             .clicked()
                                         {
@@ -2139,9 +2146,7 @@ impl Workbench {
                                     }
                                 },
                             );
-                        })
-                        .response
-                        .on_hover_text("Switch to another view");
+                        });
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.menu_button("View options", |ui| {
@@ -3519,12 +3524,31 @@ impl Workbench {
                 ui.add(egui::DragValue::new(&mut draft.display.size).range(0..=5));
             });
             if draft.kind == Kind::SevenSegment {
+                use crate::displays::BusSide;
+                let mut packed = draft.display.bus_side.is_some();
+                if ui.checkbox(&mut packed, "Use a segment bus").changed() {
+                    draft.display.bus_side = packed.then_some(BusSide::Left);
+                }
+                if let Some(side) = &mut draft.display.bus_side {
+                    property_row(ui, "Bus side", |ui| {
+                        egui::ComboBox::from_id_salt("segment bus side")
+                            .selected_text(side.label())
+                            .show_ui(ui, |ui| {
+                                for choice in BusSide::ALL {
+                                    ui.selectable_value(side, choice, choice.label());
+                                }
+                            });
+                    });
+                }
+                ui.checkbox(&mut draft.display.decimal_point, "Decimal point");
                 ui.checkbox(&mut draft.display.common, "Use a common pin");
                 if draft.display.common {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut draft.display.anode, false, "Cathode");
                         ui.selectable_value(&mut draft.display.anode, true, "Anode");
                     });
+                } else {
+                    ui.checkbox(&mut draft.display.active_low, "Active low");
                 }
             }
         }
@@ -4272,6 +4296,15 @@ impl Workbench {
                 if draft.can_float() && draft.bits == 1 {
                     ui.checkbox(&mut draft.avoid_active_low, "Skip low when cycling from Z");
                 }
+            } else if draft.kind == Kind::DipSwitch
+                && ui.checkbox(&mut draft.remember_dip, "Remember switch positions")
+                    .on_hover_text("Use the current positions when resetting or after saving and reopening.")
+                    .changed()
+                && draft.remember_dip
+                && let Signal::Bits(value, _) = self.sample.signals.source_value(index)
+            {
+                draft.initial = value;
+                fields.value = format!("0x{value:X}");
             }
         }
         let pulse_clock = draft.kind == Kind::Clock
@@ -4812,7 +4845,7 @@ impl Workbench {
             });
         });
         if let Some(signal) = result.flatten() {
-            self.command(Command::SetInput(index, signal));
+            self.set_live_input(index, signal);
         }
         if result.is_some() || dialog.should_close() {
             self.live_input = None;
@@ -5681,7 +5714,12 @@ impl Workbench {
                         && node.kind == Kind::DipSwitch
                         && let Some(bit) = paint::dip_bit_at(view, node, pointer)
                     {
-                        self.command(Command::ToggleBit(index, bit));
+                        if node.remember_dip {
+                            let value = (node.initial ^ (1 << bit)) & mask(node.bits);
+                            self.set_live_input(index, Signal::Bits(value, node.bits));
+                        } else {
+                            self.command(Command::ToggleBit(index, bit));
+                        }
                         return;
                     }
                     if editable
@@ -6691,15 +6729,17 @@ impl Workbench {
         );
         let map_painter = painter.with_clip_rect(inner);
         let scene = self.visible_scene();
-        let mesh = scene.map_mesh(self.visible_circuit(), inner, &map_view);
-        if !mesh.is_empty() {
-            map_painter.add(egui::Shape::Mesh(mesh));
-        }
+        let mesh = scene.map_mesh(&map_painter, self.visible_circuit(), &map_view);
         let half = canvas.size() / self.zoom * scale / 2.0;
         let current = Rect::from_center_size(origin - self.pan / self.zoom * scale, half * 2.0);
         let clipped = current.intersect(inner);
         if !clipped.is_negative() {
             map_painter.rect_filled(clipped, 2.0, MINT.gamma_multiply(0.11));
+        }
+        if !mesh.is_empty() {
+            map_painter.add(egui::Shape::Mesh(mesh));
+        }
+        if !clipped.is_negative() {
             painter.rect_stroke(
                 clipped,
                 2.0,
@@ -7033,6 +7073,33 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembered_dip_positions_survive_reset_save_and_undo() {
+        let ctx = Context::default();
+        let mut editor = Workbench::new(&ctx, None, None);
+        let mut circuit = Circuit::default();
+        let mut bank = Node::new(Kind::DipSwitch, Point(0, 0), "Bank");
+        bank.bits = 4;
+        bank.remember_dip = true;
+        circuit.nodes.push(bank);
+        editor.load(circuit, "Switch positions".into(), None);
+        let view = View { origin: pos2(140.0, 60.0), zoom: 1.0 };
+        editor.canvas_click(&view, view.at(Point(-2 * GRID, 0)), false);
+        assert_eq!(editor.signal(0), Signal::Bits(2, 4));
+        assert!(editor.dirty());
+        editor.set_live_input(0, Signal::Bits(6, 4));
+        assert_eq!(editor.signal(0), Signal::Bits(6, 4));
+        let reopened = Circuit::from_json(&editor.circuit.to_json()).unwrap();
+        assert!(reopened.nodes[0].remember_dip);
+        assert_eq!(reopened.nodes[0].initial, 6);
+        editor.rebuild(false, None);
+        assert_eq!(editor.signal(0), Signal::Bits(6, 4));
+        editor.undo(false);
+        assert_eq!(editor.signal(0), Signal::Bits(2, 4));
+        editor.load(reopened, "Reopened".into(), None);
+        assert_eq!(editor.signal(0), Signal::Bits(6, 4));
+    }
 
     #[test]
     fn undo_and_redo_restore_the_saved_design_status_across_edit_types() {
@@ -7891,7 +7958,7 @@ mod tests {
     }
 
     #[test]
-    fn new_tabs_scroll_into_view_and_the_close_target_belongs_to_the_tab() {
+    fn overflow_keeps_the_active_view_visible_and_its_close_button_works() {
         let ctx = Context::default();
         let mut editor = Workbench::new(&ctx, None, None);
         for _ in 1..40 {
@@ -7919,25 +7986,53 @@ mod tests {
         };
         frame(&mut editor, vec![]);
         let right = frame(&mut editor, vec![]);
-        assert!(locate(&right, "Circuit").is_none());
-        assert!(locate(&right, "View 2").is_none());
-        let close = locate(&right, "View 40").unwrap() + vec2(102.0, 0.0);
-        let click = |pressed| egui::Event::PointerButton {
-            pos: close,
+        assert!(locate(&right, "Circuit").is_some());
+        assert!(locate(&right, "View 38").is_none());
+        let active = locate(&right, "View 40").unwrap();
+        let close = right.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::LineSegment { points: [a, b], stroke }
+                if *stroke == Stroke::new(1.3, MUTED)
+                    && (b.x - a.x).abs() == 6.0
+                    && (b.y - a.y).abs() == 6.0
+                    && a.x > active.x
+                    && ((a.y + b.y) * 0.5 - active.y).abs() < 3.0 =>
+            {
+                Some(a.lerp(*b, 0.5))
+            }
+            _ => None,
+        }).unwrap();
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos,
             button: PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
         frame(
             &mut editor,
-            vec![egui::Event::PointerMoved(close), click(true)],
+            vec![egui::Event::PointerMoved(close), click(close, true)],
         );
-        frame(&mut editor, vec![click(false)]);
+        let output = frame(&mut editor, vec![click(close, false)]);
         assert_eq!(editor.tabs.len(), 39);
         assert_eq!(editor.tabs[editor.active_tab].label(), "View 39");
-        editor.switch_tab(0);
-        let left = frame(&mut editor, vec![]);
-        assert!(locate(&left, "Circuit").is_some());
+        let more = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Circle(circle)
+                if (circle.radius - 16.0 * 0.085).abs() < 0.01
+                    && circle.center.x > close.x
+                    && (circle.center.y - active.y).abs() < 3.0 =>
+            {
+                Some(circle.center)
+            }
+            _ => None,
+        }).unwrap();
+        frame(&mut editor, vec![egui::Event::PointerMoved(more), click(more, true)]);
+        frame(&mut editor, vec![click(more, false)]);
+        let popup = frame(&mut editor, vec![]);
+        let hidden = locate(&popup, "View 8").unwrap() + vec2(14.0, 0.0);
+        frame(&mut editor, vec![egui::Event::PointerMoved(hidden), click(hidden, true)]);
+        frame(&mut editor, vec![click(hidden, false)]);
+        assert_eq!(editor.tabs[editor.active_tab].label(), "View 8");
+        let output = frame(&mut editor, vec![]);
+        assert!(locate(&output, "View 8").is_some());
     }
 
     #[test]

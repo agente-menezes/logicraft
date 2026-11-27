@@ -7,8 +7,7 @@ use crate::circuit::Signal;
 use crate::paint::{self, BG, BLUE, BORDER, DIM, Icon, MUTED, ORANGE, TEXT};
 use crate::runtime::{HISTORY_LENGTH, MAX_HISTORY_LENGTH, SimulationFrame, TraceChannel};
 use crate::ui::icon_button;
-pub(crate) use acquisition::Sweep;
-use acquisition::{Acquisition, Mode, Persistence};
+use acquisition::{Acquisition, Mode, Persistence, Sweep};
 use eframe::egui::{self, Align2, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -149,10 +148,7 @@ impl<T: Capture> ScopeView<T> {
     }
 
     fn sweep(&self) -> Option<&Sweep<T>> {
-        self.acquisition
-            .latest
-            .as_ref()
-            .filter(|_| self.acquisition.visible)
+        self.acquisition.triggered_sweep()
     }
 
     pub(crate) fn export_range(&self, length: usize) -> Range<usize> {
@@ -169,8 +165,19 @@ impl<T: Capture> ScopeView<T> {
             && matches!(self.acquisition.trigger.mode, Mode::Normal | Mode::Single)
     }
 
-    pub(crate) fn past_sweeps(&self, now: f64) -> impl Iterator<Item = (&Sweep<T>, f32)> {
+    pub(crate) fn past_sweeps(&self, now: f64) -> impl Iterator<Item = (&Sweep<T>, f32)> + Clone {
         self.acquisition.past_sweeps(now)
+    }
+
+    pub(crate) fn persistence_anchor(&self, range: &Range<usize>) -> usize {
+        self.trigger_index().unwrap_or_else(|| {
+            if self.acquisition.trigger.mode == Mode::Live {
+                range.end - 1
+            } else {
+                // Auto mode can be rolling while completed triggered records still glow.
+                range.start + (range.len() - 1) * self.acquisition.trigger.pretrigger / 100
+            }
+        })
     }
 
     pub(crate) fn channels_changed(&mut self) {
@@ -251,11 +258,14 @@ impl<T: Capture> ScopeView<T> {
     ) -> Option<ScopeAction> {
         let mut action = None;
         let now = ui.input(|input| input.time);
-        if self.frozen.is_none() {
-            self.acquisition.advance(live, now);
-            if let Some(delay) = self.acquisition.repaint_after(now) {
-                ui.ctx().request_repaint_after(delay);
-            }
+        let frozen = self.frozen.is_some();
+        if frozen {
+            self.acquisition.expire_persistence(now);
+        } else {
+            self.acquisition.advance(live, now, self.visible_samples);
+        }
+        if let Some(delay) = self.acquisition.repaint_after(now, frozen) {
+            ui.ctx().request_repaint_after(delay);
         }
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
@@ -377,17 +387,19 @@ impl<T: Capture> ScopeView<T> {
     }
 
     fn persistence_settings(&mut self, ui: &mut Ui) {
-        ui.label("Overlay aligned sweeps in a triggered mode.");
+        ui.label("Keep earlier waveforms visible.");
         let persistence = &mut self.acquisition.persistence;
+        let previous = *persistence;
         for (mode, label) in [
             (Persistence::Off, "Off"),
-            (Persistence::Fade, "Fade"),
+            (Persistence::Fade, "Fade over 750 ms"),
             (Persistence::Hold, "Hold last six"),
         ] {
             ui.selectable_value(persistence, mode, label);
         }
-        if *persistence == Persistence::Off || ui.button("Clear persistence").clicked() {
-            self.acquisition.past.clear();
+        if *persistence != previous || ui.button("Clear persistence").clicked() {
+            self.acquisition.clear_persistence();
+            ui.ctx().request_repaint();
         }
     }
 
@@ -584,6 +596,7 @@ impl TimingView {
         }
         let first = first_update(&frame);
         let trigger_index = self.trigger_index();
+        let persistence_anchor = self.persistence_anchor(&range);
         let now = ui.input(|input| input.time);
         let trigger_time = trigger_index.map(|index| frame.event_time(index));
         let use_time = match self.digital_axis {
@@ -753,22 +766,20 @@ impl TimingView {
 
                 let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(plot));
                 painter.rect_filled(plot, 3.0, BG);
-                if let Some(trigger) = trigger_index {
-                    for (past, opacity) in self.past_sweeps(now) {
-                        if let Some(channel) = past.frame.trace_channels.get(column)
-                            && channel.label == node.label
-                        {
-                            draw_trace(
-                                &painter,
-                                plot,
-                                &past.frame,
-                                &past.range,
-                                column,
-                                channel,
-                                |index| axis_scale.aligned_x(plot, past, index, trigger),
-                                Some(opacity),
-                            );
-                        }
+                for (past, opacity) in self.past_sweeps(now) {
+                    if let Some(channel) = past.frame.trace_channels.get(column)
+                        && channel.label == node.label
+                    {
+                        draw_trace(
+                            &painter,
+                            plot,
+                            &past.frame,
+                            &past.range,
+                            column,
+                            channel,
+                            |index| axis_scale.aligned_x(plot, past, index, persistence_anchor),
+                            Some(opacity),
+                        );
                     }
                 }
                 draw_trace(
@@ -910,7 +921,7 @@ impl<'a> DigitalAxis<'a> {
         plot: Rect,
         past: &Sweep<SimulationFrame>,
         index: usize,
-        trigger: usize,
+        anchor: usize,
     ) -> f32 {
         if self.time.is_some() && past.frame.trace_times.len() == past.frame.trace.len() {
             let at = if index == past.range.end {
@@ -920,11 +931,11 @@ impl<'a> DigitalAxis<'a> {
             };
             self.time_x(
                 plot,
-                self.frame.event_time(trigger) + (at - past.frame.event_time(past.edge)),
+                self.frame.event_time(anchor) + (at - past.frame.event_time(past.edge)),
             )
         } else {
             let offset =
-                (trigger as f32 - self.range.start as f32) + (index as f32 - past.edge as f32);
+                (anchor as f32 - self.range.start as f32) + (index as f32 - past.edge as f32);
             plot.left() + offset * plot.width() / self.range.len() as f32
         }
     }
@@ -966,6 +977,7 @@ fn draw_trace(
     persistence: Option<f32>,
 ) {
     let opacity = persistence.unwrap_or(1.0);
+    let trace_width = if persistence.is_some() { 2.65 } else { 1.75 };
     let value = |index: usize| frame.trace[index][column];
     let bus = node.bits > 1
         || range
@@ -1013,7 +1025,7 @@ fn draw_trace(
                 Signal::Bits(_, _) => plot.top() + 6.0,
                 _ => plot.center().y,
             };
-            let stroke = Stroke::new(1.75, paint::signal_color(signal).gamma_multiply(opacity));
+            let stroke = Stroke::new(trace_width, paint::signal_color(signal).gamma_multiply(opacity));
             if let Some(old_y) = previous {
                 painter.line_segment([pos2(x, old_y), pos2(x, y)], stroke);
             }
@@ -1053,7 +1065,7 @@ fn draw_bus(
             pos2(left + edge, bottom),
         ],
         color.gamma_multiply(0.13),
-        Stroke::new(1.15, color),
+        Stroke::new(if persistence.is_some() { 1.8 } else { 1.15 }, color),
     ));
     if persistence.is_some() {
         return;
@@ -1241,6 +1253,45 @@ mod tests {
         assert!(export.contains("Capture starts at update 5"));
         assert!(export.contains("#2000000\n1s0"));
         assert!(!export.contains("0s0\n#"));
+    }
+
+    #[test]
+    fn live_digital_afterglow_is_painted_and_fades_while_frozen() {
+        let node = Node::new(Kind::Input, Point(0, 0), "Pulse");
+        let channels = Arc::new(vec![TraceChannel::root(0, &node)]);
+        let make_frame = |updates, value| {
+            let mut frame = capture(updates, vec![vec![Signal::Bits(value, 1)]; 8]);
+            Arc::make_mut(&mut frame).trace_channels = Arc::clone(&channels);
+            frame
+        };
+        let high = make_frame(8, 1);
+        let low = make_frame(16, 0);
+        let ctx = egui::Context::default();
+        let mut view = TimingView::default();
+        view.acquisition.persistence = Persistence::Fade;
+        let mut render = |time, live: &Arc<SimulationFrame>, freeze| {
+            if freeze {
+                view.freeze(live);
+            }
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                view.toolbar(ui, live, &mut false);
+                view.show(ui, live);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::LineSegment { stroke, .. } if stroke.width == 2.65 => Some(stroke.color),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        render(0.0, &high, false);
+        assert!(render(0.1, &low, false).contains(&paint::MINT.gamma_multiply(0.62)));
+        assert!(render(0.475, &low, true).contains(&paint::MINT.gamma_multiply(0.31)));
+        assert!(render(0.9, &low, true).is_empty());
     }
 
     #[test]

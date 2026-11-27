@@ -51,6 +51,8 @@ A component stores `kind`, `at`, and the properties that differ from the default
 - Coordinates are integers on a 20-unit grid, within ±10 000 000.
 - A subcircuit has exactly one of `builtin` (a 74xx chip number), `definition` (a name in `definitions`) or `file` (a `.logicraft` path relative to the referring file).
 - A multi-throw analog switch stores its contact count as `throws` when it is not 2.
+- A seven-segment display can put its packed input on one edge with `segmentBus` set to `left`, `right`, `top`, or `bottom`. `decimalPoint: false` removes the eighth bit. `segmentsActiveLow: true` selects active-low inputs when the common pin is disabled.
+- A DIP switch bank with `rememberSwitches: true` writes its current positions as `initial` when saved.
 - Memory contents (`rom`, `ram`) are comma-separated hexadecimal words with `count*word` runs.
 - Integers above 2⁵³ − 1 are written as `"0x…"` strings, because other JSON tools read numbers as doubles. Both forms are accepted.
 - An SD card image is a path, relative to the file when the image is in the same folder tree.
@@ -92,7 +94,7 @@ Files are identified by content: a JSON object is native, an XML root of `circui
 ### Logisim-evolution (`.circ`)
 
 - The main circuit is imported. Circuits it uses become embedded definitions.
-- Covered: pins, clocks, constants, tunnels, pull resistors, power, ground, probes, text, LEDs, buttons, AND/OR/NAND/NOR/XOR/XNOR gates with negated inputs, NOT gates, buffers, D, T, J-K and S-R flip-flops, and subcircuits with the current, classic or custom symbol.
+- Covered: pins, clocks, constants, tunnels, pull resistors, power, ground, probes, text, LEDs, buttons, seven-segment displays with separate or packed inputs, AND/OR/NAND/NOR/XOR/XNOR gates with negated inputs, NOT gates, buffers, D, T, J-K and S-R flip-flops, and subcircuits with the current, classic or custom symbol.
 - Coordinates scale from the 10-unit grid by 2. Pin locations follow Logisim-evolution's sources. A component whose native pins differ is aligned on one pin; each other connected pin is joined by a wire, or by a pair of tunnels named `import N` where a wire would touch another net.
 - Unconnected gate inputs are removed, as Logisim ignores them. Unconnected preset and reset inputs are tied low.
 - Reported: every other component (splitters, plexers, arithmetic, registers, memories), level-triggered flip-flops, exclusive-or gates with more than two inputs in "exactly one" mode, and clocks inside subcircuits.

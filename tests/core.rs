@@ -1619,6 +1619,58 @@ fn serial_latch_preserves_separate_clock_and_enable_semantics() {
 }
 
 #[test]
+fn serial_register_74594_clears_shift_and_output_independently() {
+    let (circuit, inputs, outputs) = package_harness("74594");
+    let parallel = [15, 1, 2, 3, 4, 5, 6, 7];
+    for kernel in [sim::Kernel::FullScan, sim::Kernel::Dirty, sim::Kernel::Planned] {
+        let mut sim = Simulator::with_kernel(&circuit, kernel);
+        let put = |sim: &mut Simulator, pin, value| {
+            sim.set_source(inputs[&pin], bit(value));
+            sim.settle();
+        };
+        let read = |sim: &Simulator, pin| sim.at(outputs[&pin]);
+        let word = |sim: &Simulator, expected: u64| {
+            for (index, pin) in parallel.into_iter().enumerate() {
+                assert_eq!(read(sim, pin), bit((expected >> index) & 1));
+            }
+        };
+        put(&mut sim, 10, 1);
+        put(&mut sim, 13, 1);
+        for shift in (0..8).rev() {
+            put(&mut sim, 14, (0x9a >> shift) & 1);
+            put(&mut sim, 11, 1);
+            put(&mut sim, 11, 0);
+        }
+        word(&sim, 0);
+        put(&mut sim, 12, 1);
+        put(&mut sim, 12, 0);
+        word(&sim, 0x9a);
+        put(&mut sim, 13, 0);
+        word(&sim, 0);
+        assert_eq!(read(&sim, 9), bit(1));
+        put(&mut sim, 13, 1);
+        put(&mut sim, 12, 1);
+        word(&sim, 0x9a);
+        put(&mut sim, 10, 0);
+        assert_eq!(read(&sim, 9), bit(0));
+        word(&sim, 0x9a);
+        put(&mut sim, 12, 0);
+        put(&mut sim, 12, 1);
+        word(&sim, 0);
+        put(&mut sim, 10, 1);
+        put(&mut sim, 12, 0);
+        put(&mut sim, 14, 1);
+        sim.set_source(inputs[&11], bit(1));
+        sim.set_source(inputs[&12], bit(1));
+        sim.settle();
+        word(&sim, 0);
+        put(&mut sim, 12, 0);
+        put(&mut sim, 12, 1);
+        word(&sim, 1);
+    }
+}
+
+#[test]
 fn chip_catalog_is_portable_and_keeps_all_numbered_ports() {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("chips.logicraft");

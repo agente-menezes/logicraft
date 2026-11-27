@@ -7,6 +7,7 @@
 //! gets a wire, or a pair of tunnels where a wire would touch another net.
 use super::Report;
 use crate::circuit::{Circuit, GRID, Kind, Node, Point, SymbolLayout, Wire, number};
+use crate::displays::BusSide;
 use crate::subcircuit::{self, Module};
 use roxmltree::Node as Xml;
 use std::{
@@ -488,6 +489,49 @@ impl<'a> Project<'a> {
             ("#Wiring", "Probe") => Placement::single(simple(Kind::Probe, 0), at),
             ("#I/O", "LED") => Placement::single(simple(Kind::Led, component.facing(2) + 2), at),
             ("#I/O", "Button") => Placement::single(simple(Kind::Button, component.facing(0)), at),
+            ("#I/O", "7-Segment Display") => {
+                let mut node = simple(Kind::SevenSegment, 0);
+                node.display.decimal_point = component.text("decimalPoint") != Some("false");
+                node.display.active_low = component.text("active") == Some("false");
+                node.display.color = component
+                    .text("color")
+                    .and_then(crate::format::read_rgb)
+                    .or(Some([240, 0, 0]));
+                if component.text("inputmode") == Some("bus") {
+                    let (side, pin) = match component.text("busside") {
+                        Some("east") => (BusSide::Right, Point(40, 30)),
+                        Some("north") => (BusSide::Top, Point(10, 0)),
+                        Some("south") => (BusSide::Bottom, Point(10, 60)),
+                        _ => (BusSide::Left, Point(-10, 30)),
+                    };
+                    node.display.bus_side = Some(side);
+                    return Some(Placement::single(
+                        node,
+                        at.add(Point(pin.0 * SCALE, pin.1 * SCALE)),
+                    ));
+                }
+                let pins = [
+                    (20, 0),
+                    (30, 0),
+                    (20, 60),
+                    (10, 60),
+                    (0, 60),
+                    (10, 0),
+                    (0, 0),
+                    (30, 60),
+                ]
+                .into_iter()
+                .take(if node.display.decimal_point { 8 } else { 7 })
+                .enumerate()
+                .map(|(index, (x, y))| (at.add(Point(x * SCALE, y * SCALE)), index))
+                .collect();
+                Placement {
+                    node,
+                    pins,
+                    anchor: 0,
+                    low: Vec::new(),
+                }
+            }
             ("#Base", "Text") => {
                 let text = component.text("text").unwrap_or_default();
                 if text.trim().is_empty() {
@@ -1288,6 +1332,65 @@ mod tests {
         assert_eq!(note.label, "A & B");
         let bench = Bench::new(circuit);
         assert_eq!(bench.get("Y"), Signal::Bits(0xa5, 8));
+    }
+
+    #[test]
+    fn seven_segment_51_imports_all_bus_sides_and_inverted_separate_inputs() {
+        for (name, bus_side, (dx, dy)) in [
+            ("west", BusSide::Left, (-10, 30)),
+            ("east", BusSide::Right, (40, 30)),
+            ("north", BusSide::Top, (10, 0)),
+            ("south", BusSide::Bottom, (10, 60)),
+        ] {
+            let (x, y) = (160 + dx, 160 + dy);
+            let body = format!(
+                r#"<circuit name="main">{}
+                <comp lib="0" loc="({}, {y})" name="Constant"><a name="width" val="7"/><a name="value" val="0x3f"/></comp>
+                <comp lib="5" loc="(160,160)" name="7-Segment Display">
+                  <a name="inputmode" val="bus"/><a name="busside" val="{name}"/>
+                  <a name="decimalPoint" val="false"/>
+                </comp></circuit>"#,
+                wire(x - 100, y, x, y),
+                x - 100
+            );
+            let (circuit, report) = import(&body);
+            assert!(report.is_empty(), "{report:?}");
+            let display = circuit
+                .nodes
+                .iter()
+                .find(|node| node.kind == Kind::SevenSegment)
+                .unwrap();
+            assert_eq!(display.display.bus_side, Some(bus_side));
+            let (_, pin) = display.positioned_pins().next().unwrap();
+            assert_eq!(pin, Point(x * SCALE, y * SCALE));
+            let sim = Simulator::new(&circuit);
+            assert_eq!(
+                display.display.lit(display.kind, |_| sim.at(pin)),
+                (0x3f, false)
+            );
+        }
+        let body = format!(
+            r#"<circuit name="main">{}
+             <comp lib="0" loc="(180,60)" name="Constant"><a name="value" val="0x0"/></comp>
+             <comp lib="5" loc="(160,160)" name="7-Segment Display">
+               <a name="active" val="false"/>
+             </comp></circuit>"#,
+            wire(180, 60, 180, 160)
+        );
+        let (circuit, report) = import(&body);
+        assert!(report.is_empty(), "{report:?}");
+        let display = circuit
+            .nodes
+            .iter()
+            .find(|node| node.kind == Kind::SevenSegment)
+            .unwrap();
+        let sim = Simulator::new(&circuit);
+        assert_eq!(
+            display.display.lit(display.kind, |i| {
+                sim.at(display.positioned_pins().nth(i).unwrap().1)
+            }),
+            (1, false),
+        );
     }
 
     #[test]
