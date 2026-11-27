@@ -1,59 +1,8 @@
-#[path = "../src/analog.rs"]
-#[allow(dead_code)]
-mod analog;
-#[path = "../src/bus.rs"]
-#[allow(dead_code)]
-mod bus;
-#[path = "../src/circuit.rs"]
-#[allow(dead_code)]
-mod circuit;
-#[path = "../src/displays.rs"]
-#[allow(dead_code)]
-mod displays;
-#[path = "../src/format.rs"]
-#[allow(dead_code)]
-mod format;
-#[path = "../src/import.rs"]
-#[allow(dead_code)]
-mod import;
-#[path = "../src/keypad.rs"]
-#[allow(dead_code)]
-mod keypad;
-#[path = "../src/matrix.rs"]
-#[allow(dead_code)]
-mod matrix;
-#[path = "../src/rom.rs"]
-#[allow(dead_code)]
-mod rom;
-#[path = "../src/sdcard.rs"]
-#[allow(dead_code)]
-mod sdcard;
-#[path = "../src/sim.rs"]
-#[allow(dead_code)]
-mod sim;
-#[path = "../src/spi.rs"]
-#[allow(dead_code)]
-mod spi;
-#[path = "../src/subcircuit.rs"]
-#[allow(dead_code)]
-mod subcircuit;
-#[path = "../src/terminal.rs"]
-#[allow(dead_code)]
-mod terminal;
-
-#[path = "../src/examples.rs"]
-#[allow(dead_code)]
-mod examples;
-
-#[path = "../src/chips.rs"]
-#[allow(dead_code)]
-mod chips;
-#[path = "../src/package.rs"]
-#[allow(dead_code)]
-mod package;
-
 use circuit::{Circuit, Kind, Node, Point, Signal, Wire};
 use examples::Example;
+use logic_workbench::{
+    bus, chips, circuit, examples, import, keypad, matrix, package, rom, sim, subcircuit,
+};
 use sim::{Simulator, TruthTable};
 
 fn bit(value: u64) -> Signal {
@@ -1622,7 +1571,11 @@ fn serial_latch_preserves_separate_clock_and_enable_semantics() {
 fn serial_register_74594_clears_shift_and_output_independently() {
     let (circuit, inputs, outputs) = package_harness("74594");
     let parallel = [15, 1, 2, 3, 4, 5, 6, 7];
-    for kernel in [sim::Kernel::FullScan, sim::Kernel::Dirty, sim::Kernel::Planned] {
+    for kernel in [
+        sim::Kernel::FullScan,
+        sim::Kernel::Dirty,
+        sim::Kernel::Planned,
+    ] {
         let mut sim = Simulator::with_kernel(&circuit, kernel);
         let put = |sim: &mut Simulator, pin, value| {
             sim.set_source(inputs[&pin], bit(value));

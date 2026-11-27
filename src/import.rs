@@ -1,12 +1,8 @@
 //! Readers for circuits saved by other applications. Every reader returns a
 //! circuit in the native model together with a report of what it dropped.
-#[path = "import/circuitjs.rs"]
 pub mod circuitjs;
-#[path = "import/digital.rs"]
 pub mod digital;
-#[path = "import/digital_fsm.rs"]
 pub mod digital_fsm;
-#[path = "import/logisim.rs"]
 pub mod logisim;
 
 use crate::circuit::Circuit;
@@ -41,7 +37,6 @@ impl Report {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -156,7 +151,6 @@ pub fn module(path: &Path) -> Result<Arc<Module>, String> {
 }
 
 /// Opens a native circuit or imports a foreign one, discarding the report.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn load(path: &Path) -> Result<Circuit, String> {
     open(path).map(|opened| opened.circuit)
 }

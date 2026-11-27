@@ -2,54 +2,9 @@
 //! The timed replay includes input writes, settling and reading the I/O endpoints.
 //! The deterministic fixtures and oracle checks are shared by all timing samples.
 
-#![allow(dead_code, unused_imports)] // The benchmark uses a subset of the application modules.
-
-#[path = "../src/analog.rs"]
-#[allow(dead_code)]
-mod analog;
-#[path = "../src/audio.rs"]
-mod audio;
-#[path = "../src/bus.rs"]
-mod bus;
-#[path = "../src/chips.rs"]
-mod chips;
-#[path = "../src/circuit.rs"]
-mod circuit;
-#[path = "../src/displays.rs"]
-mod displays;
-#[path = "../src/examples.rs"]
-mod examples;
-#[path = "../src/format.rs"]
-mod format;
-#[path = "../src/import.rs"]
-mod import;
-#[path = "../src/keypad.rs"]
-mod keypad;
-#[path = "../src/matrix.rs"]
-mod matrix;
-#[path = "../src/package.rs"]
-mod package;
-#[path = "../src/peripherals.rs"]
-mod peripherals;
-#[path = "../src/rom.rs"]
-mod rom;
-#[path = "../src/runtime.rs"]
-mod runtime;
-#[path = "../src/sdcard.rs"]
-mod sdcard;
-#[path = "../src/sim.rs"]
-mod sim;
-#[path = "../src/spi.rs"]
-mod spi;
-#[path = "../src/subcircuit.rs"]
-mod subcircuit;
-#[path = "../src/terminal.rs"]
-mod terminal;
-#[path = "../src/uart.rs"]
-mod uart;
-
 use circuit::{Circuit, Kind, Node, Point, Signal, Wire};
 use examples::Example;
+use logic_workbench::{analog, circuit, examples, import, peripherals, rom, runtime, sim};
 use peripherals::Peripherals;
 use sim::{Kernel, Simulator};
 use std::hint::black_box;

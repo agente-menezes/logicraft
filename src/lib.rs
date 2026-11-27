@@ -1,0 +1,32 @@
+//! Logicraft: a schematic editor and simulator for digital and analog circuits.
+pub mod analog;
+pub mod audio;
+pub mod bus;
+pub mod chips;
+pub mod circuit;
+pub mod digital_examples;
+pub mod displays;
+pub mod examples;
+pub mod format;
+#[allow(dead_code)] // Reusable transport for future I²C components.
+pub mod i2c;
+pub mod import;
+pub mod keycapture;
+pub mod keypad;
+pub mod matrix;
+pub mod package;
+pub mod paint;
+pub mod peripherals;
+pub mod rom;
+pub mod runtime;
+pub mod scene;
+pub mod sdcard;
+pub mod sim;
+pub mod snapshot;
+pub mod spi;
+pub mod subcircuit;
+pub mod terminal;
+pub mod timing;
+pub mod uart;
+pub mod ui;
+pub mod workbench;

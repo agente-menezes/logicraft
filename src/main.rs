@@ -1,36 +1,5 @@
-mod analog;
-mod audio;
-mod bus;
-mod chips;
-mod circuit;
-mod digital_examples;
-mod displays;
-mod examples;
-mod format;
-#[allow(dead_code)] // Reusable transport for future I²C components.
-mod i2c;
-mod import;
-mod keycapture;
-mod keypad;
-mod matrix;
-mod package;
-mod paint;
-mod peripherals;
-mod rom;
-mod runtime;
-mod scene;
-mod sdcard;
-mod sim;
-mod snapshot;
-mod spi;
-mod subcircuit;
-mod terminal;
-mod timing;
-mod uart;
-mod ui;
-mod workbench;
-
 use eframe::egui;
+use logic_workbench::{snapshot, workbench};
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {

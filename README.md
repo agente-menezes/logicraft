@@ -153,6 +153,7 @@ cargo bench --locked --bench execution -- --analog   # analog fixtures
 | Path | Contents |
 | --- | --- |
 | `src/main.rs` | Argument parsing and window setup. |
+| `src/lib.rs` | Library crate with every module; the binary, the integration tests and the benchmark link against it. |
 | `src/workbench.rs`, `src/workbench/` | Editor application: menus, canvas interaction, example browser, memory editor. |
 | `src/circuit.rs`, `src/circuit_connections.rs` | Circuit model and shared connectivity. |
 | `src/format.rs` | Native `.logicraft` reader and writer. |
