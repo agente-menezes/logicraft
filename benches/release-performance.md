@@ -1,14 +1,75 @@
 # Performance since the public release
 
-The baseline is the `release` branch, pinned here to `0ec0866745ef`. These
-checkpoints were collected on Apple silicon with macOS 27.2.1 and Rust 1.99.0.
-Each revision ran twice in alternating order. Each table entry is the median
-of the two run medians. Negative changes are improvements for elapsed time.
+The current baseline is the `release` branch at `482bca089a7e`
+(`v0.1.0-alpha.2`). The earlier checkpoints retain their original baseline,
+`0ec0866745ef`. Measurements were collected on Apple silicon with macOS
+27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
+Negative elapsed-time changes indicate faster execution.
 
-## Application checkpoint
+## Second profile-guided checkpoint
+
+The five-milestone checkpoint is `6963e790d304` and the optimized revision is
+`5cac9c7e97ca`. macOS `sample` collected stacks at 1 ms intervals for up to
+four seconds per workload. Full Scan delta propagation dominated the opening
+digital fixtures. Dense matrix factorization and Accelerate dominated the
+Newton run. The application profile highlighted JSON member removal and
+per-word RAM page lookup, which guided the changes in this checkpoint.
+
+The application benchmark used the same harness on three archived revisions,
+with three runs per revision and varied execution order.
+
+| Fixture | Release | Five milestones | Optimized | Change vs release |
+| --- | ---: | ---: | ---: | ---: |
+| Native decode | 639.60 µs | 653.78 µs | 465.00 µs | −27.3% |
+| Native encode | 354.85 µs | 349.51 µs | 350.89 µs | −1.1% |
+| Legacy circuit import | 57.22 µs | 57.65 µs | 57.53 µs | +0.5% |
+| Canvas scene construction | 300.54 µs | 299.17 µs | 299.67 µs | −0.3% |
+| Canvas candidate query | 295.0 ns | 297.9 ns | 291.3 ns | −1.3% |
+| Patch 16,384 RAM words | 180.35 µs | 178.62 µs | 22.28 µs | −87.6% |
+
+Native decode time fell 28.9% from the five-milestone revision by skipping
+lookups after the JSON member map is empty and formatting component
+descriptions only when reporting errors. Patching RAM page by page cut the
+patch time by 87.5% from that revision and preserved untouched page snapshots.
+Legacy import times had overlapping sample ranges.
+The application suite measures headless workloads. Scope redraw, screenshot
+rendering, and Telnet throughput are outside its timing coverage.
+
+The Combinational Plan precomputes gate operations for known inputs. Linear
+inverter chains of a single width read their input once and publish every
+intermediate output. The reference evaluator still handles indeterminate
+inputs to binary gates. Inlining the plan loop alone left the dense-chain
+slowdown in place, so the final change specializes the chain itself.
+
+The digital comparison uses two alternating pairs. A separate benchmark
+overlapped the first pair, so that pair was replaced. The largest slower
+digital median was Full Scan's traced 6502 at 3.6%, with overlapping sample
+ranges.
+
+| Digital fixture | Release | Optimized | Time change |
+| --- | ---: | ---: | ---: |
+| Combinational Plan, deep dense | 2.194 µs | 1.438 µs | −34.5% |
+| Combinational Plan, wide logic | 2.360 µs | 2.299 µs | −2.6% |
+| Full Scan, wide logic | 8.296 µs | 8.048 µs | −3.0% |
+| Full Scan, 6502 with tracing | 912.2 ns | 945.1 ns | +3.6% |
+| Changed signals, 6502 with tracing | 205.1 ns | 204.3 ns | −0.4% |
+
+Analog solver and pacing used three alternating pairs. The 20 solver, trace,
+scope, and wire-flow median times stayed within 1.3% of Alpha 2. Two
+alternating pairs covered the Newton fixtures.
+
+| Analog fixture | Release | Optimized | Change |
+| --- | ---: | ---: | ---: |
+| Full Newton, 384-stage MOSFET and Zener | 2.386 ms | 2.390 ms | +0.1% time |
+| Reduced Newton, same fixture | 47.32 µs | 47.76 µs | +0.9% time |
+| AC-source worker, 200,000 steps/s target | 198,830 steps/s | 198,619 steps/s | −0.1% throughput |
+| Inverting amplifier worker, same target | 199,221 steps/s | 199,431 steps/s | +0.1% throughput |
+
+## Earlier application checkpoint
 
 Candidate `aa7fa2f292b1` includes the single-node edit and RAM patch changes.
-Both revisions used the same application benchmark source.
+Both revisions used the same application benchmark source and ran twice in
+alternating order.
 
 | Fixture | Release | Candidate | Time change |
 | --- | ---: | ---: | ---: |
@@ -22,9 +83,10 @@ Both revisions used the same application benchmark source.
 The canvas figures cover headless scene work. They exclude GPU rendering and
 native window interaction.
 
-## Simulator checkpoint
+## Earlier simulator checkpoint
 
-The initial comparison used `7c70310be00c` for the candidate. The Dirty and
+The initial comparison used `7c70310be00c` for the candidate, with two
+alternating runs per revision. The Dirty and
 Planned fixtures stayed close to the release, as did full and reduced Newton
 solving. The largest elapsed-time changes in Full Scan and short analog
 fixtures overlapped broad sample ranges in at least one run. Interpret those
@@ -66,6 +128,19 @@ All 20 raw fixture medians improved in this run. The paced worker
 measurements remained within 0.1% of the pre-change rates.
 
 ## Reproduce the release comparisons
+
+```sh
+# The current baseline is the local release branch.
+python3 benches/compare.py --offline --baseline release --candidate HEAD \
+  --suite application --rounds 3 --json
+python3 benches/compare.py --offline --baseline release --candidate HEAD \
+  --suite digital --suite analog-newton --json
+python3 benches/compare.py --offline --baseline release --candidate HEAD \
+  --suite analog-speed --rounds 3 --json
+```
+
+The revision IDs above reproduce each saved checkpoint after either branch
+moves. The earliest checkpoints used these exact pairs.
 
 ```sh
 python3 benches/compare.py --offline --baseline 0ec0866745ef --candidate 7c70310be00c \
