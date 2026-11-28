@@ -48,6 +48,23 @@ cargo bench --locked --bench execution -- --analog   # analog fixtures
 
 [`benches/baseline.txt`](../benches/baseline.txt) records a reference run and the conditions for comparing results across engines.
 
+To track changes since the last public release, compare the `release` branch
+with the current commit on the same host.
+
+```sh
+python3 benches/compare.py --offline --json > /tmp/logicraft-performance.json
+python3 benches/compare.py --offline --suite analog-speed --rounds 1
+```
+
+The comparison builds committed snapshots and alternates their run order over
+two rounds. It covers digital kernels, analog solver and worker throughput,
+and full and reduced Newton solves by default. Use `--baseline` and
+`--candidate` to reproduce a comparison between exact Git revisions. The
+JSON report records both commit IDs and each round's timing range so a later
+review can distinguish a change from measurement noise. Lower ns/update and
+higher steps/s are faster. A paced worker may stay near its configured target
+even when the raw solver gets faster.
+
 ## Source layout
 
 | Path | Contents |
