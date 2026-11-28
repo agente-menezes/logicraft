@@ -438,6 +438,23 @@ fn bus_signal(value: u64, driven: u64, width: u8) -> Signal {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct BusLanes {
+    value: u64,
+    driven: u64,
+}
+
+impl BusLanes {
+    fn place(&mut self, start: usize, value: u64, driven: u64) {
+        self.value |= value << start;
+        self.driven |= driven << start;
+    }
+
+    fn project(self, start: usize, width: u8) -> Signal {
+        bus_signal(self.value >> start, self.driven >> start, width)
+    }
+}
+
 fn bus_lanes(signal: Signal) -> Option<(u64, u64, u8)> {
     match signal {
         Signal::Bits(value, width) => Some((value, mask(width), width)),
@@ -1445,33 +1462,37 @@ impl Evaluator<'_> {
                 outputs.fill(Signal::Z);
                 match known(0) {
                     Some(1) => {
-                        let bus = read(1);
-                        for (bit, output) in outputs[1..].iter_mut().enumerate() {
-                            *output = match bus {
-                                Signal::Bits(word, _) => bits(word >> bit, 1),
-                                Signal::PartialBus { value, driven, .. } => {
-                                    bus_signal(value >> bit, driven >> bit, 1)
-                                }
-                                other => other,
-                            };
+                        let lanes = match read(1) {
+                            Signal::Bits(value, _) => Some(BusLanes {
+                                value,
+                                driven: u64::MAX,
+                            }),
+                            Signal::PartialBus { value, driven, .. } => {
+                                Some(BusLanes { value, driven })
+                            }
+                            other => {
+                                outputs[1..].fill(other);
+                                None
+                            }
+                        };
+                        if let Some(lanes) = lanes {
+                            for (bit, output) in outputs[1..].iter_mut().enumerate() {
+                                *output = lanes.project(bit, 1);
+                            }
                         }
                     }
                     Some(0) => {
-                        let mut bus = 0;
-                        let mut driven = 0;
+                        let mut lanes = BusLanes::default();
                         let mut exceptional = Signal::Z;
                         for bit in 0..usize::from(node.bits) {
                             match read(2 + bit) {
-                                Signal::Bits(value, _) => {
-                                    bus |= value << bit;
-                                    driven |= 1 << bit;
-                                }
+                                Signal::Bits(value, _) => lanes.place(bit, value, 1),
                                 Signal::Z => {}
                                 other => drive(&mut exceptional, other),
                             }
                         }
                         outputs[0] = if exceptional == Signal::Z {
-                            bus_signal(bus, driven, node.bits)
+                            lanes.project(0, node.bits)
                         } else {
                             exceptional
                         };
@@ -1801,24 +1822,20 @@ impl Evaluator<'_> {
             }
             Kind::Splitter => {
                 let ports = node.splitter.as_ref().unwrap().ports.as_ref().unwrap();
-                let (mut data, mut driven, mut unknown, mut conflict) = (0, 0, 0, 0);
+                let mut lanes = BusLanes::default();
+                let (mut unknown, mut conflict) = (0, 0);
                 for (i, range) in ports.inputs.iter().enumerate() {
-                    let region = mask(range.width) << range.start;
+                    let width_mask = mask(range.width);
+                    let start = usize::from(range.start);
                     match read(i) {
                         Signal::Bits(value, _) => {
-                            data |= (value << range.start) & region;
-                            driven |= region;
+                            lanes.place(start, value & width_mask, width_mask);
                         }
-                        Signal::PartialBus {
-                            value,
-                            driven: lanes,
-                            ..
-                        } => {
-                            data |= (value << range.start) & region;
-                            driven |= (lanes << range.start) & region;
+                        Signal::PartialBus { value, driven, .. } => {
+                            lanes.place(start, value & width_mask, driven & width_mask);
                         }
-                        Signal::Unknown => unknown |= region,
-                        Signal::Conflict => conflict |= region,
+                        Signal::Unknown => unknown |= width_mask << start,
+                        Signal::Conflict => conflict |= width_mask << start,
                         Signal::Z => {}
                     }
                 }
@@ -1828,12 +1845,11 @@ impl Evaluator<'_> {
                         Signal::Conflict
                     } else if unknown & region != 0 {
                         Signal::Unknown
-                    } else if driven & region == region {
-                        bits(data >> range.start, range.width)
-                    } else if driven & region != 0 {
-                        Signal::Unknown
                     } else {
-                        Signal::Z
+                        match lanes.project(usize::from(range.start), range.width) {
+                            Signal::PartialBus { .. } => Signal::Unknown,
+                            signal => signal,
+                        }
                     };
                 }
             }
