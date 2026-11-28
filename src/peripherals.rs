@@ -30,6 +30,21 @@ impl Port {
             self.settings.keyboard_mode != KeyboardMode::Matrix
         }
     }
+
+    fn enqueue(&mut self, sim: &mut Simulator, bytes: &[u8]) -> bool {
+        self.tx.queue(bytes);
+        if self.kind == Kind::Terminal && self.settings.local_echo {
+            for &byte in bytes {
+                sim.terminal_byte(self.key, byte);
+            }
+            return !bytes.is_empty();
+        }
+        false
+    }
+}
+
+fn deadline_reached(deadline: Option<f64>, now: f64) -> bool {
+    deadline.is_some_and(|at| (at - now).abs() < 1e-9)
 }
 
 #[derive(Default)]
@@ -82,12 +97,7 @@ impl Peripherals {
             .iter_mut()
             .find(|port| port.key == (0, index) && port.can_send())
         {
-            port.tx.queue(bytes);
-            if port.kind == Kind::Terminal && port.settings.local_echo {
-                for &byte in bytes {
-                    sim.terminal_byte(port.key, byte);
-                }
-            }
+            port.enqueue(sim, bytes);
         }
     }
 
@@ -152,12 +162,12 @@ impl Peripherals {
 
     pub fn tick(&mut self, sim: &mut Simulator, now: f64) {
         for (index, tone) in &mut self.tones {
-            if tone.deadline().is_some_and(|at| (at - now).abs() < 1e-9) {
+            if deadline_reached(tone.deadline(), now) {
                 sim.set_keypad_pwm(*index, tone.tick(now));
             }
         }
         for port in &mut self.ports {
-            if port.rx.deadline().is_some_and(|at| (at - now).abs() < 1e-9) {
+            if deadline_reached(port.rx.deadline(), now) {
                 let input = port.receive_level(sim);
                 if let Some(byte) = port.rx.tick(input, now, port.settings.baud) {
                     if let Some(net) = &mut port.telnet {
@@ -173,7 +183,7 @@ impl Peripherals {
             }
         }
         for port in &mut self.ports {
-            if port.tx.deadline().is_some_and(|at| (at - now).abs() < 1e-9) {
+            if deadline_reached(port.tx.deadline(), now) {
                 let ps2 =
                     port.kind == Kind::Keyboard && port.settings.keyboard_mode == KeyboardMode::Ps2;
                 let format = if ps2 {
@@ -194,19 +204,14 @@ impl Peripherals {
 
     pub fn poll_network(&mut self, sim: &mut Simulator) -> bool {
         let mut changed = false;
+        let mut data = Vec::new();
         for port in &mut self.ports {
             if let Some(telnet) = &mut port.telnet {
-                let mut data = Vec::new();
+                data.clear();
                 telnet.poll(&mut data);
                 changed |= sim.terminal_status(port.key, telnet.status());
                 if !data.is_empty() && port.settings.tx {
-                    port.tx.queue(&data);
-                    if port.settings.local_echo {
-                        for byte in data {
-                            sim.terminal_byte(port.key, byte);
-                        }
-                        changed = true;
-                    }
+                    changed |= port.enqueue(sim, &data);
                 }
             }
         }
