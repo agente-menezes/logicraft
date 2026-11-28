@@ -429,7 +429,7 @@ mod tests {
             };
             let mesh = scene.map_mesh(ui.painter(), &circuit, &view);
             assert_eq!(mesh.vertices.len(), scene.parts.len() * 4);
-            for (vertices, part) in mesh.vertices.chunks_exact(4).zip(&scene.parts) {
+            for (vertices, part) in mesh.vertices.as_chunks::<4>().0.iter().zip(&scene.parts) {
                 let positions = [
                     vertices[0].pos,
                     vertices[1].pos,

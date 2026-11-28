@@ -471,7 +471,7 @@ fn analog_ladder(stages: i32) -> Circuit {
         circuit.nodes.push(capacitor);
         circuit.nodes.push(Node::new(
             Kind::Analog(Part::Ground),
-            point(i + 1).add(Point(0, 80)),
+            point(i + 1) + Point(0, 80),
             "",
         ));
     }
@@ -1498,16 +1498,16 @@ fn analog_relay_workloads() {
         for (field, value) in [(0, 10.0), (1, 0.03), (3, 0.018)] {
             relay.analog.set_extra(Part::Relay, field, value);
         }
-        let nc = coil.add(Point(160, 0));
-        let no = coil.add(Point(160, 160));
+        let nc = coil + Point(160, 0);
+        let no = coil + Point(160, 160);
         circuit.nodes.extend([
             relay,
-            make(Part::DcRail, coil.add(Point(80, 0))),
-            make(Part::Ground, coil.add(Point(0, 80))),
+            make(Part::DcRail, coil + Point(80, 0)),
+            make(Part::Ground, coil + Point(0, 80)),
             make(Part::Resistor, nc),
             make(Part::Resistor, no),
-            make(Part::Ground, nc.add(Point(80, 0))),
-            make(Part::Ground, no.add(Point(80, 0))),
+            make(Part::Ground, nc + Point(80, 0)),
+            make(Part::Ground, no + Point(80, 0)),
         ]);
         for (integration, suffix) in [
             (Integration::Trapezoidal, "numeric"),
@@ -1599,7 +1599,7 @@ fn analog_protection_workloads(protection: Protection) {
             let control = Point(stages * 80 + 40, 40);
             let derived = matches!(protection, Protection::DividerSwitch);
             let gate_point = if derived {
-                control.add(Point(0, 80))
+                control + Point(0, 80)
             } else {
                 control
             };
@@ -1618,7 +1618,7 @@ fn analog_protection_workloads(protection: Protection) {
             switch.analog.set_extra(part, 0, 1e9);
             if part == Part::Comparator {
                 let mut reference =
-                    Node::new(Kind::Analog(Part::DcRail), control.add(Point(80, 0)), "");
+                    Node::new(Kind::Analog(Part::DcRail), control + Point(80, 0), "");
                 reference.analog.set_value(Part::DcRail, 2.5);
                 circuit.nodes.push(reference);
                 switch
@@ -1639,7 +1639,7 @@ fn analog_protection_workloads(protection: Protection) {
                 circuit.nodes.extend([
                     resistor(Point(0, 80)),
                     resistor(Point(80, 0)),
-                    Node::new(Kind::Analog(Part::Ground), control.add(Point(80, 0)), ""),
+                    Node::new(Kind::Analog(Part::Ground), control + Point(80, 0), ""),
                 ]);
                 switch.analog.set_extra(Part::AnalogSwitch, 1, 1.25);
             }
@@ -2067,8 +2067,8 @@ fn analog_line_workloads() {
             circuit.nodes.push(resistor);
         }
         let left = Point(stages * 80, 0);
-        let right = left.add(Point(80, 0));
-        let mut line = make(Part::TransmissionLine, left.add(Point(0, 20)));
+        let right = left + Point(80, 0);
+        let mut line = make(Part::TransmissionLine, left + Point(0, 20));
         line.analog.set_value(Part::TransmissionLine, 200.0);
         line.analog.set_extra(Part::TransmissionLine, 0, 20.0);
         let mut load = make(Part::Resistor, right);
@@ -2080,10 +2080,10 @@ fn analog_line_workloads() {
             line,
             load,
             capacitor,
-            make(Part::Ground, left.add(Point(0, 40))),
-            make(Part::Ground, right.add(Point(0, 40))),
-            make(Part::Ground, right.add(Point(80, 0))),
-            make(Part::Ground, right.add(Point(0, 80))),
+            make(Part::Ground, left + Point(0, 40)),
+            make(Part::Ground, right + Point(0, 40)),
+            make(Part::Ground, right + Point(80, 0)),
+            make(Part::Ground, right + Point(0, 80)),
         ]);
         for (integration, suffix) in [
             (Integration::Trapezoidal, "trap"),
@@ -2149,7 +2149,7 @@ fn analog_transformer_workloads(drive_kind: analog::Part, frequency: f64, memris
                 .set_geometry(drive_kind, &[Point(0, 0), Point(0, -80)]);
             circuit
                 .nodes
-                .push(make(Part::Ground, input.add(Point(0, -80))));
+                .push(make(Part::Ground, input + Point(0, -80)));
         }
         if memristor {
             let mut device = make(Part::Memristor, input);
@@ -2161,7 +2161,7 @@ fn analog_transformer_workloads(drive_kind: analog::Part, frequency: f64, memris
         let transformer_index = circuit.nodes.len() + 1;
         circuit.nodes.push(drive);
         let primary = Point(stages * 80, 0);
-        let secondary = primary.add(Point(0, 160));
+        let secondary = primary + Point(0, 160);
         let mut transformer = make(Part::Transformer, primary);
         transformer.analog.set_geometry(
             Part::Transformer,
@@ -2173,14 +2173,14 @@ fn analog_transformer_workloads(drive_kind: analog::Part, frequency: f64, memris
             transformer.analog.set_extra(Part::Transformer, 3, 0.2);
         }
         circuit.nodes.push(transformer);
-        let ground = primary.add(Point(0, 80));
-        let mut bias = make(Part::DcRail, secondary.add(Point(stages * 80, 0)));
+        let ground = primary + Point(0, 80);
+        let mut bias = make(Part::DcRail, secondary + Point(stages * 80, 0));
         bias.analog
             .set_value(Part::DcRail, if saturating { 0.15 } else { 1.0 });
         circuit.nodes.extend([make(Part::Ground, ground), bias]);
         for origin in [Point(0, 0), secondary] {
             for stage in 0..stages {
-                let mut resistor = make(Part::Resistor, origin.add(Point(stage * 80, 0)));
+                let mut resistor = make(Part::Resistor, origin + Point(stage * 80, 0));
                 resistor
                     .analog
                     .set_value(Part::Resistor, 1.0 / f64::from(stages));
@@ -2467,8 +2467,8 @@ fn analog_speed() {
 
 fn print_columns() {
     println!(
-        "{:<22} {:>6} {:>8} {:>11} {:>13}  {}",
-        "fixture", "nodes", "updates", "startup µs", "ns/update", "min, max ns/update"
+        "{:<22} {:>6} {:>8} {:>11} {:>13}  min, max ns/update",
+        "fixture", "nodes", "updates", "startup µs", "ns/update"
     );
 }
 

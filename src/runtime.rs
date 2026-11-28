@@ -352,7 +352,7 @@ impl Engine {
             Simulator::with_kernel(&circuit, DEFAULT_DIGITAL_KERNEL)
         };
         let peripherals = Peripherals::build(&mut sim, Peripherals::default(), network, false);
-        let engine = Self {
+        Self {
             analog_flow: false,
             analog,
             analog_wall_time: 0.0,
@@ -376,8 +376,7 @@ impl Engine {
             serial: 1,
             #[cfg(test)]
             now: 0.0,
-        };
-        engine
+        }
     }
 
     fn handle(&mut self, request: Request, now: f64) {
@@ -1017,12 +1016,11 @@ fn automatic_clocks(circuit: &Circuit) -> Vec<Clock> {
         .nodes
         .iter()
         .enumerate()
-        .filter_map(|(index, node)| {
-            (node.kind == Kind::Clock && node.realtime && !node.clock_unpaced()).then(|| Clock {
-                index,
-                durations: node.clock_durations(),
-                deadline: None,
-            })
+        .filter(|(_, node)| node.kind == Kind::Clock && node.realtime && !node.clock_unpaced())
+        .map(|(index, node)| Clock {
+            index,
+            durations: node.clock_durations(),
+            deadline: None,
         })
         .collect()
 }
@@ -1341,11 +1339,13 @@ mod tests {
         use crate::subcircuit;
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("serial-box.dig");
-        let mut inner = Circuit::default();
-        inner.nodes = vec![
-            Node::new(Kind::Input, Point(0, 0), "RX"),
-            Node::new(Kind::Output, Point(100, 0), "TX"),
-        ];
+        let mut inner = Circuit {
+            nodes: vec![
+                Node::new(Kind::Input, Point(0, 0), "RX"),
+                Node::new(Kind::Output, Point(100, 0), "TX"),
+            ],
+            ..Circuit::default()
+        };
         inner.wire_path(&[Point(0, 0), Point(100, 0)]);
         inner.save(&path).unwrap();
         let module = crate::import::module(&path).unwrap();

@@ -209,11 +209,9 @@ struct Scope<'a> {
 impl Scope<'_> {
     fn definition(&mut self, name: &str) -> Result<Arc<Module>, String> {
         match self.definitions.get_mut(name) {
-            None => return Err(format!("The definition “{name}” is missing.")),
-            Some(Definition::Ready(result)) => return result.clone(),
-            Some(Definition::Active) => {
-                return Err(format!("The definition “{name}” contains itself."));
-            }
+            None => Err(format!("The definition “{name}” is missing.")),
+            Some(Definition::Ready(result)) => result.clone(),
+            Some(Definition::Active) => Err(format!("The definition “{name}” contains itself.")),
             Some(slot @ Definition::Pending(_)) => {
                 let Definition::Pending(value) = std::mem::replace(slot, Definition::Active) else {
                     unreachable!()

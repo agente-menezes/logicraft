@@ -246,18 +246,20 @@ fn negative_zero_and_extreme_analog_values_round_trip() {
 
 #[test]
 fn symbol_and_simulation_settings_round_trip() {
-    let mut circuit = Circuit::default();
-    circuit.symbol = Symbol {
-        generic: true,
-        layout: SymbolLayout::Custom,
-        width: 7,
-        pin_count: 16,
-        pin_spacing: 3,
-        custom_pins: [
-            ("A".to_owned(), Point(0, 20)),
-            ("Q".to_owned(), Point(80, 0)),
-        ]
-        .into(),
+    let mut circuit = Circuit {
+        symbol: Symbol {
+            generic: true,
+            layout: SymbolLayout::Custom,
+            width: 7,
+            pin_count: 16,
+            pin_spacing: 3,
+            custom_pins: [
+                ("A".to_owned(), Point(0, 20)),
+                ("Q".to_owned(), Point(80, 0)),
+            ]
+            .into(),
+        },
+        ..Circuit::default()
     };
     assert_eq!(reread(&circuit), circuit);
     circuit.symbol.layout = SymbolLayout::Unsupported("LAYOUT".into());
@@ -274,13 +276,14 @@ fn symbol_and_simulation_settings_round_trip() {
 }
 
 fn inverter(label: &str) -> Circuit {
-    let mut circuit = Circuit::default();
-    circuit.nodes = vec![
-        Node::new(Kind::Input, Point(0, 0), "A"),
-        Node::new(Kind::Not, Point(0, 0), ""),
-        Node::new(Kind::Output, Point(40, 0), label),
-    ];
-    circuit
+    Circuit {
+        nodes: vec![
+            Node::new(Kind::Input, Point(0, 0), "A"),
+            Node::new(Kind::Not, Point(0, 0), ""),
+            Node::new(Kind::Output, Point(40, 0), label),
+        ],
+        ..Circuit::default()
+    }
 }
 
 fn embedded(name: &str, circuit: Circuit) -> Arc<Module> {
@@ -296,14 +299,16 @@ fn embedded_definitions_are_shared_nested_and_renamed_on_collision() {
     middle.nodes[1] = subcircuit::component(Arc::clone(&inner), Point(0, 0));
     let middle = embedded("Wrapper", middle);
     let other = embedded("Inverter", inverter("Z"));
-    let mut circuit = Circuit::default();
-    circuit.nodes = vec![
-        subcircuit::component(Arc::clone(&inner), Point(0, 0)),
-        subcircuit::component(Arc::clone(&inner), Point(0, 100)),
-        subcircuit::component(middle, Point(0, 200)),
-        subcircuit::component(other, Point(0, 300)),
-        subcircuit::component(crate::chips::definition(0), Point(0, 400)),
-    ];
+    let circuit = Circuit {
+        nodes: vec![
+            subcircuit::component(Arc::clone(&inner), Point(0, 0)),
+            subcircuit::component(Arc::clone(&inner), Point(0, 100)),
+            subcircuit::component(middle, Point(0, 200)),
+            subcircuit::component(other, Point(0, 300)),
+            subcircuit::component(crate::chips::definition(0), Point(0, 400)),
+        ],
+        ..Circuit::default()
+    };
     let text = circuit.to_json();
     assert_eq!(text.matches("\"Inverter\": {").count(), 1);
     assert_eq!(text.matches("\"Inverter 2\": {").count(), 1);

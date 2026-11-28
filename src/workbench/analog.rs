@@ -671,9 +671,8 @@ impl Workbench {
             .trace_channels
             .iter()
             .enumerate()
-            .filter_map(|(slot, channel)| {
-                Some((slot, channel.as_ref()?)).filter(|_| self.analog_timing_view.is_visible(slot))
-            })
+            .filter(|(slot, _)| self.analog_timing_view.is_visible(*slot))
+            .filter_map(|(slot, channel)| Some((slot, channel.as_ref()?)))
             .collect::<Vec<_>>();
         let markers = self.analog_timing_view.markers();
         ui.horizontal_wrapped(|ui| {

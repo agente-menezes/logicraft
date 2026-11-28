@@ -2,12 +2,82 @@
 use crate::analog::{op_amp as op, semiconductor as sc};
 use serde_json::{Map, Value, json};
 use std::collections::{HashSet, hash_map::RandomState};
-use std::fmt::Debug;
 use std::fs::{self, OpenOptions};
 use std::hash::BuildHasher;
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::{error::Error, fmt};
+
+#[derive(Debug)]
+pub(crate) enum LibraryError {
+    Invalid(String),
+    Json(serde_json::Error),
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        source: io::Error,
+    },
+    InFile {
+        path: PathBuf,
+        source: Box<Self>,
+    },
+}
+
+impl LibraryError {
+    fn io(action: &'static str, path: &Path, source: io::Error) -> Self {
+        Self::Io {
+            action,
+            path: path.to_owned(),
+            source,
+        }
+    }
+
+    fn in_file(self, path: &Path) -> Self {
+        Self::InFile {
+            path: path.to_owned(),
+            source: Box::new(self),
+        }
+    }
+}
+
+impl From<String> for LibraryError {
+    fn from(message: String) -> Self {
+        Self::Invalid(message)
+    }
+}
+
+impl From<&str> for LibraryError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl fmt::Display for LibraryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(message) => f.write_str(message),
+            Self::Json(source) => source.fmt(f),
+            Self::Io {
+                action,
+                path,
+                source,
+            } => write!(f, "{action} {}: {source}", path.display()),
+            Self::InFile { path, source } => write!(f, "{}: {source}", path.display()),
+        }
+    }
+}
+
+impl Error for LibraryError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Invalid(_) => None,
+            Self::Json(source) => Some(source),
+            Self::Io { source, .. } => Some(source),
+            Self::InFile { source, .. } => Some(source.as_ref()),
+        }
+    }
+}
 
 const FORMAT: &str = "logicraft-model-library";
 const FIRST_USER_ID: u32 = 256;
@@ -107,10 +177,10 @@ impl Model {
     }
 
     fn write(self, name: &str) -> Value {
-        let fields = |entries: Vec<(String, f64)>| {
+        let fields = |entries: Vec<(&str, f64)>| {
             entries
                 .into_iter()
-                .map(|(key, value)| (key, json!(value)))
+                .map(|(key, value)| (key.to_owned(), json!(value)))
                 .collect::<Map<_, _>>()
         };
         let (effects, parameters, negative): (Vec<_>, _, _) = match self {
@@ -118,12 +188,12 @@ impl Model {
                 op::Effect::ALL
                     .into_iter()
                     .filter(|&effect| model.enabled(effect))
-                    .map(key)
+                    .map(op::Effect::library_key)
                     .collect(),
                 fields(
                     op::Parameter::ALL
                         .into_iter()
-                        .map(|parameter| (key(parameter), model.value(parameter)))
+                        .map(|parameter| (parameter.library_key(), model.value(parameter)))
                         .collect(),
                 ),
                 false,
@@ -136,12 +206,12 @@ impl Model {
                         .iter()
                         .copied()
                         .filter(|&effect| model.enabled(effect))
-                        .map(key)
+                        .map(sc::Effect::library_key)
                         .collect(),
                     fields(
                         family
                             .all_parameters()
-                            .map(|parameter| (key(parameter), model.value(parameter)))
+                            .map(|parameter| (parameter.library_key(), model.value(parameter)))
                             .collect(),
                     ),
                     model.negative(),
@@ -168,9 +238,9 @@ impl Model {
             .get("negative")
             .map_or(Some(false), Value::as_bool)
             .ok_or("Expected negative to be a boolean.")?;
-        let read = |parameter: String| {
+        let read = |parameter: &str| {
             parameters
-                .get(&parameter)
+                .get(parameter)
                 .and_then(Value::as_f64)
                 .ok_or_else(|| format!("Expected a number for {parameter}."))
         };
@@ -181,11 +251,11 @@ impl Model {
                     .effects()
                     .iter()
                     .copied()
-                    .map(|effect| (key(effect), effect.mask())),
+                    .map(|effect| (effect.library_key(), effect.mask())),
             )?;
             let values = family
                 .all_parameters()
-                .map(|parameter| read(key(parameter)))
+                .map(|parameter| read(parameter.library_key()))
                 .collect::<Result<Vec<_>, _>>()?;
             if values.len() != parameters.len() {
                 return Err("The model has unknown parameters.".into());
@@ -212,11 +282,11 @@ impl Model {
                 effects,
                 op::Effect::ALL
                     .into_iter()
-                    .map(|effect| (key(effect), 1 << effect as u8)),
+                    .map(|effect| (effect.library_key(), u16::from(effect.mask()))),
             )? as u8;
             let values = op::Parameter::ALL
                 .into_iter()
-                .map(|parameter| read(key(parameter)))
+                .map(|parameter| read(parameter.library_key()))
                 .collect::<Result<Vec<_>, _>>()?;
             if values.len() != parameters.len() {
                 return Err("The model has unknown parameters.".into());
@@ -236,20 +306,16 @@ impl Model {
     }
 }
 
-fn key(value: impl Debug) -> String {
-    format!("{value:?}")
-}
-
 fn read_effects(
     raw: &[Value],
-    supported: impl Iterator<Item = (String, u16)>,
+    supported: impl Iterator<Item = (&'static str, u16)>,
 ) -> Result<u16, String> {
     let supported: Vec<_> = supported.collect();
     raw.iter().try_fold(0, |mask, effect| {
         let name = effect.as_str().ok_or("Expected an effect name.")?;
         let &(_, bit) = supported
             .iter()
-            .find(|(key, _)| key == name)
+            .find(|(key, _)| *key == name)
             .ok_or_else(|| format!("Unknown effect {name}."))?;
         if mask & bit != 0 {
             return Err(format!("Effect {name} appears twice."));
@@ -271,8 +337,8 @@ pub(crate) struct Library {
 }
 
 impl Library {
-    fn read(bytes: &[u8], bundled: bool) -> Result<Self, String> {
-        let doc: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    fn read(bytes: &[u8], bundled: bool) -> Result<Self, LibraryError> {
+        let doc: Value = serde_json::from_slice(bytes).map_err(LibraryError::Json)?;
         if doc.get("format").and_then(Value::as_str) != Some(FORMAT)
             || doc.get("version").and_then(Value::as_u64) != Some(1)
         {
@@ -294,7 +360,7 @@ impl Library {
                 .and_then(|id| u32::try_from(id).ok())
                 .ok_or("Expected a 32-bit preset ID.")?;
             if bundled != (id < FIRST_USER_ID) {
-                return Err(format!("Preset {name} uses a reserved or invalid ID."));
+                return Err(format!("Preset {name} uses a reserved or invalid ID.").into());
             }
             let revision = raw
                 .get("revision")
@@ -307,7 +373,7 @@ impl Library {
                 .find(|family| raw.get("family").and_then(Value::as_str) == Some(family.key()))
                 .ok_or("Unknown model family.")?;
             if !ids.insert((family, id)) {
-                return Err(format!("Duplicate preset ID {id} for {}.", family.label()));
+                return Err(format!("Duplicate preset ID {id} for {}.", family.label()).into());
             }
             check_preset_name(&presets, family, &name, None)?;
             let model = Model::read(raw, id, revision, family)
@@ -360,12 +426,13 @@ fn check_preset_name(
     Ok(())
 }
 
-static BUILTIN: LazyLock<[Library; 2]> = LazyLock::new(|| {
-    [
-        include_bytes!("../model-libraries/op-amps.json").as_slice(),
-        include_bytes!("../model-libraries/discrete.json").as_slice(),
-    ]
-    .map(|bytes| Library::read(bytes, true).expect("valid bundled model library"))
+const BUNDLED_JSON: [&[u8]; 2] = [
+    include_bytes!("../model-libraries/op-amps.json"),
+    include_bytes!("../model-libraries/discrete.json"),
+];
+
+static BUILTIN: LazyLock<[Library; BUNDLED_JSON.len()]> = LazyLock::new(|| {
+    BUNDLED_JSON.map(|bytes| Library::read(bytes, true).expect("valid bundled model library"))
 });
 
 pub(crate) fn builtin(family: Family, id: u32) -> Model {
@@ -386,7 +453,7 @@ struct UserLibrary {
 pub(crate) struct Catalog {
     directory: Option<PathBuf>,
     user: Vec<UserLibrary>,
-    pub errors: Vec<String>,
+    pub errors: Vec<LibraryError>,
 }
 
 impl Default for Catalog {
@@ -413,7 +480,9 @@ impl Catalog {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return catalog,
             Err(error) => {
-                catalog.errors.push(error.to_string());
+                catalog
+                    .errors
+                    .push(LibraryError::io("Read directory", directory, error));
                 return catalog;
             }
         };
@@ -429,16 +498,22 @@ impl Catalog {
                     files.push(entry.path())
                 }
                 Ok(_) => {}
-                Err(error) => catalog.errors.push(error.to_string()),
+                Err(error) => {
+                    catalog
+                        .errors
+                        .push(LibraryError::io("Read directory entry", directory, error))
+                }
             }
         }
         files.sort();
         for path in files {
             let result = (|| {
                 let bytes = read_file(&path)?;
-                let library = Library::read(&bytes, false)?;
-                catalog.check_import(&library)?;
-                Ok::<_, String>(UserLibrary {
+                let library = Library::read(&bytes, false).map_err(|error| error.in_file(&path))?;
+                catalog
+                    .check_import(&library)
+                    .map_err(|error| error.in_file(&path))?;
+                Ok::<_, LibraryError>(UserLibrary {
                     library,
                     path: path.clone(),
                     bytes,
@@ -446,7 +521,7 @@ impl Catalog {
             })();
             match result {
                 Ok(library) => catalog.user.push(library),
-                Err(error) => catalog.errors.push(format!("{}: {error}", path.display())),
+                Err(error) => catalog.errors.push(error),
             }
         }
         catalog
@@ -476,12 +551,12 @@ impl Catalog {
             .find(|entry| entry.model.family() == model.family() && entry.model.id() == model.id())
     }
 
-    fn check_import(&self, library: &Library) -> Result<(), String> {
+    fn check_import(&self, library: &Library) -> Result<(), LibraryError> {
         if self
             .iter()
             .any(|stored| stored.name.eq_ignore_ascii_case(&library.name))
         {
-            return Err(format!("A library named {} already exists.", library.name));
+            return Err(format!("A library named {} already exists.", library.name).into());
         }
         if let Some(preset) = library
             .presets
@@ -491,35 +566,37 @@ impl Catalog {
             return Err(format!(
                 "Preset {} has the same ID as an installed preset.",
                 preset.name
-            ));
+            )
+            .into());
         }
         Ok(())
     }
 
-    pub fn create(&mut self, name: &str) -> Result<usize, String> {
+    pub fn create(&mut self, name: &str) -> Result<usize, LibraryError> {
         self.add(Library {
             name: valid_name(name)?.into(),
             presets: Vec::new(),
         })
     }
 
-    pub fn import(&mut self, path: &Path) -> Result<usize, String> {
-        self.add(Library::read(&read_file(path)?, false)?)
+    pub fn import(&mut self, path: &Path) -> Result<usize, LibraryError> {
+        self.add(Library::read(&read_file(path)?, false).map_err(|error| error.in_file(path))?)
     }
 
-    fn add(&mut self, library: Library) -> Result<usize, String> {
+    fn add(&mut self, library: Library) -> Result<usize, LibraryError> {
         let directory = self
             .directory
             .as_ref()
             .ok_or("No user data directory is available.")?;
-        fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        fs::create_dir_all(directory)
+            .map_err(|error| LibraryError::io("Create directory", directory, error))?;
         let _lock = lock_directory(directory)?;
         Self::load(Some(directory.clone())).check_import(&library)?;
         let path = directory.join(format!("library-{:08x}.json", nonce()));
         let bytes = library.write();
         let file = stage_file(directory, &bytes)?;
         file.persist_noclobber(&path)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| LibraryError::io("Save library", &path, error.error))?;
         let index = BUILTIN.len() + self.user.len();
         self.user.push(UserLibrary {
             library,
@@ -535,7 +612,7 @@ impl Catalog {
         existing: Option<Model>,
         name: &str,
         model: Model,
-    ) -> Result<(), String> {
+    ) -> Result<(), LibraryError> {
         let name = valid_name(name)?;
         let user = index
             .checked_sub(BUILTIN.len())
@@ -583,7 +660,7 @@ impl Catalog {
         Ok(())
     }
 
-    pub fn export(&self, index: usize, path: &Path) -> Result<(), String> {
+    pub fn export(&self, index: usize, path: &Path) -> Result<(), LibraryError> {
         let library = self.get(index).ok_or("Choose a library to export.")?;
         if Self::is_bundled(index) {
             return Err("Add presets to an editable library to export them.".into());
@@ -600,15 +677,15 @@ impl Catalog {
     }
 }
 
-fn read_file(path: &Path) -> Result<Vec<u8>, String> {
-    let file = fs::File::open(path).map_err(|error| error.to_string())?;
-    use std::io::Read;
+fn read_file(path: &Path) -> Result<Vec<u8>, LibraryError> {
+    let file =
+        fs::File::open(path).map_err(|error| LibraryError::io("Open library", path, error))?;
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| LibraryError::io("Read library", path, error))?;
     if bytes.len() as u64 > MAX_BYTES {
-        return Err("The library exceeds 8 MiB.".into());
+        return Err(LibraryError::from("The library exceeds 8 MiB.").in_file(path));
     }
     Ok(bytes)
 }
@@ -619,34 +696,37 @@ fn parent_directory(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-fn lock_directory(directory: &Path) -> Result<fs::File, String> {
+fn lock_directory(directory: &Path) -> Result<fs::File, LibraryError> {
+    let path = directory.join(".logicraft-model-library.lock");
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(directory.join(".logicraft-model-library.lock"))
-        .map_err(|error| error.to_string())?;
-    lock.lock().map_err(|error| error.to_string())?;
+        .open(&path)
+        .map_err(|error| LibraryError::io("Open library lock", &path, error))?;
+    lock.lock()
+        .map_err(|error| LibraryError::io("Lock libraries", &path, error))?;
     Ok(lock)
 }
 
-fn stage_file(directory: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
+fn stage_file(directory: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, LibraryError> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("The library exceeds 8 MiB.".into());
     }
-    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)
+        .map_err(|error| LibraryError::io("Create temporary file in", directory, error))?;
     file.write_all(bytes)
         .and_then(|()| file.as_file().sync_all())
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| LibraryError::io("Write temporary file", file.path(), error))?;
     Ok(file)
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), LibraryError> {
     stage_file(parent_directory(path), bytes)?
         .persist(path)
         .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| LibraryError::io("Save library", path, error.error))
 }
 
 fn nonce() -> u32 {
@@ -678,8 +758,13 @@ mod tests {
     #[test]
     fn bundled_libraries_round_trip_and_cover_every_family() {
         let mut families = HashSet::new();
-        for library in BUILTIN.iter() {
-            let reopened = Library::read(&library.write(), true).unwrap();
+        for (library, original) in BUILTIN.iter().zip(BUNDLED_JSON) {
+            let written = library.write();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&written).unwrap(),
+                serde_json::from_slice::<Value>(original).unwrap()
+            );
+            let reopened = Library::read(&written, true).unwrap();
             assert_eq!(reopened.name, library.name);
             assert_eq!(reopened.presets.len(), library.presets.len());
             for (actual, expected) in reopened.presets.iter().zip(&library.presets) {
@@ -689,6 +774,27 @@ mod tests {
             }
         }
         assert_eq!(families, HashSet::from(Family::ALL));
+    }
+
+    #[test]
+    fn library_import_preserves_the_path_and_underlying_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preset.json");
+        let mut catalog = Catalog::load(None);
+        let missing = catalog.import(&path).unwrap_err();
+        assert!(matches!(
+            missing,
+            LibraryError::Io { path: actual, source, .. }
+                if actual == path && source.kind() == io::ErrorKind::NotFound
+        ));
+
+        fs::write(&path, b"{").unwrap();
+        let malformed = catalog.import(&path).unwrap_err();
+        assert!(matches!(
+            malformed,
+            LibraryError::InFile { path: actual, source }
+                if actual == path && matches!(*source, LibraryError::Json(_))
+        ));
     }
 
     #[test]

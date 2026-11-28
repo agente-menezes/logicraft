@@ -432,7 +432,7 @@ mod tests {
                     } else if step < 4 {
                         u64::from(step & 1 == 1) * crate::circuit::mask(node.bits)
                     } else {
-                        (step as u64 + slot as u64) & crate::circuit::mask(node.bits)
+                        (step + slot as u64) & crate::circuit::mask(node.bits)
                     };
                     sim.set_source(index, Signal::Bits(value, node.bits));
                 }

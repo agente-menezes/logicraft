@@ -721,10 +721,11 @@ impl Simulator {
                     other => other,
                 };
             }
-            if new.kind == Kind::Prng && old.bits == new.bits {
-                if let Some(&state) = self.random_states.get(&old_index) {
-                    sim.random_states.insert(new_index, state);
-                }
+            if new.kind == Kind::Prng
+                && old.bits == new.bits
+                && let Some(&state) = self.random_states.get(&old_index)
+            {
+                sim.random_states.insert(new_index, state);
             }
             if new.kind == Kind::PropagationDelay
                 && old.bits == new.bits

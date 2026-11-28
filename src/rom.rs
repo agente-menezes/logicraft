@@ -33,7 +33,7 @@ impl RomImage {
             .checked_add(patch.len())
             .filter(|&end| end <= CAPACITY)
             .ok_or("Memory patch exceeds the address limit.")?;
-        if patch.len() == 0 {
+        if patch.is_empty() {
             return Ok(self.clone());
         }
         let mut image = Self::default();
@@ -86,6 +86,10 @@ impl RomImage {
             image.push(count, value)?;
         }
         Ok(image)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     pub fn len(&self) -> u32 {

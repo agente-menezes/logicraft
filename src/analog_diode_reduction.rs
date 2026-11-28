@@ -72,6 +72,10 @@ impl Reduction {
         })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Circuit inputs and caller-owned solver scratch stay explicit and separately borrowed"
+    )]
     pub(super) fn solve(
         &mut self,
         matrix: &Matrix,

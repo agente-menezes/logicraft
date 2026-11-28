@@ -1259,7 +1259,7 @@ fn configurable_op_amp_common_mode_checks_rails_and_both_input_edges() {
         let disconnected = Point(180, if supply == 4 { -80 } else { 80 });
         circuit.wires.push(crate::circuit::Wire(
             disconnected,
-            disconnected.add(Point(80, 0)),
+            disconnected + Point(80, 0),
         ));
         assert!(solve(&circuit).sample().error.unwrap().contains(label));
     }

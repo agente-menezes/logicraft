@@ -134,7 +134,7 @@ impl Panel {
                         self.library = index;
                         self.notice = None;
                     }
-                    Err(error) => self.notice = Some(error),
+                    Err(error) => self.notice = Some(error.to_string()),
                 }
             }
             if ui
@@ -148,7 +148,11 @@ impl Panel {
                     .set_file_name("model-library.json")
                     .save_file()
             {
-                self.notice = self.catalog.export(self.library, &path).err();
+                self.notice = self
+                    .catalog
+                    .export(self.library, &path)
+                    .err()
+                    .map(|error| error.to_string());
             }
             if ui.button("Reload JSON").clicked() {
                 self.catalog.reload();
@@ -171,7 +175,7 @@ impl Panel {
                             self.notice = None;
                         }
                         Err(error) => {
-                            self.notice = Some(error);
+                            self.notice = Some(error.to_string());
                             self.new_library = Some(name);
                         }
                     }
@@ -186,7 +190,7 @@ impl Panel {
         if !self.catalog.errors.is_empty() {
             egui::CollapsingHeader::new("Libraries with load errors").show(ui, |ui| {
                 for message in &self.catalog.errors {
-                    text(ui, message, 12.0, ORANGE);
+                    text(ui, message.to_string(), 12.0, ORANGE);
                 }
             });
         }
@@ -294,7 +298,7 @@ impl Panel {
                 });
                 self.notice = None;
             }
-            Err(error) => self.notice = Some(error),
+            Err(error) => self.notice = Some(error.to_string()),
         }
     }
 
@@ -325,14 +329,12 @@ impl Panel {
         egui::ScrollArea::vertical()
             .id_salt("preset fields")
             .max_height(310.0)
-            .show(ui, |ui| {
-                match &mut draft.model {
-                    Model::OpAmp(model) => op_amp_inspector::effects(ui, model),
-                    Model::Semiconductor(model) => {
-                        section(ui, "MODEL PROPERTIES");
-                        inspector_card(ui, |ui| semiconductor_inspector::base_fields(ui, model));
-                        semiconductor_inspector::effects(ui, model);
-                    }
+            .show(ui, |ui| match &mut draft.model {
+                Model::OpAmp(model) => op_amp_inspector::effects(ui, model),
+                Model::Semiconductor(model) => {
+                    section(ui, "MODEL PROPERTIES");
+                    inspector_card(ui, |ui| semiconductor_inspector::base_fields(ui, model));
+                    semiconductor_inspector::effects(ui, model);
                 }
             });
         let mut keep = true;
@@ -349,7 +351,7 @@ impl Panel {
                         self.notice = None;
                         keep = false;
                     }
-                    Err(error) => self.notice = Some(error),
+                    Err(error) => self.notice = Some(error.to_string()),
                 }
             }
             if ui.button("Cancel").clicked() {

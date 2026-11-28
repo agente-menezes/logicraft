@@ -673,23 +673,39 @@ mod host {
                 #[cfg(test)]
                 played: std::sync::atomic::AtomicUsize::new(0),
             }));
-            // A null run loop lets AudioQueue invoke the callback on its own thread.
-            if unsafe {
+            // SAFETY: The format and out pointer are valid for this call. The boxed
+            // context stays alive until synchronous disposal. A null run loop
+            // requests callbacks on AudioQueue's own thread.
+            let status = unsafe {
                 AudioQueueNewOutput(&format, refill, state.cast(), null(), null(), 0, &mut queue)
-            } != 0
-            {
+            };
+            if status != 0 {
+                // SAFETY: Creation failed, so no queue owns the context pointer.
                 unsafe { drop(Box::from_raw(state)) };
                 return Err(());
             }
             let stream = Self { queue, state };
             for _ in 0..3 {
                 let mut buffer = null_mut();
-                if unsafe { AudioQueueAllocateBuffer(queue, BYTES_PER_BUFFER, &mut buffer) } != 0
-                    || unsafe { fill(state, queue, buffer) } != 0
-                {
+                // SAFETY: The queue is live and the out pointer is writable.
+                if unsafe { AudioQueueAllocateBuffer(queue, BYTES_PER_BUFFER, &mut buffer) } != 0 {
+                    return Err(());
+                }
+                // SAFETY: Successful allocation supplies a live buffer and writable
+                // storage for its full capacity. Initialize it before borrowing it as PCM.
+                unsafe {
+                    (*buffer)
+                        .data
+                        .cast::<u8>()
+                        .write_bytes(0, (*buffer).capacity as usize)
+                };
+                // SAFETY: The PCM storage is initialized and aligned. AudioQueue has
+                // yet to receive this buffer or start playback.
+                if unsafe { fill(state, queue, buffer) } != 0 {
                     return Err(());
                 }
             }
+            // SAFETY: The queue is valid and has primed buffers. Null starts it immediately.
             if unsafe { AudioQueueStart(queue, null()) } != 0 {
                 return Err(());
             }
@@ -699,22 +715,30 @@ mod host {
 
     impl Drop for Output {
         fn drop(&mut self) {
-            // Synchronous disposal outlives any callbacks using the boxed state.
+            // SAFETY: Output owns the live queue. Immediate disposal waits for callbacks.
             if unsafe { AudioQueueDispose(self.queue, 1) } == 0 {
+                // SAFETY: Disposal succeeded, so callbacks can no longer reach the box.
                 unsafe { drop(Box::from_raw(self.state)) };
             }
         }
     }
 
     unsafe extern "C" fn refill(context: *mut c_void, queue: Queue, buffer: *mut Buffer) {
+        // SAFETY: AudioQueue supplies the registered live context and a returned
+        // buffer which it leaves writable until it is enqueued again.
         unsafe { fill(context.cast(), queue, buffer) };
     }
 
+    // The state must outlive this call. The buffer must belong to the live queue
+    // and be exclusively writable until reenqueueing, with initialized, aligned PCM storage.
     unsafe fn fill(state: *mut CallbackState, queue: Queue, buffer: *mut Buffer) -> Status {
-        // AudioQueue owns both the buffer and its aligned storage until we reenqueue it.
+        // SAFETY: The caller provides exclusive access to the live buffer.
         let buffer_ref = unsafe { &mut *buffer };
         let frames = buffer_ref.capacity as usize / size_of::<f32>();
+        // SAFETY: Storage is initialized before the first fill and remains initialized
+        // on reuse. The whole frames fit within the aligned allocation.
         let data = unsafe { std::slice::from_raw_parts_mut(buffer_ref.data.cast::<f32>(), frames) };
+        // SAFETY: The caller keeps the initialized context alive. It uses interior synchronization.
         let state = unsafe { &*state };
         // This cursor is used only by the host callback. The simulation worker never
         // acquires its lock, and publishes audio with a separate single-producer ring.
@@ -738,6 +762,7 @@ mod host {
             }
         }
         buffer_ref.size = (frames * size_of::<f32>()) as u32;
+        // SAFETY: The buffer belongs to the live queue and writes have ended.
         unsafe { AudioQueueEnqueueBuffer(queue, buffer, 0, null()) }
     }
 
@@ -751,12 +776,10 @@ mod host {
             Output::open(samples.clone(), Arc::default()).expect("open default audio output");
         samples.push(&[0.0; 2_048]);
         let start = std::time::Instant::now();
-        while unsafe {
-            (*output.state)
-                .played
-                .load(std::sync::atomic::Ordering::Relaxed)
-        } == 0
-        {
+        // SAFETY: Output retains the boxed state for this test. The callback
+        // shares the counter through atomic operations.
+        let played = unsafe { &(*output.state).played };
+        while played.load(Ordering::Relaxed) == 0 {
             assert!(
                 start.elapsed().as_secs_f64() < 2.0,
                 "audio callback did not consume PCM"
@@ -889,8 +912,10 @@ mod tests {
         let source: Vec<_> = (1..=600).collect();
         let wav = listening_wav(source.clone());
         let samples: Vec<_> = wav[44..]
-            .chunks_exact(2)
-            .map(|bytes| i16::from_le_bytes(bytes.try_into().unwrap()))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|bytes| i16::from_le_bytes(*bytes))
             .collect();
         assert_eq!(samples.len(), source.len());
         assert_eq!(samples[0], 0);

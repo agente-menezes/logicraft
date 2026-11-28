@@ -398,8 +398,10 @@ mod tests {
 
     #[test]
     fn fast_live_records_keep_history_long_enough_to_fade() {
-        let mut capture = Acquisition::<SimulationFrame>::default();
-        capture.persistence = Persistence::Fade;
+        let mut capture = Acquisition::<SimulationFrame> {
+            persistence: Persistence::Fade,
+            ..Acquisition::default()
+        };
         for update in 0..=120 {
             let frame = digital(update, &[0, 1, 0, 1, 0, 1, 0, 1]);
             capture.advance(&frame, update as f64 / 120.0, Some(4));

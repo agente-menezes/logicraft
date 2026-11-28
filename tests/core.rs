@@ -167,10 +167,11 @@ fn lcd_serial_and_ili9341_write_pixels_through_real_circuit_pins() {
 }
 
 fn empty_with(nodes: Vec<Node>, wires: Vec<Wire>) -> Circuit {
-    let mut circuit = Circuit::default();
-    circuit.nodes = nodes;
-    circuit.wires = wires;
-    circuit
+    Circuit {
+        nodes,
+        wires,
+        ..Circuit::default()
+    }
 }
 
 #[test]
@@ -1744,14 +1745,16 @@ fn custom_package_layout_survives_save_and_keeps_pin_identity_through_view_chang
             .collect::<Vec<_>>(),
         [Point(0, 0), Point(0, 240), Point(120, 0), Point(120, 240)]
     );
-    let mut circuit = Circuit::default();
-    circuit.nodes = vec![
-        instance.clone(),
-        Node::new(Kind::Input, Point(-100, -200), "X"),
-        Node::new(Kind::Input, Point(-100, 200), "Y"),
-        Node::new(Kind::Output, Point(380, -200), "SUM"),
-        Node::new(Kind::Output, Point(380, 200), "CARRY"),
-    ];
+    let mut circuit = Circuit {
+        nodes: vec![
+            instance.clone(),
+            Node::new(Kind::Input, Point(-100, -200), "X"),
+            Node::new(Kind::Input, Point(-100, 200), "Y"),
+            Node::new(Kind::Output, Point(380, -200), "SUM"),
+            Node::new(Kind::Output, Point(380, 200), "CARRY"),
+        ],
+        ..Circuit::default()
+    };
     for (index, pin) in instance.pins().into_iter().enumerate() {
         circuit.wires.push(Wire(
             circuit.nodes[index + 1].pos,

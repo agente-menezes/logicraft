@@ -35,11 +35,18 @@ pub const OSCILLATION_GRACE: usize = 100;
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Point(pub i32, pub i32);
 
-impl Point {
-    pub fn add(self, other: Self) -> Self {
+impl std::ops::Add for Point {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
         Self(self.0 + other.0, self.1 + other.1)
     }
-    pub fn sub(self, other: Self) -> Self {
+}
+
+impl std::ops::Sub for Point {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
         Self(self.0 - other.0, self.1 - other.1)
     }
 }
@@ -1268,12 +1275,13 @@ impl Node {
     pub fn transform(&self, offset: Point) -> Point {
         let Point(x, y) = offset;
         let y = if self.mirrored { -y } else { y };
-        self.pos.add(match self.rotation {
-            1 => Point(y, -x),
-            2 => Point(-x, -y),
-            3 => Point(-y, x),
-            _ => Point(x, y),
-        })
+        self.pos
+            + match self.rotation {
+                1 => Point(y, -x),
+                2 => Point(-x, -y),
+                3 => Point(-y, x),
+                _ => Point(x, y),
+            }
     }
     pub fn channel_count(&self) -> i32 {
         1 << self.selector_bits
@@ -2196,8 +2204,8 @@ pub struct Wire(pub Point, pub Point);
 
 impl Wire {
     pub fn contains(self, p: Point) -> bool {
-        let Point(x, y) = self.1.sub(self.0);
-        let Point(px, py) = p.sub(self.0);
+        let Point(x, y) = self.1 - self.0;
+        let Point(px, py) = p - self.0;
         i64::from(x) * i64::from(py) == i64::from(y) * i64::from(px)
             && (x.min(0)..=x.max(0)).contains(&px)
             && (y.min(0)..=y.max(0)).contains(&py)
@@ -2474,7 +2482,7 @@ impl Circuit {
                     .any(|pin| replacement.transform(pin.offset) == old_point)
             {
                 // Leave the old wire short of a different pin that takes its place.
-                remap.insert(old_point, old.transform(pin.offset.add(Point(-GRID, 0))));
+                remap.insert(old_point, old.transform(pin.offset + Point(-GRID, 0)));
             }
         }
         if !remap.is_empty() {

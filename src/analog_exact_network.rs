@@ -204,7 +204,8 @@ impl WindingUpdates {
             }
             block.inverse = inverse;
             changed = true;
-            for local in 0..2 {
+            // Saturating transformers use the first two rows of the shared winding matrix.
+            for (local, coefficients) in inverse[..2].iter().copied().enumerate() {
                 let index = start + local;
                 let row = &mut generator[index * width..(index + 1) * width];
                 row.fill(0.0);
@@ -214,8 +215,7 @@ impl WindingUpdates {
                 if let Some(value) = injection.get_mut(index) {
                     *value = 0.0;
                 }
-                for (projection, coefficient) in rates[start..start + 2].iter().zip(inverse[local])
-                {
+                for (projection, coefficient) in rates[start..start + 2].iter().zip(coefficients) {
                     let weight = ports[index].scale * coefficient;
                     for &(column, drive) in &projection.0 {
                         let entry = if column < width {
@@ -608,12 +608,12 @@ impl Network {
             for (oscillator, phase) in self
                 .oscillators
                 .iter_mut()
-                .zip(self.input[count..held_start].chunks_exact_mut(2))
+                .zip(self.input[count..held_start].as_chunks_mut::<2>().0)
             {
                 oscillator.start_phase =
                     (oscillator.frequency * time + oscillator.phase).rem_euclid(1.0);
                 let (sine, cosine) = (TAU * oscillator.start_phase).sin_cos();
-                phase.copy_from_slice(&[sine, cosine]);
+                *phase = [sine, cosine];
             }
         }
         for (input, slot) in self.held.iter().zip(&mut self.input[held_start..held_end]) {
@@ -685,12 +685,12 @@ impl Network {
         for (oscillator, phase) in self
             .oscillators
             .iter()
-            .zip(self.input[count..held_start].chunks_exact_mut(2))
+            .zip(self.input[count..held_start].as_chunks_mut::<2>().0)
         {
             let cycles = elapsed * oscillator.cycles_per_step;
             let angle = TAU * (cycles - cycles.round() + oscillator.start_phase);
             let (sine, cosine) = angle.sin_cos();
-            phase.copy_from_slice(&[sine, cosine]);
+            *phase = [sine, cosine];
         }
         // Make the same physical state available to algebraic output recovery
         // and to the storage branch reports before committing either.

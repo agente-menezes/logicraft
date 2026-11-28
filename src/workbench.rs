@@ -38,6 +38,7 @@ use eframe::egui::{
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -354,8 +355,8 @@ fn rectangle_corner(node: &Node, [right, bottom]: [bool; 2]) -> Point {
 
 impl RectangleResize {
     fn draft(&self, node: &Node) -> Node {
-        let x = node.transform(Point(1, 0)).sub(node.pos);
-        let y = node.transform(Point(0, 1)).sub(node.pos);
+        let x = node.transform(Point(1, 0)) - node.pos;
+        let y = node.transform(Point(0, 1)) - node.pos;
         let local_delta = |axis: Point| (axis.0 * self.delta.0 + axis.1 * self.delta.1) / GRID;
         let resize = |size: i32, axis, high| {
             let change = local_delta(axis) * if high { 1 } else { -1 };
@@ -456,7 +457,7 @@ impl ChipEditor {
         {
             return Some("Give each input, output, and clock a distinct label.");
         }
-        if self.package.count % 2 != 0 {
+        if !self.package.count.is_multiple_of(2) {
             return Some("Use an even pin count for the two rows.");
         }
         let mut numbers = std::collections::HashSet::new();
@@ -493,7 +494,7 @@ impl ComponentFinder {
 struct ModuleView {
     path: Vec<usize>,
     module: Arc<Module>,
-    scene: Arc<Scene>,
+    scene: Rc<Scene>,
 }
 
 #[derive(Clone)]
@@ -1493,8 +1494,8 @@ impl Workbench {
             .filter_map(|tab| tab.target.as_ref())
             .find(|target| Arc::ptr_eq(&target.module, &module))
             .map_or_else(
-                || Arc::new(Scene::new(&module.circuit)),
-                |target| target.scene.clone(),
+                || Rc::new(Scene::new(&module.circuit)),
+                |target| Rc::clone(&target.scene),
             );
         let tab = CanvasTab::new(
             self.next_view_id,
@@ -1984,7 +1985,7 @@ impl Workbench {
                 if let Some(Selected::Node(index)) = self.selected {
                     self.edit(|circuit| {
                         let node = &circuit.nodes[index];
-                        circuit.move_node(index, node.pos.add(delta), node.rotation);
+                        circuit.move_node(index, node.pos + delta, node.rotation);
                     });
                 } else {
                     self.transform_region(Transform::Translate(delta));
@@ -3467,10 +3468,10 @@ impl Workbench {
         let mut apply = name.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let mut save_speaker_audio = false;
         let mut mount_sd_image = false;
-        if let Some(splitter) = &mut fields.splitter {
-            if splitter_editor(ui, splitter) {
-                draft.splitter = Some(Box::new(splitter.clone()));
-            }
+        if let Some(splitter) = &mut fields.splitter
+            && splitter_editor(ui, splitter)
+        {
+            draft.splitter = Some(Box::new(splitter.clone()));
         }
         if draft.kind.display() {
             property_row(ui, "Display size", |ui| {
@@ -4180,7 +4181,7 @@ impl Workbench {
                     if ui.button("Write ROM").clicked() {
                         match RomImage::from_text(content) {
                             Ok(image) => {
-                                draft.rom = (image.len() != 0).then(|| Arc::new(image));
+                                draft.rom = (!image.is_empty()).then(|| Arc::new(image));
                                 fields.rom_error = None;
                             }
                             Err(error) => fields.rom_error = Some(error),
@@ -5612,7 +5613,7 @@ impl Workbench {
             let b = view.at(wire.1);
             let vector = b - a;
             let t = ((pos - a).dot(vector) / vector.length_sq()).clamp(0.0, 1.0);
-            let Point(dx, dy) = wire.1.sub(wire.0);
+            let Point(dx, dy) = wire.1 - wire.0;
             let mut step_count = dx.abs();
             let mut rest = dy.abs();
             while rest != 0 {
@@ -5621,8 +5622,7 @@ impl Workbench {
             if step_count > 0 {
                 let i = (t * step_count as f32).round() as i32;
                 return (
-                    wire.0
-                        .add(Point(i * (dx / step_count), i * (dy / step_count))),
+                    wire.0 + Point(i * (dx / step_count), i * (dy / step_count)),
                     true,
                 );
             }
@@ -6018,7 +6018,7 @@ impl Workbench {
                 if let Some(index) = drag.single_node {
                     self.edit(|circuit| {
                         let node = &circuit.nodes[index];
-                        circuit.move_node(index, node.pos.add(drag.delta), node.rotation);
+                        circuit.move_node(index, node.pos + drag.delta, node.rotation);
                     });
                 } else if let Some(motion) = drag.motion {
                     self.apply_region_motion(
@@ -6136,17 +6136,16 @@ impl Workbench {
                     });
                     ui.close();
                 }
-                if let Some(Selected::Node(i)) = self.selected {
-                    if self
+                if let Some(Selected::Node(i)) = self.selected
+                    && self
                         .visible_circuit()
                         .nodes
                         .get(i)
                         .is_some_and(Node::module_usable)
-                        && ui.button("Inspect in new view").clicked()
-                    {
-                        self.inspect_module_tab(i);
-                        ui.close();
-                    }
+                    && ui.button("Inspect in new view").clicked()
+                {
+                    self.inspect_module_tab(i);
+                    ui.close();
                 }
                 if self.has_selection() {
                     ui.separator();
@@ -6226,7 +6225,7 @@ impl Workbench {
                     .filter(|drag| drag.region.contains(Selected::Node(index)))
                     .map(|drag| {
                         let mut moved = node.clone();
-                        moved.pos = moved.pos.add(drag.delta);
+                        moved.pos = moved.pos + drag.delta;
                         (index, moved)
                     })
             }
@@ -6500,7 +6499,7 @@ impl Workbench {
             if let Some(drag) = drag
                 && dragged_pins.contains(&point)
             {
-                point.add(drag.delta)
+                point + drag.delta
             } else {
                 point
             }
@@ -6703,9 +6702,9 @@ impl Workbench {
                 );
             } else if delta != Point::default() {
                 let mut moved = node.clone();
-                moved.pos = moved.pos.add(delta);
+                moved.pos = moved.pos + delta;
                 paint::node(painter, view, &moved, signal, selected, false, |point| {
-                    at(point.sub(delta))
+                    at(point - delta)
                 });
                 if node.kind == Kind::MatrixDisplay
                     && let Some(scope) = scope
@@ -8185,7 +8184,7 @@ mod tests {
         editor.switch_tab(0);
         editor.inspect_module_tab(1);
         let second = editor.module_view().unwrap();
-        assert!(Arc::ptr_eq(&first.scene, &second.scene));
+        assert!(Rc::ptr_eq(&first.scene, &second.scene));
         assert_ne!(
             editor.sample.signals.scope(&first.path),
             editor.sample.signals.scope(&second.path)
@@ -8214,8 +8213,10 @@ mod tests {
             .find(|port| port.number == 2)
             .unwrap();
         let inside_point = definition.circuit.nodes[inside_output.node].pos;
-        let mut circuit = Circuit::default();
-        circuit.nodes = vec![input, output, device];
+        let circuit = Circuit {
+            nodes: vec![input, output, device],
+            ..Circuit::default()
+        };
         editor.load(circuit, "View test".into(), None);
         editor.pan = vec2(12.0, 34.0);
         editor.zoom = 1.8;

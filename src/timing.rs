@@ -806,7 +806,7 @@ impl TimingView {
                 if let Some(index) = hover {
                     response.on_hover_text(format!(
                         "{} · Update #{} · {}\n{CURSOR_HELP}",
-                        &node.label,
+                        node.label,
                         first + index as u64,
                         node.value(frame.trace[index][column])
                     ));
@@ -966,6 +966,10 @@ pub(crate) fn paint_trigger(painter: &Painter, plot: Rect, x: f32) {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The trace, viewport, coordinate transform, and persistence remain explicit at the call sites"
+)]
 fn draw_trace(
     painter: &Painter,
     plot: Rect,

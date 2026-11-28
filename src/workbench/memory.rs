@@ -113,6 +113,9 @@ impl Viewer {
         if !node.kind.writable_memory() && !node.kind.read_only_memory() {
             return false;
         }
+        if ram.is_some_and(RegisterWords::is_empty) {
+            return false;
+        }
         let memory = Memory { node, ram };
         let len = memory.len();
         let digits = memory.digits();
@@ -214,7 +217,7 @@ impl Viewer {
             if let Some(candidate) = candidate {
                 match candidate {
                     Ok(image)
-                        if image.len() != 0
+                        if !image.is_empty()
                             && image.fits(start, memory.len() as u32, mask(memory.node.bits)) =>
                     {
                         self.patch = Some((start, image, editable && self.startup));

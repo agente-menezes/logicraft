@@ -84,11 +84,11 @@ impl Family {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Preset {
-    Generic,
-    N4148,
-    Zener5V6,
-    N3904,
-    Irlz44n,
+    Generic = 0,
+    N4148 = 1,
+    Zener5V6 = 2,
+    N3904 = 3,
+    Irlz44n = 4,
 }
 
 #[cfg(any(test, feature = "internals"))]
@@ -107,19 +107,34 @@ impl Preset {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Effect {
-    SeriesResistance,
-    Breakdown,
-    GainRollOff,
-    FittedChannel,
-    Capacitance,
-    Storage,
-    BodyDiode,
-    BodyRecovery,
-    Temperature,
-    ReverseLeakage,
+    SeriesResistance = 0,
+    Breakdown = 1,
+    GainRollOff = 2,
+    FittedChannel = 3,
+    Capacitance = 4,
+    Storage = 5,
+    BodyDiode = 6,
+    BodyRecovery = 7,
+    Temperature = 8,
+    ReverseLeakage = 9,
 }
 
 impl Effect {
+    pub(crate) fn library_key(self) -> &'static str {
+        match self {
+            Self::SeriesResistance => "SeriesResistance",
+            Self::Breakdown => "Breakdown",
+            Self::GainRollOff => "GainRollOff",
+            Self::FittedChannel => "FittedChannel",
+            Self::Capacitance => "Capacitance",
+            Self::Storage => "Storage",
+            Self::BodyDiode => "BodyDiode",
+            Self::BodyRecovery => "BodyRecovery",
+            Self::Temperature => "Temperature",
+            Self::ReverseLeakage => "ReverseLeakage",
+        }
+    }
+
     pub(crate) fn mask(self) -> u16 {
         1 << self as u8
     }
@@ -176,10 +191,11 @@ impl Effect {
 }
 
 macro_rules! parameters {
-    ($( $name:ident => ($label:literal, $unit:literal, $default:expr, $min:expr, $max:expr) ),+ $(,)?) => {
+    ($( $name:ident => ($key:literal, $label:literal, $unit:literal, $default:expr, $min:expr, $max:expr) ),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         pub enum Parameter { $( $name ),+ }
         impl Parameter {
+            pub(crate) fn library_key(self) -> &'static str { match self { $( Self::$name => $key ),+ } }
             pub fn label(self) -> &'static str { match self { $( Self::$name => $label ),+ } }
             pub fn unit(self) -> &'static str { match self { $( Self::$name => $unit ),+ } }
             pub fn range(self) -> RangeInclusive<f64> { match self { $( Self::$name => $min..=$max ),+ } }
@@ -189,40 +205,40 @@ macro_rules! parameters {
 }
 
 parameters! {
-    SaturationCurrent => ("Saturation current", "A", 1.7143528192808883e-7, 1e-24, 1e-2),
-    Ideality => ("Ideality factor", "", 2.0, 0.5, 12.0),
-    Resistance => ("Series resistance", "Ω", 0.0, 0.0, 1e6),
-    BreakdownVoltage => ("Breakdown voltage", "V", 5.6, 0.1, 1e4),
-    BreakdownCurrent => ("Breakdown test current", "A", 0.005, 1e-12, 100.0),
-    JunctionCapacitance => ("Zero-bias capacitance", "F", 4e-12, 0.0, 1e-2),
-    JunctionPotential => ("Junction potential", "V", 0.7, 0.05, 10.0),
-    Grading => ("Junction grading", "", 0.5, 0.0, 0.95),
-    TransitTime => ("Forward transit time", "s", 4e-9, 0.0, 1.0),
-    ReverseTransitTime => ("Reverse transit time", "s", 100e-9, 0.0, 1.0),
-    JunctionTemperature => ("Junction temperature", "°C", 25.0, -100.0, 250.0),
-    TemperatureActivation => ("Saturation activation energy", "eV", 1.11, 0.0, 3.0),
-    GainTempco => ("Gain temperature coefficient", "1/°C", 0.0, -0.03, 0.03),
-    ReverseLeakageAt20 => ("Additional leakage at 20 V", "A", 0.0, 0.0, 0.1),
-    LeakagePower => ("Leakage voltage exponent", "", 0.5, 0.05, 2.0),
-    ForwardGain => ("Forward current gain", "", 100.0, 1.0, 1e4),
-    ReverseGain => ("Reverse current gain", "", 1.0, 0.1, 1e4),
-    LowGainKnee => ("Low-current gain knee", "A", 50e-6, 0.0, 100.0),
-    HighGainKnee => ("High-current gain knee", "A", 0.08, 1e-9, 1e4),
-    BaseEmitterCapacitance => ("Base-emitter capacitance", "F", 8e-12, 0.0, 1e-2),
-    BaseCollectorCapacitance => ("Base-collector capacitance", "F", 4e-12, 0.0, 1e-2),
-    ChannelCoefficient => ("Channel coefficient", "A/V²", 0.02, 1e-9, 1e4),
-    Threshold => ("Threshold magnitude", "V", 1.5, 0.05, 100.0),
-    ChannelLengthModulation => ("Channel-length modulation", "1/V", 0.0, 0.0, 10.0),
-    VelocityFactor => ("Channel compression", "1/V", 0.0, 0.0, 100.0),
-    DrainResistance => ("Drain resistance", "Ω", 0.0, 0.0, 1e6),
-    GateSourceCapacitance => ("On-state gate-source capacitance", "F", 1.2e-9, 0.0, 1e-2),
-    GateSourceOffCapacitance => ("Off-state gate-source capacitance", "F", 1.2e-9, 0.0, 1e-2),
-    GateDrainCapacitance => ("Miller capacitance scale", "F", 1.0e-9, 0.0, 1e-2),
-    DrainSourceCapacitance => ("Drain-source capacitance", "F", 450e-12, 0.0, 1e-2),
-    MillerVoltage => ("Capacitance voltage scale", "V", 1.0, 0.01, 1000.0),
-    BodyResistance => ("Body-diode series resistance", "Ω", 0.0, 0.0, 1e6),
-    ThresholdTempco => ("Threshold coefficient", "V/°C", -0.002, -0.1, 0.1),
-    ResistanceTempco => ("Resistance coefficient", "1/°C", 0.007, 0.0, 0.1),
+    SaturationCurrent => ("SaturationCurrent", "Saturation current", "A", 1.7143528192808883e-7, 1e-24, 1e-2),
+    Ideality => ("Ideality", "Ideality factor", "", 2.0, 0.5, 12.0),
+    Resistance => ("Resistance", "Series resistance", "Ω", 0.0, 0.0, 1e6),
+    BreakdownVoltage => ("BreakdownVoltage", "Breakdown voltage", "V", 5.6, 0.1, 1e4),
+    BreakdownCurrent => ("BreakdownCurrent", "Breakdown test current", "A", 0.005, 1e-12, 100.0),
+    JunctionCapacitance => ("JunctionCapacitance", "Zero-bias capacitance", "F", 4e-12, 0.0, 1e-2),
+    JunctionPotential => ("JunctionPotential", "Junction potential", "V", 0.7, 0.05, 10.0),
+    Grading => ("Grading", "Junction grading", "", 0.5, 0.0, 0.95),
+    TransitTime => ("TransitTime", "Forward transit time", "s", 4e-9, 0.0, 1.0),
+    ReverseTransitTime => ("ReverseTransitTime", "Reverse transit time", "s", 100e-9, 0.0, 1.0),
+    JunctionTemperature => ("JunctionTemperature", "Junction temperature", "°C", 25.0, -100.0, 250.0),
+    TemperatureActivation => ("TemperatureActivation", "Saturation activation energy", "eV", 1.11, 0.0, 3.0),
+    GainTempco => ("GainTempco", "Gain temperature coefficient", "1/°C", 0.0, -0.03, 0.03),
+    ReverseLeakageAt20 => ("ReverseLeakageAt20", "Additional leakage at 20 V", "A", 0.0, 0.0, 0.1),
+    LeakagePower => ("LeakagePower", "Leakage voltage exponent", "", 0.5, 0.05, 2.0),
+    ForwardGain => ("ForwardGain", "Forward current gain", "", 100.0, 1.0, 1e4),
+    ReverseGain => ("ReverseGain", "Reverse current gain", "", 1.0, 0.1, 1e4),
+    LowGainKnee => ("LowGainKnee", "Low-current gain knee", "A", 50e-6, 0.0, 100.0),
+    HighGainKnee => ("HighGainKnee", "High-current gain knee", "A", 0.08, 1e-9, 1e4),
+    BaseEmitterCapacitance => ("BaseEmitterCapacitance", "Base-emitter capacitance", "F", 8e-12, 0.0, 1e-2),
+    BaseCollectorCapacitance => ("BaseCollectorCapacitance", "Base-collector capacitance", "F", 4e-12, 0.0, 1e-2),
+    ChannelCoefficient => ("ChannelCoefficient", "Channel coefficient", "A/V²", 0.02, 1e-9, 1e4),
+    Threshold => ("Threshold", "Threshold magnitude", "V", 1.5, 0.05, 100.0),
+    ChannelLengthModulation => ("ChannelLengthModulation", "Channel-length modulation", "1/V", 0.0, 0.0, 10.0),
+    VelocityFactor => ("VelocityFactor", "Channel compression", "1/V", 0.0, 0.0, 100.0),
+    DrainResistance => ("DrainResistance", "Drain resistance", "Ω", 0.0, 0.0, 1e6),
+    GateSourceCapacitance => ("GateSourceCapacitance", "On-state gate-source capacitance", "F", 1.2e-9, 0.0, 1e-2),
+    GateSourceOffCapacitance => ("GateSourceOffCapacitance", "Off-state gate-source capacitance", "F", 1.2e-9, 0.0, 1e-2),
+    GateDrainCapacitance => ("GateDrainCapacitance", "Miller capacitance scale", "F", 1.0e-9, 0.0, 1e-2),
+    DrainSourceCapacitance => ("DrainSourceCapacitance", "Drain-source capacitance", "F", 450e-12, 0.0, 1e-2),
+    MillerVoltage => ("MillerVoltage", "Capacitance voltage scale", "V", 1.0, 0.01, 1000.0),
+    BodyResistance => ("BodyResistance", "Body-diode series resistance", "Ω", 0.0, 0.0, 1e6),
+    ThresholdTempco => ("ThresholdTempco", "Threshold coefficient", "V/°C", -0.002, -0.1, 0.1),
+    ResistanceTempco => ("ResistanceTempco", "Resistance coefficient", "1/°C", 0.007, 0.0, 0.1),
 }
 
 const PARAMETER_CAPACITY: usize = 18;

@@ -117,7 +117,7 @@ fn signal_card(
     if bbox.width() < 24.0 || bbox.height() < 14.0 {
         return;
     }
-    let horizontal = node.rotation % 2 == 0;
+    let horizontal = node.rotation.is_multiple_of(2);
     let margin = (6.0 * zoom).clamp(2.0, 12.0);
     let font = FontId::monospace((11.0 * zoom).clamp(7.0, 28.0));
     let full = node.format_signal(signal);
@@ -231,7 +231,7 @@ fn side_pin_caption(
     let galley = one_line(painter, caption, font, MUTED, available);
     let pos = align.anchor_size(anchor, galley.size()).min;
     let text = egui::epaint::TextShape::new(pos, galley, MUTED);
-    if node.rotation % 2 == 0 {
+    if node.rotation.is_multiple_of(2) {
         painter.add(text);
     } else {
         painter.add(text.with_angle_and_anchor(-std::f32::consts::FRAC_PI_2, align));
@@ -302,7 +302,7 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
         return (Point(8, -9), Point(47, 29));
     }
     if node.kind == Kind::Tunnel {
-        let depth = if node.rotation % 2 == 0 {
+        let depth = if node.rotation.is_multiple_of(2) {
             node.label.chars().count().clamp(6, 18) as i32 * 7 + 22
         } else {
             37
@@ -425,12 +425,12 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
     // Reserve the widest value so changing the number format cannot resize a port.
     let badge_width = layout_format.max_digits(layout_bits) as i32 * 7;
     let bus_space = bus_space.max((badge_width + 48 - 63).max(0));
-    let half_height = if node.rotation % 2 != 0 && layout_bits > 1 {
+    let half_height = if !node.rotation.is_multiple_of(2) && layout_bits > 1 {
         25
     } else {
         17
     };
-    let half_height = if node.rotation % 2 != 0 {
+    let half_height = if !node.rotation.is_multiple_of(2) {
         half_height.max((badge_width + 16) / 2)
     } else {
         half_height
@@ -438,7 +438,7 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
     if node.kind.source() {
         (
             Point(
-                if node.rotation % 2 == 0 {
+                if node.rotation.is_multiple_of(2) {
                     -72 - bus_space
                 } else {
                     -72
@@ -451,7 +451,7 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
         (
             Point(9, -half_height),
             Point(
-                if node.rotation % 2 == 0 {
+                if node.rotation.is_multiple_of(2) {
                     89 + bus_space
                 } else {
                     89
@@ -462,7 +462,7 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
     } else if node.kind == Kind::Not {
         (Point(5, -18), Point(span - 16, 18))
     } else if node.kind.fan_in() {
-        let high = (i32::from(node.inputs) - 1 + i32::from(node.inputs % 2 == 0)) * GRID;
+        let high = (i32::from(node.inputs) - 1 + i32::from(node.inputs.is_multiple_of(2))) * GRID;
         (Point(8, -10), Point(span - 8, high + 10))
     } else if let Some(splitter) = &node.splitter {
         let rows = splitter
@@ -778,7 +778,7 @@ pub fn register_badge(painter: &Painter, view: &View, node: &Node, value: &str) 
     let anchor = if node.pin_layout_columns().is_some() {
         let (Point(left, _), Point(right, bottom)) = local_bounds(node);
         view.at(node.transform(Point((left + right) / 2, bottom - 10)))
-    } else if node.rotation % 2 == 0 {
+    } else if node.rotation.is_multiple_of(2) {
         view.at(node.transform(Point(
             if node.kind == Kind::Sram {
                 50
@@ -1471,7 +1471,7 @@ pub fn node(
     } else if kind.pull() {
         pull_symbol(painter, kind, map, outline);
         if !node.label.is_empty() {
-            let (anchor, align) = if node.rotation % 2 == 0 {
+            let (anchor, align) = if node.rotation.is_multiple_of(2) {
                 (bbox.right_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER)
             } else {
                 (bbox.center_top() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM)
@@ -3797,7 +3797,7 @@ pub fn analog_node(
     let label_at_side = part == AnalogPart::Ground
         || part.terminals() == 2 && (pins[0].y - pins[1].y).abs() > (pins[0].x - pins[1].x).abs();
     let (position, align) =
-        if part.terminals() == 1 && part.is_voltage_source() && node.rotation % 2 != 0 {
+        if part.terminals() == 1 && part.is_voltage_source() && !node.rotation.is_multiple_of(2) {
             let tip = at(0.0, 28.0);
             if tip.x < pins[0].x {
                 (tip - vec2(5.0, 0.0), Align2::RIGHT_CENTER)
@@ -4015,7 +4015,7 @@ fn analog_multiport(
                 lever = contact;
             }
         }
-        if part != AnalogPart::MakeBeforeBreak || position % 2 == 0 {
+        if part != AnalogPart::MakeBeforeBreak || position.is_multiple_of(2) {
             painter.line_segment([pivot, lever], leads[0].stroke);
         }
         painter.circle(pivot, zoom.clamp(1.5, 4.0), BG, leads[0].stroke);

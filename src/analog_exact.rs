@@ -160,6 +160,10 @@ impl StoragePlan {
 
 pub(super) struct Plan(Engine);
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep the engine inline to avoid an extra allocation in boxed plans and cached switching modes"
+)]
 enum Engine {
     One(OnePole),
     Network(network::Network),

@@ -357,7 +357,7 @@ fn example_row(ui: &mut Ui, entry: &crate::digital_examples::Entry) -> bool {
     clipped_label(
         ui,
         left - vec2(0.0, 7.0),
-        &title,
+        title,
         13.0,
         TEXT,
         rect.width() - 77.0,
@@ -377,7 +377,7 @@ fn example_row(ui: &mut Ui, entry: &crate::digital_examples::Entry) -> bool {
         if highlighted { MINT } else { MUTED },
         Icon::Next,
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &title));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     response
         .on_hover_text(format!("{} / {}", entry.category, entry.title))
         .clicked()

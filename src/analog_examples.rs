@@ -175,7 +175,7 @@ mod tests {
                 let pins = node.pins();
                 for a in &pins {
                     for b in &pins {
-                        let delta = b.offset.sub(a.offset);
+                        let delta = b.offset - a.offset;
                         assert!(
                             delta.0.abs() <= 80 && delta.1.abs() <= 80,
                             "{} still has a long lead on {}",

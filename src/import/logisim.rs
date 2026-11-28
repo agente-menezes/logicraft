@@ -240,7 +240,7 @@ fn seven_segment(component: &Component) -> Placement {
             _ => (BusSide::Left, Point(-10, 30)),
         };
         node.display.bus_side = Some(side);
-        return Placement::single(node, at.add(Point(pin.0 * SCALE, pin.1 * SCALE)));
+        return Placement::single(node, at + Point(pin.0 * SCALE, pin.1 * SCALE));
     }
     let pins = [
         (20, 0),
@@ -255,7 +255,7 @@ fn seven_segment(component: &Component) -> Placement {
     .into_iter()
     .take(if node.display.decimal_point { 8 } else { 7 })
     .enumerate()
-    .map(|(index, (x, y))| (at.add(Point(x * SCALE, y * SCALE)), index))
+    .map(|(index, (x, y))| (at + Point(x * SCALE, y * SCALE), index))
     .collect();
     Placement {
         node,
@@ -391,7 +391,7 @@ impl<'a> Project<'a> {
                 && let Some(&offset) = offsets.get(pin)
             {
                 node.pos = Point(0, 0);
-                node.pos = target.sub(node.transform(offset));
+                node.pos = target - node.transform(offset);
             }
             for &(original, pin) in &placement.pins {
                 let Some(&offset) = offsets.get(pin) else {
@@ -540,7 +540,7 @@ impl<'a> Project<'a> {
                     component.node(if inverter { Kind::Not } else { Kind::Buffer }, facing);
                 node.bits = component.bits();
                 node.wide = inverter && size >= 30;
-                let input = at.add(rotate(Point(-size * SCALE, 0), facing));
+                let input = at + rotate(Point(-size * SCALE, 0), facing);
                 Placement {
                     node,
                     pins: vec![(input, 0), (at, 1)],
@@ -626,7 +626,7 @@ impl<'a> Project<'a> {
             .into_iter()
             .map(|Point(x, y)| {
                 let y = if facing >= 2 { -y } else { y };
-                at.add(rotate(Point(x * SCALE, y * SCALE), facing))
+                at + rotate(Point(x * SCALE, y * SCALE), facing)
             })
             .collect();
         // Logisim ignores gate inputs that nothing is connected to.
@@ -692,7 +692,7 @@ impl<'a> Project<'a> {
         let classic = component.text("appearance") == Some("classic");
         let ports: Vec<Point> = flip_flop_ports(data, classic)
             .into_iter()
-            .map(|offset| at.add(offset))
+            .map(|offset| at + offset)
             .collect();
         let (clock, q, not_q, reset, preset) = (data, data + 1, data + 2, data + 3, data + 4);
         let asynchronous = connected(ports[reset]) || connected(ports[preset]);
@@ -906,7 +906,7 @@ fn custom_symbol(appear: Xml, ports: &[Port]) -> Option<SymbolPins> {
             continue;
         };
         if let Some(port) = ports.iter().find(|port| port.at == pin) {
-            pins.insert(port.label.clone(), at.sub(anchor));
+            pins.insert(port.label.clone(), at - anchor);
         }
     }
     Some(pins)
@@ -945,7 +945,7 @@ fn evolution_symbol(ports: &[Port], fixed: bool, name: &str) -> SymbolPins {
 fn classic_symbol(ports: &[Port]) -> SymbolPins {
     let edge = |facing: u8| -> Vec<&Port> {
         let mut side: Vec<&Port> = ports.iter().filter(|port| port.facing == facing).collect();
-        if facing % 2 == 0 {
+        if facing.is_multiple_of(2) {
             side.sort_by_key(|port| (port.at.1, port.at.0));
         } else {
             side.sort_by_key(|port| (port.at.0, port.at.1));
@@ -997,7 +997,7 @@ fn classic_symbol(ports: &[Port]) -> SymbolPins {
     ] {
         for (row, port) in side.into_iter().enumerate() {
             let row = row as i32;
-            let at = Point(start.0 + step.0 * row, start.1 + step.1 * row).sub(anchor);
+            let at = Point(start.0 + step.0 * row, start.1 + step.1 * row) - anchor;
             pins.insert(port.label.clone(), Point(at.0 * SCALE, at.1 * SCALE));
         }
     }

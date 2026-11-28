@@ -161,7 +161,7 @@ impl Reader {
     fn part(&mut self, part: Part, pins: &[Point]) -> &mut Node {
         let mut node = Node::new(Kind::Analog(part), pins[0], "");
         if pins.len() > 1 {
-            let relative: Vec<Point> = pins.iter().map(|pin| pin.sub(pins[0])).collect();
+            let relative: Vec<Point> = pins.iter().map(|pin| *pin - pins[0]).collect();
             node.analog.set_geometry(part, &relative);
         } else {
             node.rotation = self.facing;
@@ -342,7 +342,7 @@ impl Reader {
                 }
                 let mut node = Node::new(Kind::Analog(Part::Spdt), a, "");
                 node.analog.set_throw_count(throws as u8);
-                let relative: Vec<Point> = pins.iter().map(|pin| pin.sub(a)).collect();
+                let relative: Vec<Point> = pins.iter().map(|pin| *pin - a).collect();
                 node.analog.set_geometry(Part::Spdt, &relative);
                 node.initial = position.min(throws as u64 - 1);
                 self.circuit.nodes.push(node);

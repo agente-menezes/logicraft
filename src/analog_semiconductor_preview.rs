@@ -688,11 +688,7 @@ mod tests {
         let bjt = Settings::from_preset(Family::Bjt, Preset::N3904).unwrap();
         let recovery = Plot::TurnOff.evaluate(bjt, Plot::TurnOff.defaults());
         let points = &recovery.series[0].points;
-        let on_current = points
-            .iter()
-            .filter(|sample| sample[0] < -1e-9)
-            .last()
-            .unwrap()[1];
+        let on_current = points.iter().rfind(|sample| sample[0] < -1e-9).unwrap()[1];
         let stored = points
             .iter()
             .find(|sample| sample[0] >= 0.0 && sample[1] <= on_current * 0.9)

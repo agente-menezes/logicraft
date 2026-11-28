@@ -111,11 +111,11 @@ impl Region {
         let nodes = circuit.nodes.len()..circuit.nodes.len() + fragment.nodes.len();
         let wires = circuit.wires.len()..circuit.wires.len() + fragment.wires.len();
         for node in &mut fragment.nodes {
-            node.pos = node.pos.add(delta);
+            node.pos = node.pos + delta;
         }
         for Wire(a, b) in &mut fragment.wires {
-            *a = a.add(delta);
-            *b = b.add(delta);
+            *a = *a + delta;
+            *b = *b + delta;
         }
         circuit.nodes.extend(fragment.nodes);
         circuit.wires.extend(fragment.wires);
@@ -282,14 +282,15 @@ pub(super) enum Transform {
 impl Transform {
     fn point(self, point: Point) -> Point {
         match self {
-            Self::Translate(delta) => point.add(delta),
+            Self::Translate(delta) => point + delta,
             Self::Rotate { pivot, turns } => {
-                let Point(x, y) = point.sub(pivot);
-                pivot.add(if turns == 1 {
-                    Point(y, -x)
-                } else {
-                    Point(-y, x)
-                })
+                let Point(x, y) = point - pivot;
+                pivot
+                    + if turns == 1 {
+                        Point(y, -x)
+                    } else {
+                        Point(-y, x)
+                    }
             }
         }
     }

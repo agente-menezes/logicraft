@@ -483,6 +483,10 @@ pub(crate) fn icon_button(
     bar_button_sized(ui, symbol, "", vec2(25.0, 24.0), selected, enabled, tooltip)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Window layout and the two independent widget callbacks are passed directly by a small set of callers"
+)]
 pub(crate) fn settings_window<T, A>(
     ctx: &Context,
     id: Id,

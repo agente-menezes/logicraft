@@ -384,7 +384,7 @@ mod tests {
         survive(
             "native analog",
             include_str!("../examples/analog/ceamp.logicraft"),
-            |text| Circuit::from_json(text),
+            Circuit::from_json,
         );
     }
 

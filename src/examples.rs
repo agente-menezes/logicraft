@@ -278,11 +278,13 @@ impl Example {
                 },
             ),
             Self::TerminalKeyboard => {
-                let mut circuit = Circuit::default();
-                circuit.nodes = vec![
-                    part(Kind::Keyboard, "", 0, 0, 1, 0),
-                    part(Kind::Terminal, "", 280, 0, 1, 0),
-                ];
+                let mut circuit = Circuit {
+                    nodes: vec![
+                        part(Kind::Keyboard, "", 0, 0, 1, 0),
+                        part(Kind::Terminal, "", 280, 0, 1, 0),
+                    ],
+                    ..Circuit::default()
+                };
                 connect(&mut circuit, &[(140, 0), (280, 0)]);
                 circuit
             }
@@ -417,15 +419,17 @@ fn connect(circuit: &mut Circuit, path: &[(i32, i32)]) {
 }
 
 fn bus_adder() -> Circuit {
-    let mut circuit = Circuit::default();
-    circuit.nodes = vec![
-        part(Kind::Input, "A", 0, -60, 4, 9),
-        part(Kind::Input, "B", 0, 20, 4, 7),
-        part(Kind::Input, "CIN", 0, 100, 1, 0),
-        part(Kind::Add, "ADD", 160, 0, 4, 0),
-        part(Kind::Output, "SUM", 380, -40, 4, 0),
-        part(Kind::Output, "CARRY", 380, 80, 1, 0),
-    ];
+    let mut circuit = Circuit {
+        nodes: vec![
+            part(Kind::Input, "A", 0, -60, 4, 9),
+            part(Kind::Input, "B", 0, 20, 4, 7),
+            part(Kind::Input, "CIN", 0, 100, 1, 0),
+            part(Kind::Add, "ADD", 160, 0, 4, 0),
+            part(Kind::Output, "SUM", 380, -40, 4, 0),
+            part(Kind::Output, "CARRY", 380, 80, 1, 0),
+        ],
+        ..Circuit::default()
+    };
     connect(&mut circuit, &[(0, -60), (80, -60), (80, 0), (160, 0)]);
     connect(&mut circuit, &[(0, 20), (160, 20)]);
     connect(&mut circuit, &[(0, 100), (120, 100), (120, 40), (160, 40)]);
@@ -435,17 +439,19 @@ fn bus_adder() -> Circuit {
 }
 
 fn router() -> Circuit {
-    let mut circuit = Circuit::default();
-    circuit.nodes = vec![
-        part(Kind::Input, "A", 0, -40, 4, 3),
-        part(Kind::Input, "B", 0, 60, 4, 12),
-        part(Kind::Input, "PICK", 60, 120, 1, 1),
-        part(Kind::Mux, "", 160, 0, 4, 0),
-        part(Kind::Input, "SEND", 260, 120, 1, 0),
-        part(Kind::Demux, "", 340, 0, 4, 0),
-        part(Kind::Output, "LEFT", 500, -20, 4, 0),
-        part(Kind::Output, "RIGHT", 500, 60, 4, 0),
-    ];
+    let mut circuit = Circuit {
+        nodes: vec![
+            part(Kind::Input, "A", 0, -40, 4, 3),
+            part(Kind::Input, "B", 0, 60, 4, 12),
+            part(Kind::Input, "PICK", 60, 120, 1, 1),
+            part(Kind::Mux, "", 160, 0, 4, 0),
+            part(Kind::Input, "SEND", 260, 120, 1, 0),
+            part(Kind::Demux, "", 340, 0, 4, 0),
+            part(Kind::Output, "LEFT", 500, -20, 4, 0),
+            part(Kind::Output, "RIGHT", 500, 60, 4, 0),
+        ],
+        ..Circuit::default()
+    };
     connect(&mut circuit, &[(0, -40), (100, -40), (100, 0), (160, 0)]);
     connect(&mut circuit, &[(0, 60), (100, 60), (100, 40), (160, 40)]);
     connect(&mut circuit, &[(60, 120), (180, 120), (180, 40)]);
@@ -457,14 +463,16 @@ fn router() -> Circuit {
 }
 
 fn register() -> Circuit {
-    let mut circuit = Circuit::default();
-    circuit.nodes = vec![
-        part(Kind::Input, "DATA", 0, -60, 4, 5),
-        part(Kind::Clock, "CLK", 0, 20, 1, 0),
-        part(Kind::Input, "EN", 0, 100, 1, 1),
-        part(Kind::Register, "", 180, 0, 4, 0),
-        part(Kind::Output, "Q", 360, 20, 4, 0),
-    ];
+    let mut circuit = Circuit {
+        nodes: vec![
+            part(Kind::Input, "DATA", 0, -60, 4, 5),
+            part(Kind::Clock, "CLK", 0, 20, 1, 0),
+            part(Kind::Input, "EN", 0, 100, 1, 1),
+            part(Kind::Register, "", 180, 0, 4, 0),
+            part(Kind::Output, "Q", 360, 20, 4, 0),
+        ],
+        ..Circuit::default()
+    };
     connect(&mut circuit, &[(0, -60), (100, -60), (100, 0), (180, 0)]);
     connect(&mut circuit, &[(0, 20), (180, 20)]);
     connect(&mut circuit, &[(0, 100), (100, 100), (100, 40), (180, 40)]);
@@ -473,16 +481,18 @@ fn register() -> Circuit {
 }
 
 fn counter(automatic: bool) -> Circuit {
-    let mut circuit = Circuit::default();
-    circuit.nodes = vec![
-        part(Kind::Constant, "+1", -20, 20, 4, 1),
-        part(Kind::Ground, "GND", -20, 60, 1, 0),
-        part(Kind::Add, "", 100, 0, 4, 0),
-        part(Kind::Register, "", 220, 0, 4, 0),
-        part(Kind::Clock, "CLK", -20, 120, 1, 0),
-        part(Kind::Power, "EN", -20, 180, 1, 0),
-        part(Kind::Output, "Q", 420, 20, 4, 0),
-    ];
+    let mut circuit = Circuit {
+        nodes: vec![
+            part(Kind::Constant, "+1", -20, 20, 4, 1),
+            part(Kind::Ground, "GND", -20, 60, 1, 0),
+            part(Kind::Add, "", 100, 0, 4, 0),
+            part(Kind::Register, "", 220, 0, 4, 0),
+            part(Kind::Clock, "CLK", -20, 120, 1, 0),
+            part(Kind::Power, "EN", -20, 180, 1, 0),
+            part(Kind::Output, "Q", 420, 20, 4, 0),
+        ],
+        ..Circuit::default()
+    };
     circuit.nodes[4].realtime = automatic;
     connect(&mut circuit, &[(-20, 20), (100, 20)]);
     connect(&mut circuit, &[(-20, 60), (60, 60), (60, 40), (100, 40)]);
@@ -782,12 +792,14 @@ fn inverter_chip() -> Circuit {
     let output = pin(2);
     // Both pins face down in the default chip orientation.
     let row = input.1.max(output.1) + 80;
-    let mut circuit = Circuit::default();
-    circuit.nodes = vec![
-        part(Kind::Input, "IN", 0, row, 1, 0),
-        part(Kind::Output, "OUT", 460, row, 1, 0),
-        device,
-    ];
+    let mut circuit = Circuit {
+        nodes: vec![
+            part(Kind::Input, "IN", 0, row, 1, 0),
+            part(Kind::Output, "OUT", 460, row, 1, 0),
+            device,
+        ],
+        ..Circuit::default()
+    };
     connect(
         &mut circuit,
         &[(0, row), (input.0, row), (input.0, input.1)],
@@ -840,15 +852,17 @@ fn pwm_tone() -> Circuit {
 }
 
 fn pulled_bus() -> Circuit {
-    let mut circuit = Circuit::default();
-    circuit.nodes = vec![
-        part(Kind::Input, "DATA", 0, 0, 4, 5),
-        part(Kind::Input, "EN", 0, -80, 1, 0),
-        part(Kind::Driver, "", 160, 0, 4, 0),
-        part(Kind::PullUp, "", 260, 0, 4, 0),
-        part(Kind::Buffer, "", 320, 0, 4, 0),
-        part(Kind::Output, "OUT", 480, 0, 4, 0),
-    ];
+    let mut circuit = Circuit {
+        nodes: vec![
+            part(Kind::Input, "DATA", 0, 0, 4, 5),
+            part(Kind::Input, "EN", 0, -80, 1, 0),
+            part(Kind::Driver, "", 160, 0, 4, 0),
+            part(Kind::PullUp, "", 260, 0, 4, 0),
+            part(Kind::Buffer, "", 320, 0, 4, 0),
+            part(Kind::Output, "OUT", 480, 0, 4, 0),
+        ],
+        ..Circuit::default()
+    };
     connect(&mut circuit, &[(0, 0), (140, 0)]);
     connect(&mut circuit, &[(0, -80), (160, -80), (160, -20)]);
     connect(&mut circuit, &[(180, 0), (260, 0), (320, 0)]);

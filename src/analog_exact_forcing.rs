@@ -482,6 +482,65 @@ impl Periodic {
     }
 }
 
+impl Fractional {
+    fn new(generator: &[f64], width: usize) -> Option<Self> {
+        let norm = generator
+            .chunks_exact(width)
+            .map(|row| row.iter().map(|value| value.abs()).sum::<f64>())
+            .fold(1.0_f64, f64::max);
+        let levels = (256.0 * norm).log2().ceil() as i32;
+        let resolution = 2.0_f64.powi(levels);
+        let blocks = (1..=levels)
+            .rev()
+            .map(|power| {
+                let scale = 2.0_f64.powi(-power);
+                exponential(generator.iter().map(|value| value * scale).collect(), width)
+                    .map(|(flow, _)| flow)
+            })
+            .collect::<Option<_>>()?;
+        Some(Self { blocks, resolution })
+    }
+
+    fn apply(&self, generator: &[f64], fraction: f64, value: f64, slope: f64, kick: &mut [f64]) {
+        let count = kick.len();
+        let width = count + 2;
+        let mut state = [0.0; MAX_STATES + 2];
+        let mut scratch = [0.0; MAX_STATES + 2];
+        state[..count].copy_from_slice(kick);
+        state[count] = value;
+        state[count + 1] = slope;
+        // Apply the precomputed binary fractions, then finish the tiny
+        // remainder with a vector Taylor series. No matrices are built here.
+        let parts = fraction * self.resolution;
+        let mask = parts as u32;
+        for (bit, flow) in self.blocks.iter().enumerate().rev() {
+            if mask & (1 << bit) == 0 {
+                continue;
+            }
+            for (output, row) in scratch.iter_mut().zip(flow.chunks_exact(width)) {
+                *output = dot(row, &state[..width]);
+            }
+            std::mem::swap(&mut scratch, &mut state);
+        }
+        let tail = parts.fract() / self.resolution;
+        if tail != 0.0 {
+            let mut term = state;
+            // The operator norm of this remainder is at most 1/256.
+            for degree in 1..=6 {
+                let scale = tail / f64::from(degree);
+                for (output, row) in scratch.iter_mut().zip(generator.chunks_exact(width)) {
+                    *output = dot(row, &term[..width]) * scale;
+                }
+                for (value, &correction) in state[..count].iter_mut().zip(&scratch) {
+                    *value += correction;
+                }
+                std::mem::swap(&mut scratch, &mut term);
+            }
+        }
+        kick.copy_from_slice(&state[..count]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,64 +638,5 @@ mod tests {
         let twice = duty * (0.5 + 0.5 * (1.0 - duty) / cycles);
         assert!((integrated[0] - twice).abs() < 1e-13);
         assert!((integrated[1] - duty).abs() < 1e-13);
-    }
-}
-
-impl Fractional {
-    fn new(generator: &[f64], width: usize) -> Option<Self> {
-        let norm = generator
-            .chunks_exact(width)
-            .map(|row| row.iter().map(|value| value.abs()).sum::<f64>())
-            .fold(1.0_f64, f64::max);
-        let levels = (256.0 * norm).log2().ceil() as i32;
-        let resolution = 2.0_f64.powi(levels);
-        let blocks = (1..=levels)
-            .rev()
-            .map(|power| {
-                let scale = 2.0_f64.powi(-power);
-                exponential(generator.iter().map(|value| value * scale).collect(), width)
-                    .map(|(flow, _)| flow)
-            })
-            .collect::<Option<_>>()?;
-        Some(Self { blocks, resolution })
-    }
-
-    fn apply(&self, generator: &[f64], fraction: f64, value: f64, slope: f64, kick: &mut [f64]) {
-        let count = kick.len();
-        let width = count + 2;
-        let mut state = [0.0; MAX_STATES + 2];
-        let mut scratch = [0.0; MAX_STATES + 2];
-        state[..count].copy_from_slice(kick);
-        state[count] = value;
-        state[count + 1] = slope;
-        // Apply the precomputed binary fractions, then finish the tiny
-        // remainder with a vector Taylor series. No matrices are built here.
-        let parts = fraction * self.resolution;
-        let mask = parts as u32;
-        for (bit, flow) in self.blocks.iter().enumerate().rev() {
-            if mask & (1 << bit) == 0 {
-                continue;
-            }
-            for (output, row) in scratch.iter_mut().zip(flow.chunks_exact(width)) {
-                *output = dot(row, &state[..width]);
-            }
-            std::mem::swap(&mut scratch, &mut state);
-        }
-        let tail = parts.fract() / self.resolution;
-        if tail != 0.0 {
-            let mut term = state;
-            // The operator norm of this remainder is at most 1/256.
-            for degree in 1..=6 {
-                let scale = tail / f64::from(degree);
-                for (output, row) in scratch.iter_mut().zip(generator.chunks_exact(width)) {
-                    *output = dot(row, &term[..width]) * scale;
-                }
-                for (value, &correction) in state[..count].iter_mut().zip(&scratch) {
-                    *value += correction;
-                }
-                std::mem::swap(&mut scratch, &mut term);
-            }
-        }
-        kick.copy_from_slice(&state[..count]);
     }
 }

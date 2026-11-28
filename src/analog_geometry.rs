@@ -82,7 +82,7 @@ fn compact_terminals(part: Part, old: &[Point], position: f64) -> Vec<Point> {
         let old_center = center(old[0], old[1]);
         let new_center = center(a, b);
         let [_, wiper] = shorten_span(old_center, old[2], 2 * GRID, 0.0);
-        return vec![a, b, new_center.add(wiper.sub(old_center))];
+        return vec![a, b, new_center + (wiper - old_center)];
     }
 
     let limit = if part.transistor() {
@@ -119,7 +119,7 @@ fn compact_terminals(part: Part, old: &[Point], position: f64) -> Vec<Point> {
 }
 
 fn shorten_span(a: Point, b: Point, limit: i32, position: f64) -> [Point; 2] {
-    let Point(dx, dy) = b.sub(a);
+    let Point(dx, dy) = b - a;
     let length = f64::from(dx).hypot(f64::from(dy));
     if length <= f64::from(limit) {
         return [a, b];
@@ -132,10 +132,10 @@ fn shorten_span(a: Point, b: Point, limit: i32, position: f64) -> [Point; 2] {
     let start = round_to(f64::from(major - distance) * position, quantum).min(major - distance);
     let along = |at| {
         let fraction = f64::from(at) / f64::from(major);
-        a.add(Point(
+        a + Point(
             (f64::from(dx) * fraction).round() as i32,
             (f64::from(dy) * fraction).round() as i32,
-        ))
+        )
     };
     [along(start), along(start + distance)]
 }
@@ -195,7 +195,7 @@ fn place_symbol(node: &mut Node, part: Part, pins: &[Point]) {
             node.mirrored = mirrored;
             node.pos = Point(0, 0);
             let standard = node.analog.pins(part);
-            node.pos = pins[0].sub(node.transform(standard[0].0));
+            node.pos = pins[0] - node.transform(standard[0].0);
             if standard
                 .iter()
                 .zip(pins)
@@ -210,9 +210,6 @@ fn place_symbol(node: &mut Node, part: Part, pins: &[Point]) {
     node.pos = pins[0];
     node.rotation = 0;
     node.mirrored = false;
-    let offsets = pins
-        .iter()
-        .map(|&pin| pin.sub(node.pos))
-        .collect::<Vec<_>>();
+    let offsets = pins.iter().map(|&pin| pin - node.pos).collect::<Vec<_>>();
     node.analog.set_geometry(part, &offsets);
 }

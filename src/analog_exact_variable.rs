@@ -7,6 +7,10 @@ pub(in super::super) struct VariablePlan {
     engine: Engine,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The variable plan is already boxed and keeps its selected engine in that allocation"
+)]
 enum Engine {
     One(OnePole),
     Network(network::Network),

@@ -36,16 +36,28 @@ impl Preset {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
 pub enum Effect {
-    FiniteGain,
-    OutputSwing,
-    CurrentLimit,
-    CommonMode,
-    Bandwidth,
-    SlewRate,
+    FiniteGain = 0,
+    OutputSwing = 1,
+    CurrentLimit = 2,
+    CommonMode = 3,
+    Bandwidth = 4,
+    SlewRate = 5,
 }
 
 impl Effect {
+    pub(crate) fn library_key(self) -> &'static str {
+        match self {
+            Self::FiniteGain => "FiniteGain",
+            Self::OutputSwing => "OutputSwing",
+            Self::CurrentLimit => "CurrentLimit",
+            Self::CommonMode => "CommonMode",
+            Self::Bandwidth => "Bandwidth",
+            Self::SlewRate => "SlewRate",
+        }
+    }
+
     pub const ALL: [Self; 6] = [
         Self::FiniteGain,
         Self::OutputSwing,
@@ -78,7 +90,7 @@ impl Effect {
         }
     }
 
-    fn mask(self) -> u8 {
+    pub(crate) fn mask(self) -> u8 {
         1 << self as u8
     }
 }
@@ -98,6 +110,21 @@ pub enum Parameter {
 }
 
 impl Parameter {
+    pub(crate) fn library_key(self) -> &'static str {
+        match self {
+            Self::Gain => "Gain",
+            Self::HighHeadroom => "HighHeadroom",
+            Self::LowHeadroom => "LowHeadroom",
+            Self::SourceLimit => "SourceLimit",
+            Self::SinkLimit => "SinkLimit",
+            Self::HighCommonModeHeadroom => "HighCommonModeHeadroom",
+            Self::LowCommonModeHeadroom => "LowCommonModeHeadroom",
+            Self::UnityGainBandwidth => "UnityGainBandwidth",
+            Self::PositiveSlewRate => "PositiveSlewRate",
+            Self::NegativeSlewRate => "NegativeSlewRate",
+        }
+    }
+
     pub const ALL: [Self; 10] = [
         Self::Gain,
         Self::HighHeadroom,

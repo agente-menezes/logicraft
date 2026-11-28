@@ -169,15 +169,15 @@ impl Parameters {
             let previous = usize::from(self.throws);
             // Imported geometries can have different directions and pitches.
             // Extend the existing row so wires on retained pins stay attached.
-            let stride = pins[2].sub(pins[1]);
+            let stride = pins[2] - pins[1];
             let mut stride = Point(stride.0 / 2, stride.1 / 2);
             if stride == Point(0, 0) {
                 stride = Point(0, crate::circuit::GRID);
             }
             for pin in previous + 1..=usize::from(count) {
-                let mut next = pins[pin - 1].add(stride);
+                let mut next = pins[pin - 1] + stride;
                 while pins[..pin].contains(&next) {
-                    next = next.add(stride);
+                    next = next + stride;
                 }
                 pins[pin] = next;
             }
@@ -341,7 +341,7 @@ impl Sample {
     }
 
     pub fn wire_current(&self, wire: Wire, coordinate: f32) -> Option<f64> {
-        let Point(dx, dy) = wire.1.sub(wire.0);
+        let Point(dx, dy) = wire.1 - wire.0;
         let axis = |Point(x, y)| if dx.abs() >= dy.abs() { x } else { y };
         self.wire_flow
             .iter()
@@ -556,9 +556,7 @@ impl Branch {
             )
             || (closed && value == 0.0 || kind == Part::Ammeter) && terminals[0] != terminals[1])
             .then(&mut allocate);
-        let dynamic_resistance = (kind.capacitive() || kind == Part::Inductor)
-            .then_some(series_resistance)
-            .unwrap_or(0.0);
+        let dynamic_resistance = if kind.capacitive() || kind == Part::Inductor { series_resistance } else { 0.0 };
         let history_scale = 1.0 / (1.0 + companion * dynamic_resistance);
         Self {
             kind,
@@ -2584,7 +2582,7 @@ mod tests {
             circuit.nodes.push(capacitor);
             circuit
                 .nodes
-                .push(node(Part::Ground, point.add(Point(0, 80))));
+                .push(node(Part::Ground, point + Point(0, 80)));
         }
         let mut solver = solve(&circuit);
         for _ in 0..128 {
@@ -2656,7 +2654,7 @@ mod tests {
             circuit.nodes.extend([
                 resistor,
                 capacitor,
-                node(Part::Ground, point(stage + 1).add(Point(0, 80))),
+                node(Part::Ground, point(stage + 1) + Point(0, 80)),
             ]);
         }
         let gate = Point(80, -80);
@@ -2740,14 +2738,14 @@ mod tests {
         amplifier.analog.set_geometry(Part::OpAmp, &[C, A, C]);
         circuit.nodes.extend([source, amplifier]);
         for stage in 0..12 {
-            let at = C.add(Point(stage * 80, 0));
-            let load = at.add(Point(80, 0));
+            let at = C + Point(stage * 80, 0);
+            let load = at + Point(80, 0);
             let mut capacitor = node(Part::Capacitor, load);
             capacitor.rotation = 3;
             circuit.nodes.extend([
                 node(Part::Resistor, at),
                 capacitor,
-                node(Part::Ground, load.add(Point(0, 80))),
+                node(Part::Ground, load + Point(0, 80)),
             ]);
         }
         let mut solver = solve(&circuit);
