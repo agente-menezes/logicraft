@@ -1,4 +1,4 @@
-use super::{Branch, Lu, Matrix, ResidualRows, Stamp};
+use super::{Branch, Lu, Matrix, ResidualRows, Stamp, refine_residual};
 
 const MAX_PORTS: usize = 24;
 const MIN_ELIMINATED: usize = 8;
@@ -313,31 +313,29 @@ impl Reduction {
         residual: &mut [f64],
     ) -> Option<bool> {
         let mut delta = Vec::new();
-        for attempt in 0..=2 {
-            if self.check(&cached.stamped, rhs, solution, residual) {
-                return Some(attempt != 0);
-            }
-            if attempt == 2 {
-                return None;
-            }
-            // Refine the full stamped equations using the same elimination.
-            // Preserve the step's cached linear RHS for the next Newton iteration.
-            delta.resize(rhs.len(), 0.0);
-            std::mem::swap(&mut self.linear_bias, &mut self.repair_bias);
-            for (value, &node) in self.linear_bias.iter_mut().zip(&self.linear) {
-                *value = residual[node];
-            }
-            let repaired = self.linear_factor.kernel.solve(&mut self.linear_bias)
-                && self.recover(&cached.reduced, &mut cached.factor, residual, &mut delta);
-            std::mem::swap(&mut self.linear_bias, &mut self.repair_bias);
-            if !repaired {
-                return None;
-            }
-            for (value, &change) in solution.iter_mut().zip(&delta) {
-                *value += change;
-            }
-        }
-        None
+        refine_residual(
+            &mut (self, cached),
+            solution,
+            residual,
+            |(plan, cached), solution, residual| {
+                Some(plan.check(&cached.stamped, rhs, solution, residual))
+            },
+            |(plan, cached), residual| {
+                // Preserve the step's cached linear RHS for the next Newton iteration.
+                delta.resize(rhs.len(), 0.0);
+                std::mem::swap(&mut plan.linear_bias, &mut plan.repair_bias);
+                for (value, &node) in plan.linear_bias.iter_mut().zip(&plan.linear) {
+                    *value = residual[node];
+                }
+                let repaired = plan.linear_factor.kernel.solve(&mut plan.linear_bias)
+                    && plan.recover(&cached.reduced, &mut cached.factor, residual, &mut delta);
+                std::mem::swap(&mut plan.linear_bias, &mut plan.repair_bias);
+                if repaired {
+                    residual.copy_from_slice(&delta);
+                }
+                repaired
+            },
+        )
     }
 
     fn recover(

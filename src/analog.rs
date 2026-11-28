@@ -961,6 +961,31 @@ fn check_row(
         && correction.abs() <= 16.0 * f64::EPSILON * magnitude
 }
 
+/// Certify a candidate, solving the residual equation at most twice.
+/// A successful result records whether any correction was applied. The check
+/// returns `None` when the candidate must be rejected without a correction.
+fn refine_residual<C>(
+    context: &mut C,
+    solution: &mut [f64],
+    residual: &mut [f64],
+    mut check: impl FnMut(&mut C, &[f64], &mut [f64]) -> Option<bool>,
+    mut solve_correction: impl FnMut(&mut C, &mut [f64]) -> bool,
+) -> Option<bool> {
+    const MAX_CORRECTIONS: usize = 2;
+    for attempt in 0..=MAX_CORRECTIONS {
+        if check(context, solution, residual)? {
+            return Some(attempt != 0);
+        }
+        if attempt == MAX_CORRECTIONS || !solve_correction(context, residual) {
+            return None;
+        }
+        for (value, &delta) in solution.iter_mut().zip(residual.iter()) {
+            *value += delta;
+        }
+    }
+    None
+}
+
 struct Lu {
     kernel: LuKernel,
     residual: Option<ResidualRows>,
@@ -1011,28 +1036,29 @@ impl Lu {
         false
     }
 
-    fn refine(&self, matrix: &Matrix, rhs: &[f64], x: &mut [f64], correction: &mut [f64]) -> bool {
-        let check =
-            |x: &[f64], correction: &mut [f64]| self.check_residual(matrix, rhs, x, correction);
+    fn refine(
+        &mut self,
+        matrix: &Matrix,
+        rhs: &[f64],
+        x: &mut [f64],
+        correction: &mut [f64],
+    ) -> bool {
         x.copy_from_slice(rhs);
         if !self.kernel.solve(x) {
             return false;
         }
-        for _ in 0..2 {
-            if x.iter().any(|value| !value.is_finite()) {
-                return false;
-            }
-            if check(x, correction) {
-                return true;
-            }
-            if !self.kernel.solve(correction) {
-                return false;
-            }
-            for (value, delta) in x.iter_mut().zip(correction.iter()) {
-                *value += delta;
-            }
-        }
-        x.iter().all(|value| value.is_finite()) && check(x, correction)
+        refine_residual(
+            self,
+            x,
+            correction,
+            |factor, x, residual| {
+                x.iter()
+                    .all(|value| value.is_finite())
+                    .then(|| factor.check_residual(matrix, rhs, x, residual))
+            },
+            |factor, residual| factor.kernel.solve(residual),
+        )
+        .is_some()
     }
 }
 
@@ -3477,6 +3503,47 @@ mod tests {
             panic!("expected reduced Newton plan");
         };
         assert!(plan.port_factor_reuses >= 60);
+    }
+
+    #[test]
+    fn reduced_newton_repairs_a_perturbed_solution_with_the_cached_factor() {
+        let solver = solve(&series(Part::DcRail, Part::Diode));
+        let port = solver
+            .branches
+            .iter()
+            .flatten()
+            .find(|branch| branch.kind == Part::Diode)
+            .unwrap()
+            .terminals
+            .into_iter()
+            .flatten()
+            .next()
+            .unwrap();
+        let mut matrix = Matrix::zero(16);
+        for row in 0..16 {
+            matrix.add(Some(row), Some(row), 2.0);
+        }
+        // Couple a retained nonlinear port to one eliminated unknown.
+        matrix.add(Some(port), Some(15), 1.0);
+        matrix.add(Some(15), Some(port), 1.0);
+        let mut plan = newton_reduction::Reduction::new(&matrix, &solver.branches).unwrap();
+        let mut rhs = [2.0; 16];
+        rhs[port] = 3.0;
+        rhs[15] = 3.0;
+        assert!(plan.prepare(&rhs));
+        let stamped = plan.stamp().finish().unwrap();
+        let mut solution = [0.0; 16];
+        assert!(plan.solve(&stamped, &rhs, &mut solution));
+        for value in &mut solution {
+            *value += 0.25;
+        }
+        let mut residual = [0.0; 16];
+        assert_eq!(plan.certify(&rhs, &mut solution, &mut residual), Some(true));
+        assert_eq!(solution, [1.0; 16]);
+        assert_eq!(
+            plan.certify(&rhs, &mut solution, &mut residual),
+            Some(false)
+        );
     }
 
     #[test]
