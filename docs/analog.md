@@ -738,11 +738,12 @@ temperature and memristor state. It holds the resulting conductance for the
 interval and uses a rank-one update to adjust the checked reference circuit
 responses without refactoring the circuit. A DC-driven circuit with one free
 storage state uses a scalar exponential. Coupled storage and supported sine,
-AM, or sampled drives use the updated network transition and reuse it when
-the conductance is unchanged. An ill-conditioned update uses the numerical
-solver. Hybrid can resume from the resulting accepted storage state.
-Networks with multiple changing resistances, piecewise drives, or saturating
-windings use the numerical path.
+AM, sampled, or piecewise periodic drives use the updated network transition.
+The conductance update also adjusts the effect of each piecewise waveform
+segment. Each piecewise source can span up to one period per step. Hybrid can
+resume from the accepted storage and source phase after a numerical step.
+Ill-conditioned updates, multiple changing resistances, and saturating
+windings in the same circuit use the numerical path.
 
 Run `cargo bench --locked --bench execution -- --analog-memristor` for a
 30 nF capacitor and a 100 Ω parallel load fed through a memristor and
@@ -767,8 +768,23 @@ Apple silicon over nine runs.
 On the 384-resistor fixture, maximum capacitor-voltage error fell from
 574 mV with trapezoidal integration to 0.19 pV with Hybrid. Peak memristor
 current error fell from 1.91 mA to 0.95 fA. Setup took 0.19 ms and 2.86 ms,
-respectively. A separate sine-driven test checks both device types and both
+respectively. Sine and triangle tests check both device types and both
 capacitor voltages against fine-step RK4.
+
+Run `cargo bench --locked --bench execution -- --analog-memristor-triangle`
+for the two-capacitor ladder with a 25 kHz triangular drive. The reference
+solves the affine drive on each segment using the two RC modes and the same
+sampled memristor resistance.
+
+| Feed resistors | Previous Hybrid (µs/step) | Analytical Hybrid (µs/step) |
+| --- | ---: | ---: |
+| 1 | 0.71 | 2.17 |
+| 96 | 3.36 | 2.94 |
+| 384 | 14.30 | 5.39 |
+
+At 384 resistors, peak capacitor-voltage error fell from 429 mV to 0.18 pV,
+and peak memristor-current error fell from 3.72 mA to 1.02 fA. The
+table gives median step times over nine Apple silicon runs.
 
 #### Controlled sources and ohmmeters
 

@@ -1294,14 +1294,41 @@ fn analog_op_amp_dynamic_workloads() {
     }
 }
 
-fn analog_memristor_workloads(coupled: bool) {
+enum MemristorWorkload {
+    OnePole,
+    Coupled,
+    Triangle,
+}
+
+fn analog_memristor_workloads(workload: MemristorWorkload) {
     use analog::{Integration, Part, Solver};
 
     print_columns();
+    let coupled = !matches!(workload, MemristorWorkload::OnePole);
+    let triangular = matches!(workload, MemristorWorkload::Triangle);
+    let prefix = match workload {
+        MemristorWorkload::OnePole => "memristor",
+        MemristorWorkload::Coupled => "memristor-two-pole",
+        MemristorWorkload::Triangle => "memristor-triangle",
+    };
     for stages in [1, 96, 384] {
         let mut circuit = Circuit::analog_circuit();
         let make = |part, stage| Node::new(Kind::Analog(part), Point(stage * 80, 0), "");
-        circuit.nodes.push(make(Part::DcRail, 0));
+        if triangular {
+            let mut source = make(Part::TriangleVoltage, 0);
+            source
+                .analog
+                .set_geometry(Part::TriangleVoltage, &[Point(0, 0), Point(0, -80)]);
+            source.analog.set_value(Part::TriangleVoltage, 2.0);
+            source.analog.set_extra(Part::TriangleVoltage, 0, 3.0);
+            source.analog.set_frequency(25_000.0);
+            circuit.nodes.extend([
+                source,
+                Node::new(Kind::Analog(Part::Ground), Point(0, -80), ""),
+            ]);
+        } else {
+            circuit.nodes.push(make(Part::DcRail, 0));
+        }
         for stage in 0..stages {
             let mut resistor = make(Part::Resistor, stage);
             resistor
@@ -1309,6 +1336,7 @@ fn analog_memristor_workloads(coupled: bool) {
                 .set_value(Part::Resistor, 100.0 / f64::from(stages));
             circuit.nodes.push(resistor);
         }
+        let device_index = circuit.nodes.len();
         let mut device = make(Part::Memristor, stages);
         device.analog.set_value(Part::Memristor, 10.0);
         device.analog.set_extra(Part::Memristor, 0, 200.0);
@@ -1343,11 +1371,6 @@ fn analog_memristor_workloads(coupled: bool) {
             let mut settings = circuit.analog.unwrap();
             settings.integration = integration;
             let setup = || Solver::new(black_box(&circuit), settings);
-            let prefix = if coupled {
-                "memristor-two-pole"
-            } else {
-                "memristor"
-            };
             let name = format!("{prefix}-{stages}-{suffix}");
             let mut solver = setup();
             let mut voltage_error = 0.0_f64;
@@ -1355,18 +1378,39 @@ fn analog_memristor_workloads(coupled: bool) {
             let mut reference = [0.0; 2];
             let mut current = 0.0;
             let mut fraction: f64 = 0.0;
-            for _ in 0..64 {
+            for index in 0..64 {
                 let resistance = 300.0 - 190.0 * fraction;
                 fraction = (fraction + 1000.0 * settings.step() * current).clamp(0.0, 1.0);
                 let dt = settings.step();
+                // The triangle turns at multiples of four steps in this fixture.
+                let voltage = |index: i32| {
+                    if triangular {
+                        5.0 - f64::from((index % 8 - 4).abs())
+                    } else {
+                        5.0
+                    }
+                };
+                let initial_drive = voltage(index);
+                let final_drive = voltage(index + 1);
                 if coupled {
-                    let equilibrium = 5.0 / (resistance + 250.0);
-                    let target = [250.0 * equilibrium, 150.0 * equilibrium];
-                    let [x, y] = std::array::from_fn(|i| reference[i] - target[i]);
+                    let equilibrium = [250.0 / (resistance + 250.0), 150.0 / (resistance + 250.0)];
                     let a = -(resistance.recip() + 0.01) / 30e-9;
                     let b = 0.01 / 30e-9;
                     let c = 0.01 / 50e-9;
                     let d = -(0.01 + 1.0 / 150.0) / 50e-9;
+                    // With an affine input, the particular solution is the
+                    // instantaneous equilibrium plus A^-1 times its derivative.
+                    let slope = (final_drive - initial_drive) / dt;
+                    let scale = slope / (a * d - b * c);
+                    let lag = [
+                        scale * (d * equilibrium[0] - b * equilibrium[1]),
+                        scale * (a * equilibrium[1] - c * equilibrium[0]),
+                    ];
+                    let [x, y] = std::array::from_fn(|i| {
+                        reference[i] - (equilibrium[i] * initial_drive + lag[i])
+                    });
+                    let target: [f64; 2] =
+                        std::array::from_fn(|i| equilibrium[i] * final_drive + lag[i]);
                     let mean = (a + d) / 2.0;
                     let spread = ((a - mean).powi(2) + b * c).sqrt();
                     let fast = ((mean - spread) * dt).exp();
@@ -1383,7 +1427,7 @@ fn analog_memristor_workloads(coupled: bool) {
                         + (reference[0] - target)
                             * (-dt * (0.01 + resistance.recip()) / 30e-9).exp();
                 }
-                current = (5.0 - reference[0]) / resistance;
+                current = (final_drive - reference[0]) / resistance;
                 assert!(
                     solver.advance(),
                     "{name}: {:?}",
@@ -1396,8 +1440,8 @@ fn analog_memristor_workloads(coupled: bool) {
                     voltage_error =
                         voltage_error.max((sample.voltage(second).unwrap() - reference[1]).abs());
                 }
-                current_error = current_error
-                    .max((sample.currents[stages as usize + 1].unwrap() - current).abs());
+                current_error =
+                    current_error.max((sample.currents[device_index].unwrap() - current).abs());
             }
             if integration == Integration::ExactRcRl {
                 assert!(
@@ -2542,11 +2586,15 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-memristor") {
-        analog_memristor_workloads(false);
+        analog_memristor_workloads(MemristorWorkload::OnePole);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-memristor-network") {
-        analog_memristor_workloads(true);
+        analog_memristor_workloads(MemristorWorkload::Coupled);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-memristor-triangle") {
+        analog_memristor_workloads(MemristorWorkload::Triangle);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-rlc-pulse") {

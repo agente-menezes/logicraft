@@ -2669,92 +2669,106 @@ fn hybrid_variable_resistors_follow_their_sampled_state_and_exact_rc_response() 
 }
 
 #[test]
-fn hybrid_variable_resistors_integrate_two_poles_with_sinusoidal_drive() {
-    let second = Point(220, 0);
-    let frequency = 19_000.0;
-    let source = |time: f64| 3.0 + 2.0 * (TAU * frequency * time).sin();
-    for kind in [Part::Lamp, Part::Memristor] {
-        let mut input = valued(Part::AcRail, &[INPUT], 2.0);
-        input.analog.set_frequency(frequency);
-        input.analog.set_extra(Part::AcRail, 0, 3.0);
-        let rating = if kind == Part::Lamp { 5.0 } else { 10.0 };
-        let mut device = valued(kind, &[INPUT, OUTPUT], rating);
-        if kind == Part::Lamp {
-            device.analog.set_extra(kind, 0, 5.0);
-            device.analog.set_extra(kind, 1, 0.001);
-            device.analog.set_extra(kind, 2, 0.2);
-        } else {
-            device.analog.set_extra(kind, 0, 200.0);
-            device.analog.set_extra(kind, 2, 1.0);
-        }
-        let mut circuit = circuit(vec![
-            input,
-            device,
-            valued(Part::Capacitor, &[OUTPUT, GND], 0.05),
-            valued(Part::Resistor, &[OUTPUT, second], 100.0),
-            valued(Part::Capacitor, &[second, GND], 0.03),
-            valued(Part::Resistor, &[second, GND], 150.0),
-        ]);
-        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
-        let mut solver = solve(&circuit);
-        assert!(solver.exact_variable.is_some(), "{kind:?}");
-        let dt = solver.settings.step();
-        let first_state = if kind == Part::Lamp { 300.0 } else { 0.0 };
-        let mut state = first_state;
-        let mut voltage = [0.0; 2];
-        let mut current = 0.0;
-        let mut terminal_voltage = 0.0;
-        for sample in 0..64 {
-            let resistance = if kind == Part::Lamp {
-                let temp = f64::clamp(state, 300.0, 5390.0);
-                let resistance = 5.0
-                    * (1.26104
-                        - 4.90662 * (17.1839 / temp - 0.00318794).max(0.0).sqrt()
-                        - 7.8569 / (temp - 187.56));
-                let capacity = 1.57e-4 * rating;
-                let heat = terminal_voltage * current / (capacity * 0.001 / 0.4);
-                let cooling = (state - 300.0) / (0.2 * capacity / 0.4 * (2600.0 / rating));
-                state = (state + dt * (heat - cooling)).max(300.0);
-                resistance
-            } else {
-                let resistance = 200.0 - 190.0 * state;
-                state = (state + dt * 1e5 * current).clamp(0.0, 1.0);
-                resistance
-            };
-            let rates = |time, [first, second]: [f64; 2]| {
-                let transfer = (first - second) / 100.0;
-                [
-                    ((source(time) - first) / resistance - transfer) / 50e-9,
-                    (transfer - second / 150.0) / 30e-9,
-                ]
-            };
-            // Resolve the lamp's low cold resistance even at a 5 µs step.
-            let count = 16_384;
-            let h = dt / f64::from(count);
-            let start = f64::from(sample) * dt;
-            for index in 0..count {
-                let time = start + f64::from(index) * h;
-                let offset = |slope: [f64; 2], factor| {
-                    std::array::from_fn(|i| slope[i].mul_add(factor * h, voltage[i]))
-                };
-                let a = rates(time, voltage);
-                let b = rates(time + h / 2.0, offset(a, 0.5));
-                let c = rates(time + h / 2.0, offset(b, 0.5));
-                let d = rates(time + h, offset(c, 1.0));
-                for i in 0..2 {
-                    voltage[i] += h / 6.0 * (a[i] + 2.0 * (b[i] + c[i]) + d[i]);
+fn hybrid_variable_resistors_integrate_two_poles_with_sine_and_triangle_drives() {
+    for waveform in [Part::AcRail, Part::TriangleVoltage] {
+        let second = Point(220, 0);
+        let frequency = 19_000.0;
+        let source = |time: f64| {
+            let phase = (frequency * time).rem_euclid(1.0);
+            3.0 + 2.0
+                * if waveform == Part::AcRail {
+                    (TAU * phase).sin()
+                } else {
+                    1.0 - 4.0 * (phase - 0.5).abs()
                 }
+        };
+        for kind in [Part::Lamp, Part::Memristor] {
+            let mut input = if waveform == Part::AcRail {
+                valued(waveform, &[INPUT], 2.0)
+            } else {
+                valued(waveform, &[INPUT, GND], 2.0)
+            };
+            input.analog.set_frequency(frequency);
+            input.analog.set_extra(waveform, 0, 3.0);
+            let rating = if kind == Part::Lamp { 5.0 } else { 10.0 };
+            let mut device = valued(kind, &[INPUT, OUTPUT], rating);
+            if kind == Part::Lamp {
+                device.analog.set_extra(kind, 0, 5.0);
+                device.analog.set_extra(kind, 1, 0.001);
+                device.analog.set_extra(kind, 2, 0.2);
+            } else {
+                device.analog.set_extra(kind, 0, 200.0);
+                device.analog.set_extra(kind, 2, 1.0);
             }
-            terminal_voltage = source(start + dt) - voltage[0];
-            current = terminal_voltage / resistance;
-            let actual = step(&mut solver);
-            near(actual.voltage(OUTPUT).unwrap(), voltage[0], 2e-10);
-            near(actual.voltage(second).unwrap(), voltage[1], 2e-10);
-            near(actual.currents[1].unwrap(), current, 2e-11);
-            near(solver.branches[1].as_ref().unwrap().state[0], state, 2e-9);
-            assert!(solver.newton_reduction_pending);
+            let mut circuit = circuit(vec![
+                input,
+                device,
+                valued(Part::Capacitor, &[OUTPUT, GND], 0.05),
+                valued(Part::Resistor, &[OUTPUT, second], 100.0),
+                valued(Part::Capacitor, &[second, GND], 0.03),
+                valued(Part::Resistor, &[second, GND], 150.0),
+            ]);
+            circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+            let mut solver = solve(&circuit);
+            assert!(solver.exact_variable.is_some(), "{kind:?}");
+            let dt = solver.settings.step();
+            let first_state = if kind == Part::Lamp { 300.0 } else { 0.0 };
+            let mut state = first_state;
+            let mut voltage = [0.0; 2];
+            let mut current = 0.0;
+            let mut terminal_voltage = 0.0;
+            for sample in 0..64 {
+                let resistance = if kind == Part::Lamp {
+                    let temp = f64::clamp(state, 300.0, 5390.0);
+                    let resistance = 5.0
+                        * (1.26104
+                            - 4.90662 * (17.1839 / temp - 0.00318794).max(0.0).sqrt()
+                            - 7.8569 / (temp - 187.56));
+                    let capacity = 1.57e-4 * rating;
+                    let heat = terminal_voltage * current / (capacity * 0.001 / 0.4);
+                    let cooling = (state - 300.0) / (0.2 * capacity / 0.4 * (2600.0 / rating));
+                    state = (state + dt * (heat - cooling)).max(300.0);
+                    resistance
+                } else {
+                    let resistance = 200.0 - 190.0 * state;
+                    state = (state + dt * 1e5 * current).clamp(0.0, 1.0);
+                    resistance
+                };
+                let rates = |time, [first, second]: [f64; 2]| {
+                    let transfer = (first - second) / 100.0;
+                    [
+                        ((source(time) - first) / resistance - transfer) / 50e-9,
+                        (transfer - second / 150.0) / 30e-9,
+                    ]
+                };
+                // Resolve the lamp's low cold resistance even at a 5 µs step.
+                let count = 16_384;
+                let h = dt / f64::from(count);
+                let start = f64::from(sample) * dt;
+                for index in 0..count {
+                    let time = start + f64::from(index) * h;
+                    let offset = |slope: [f64; 2], factor| {
+                        std::array::from_fn(|i| slope[i].mul_add(factor * h, voltage[i]))
+                    };
+                    let a = rates(time, voltage);
+                    let b = rates(time + h / 2.0, offset(a, 0.5));
+                    let c = rates(time + h / 2.0, offset(b, 0.5));
+                    let d = rates(time + h, offset(c, 1.0));
+                    for i in 0..2 {
+                        voltage[i] += h / 6.0 * (a[i] + 2.0 * (b[i] + c[i]) + d[i]);
+                    }
+                }
+                terminal_voltage = source(start + dt) - voltage[0];
+                current = terminal_voltage / resistance;
+                let actual = step(&mut solver);
+                near(actual.voltage(OUTPUT).unwrap(), voltage[0], 2e-10);
+                near(actual.voltage(second).unwrap(), voltage[1], 2e-10);
+                near(actual.currents[1].unwrap(), current, 2e-11);
+                near(solver.branches[1].as_ref().unwrap().state[0], state, 2e-9);
+                assert!(solver.newton_reduction_pending);
+            }
+            assert!(state > first_state);
         }
-        assert!(state > first_state);
     }
 }
 
@@ -2800,8 +2814,11 @@ fn hybrid_coupled_variable_resistor_restarts_after_a_numerical_step() {
     let second = Point(320, 0);
     let mut device = valued(Part::Memristor, &[OUTPUT, GND], 0.001);
     device.analog.set_extra(Part::Memristor, 0, 200.0);
+    let mut input = valued(Part::TriangleVoltage, &[INPUT, GND], 1.0);
+    input.analog.set_extra(Part::TriangleVoltage, 0, 5.0);
+    input.analog.set_frequency(19_000.0);
     let mut circuit = circuit(vec![
-        rail(INPUT, 5.0),
+        input,
         valued(Part::Resistor, &[INPUT, OUTPUT], 1e6),
         device,
         valued(Part::Resistor, &[OUTPUT, first], 1e6),
@@ -2823,7 +2840,7 @@ fn hybrid_coupled_variable_resistor_restarts_after_a_numerical_step() {
     let expected = step(&mut numerical);
     let actual = step(&mut hybrid);
     assert!(!hybrid.newton_reduction_pending);
-    for point in [OUTPUT, first, second] {
+    for point in [INPUT, OUTPUT, first, second] {
         near(
             actual.voltage(point).unwrap(),
             expected.voltage(point).unwrap(),
@@ -2840,7 +2857,7 @@ fn hybrid_coupled_variable_resistor_restarts_after_a_numerical_step() {
     let actual = step(&mut hybrid);
     assert!(restarted.newton_reduction_pending);
     assert!(hybrid.time > numerical.time);
-    for point in [OUTPUT, first, second] {
+    for point in [INPUT, OUTPUT, first, second] {
         near(
             actual.voltage(point).unwrap(),
             expected.voltage(point).unwrap(),

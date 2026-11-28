@@ -125,6 +125,8 @@ struct VariableConductance {
     denominator: f64,
     generator: Vec<f64>,
     updated: Vec<f64>,
+    update_valid: bool,
+    ramp_drives: Vec<Vec<f64>>,
     exponential: Exponential,
 }
 
@@ -132,12 +134,13 @@ impl VariableConductance {
     fn update(&mut self, conductance: f64, transition: &mut [Transition]) -> Option<()> {
         let (gain, denominator) =
             conductance_update(conductance - self.reference, self.resistance)?;
-        if gain != self.gain {
-            let width = self.voltage.len();
+        if gain != self.gain || !self.update_valid {
+            self.update_valid = false;
+            let width = self.voltage.len() - self.ramp_drives.len();
             for (row, &drive) in self.state_drive.iter().enumerate() {
                 let start = row * width;
                 let shift = -gain * drive;
-                for (column, &voltage) in self.voltage.iter().enumerate() {
+                for (column, &voltage) in self.voltage[..width].iter().enumerate() {
                     let index = start + column;
                     self.updated[index] = shift.mul_add(voltage, self.generator[index]);
                 }
@@ -145,6 +148,7 @@ impl VariableConductance {
             self.exponential.compute(&self.updated, width)?;
             self.exponential.update(transition, width);
             self.gain = gain;
+            self.update_valid = true;
         }
         self.denominator = denominator;
         Some(())
@@ -290,9 +294,7 @@ impl Network {
         }
         let count = ports.len();
         if variable.is_some()
-            && (!blocks.is_empty()
-                || ports.iter().any(|storage| storage.port.open)
-                || ramps(branches).next().is_some())
+            && (!blocks.is_empty() || ports.iter().any(|storage| storage.port.open))
             || !fits(branches, count)
         {
             return None;
@@ -372,12 +374,15 @@ impl Network {
             let column = dimension + periodic.len();
             let response = clamped.source(source, 1.0)?;
             record_response(&mut projection, &mut drives, &ports, column, 0.0, &response);
+            if let Some(terminals) = terminals {
+                voltage.push(difference(terminals, &response));
+            }
             let drive: Vec<_> = weights
                 .iter()
                 .map(|weight| weight.evaluate(&drives))
                 .collect();
             let offset = source.extra[1] / 360.0;
-            if blocks.is_empty() {
+            if blocks.is_empty() && variable.is_none() {
                 periodic.push(PeriodicDrive::Fixed(forcing::Periodic::new(
                     shape,
                     &dynamics,
@@ -427,7 +432,7 @@ impl Network {
                     .copied()
                     .chain(drives),
             ) {
-                row.store(dimension, response);
+                row.store(dimension + periodic.len(), response);
             }
             Some(Adaptive::Conductance(VariableConductance {
                 device,
@@ -439,7 +444,9 @@ impl Network {
                 gain: 0.0,
                 denominator: 1.0,
                 updated: generator.clone(),
+                update_valid: true,
                 generator,
+                ramp_drives,
                 exponential,
             }))
         } else if !blocks.is_empty() {
@@ -586,13 +593,27 @@ impl Network {
                     source.advance(self.origin?, self.steps, &mut self.forcing)?
                 }
                 PeriodicDrive::Adaptive(source) => {
-                    let windings = windings.as_deref()?;
+                    let mut adjusted = [0.0; MAX_STATES];
+                    let (generator, drive) = if let Some(variable) = variable.as_deref() {
+                        let voltage = variable.voltage[phase_start + index];
+                        for ((output, &base), &response) in adjusted
+                            .iter_mut()
+                            .zip(&variable.ramp_drives[index])
+                            .zip(&variable.state_drive)
+                        {
+                            *output = (-variable.gain * response).mul_add(voltage, base);
+                        }
+                        (&variable.updated, &adjusted[..count])
+                    } else {
+                        let windings = windings.as_deref()?;
+                        (&windings.generator, windings.ramp_drives[index].as_slice())
+                    };
                     source.advance(
                         self.origin?,
                         self.steps,
-                        &windings.generator,
+                        generator,
                         phase_start,
-                        &windings.ramp_drives[index],
+                        drive,
                         &mut self.forcing,
                     )?
                 }
@@ -630,7 +651,7 @@ impl Network {
         let width = candidate.len();
         let expected = variable.map(|adaptive| {
             let voltage = dot(&adaptive.voltage, &self.input);
-            self.input[phase_start] = -adaptive.gain * voltage;
+            self.input[phase_start + self.ramps.len()] = -adaptive.gain * voltage;
             (adaptive.terminals, voltage / adaptive.denominator)
         });
         for (output, row) in candidate
@@ -864,5 +885,36 @@ impl Exponential {
             .chain(&*delta)
             .all(|x| x.is_finite())
             .then_some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_conductance_exponential_rebuilds_the_previous_dynamics() {
+        let mut variable = VariableConductance {
+            device: 0,
+            terminals: [Some(0), None],
+            reference: 0.0,
+            resistance: 1.0,
+            state_drive: vec![-1e5],
+            voltage: vec![1.0, 0.0],
+            gain: 0.0,
+            denominator: 1.0,
+            generator: vec![0.0; 4],
+            updated: vec![0.0; 4],
+            update_valid: true,
+            ramp_drives: Vec::new(),
+            exponential: Exponential::new(2),
+        };
+        let mut transition = [Transition {
+            coefficients: vec![0.0; 2],
+            incremental: true,
+        }];
+        assert!(variable.update(1.0, &mut transition).is_none());
+        assert!(variable.update(0.0, &mut transition).is_some());
+        assert_eq!(variable.updated, variable.generator);
     }
 }
