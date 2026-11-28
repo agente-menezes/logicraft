@@ -434,27 +434,26 @@ impl Writer<'_> {
         object
     }
 
-    /// The members of one circuit body, without document or definition framing.
-    fn circuit(&mut self, circuit: &Circuit, top: bool) -> Body {
-        let mut head = Vec::new();
+    /// Write one circuit body, leaving its trailing comma or newline to the caller.
+    fn circuit(&mut self, out: &mut String, circuit: &Circuit, indent: &str, top: bool) {
         if top || circuit.analog.is_some() {
             let domain = if circuit.analog.is_some() {
                 "analog"
             } else {
                 "digital"
             };
-            head.push(("domain", format!("\"{domain}\"")));
+            let _ = writeln!(out, "{indent}\"domain\": \"{domain}\",");
         }
         if let Some(settings) = circuit.analog {
-            let mut text = String::new();
+            let _ = write!(out, "{indent}\"simulation\": ");
             inline_object(
-                &mut text,
-                &vec![
+                out,
+                &[
                     ("stepNs", settings.step_ns.into()),
                     ("integration", settings.integration.key().into()),
                 ],
             );
-            head.push(("simulation", text));
+            out.push_str(",\n");
         }
         let fresh = Symbol::default();
         let symbol = &circuit.symbol;
@@ -483,26 +482,36 @@ impl Writer<'_> {
                     .collect();
                 value.push(("pins", pins.into()));
             }
-            let mut text = String::new();
-            inline_object(&mut text, &value);
-            head.push(("symbol", text));
+            let _ = write!(out, "{indent}\"symbol\": ");
+            inline_object(out, &value);
+            out.push_str(",\n");
         }
-        Body {
-            head,
-            components: circuit.nodes.iter().map(|node| self.node(node)).collect(),
-            wires: circuit.wires.clone(),
+
+        let _ = write!(out, "{indent}\"components\": [");
+        for (index, node) in circuit.nodes.iter().enumerate() {
+            out.push_str(if index == 0 { "\n" } else { ",\n" });
+            let _ = write!(out, "{indent}  ");
+            inline_object(out, &self.node(node));
+        }
+        if circuit.nodes.is_empty() {
+            out.push_str("],\n");
+        } else {
+            let _ = writeln!(out, "\n{indent}],");
+        }
+        let _ = write!(out, "{indent}\"wires\": [");
+        for (index, &Wire(Point(ax, ay), Point(bx, by))) in circuit.wires.iter().enumerate() {
+            out.push_str(if index == 0 { "\n" } else { ",\n" });
+            let _ = write!(out, "{indent}  [{ax}, {ay}, {bx}, {by}]");
+        }
+        if circuit.wires.is_empty() {
+            out.push(']');
+        } else {
+            let _ = write!(out, "\n{indent}]");
         }
     }
 }
 
-struct Body {
-    /// Leading members, already rendered as JSON text.
-    head: Vec<(&'static str, String)>,
-    components: Vec<Object>,
-    wires: Vec<Wire>,
-}
-
-pub(super) fn inline_object(out: &mut String, object: &Object) {
+pub(super) fn inline_object(out: &mut String, object: &[(&str, Value)]) {
     out.push('{');
     for (index, (key, value)) in object.iter().enumerate() {
         out.push_str(if index == 0 { " " } else { ", " });
@@ -534,36 +543,10 @@ fn inline(out: &mut String, value: &Value) {
             }
             out.push_str(if members.is_empty() { "}" } else { " }" });
         }
-        scalar => out.push_str(&scalar.to_string()),
+        scalar => {
+            let _ = write!(out, "{scalar}");
+        }
     }
-}
-
-fn write_body(out: &mut String, body: Body, indent: &str, trailing: bool) {
-    for (key, value) in &body.head {
-        let _ = writeln!(out, "{indent}\"{key}\": {value},");
-    }
-    let _ = write!(out, "{indent}\"components\": [");
-    for (index, component) in body.components.into_iter().enumerate() {
-        out.push_str(if index == 0 { "\n" } else { ",\n" });
-        let _ = write!(out, "{indent}  ");
-        inline_object(out, &component);
-    }
-    if out.ends_with('[') {
-        out.push_str("],\n");
-    } else {
-        let _ = writeln!(out, "\n{indent}],");
-    }
-    let _ = write!(out, "{indent}\"wires\": [");
-    for (index, Wire(Point(ax, ay), Point(bx, by))) in body.wires.into_iter().enumerate() {
-        out.push_str(if index == 0 { "\n" } else { ",\n" });
-        let _ = write!(out, "{indent}  [{ax}, {ay}, {bx}, {by}]");
-    }
-    if out.ends_with('[') {
-        out.push(']');
-    } else {
-        let _ = write!(out, "\n{indent}]");
-    }
-    out.push_str(if trailing { ",\n" } else { "\n" });
 }
 
 pub(super) fn write_document(circuit: &Circuit, destination: paths::Destination<'_>) -> String {
@@ -572,30 +555,29 @@ pub(super) fn write_document(circuit: &Circuit, destination: paths::Destination<
         explicit: false,
         definitions: Vec::new(),
     };
-    let top = writer.circuit(circuit, true);
-    // Writing a definition can register the definitions it uses in turn.
-    let mut bodies = Vec::new();
-    let mut next = 0;
-    while next < writer.definitions.len() {
-        let (name, module) = writer.definitions[next].clone();
-        bodies.push((name, writer.circuit(&module.circuit, false)));
-        next += 1;
-    }
     let mut out = String::new();
     let _ = writeln!(
         out,
         "{{\n  \"format\": \"{FORMAT}\",\n  \"version\": {VERSION},"
     );
-    write_body(&mut out, top, "  ", !bodies.is_empty());
-    if !bodies.is_empty() {
-        out.push_str("  \"definitions\": {\n");
-        let last = bodies.len() - 1;
-        for (index, (name, body)) in bodies.into_iter().enumerate() {
+    writer.circuit(&mut out, circuit, "  ", true);
+    if writer.definitions.is_empty() {
+        out.push('\n');
+    } else {
+        out.push_str(",\n  \"definitions\": {\n");
+        // Writing a definition can register the definitions it uses in turn.
+        let mut next = 0;
+        while let Some((name, module)) = writer.definitions.get(next).cloned() {
             out.push_str("    ");
             inline(&mut out, &Value::from(name));
             out.push_str(": {\n");
-            write_body(&mut out, body, "      ", false);
-            out.push_str(if index == last { "    }\n" } else { "    },\n" });
+            writer.circuit(&mut out, &module.circuit, "      ", false);
+            next += 1;
+            out.push_str(if next == writer.definitions.len() {
+                "\n    }\n"
+            } else {
+                "\n    },\n"
+            });
         }
         out.push_str("  }\n");
     }
