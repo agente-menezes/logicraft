@@ -147,6 +147,8 @@ charge and displacement current supply the backward Euler or trapezoidal
 companion. The solver brackets the residual around the preceding voltage,
 including cases where stored charge moves the loaded voltage across zero.
 Full circuit residual checks and the numerical fallback still apply.
+Each residual check temporarily stamps the affected right-hand-side
+entries and restores their original values.
 
 Run `cargo bench --locked --bench execution -- --analog-configurable-diode`
 for the 1N4148 preset with charge enabled, driven by an 850 kHz sine through

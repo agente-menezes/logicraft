@@ -9,7 +9,6 @@ pub(super) struct Reduction {
     factor: Lu,
     response: Vec<f64>,
     resistance: f64,
-    loaded_rhs: Vec<f64>,
     accepted: Option<semiconductor_solver::DiodeSample>,
 }
 
@@ -69,13 +68,32 @@ impl Reduction {
             factor,
             response,
             resistance,
-            loaded_rhs,
             accepted: None,
         })
     }
 
     pub(super) fn take_sample(&mut self) -> Option<(usize, semiconductor_solver::DiodeSample)> {
         self.accepted.take().map(|sample| (self.diode, sample))
+    }
+
+    fn check_loaded_residual(
+        &self,
+        matrix: &Matrix,
+        rhs: &mut [f64],
+        candidate: &[f64],
+        correction: &mut [f64],
+        terminals: [Option<usize>; 2],
+        current: f64,
+    ) -> bool {
+        let original = terminals.map(|pin| pin.map(|index| (index, rhs[index])));
+        stamp_current(rhs, terminals, current);
+        let accurate = self
+            .factor
+            .check_residual(matrix, rhs, candidate, correction);
+        for (index, value) in original.into_iter().flatten() {
+            rhs[index] = value;
+        }
+        accurate
     }
 
     #[expect(
@@ -88,7 +106,7 @@ impl Reduction {
         branches: &[Option<Branch>],
         devices: &[semiconductor_solver::Device],
         settings: Settings,
-        rhs: &[f64],
+        rhs: &mut [f64],
         candidate: &mut [f64],
         correction: &mut [f64],
     ) -> bool {
@@ -160,12 +178,14 @@ impl Reduction {
             };
             let current = conductance.mul_add(voltage, evaluation.current);
             let slope = conductance + evaluation.slope;
-            self.loaded_rhs.copy_from_slice(rhs);
-            stamp_current(&mut self.loaded_rhs, branch.terminals, current);
-            if self
-                .factor
-                .check_residual(matrix, &self.loaded_rhs, candidate, correction)
-            {
+            if self.check_loaded_residual(
+                matrix,
+                rhs,
+                candidate,
+                correction,
+                branch.terminals,
+                current,
+            ) {
                 // Large rank-one subtractions can hide an inaccurate port
                 // voltage behind small full-system residuals.
                 let accepted = conductance == 0.0
@@ -196,20 +216,26 @@ impl Reduction {
                     && (current - imposed).abs() <= tolerance
                     && (voltage - expected_voltage).abs() <= voltage_roundoff
                 {
-                    self.loaded_rhs.copy_from_slice(rhs);
-                    stamp_current(&mut self.loaded_rhs, branch.terminals, imposed);
-                    if self
-                        .factor
-                        .check_residual(matrix, &self.loaded_rhs, candidate, correction)
-                    {
+                    if self.check_loaded_residual(
+                        matrix,
+                        rhs,
+                        candidate,
+                        correction,
+                        branch.terminals,
+                        imposed,
+                    ) {
                         self.accepted = evaluation.sample;
                         return true;
                     }
                     // Refinement below targets the original junction equation.
-                    self.loaded_rhs.copy_from_slice(rhs);
-                    stamp_current(&mut self.loaded_rhs, branch.terminals, current);
-                    self.factor
-                        .check_residual(matrix, &self.loaded_rhs, candidate, correction);
+                    self.check_loaded_residual(
+                        matrix,
+                        rhs,
+                        candidate,
+                        correction,
+                        branch.terminals,
+                        current,
+                    );
                 }
             }
             if attempt == 2 || !self.factor.solve_in_place(correction) {

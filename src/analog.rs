@@ -1401,7 +1401,7 @@ impl Solver {
                 &self.branches,
                 &self.semiconductor_devices,
                 self.settings,
-                &self.rhs,
+                &mut self.rhs,
                 &mut self.candidate,
                 &mut self.correction,
             ),

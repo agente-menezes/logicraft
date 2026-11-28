@@ -3027,7 +3027,9 @@ fn configurable_diode_load_line_preserves_charge_history_in_both_companions() {
             }
             let source = hybrid.branches[0].as_ref().unwrap();
             hybrid.rhs[source.source.unwrap()] = source.source_voltage(hybrid.time);
+            let rhs = hybrid.rhs.clone();
             assert!(hybrid.solve_reduced(), "{integration:?}, sample {index}");
+            assert_eq!(hybrid.rhs, rhs);
             let Diode(plan) = &mut hybrid.nonlinear_reduction else {
                 unreachable!();
             };
