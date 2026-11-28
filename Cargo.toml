@@ -2,6 +2,9 @@
 name = "logic-workbench"
 version = "0.1.0"
 edition = "2024"
+description = "Desktop schematic editor and simulator for digital and analog circuits"
+# The source package bundles GPL-covered CircuitJS1 material.
+license = "MIT AND GPL-2.0-or-later"
 
 [features]
 # Exposes every module to the integration tests and the benchmark.
