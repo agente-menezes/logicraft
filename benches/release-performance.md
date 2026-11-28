@@ -6,6 +6,53 @@ The current baseline is the `release` branch at `482bca089a7e`
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
 
+## Fourth profile-guided checkpoint
+
+The five-milestone checkpoint is `e81d3ff7e12e`. The optimized revision is
+`bcc8bdb50fa3`. macOS `sample` collected application and digital stacks at
+1 ms intervals for up to four seconds each. Full Scan delta propagation
+dominated the opening digital fixtures. The application profile showed
+allocation and scalar formatting inside the native writer. The writer now
+emits each circuit body directly, holding one encoded component at a time
+and traversing wires by reference. Before and after builds produced identical
+bytes for 70 documents, including built-in examples, nested definitions,
+and escaped labels.
+
+The application harness ran three times per revision in varied order.
+
+| Application fixture | Release | Five milestones | Optimized | Change vs release |
+| --- | ---: | ---: | ---: | ---: |
+| Native decode | 643.53 µs | 470.20 µs | 469.62 µs | −27.0% |
+| Native encode | 355.97 µs | 345.39 µs | 293.29 µs | −17.6% |
+| Legacy circuit import | 57.57 µs | 57.02 µs | 56.88 µs | −1.2% |
+| Canvas scene construction | 301.86 µs | 173.56 µs | 170.50 µs | −43.5% |
+| Canvas candidate query | 293.2 ns | 293.5 ns | 296.5 ns | +1.1% |
+| Patch 16,384 RAM words | 182.42 µs | 22.66 µs | 22.16 µs | −87.9% |
+
+Native encode improved 15.1% from the five-milestone checkpoint. A separate
+buffered 8-bit ROM export benchmark compared per-address lookup with
+sequential run iteration. It exported 131,078 words, starting inside one
+run and ending beyond the image. Across eight alternating pairs of 60
+exports to memory, median time fell from 1.805 ms to 0.279 ms (84.6%), with
+byte-identical output.
+
+The digital suite ran in two alternating pairs. Combinational Plan's
+wide-logic fixture had the largest slower median at 4.8%, with overlapping
+sample ranges in both pairs.
+
+| Digital fixture | Release | Optimized | Time change |
+| --- | ---: | ---: | ---: |
+| Combinational Plan, deep dense | 2.177 µs | 1.436 µs | −34.0% |
+| Changed signals, 6502 with tracing | 211.8 ns | 199.3 ns | −5.9% |
+| Full Scan, wide logic | 8.447 µs | 8.023 µs | −5.0% |
+| Combinational Plan, wide logic | 2.347 µs | 2.459 µs | +4.8% |
+
+The analog speed suite ran in three alternating pairs and Newton ran in two.
+The largest raw solver change was a 3.4% time increase for the DC source
+(50.0 to 51.7 ns). Newton medians stayed within 2.1% of the release.
+The paced AC-source and amplifier workers each exceeded 198,000 steps/s
+against a 200,000 steps/s target.
+
 ## Third profile-guided checkpoint
 
 The five-milestone checkpoint is `cc76bd9a54ef`. The optimized revision is
