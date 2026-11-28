@@ -1850,7 +1850,7 @@ impl Solver {
                     &self.solution,
                     self.settings,
                     self.time,
-                    exact.map(|_| branch.state[0] != 0.0),
+                    exact.map(|_| exact::sampled_control(branch)),
                 )
             {
                 current
@@ -1868,7 +1868,7 @@ impl Solver {
                     .main_current()
             } else if branch.kind == Part::AnalogSwitch {
                 let conductance = if exact.is_some() {
-                    branch.switch_conductance_for(branch.state[0] != 0.0)
+                    branch.switch_conductance_for(exact::sampled_control(branch))
                 } else {
                     branch.switch_conductance(&self.solution)
                 };

@@ -657,7 +657,10 @@ impl Branch {
                 g.mul_add(voltage - drive, pull)
             }
             Part::DelayBuffer => {
-                let (level, input, elapsed) = self.delayed_level(solution, settings);
+                let (level, input, elapsed) = sampled_region.map_or_else(
+                    || self.delayed_level(solution, settings),
+                    |input| self.delayed_level_for(input, settings.step()),
+                );
                 self.state = [f64::from(level), f64::from(input), elapsed, 0.0];
                 solution[self.source.unwrap()]
             }
@@ -875,13 +878,19 @@ impl Branch {
     }
 
     fn delayed_level(&self, solution: &[f64], settings: Settings) -> (bool, bool, f64) {
-        let input = difference(self.controls, solution) > self.extra[0];
+        self.delayed_level_for(
+            difference(self.controls, solution) > self.extra[0],
+            settings.step(),
+        )
+    }
+
+    pub(super) fn delayed_level_for(&self, input: bool, step: f64) -> (bool, bool, f64) {
         let level = self.state[0] != 0.0;
         if input == level {
             return (level, input, 0.0);
         }
         let elapsed = if input == (self.state[1] != 0.0) {
-            self.state[2] + settings.step()
+            self.state[2] + step
         } else {
             0.0
         };
@@ -931,13 +940,13 @@ impl Branch {
     }
 
     fn schmitt_output(&self, solution: &[f64], settings: Settings) -> f64 {
-        self.schmitt_output_for(self.schmitt_high(solution), settings)
+        self.schmitt_output_for(self.schmitt_high(solution), settings.step())
     }
 
-    pub(super) fn schmitt_output_for(&self, high: bool, settings: Settings) -> f64 {
+    pub(super) fn schmitt_output_for(&self, high: bool, timestep: f64) -> f64 {
         let high = high ^ (self.kind == Part::Schmitt);
         let target = if high { self.extra[2] } else { self.extra[3] };
-        let step = self.value * settings.step() * 1e9;
+        let step = self.value * timestep * 1e9;
         target.clamp(self.last_voltage - step, self.last_voltage + step)
     }
 }

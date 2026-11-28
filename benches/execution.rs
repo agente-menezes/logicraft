@@ -1593,11 +1593,15 @@ fn analog_protection_workloads(protection: Protection) {
     }
 }
 
-fn analog_schmitt_workloads() {
+fn analog_sampled_buffer_workloads(delay: bool) {
     use analog::{Integration, Part, Solver};
 
     print_columns();
-    let frequency = 19_000.0;
+    let (part, family, frequency, value) = if delay {
+        (Part::DelayBuffer, "delay-buffer", 17_321.0, 20.0)
+    } else {
+        (Part::Schmitt, "schmitt", 19_000.0, 0.00012)
+    };
     for (stages, steps) in [(1, 4096), (96, 512), (384, 96)] {
         let mut circuit = Circuit::analog_circuit();
         let at = |stage| Point(stage * 80, 0);
@@ -1606,11 +1610,11 @@ fn analog_schmitt_workloads() {
         input.analog.set_frequency(frequency);
         input.analog.set_value(Part::TriangleVoltage, 2.5);
         input.analog.set_extra(Part::TriangleVoltage, 0, 2.5);
-        let mut trigger = make(Part::Schmitt, Point(0, -80));
+        let mut trigger = make(part, Point(0, -80));
         trigger
             .analog
-            .set_geometry(Part::Schmitt, &[Point(0, 0), Point(0, 80)]);
-        trigger.analog.set_value(Part::Schmitt, 0.00012);
+            .set_geometry(part, &[Point(0, 0), Point(0, 80)]);
+        trigger.analog.set_value(part, value);
         circuit
             .nodes
             .extend([input, trigger, make(Part::Ground, Point(80, -80))]);
@@ -1634,7 +1638,7 @@ fn analog_schmitt_workloads() {
                 integration,
                 ..circuit.analog.unwrap()
             };
-            let name = format!("schmitt-{stages}-{label}");
+            let name = format!("{family}-{stages}-{label}");
             let setup = || Solver::new(black_box(&circuit), settings);
             let mut solver = setup();
             let dt = settings.step();
@@ -1643,19 +1647,39 @@ fn analog_schmitt_workloads() {
             let mut output = 0.0_f64;
             let mut capacitor = 0.0;
             let mut high = false;
+            let mut consecutive = 0;
             let mut voltage_error = 0.0_f64;
             let mut drive_error = 0.0_f64;
             for _ in 0..128 {
                 let phase = (frequency * time).rem_euclid(1.0);
                 let gate = 5.0 - 10.0 * (phase - 0.5).abs();
-                if gate < 1.66 {
-                    high = false;
-                } else if gate > 3.33 {
-                    high = true;
+                if delay {
+                    let next = gate > 2.5;
+                    if next == high {
+                        consecutive = 0;
+                    } else {
+                        consecutive += 1;
+                        // In the 5 µs fixture a 20 µs delay expires on the
+                        // fifth sample, four full intervals after the edge.
+                        if consecutive == 5 {
+                            high = next;
+                            consecutive = 0;
+                        }
+                    }
+                } else {
+                    if gate < 1.66 {
+                        high = false;
+                    } else if gate > 3.33 {
+                        high = true;
+                    }
                 }
                 let target: f64 = if high { 5.0 } else { 0.0 };
                 let slew_limit = 120_000.0 * dt;
-                output = target.clamp(output - slew_limit, output + slew_limit);
+                output = if delay {
+                    target
+                } else {
+                    target.clamp(output - slew_limit, output + slew_limit)
+                };
                 capacitor = output + (capacitor - output) * decay;
                 time += dt;
                 assert!(
@@ -2246,7 +2270,11 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-schmitt") {
-        analog_schmitt_workloads();
+        analog_sampled_buffer_workloads(false);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-delay-buffer") {
+        analog_sampled_buffer_workloads(true);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-relay") {

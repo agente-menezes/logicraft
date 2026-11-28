@@ -44,20 +44,32 @@ pub(super) fn held_voltage(branch: &Branch) -> bool {
     matches!(
         branch.kind,
         Part::Noise | Part::Sweep | Part::Fm | Part::Antenna
-    ) || schmitt(branch.kind)
+    ) || sampled_output(branch.kind)
         || (branch.kind == Part::Battery && branch.value > 0.0)
 }
 
-fn schmitt(kind: Part) -> bool {
-    matches!(kind, Part::Schmitt | Part::InvertingSchmitt)
+fn sampled_output(kind: Part) -> bool {
+    matches!(
+        kind,
+        Part::Schmitt | Part::InvertingSchmitt | Part::DelayBuffer
+    )
 }
 
-fn held_sample(branch: &Branch, time: f64) -> f64 {
-    if schmitt(branch.kind) {
-        branch.state[1]
-    } else {
-        branch.source_voltage(time)
+fn held_sample(branch: &Branch, time: f64, step: f64) -> f64 {
+    match branch.kind {
+        Part::Schmitt | Part::InvertingSchmitt => {
+            branch.schmitt_output_for(sampled_control(branch), step)
+        }
+        Part::DelayBuffer => {
+            let (level, ..) = branch.delayed_level_for(sampled_control(branch), step);
+            if level { branch.extra[1] } else { 0.0 }
+        }
+        _ => branch.source_voltage(time),
     }
+}
+
+pub(super) fn sampled_control(branch: &Branch) -> bool {
+    branch.state[3] != 0.0
 }
 
 pub(super) fn storage_branches(branches: &[Option<Branch>]) -> Option<Vec<usize>> {
@@ -94,7 +106,7 @@ pub(super) fn controlled_switch(kind: Part) -> bool {
     matches!(
         kind,
         Part::AnalogSwitch | Part::AnalogSwitchSpdt | Part::Comparator
-    ) || schmitt(kind)
+    ) || sampled_output(kind)
 }
 
 pub(super) fn held_resistance(kind: Part) -> bool {
@@ -201,6 +213,7 @@ enum RegionControl {
     Single(ControlInput),
     Differential([ControlInput; 2]),
     Schmitt(ControlInput),
+    Delay(ControlInput),
 }
 
 struct ControlReading {
@@ -281,9 +294,11 @@ impl Divider {
                 _ => {}
             }
             let controls = match branch.kind {
-                Part::AnalogSwitch | Part::Comparator | Part::Schmitt | Part::InvertingSchmitt => {
-                    [None, None]
-                }
+                Part::AnalogSwitch
+                | Part::Comparator
+                | Part::Schmitt
+                | Part::InvertingSchmitt
+                | Part::DelayBuffer => [None, None],
                 Part::AnalogSwitchSpdt => [branch.controls[0], None],
                 _ => branch.controls,
             };
@@ -433,6 +448,11 @@ impl RegionControl {
                 reading.above(branch.schmitt_threshold())?;
                 Some(branch.schmitt_high_for(reading.voltage))
             }
+            Self::Delay(input) => {
+                let reading = input.sample(branches, time);
+                reading.above(branch.extra[0])?;
+                Some(reading.voltage > branch.extra[0])
+            }
         }
     }
 }
@@ -464,6 +484,7 @@ impl SwitchedPlan {
                     Part::Schmitt | Part::InvertingSchmitt => {
                         Some(RegionControl::Schmitt(input(branch.controls[0])?))
                     }
+                    Part::DelayBuffer => Some(RegionControl::Delay(input(branch.controls[0])?)),
                     _ => None,
                 };
                 Some(RegionDevice { index, control })
@@ -488,22 +509,16 @@ impl SwitchedPlan {
         settings: Settings,
     ) -> Option<f64> {
         let mut pattern = 0;
-        let mut selected_controls = 0_u64;
         let mut resolved = true;
         for (slot, device) in self.devices.iter().enumerate() {
             let region = if let Some(control) = &device.control {
                 let branch = branches[device.index].as_ref().unwrap();
                 if let Some(selected) = control.selected(branch, branches, time) {
-                    selected_controls |= u64::from(selected) << slot;
-                    if schmitt(branch.kind) {
-                        // Only the held source voltage changes. The cached
-                        // matrix and transition are independent of hysteresis.
-                        let voltage = branch.schmitt_output_for(selected, settings);
-                        branches[device.index].as_mut().unwrap().state[1] = voltage;
-                        0
-                    } else {
-                        u64::from(selected)
-                    }
+                    let changes_matrix = !sampled_output(branch.kind);
+                    // Keep the sampled control separate from accepted device
+                    // history, since these steps can still fall back to Newton.
+                    branches[device.index].as_mut().unwrap().state[3] = f64::from(selected);
+                    u64::from(changes_matrix && selected)
                 } else {
                     resolved = false;
                     0
@@ -563,7 +578,7 @@ impl SwitchedPlan {
                             branch.terminals,
                             branch.comparator_conductance_for(selected),
                         ),
-                        Part::Schmitt | Part::InvertingSchmitt => {}
+                        Part::Schmitt | Part::InvertingSchmitt | Part::DelayBuffer => {}
                         _ => matrix.conductance(branch.terminals, branch.conductance),
                     }
                 }
@@ -585,12 +600,6 @@ impl SwitchedPlan {
         }
         let end = step?;
         if self.sampled_controls {
-            for (slot, device) in self.devices.iter().enumerate() {
-                if device.control.is_some() {
-                    branches[device.index].as_mut().unwrap().state[0] =
-                        ((selected_controls >> slot) & 1) as f64;
-                }
-            }
             Some(time + settings.step())
         } else {
             Some(end)

@@ -530,7 +530,7 @@ impl Network {
         }
         for (input, slot) in self.held.iter().zip(&mut self.input[held_start..held_end]) {
             *slot = match *input {
-                HeldInput::Voltage(index) => held_sample(branches[index].as_ref()?, time),
+                HeldInput::Voltage(index) => held_sample(branches[index].as_ref()?, time, step),
                 HeldInput::Wave { line, end } => lines[line].as_ref()?.incident()[end],
             };
         }

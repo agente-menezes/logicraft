@@ -582,6 +582,28 @@ of the analytical transition.
 At 384 resistors, peak load-voltage error fell from 251 mV to 1.30 pV and
 the sampled trigger output agreed with the reference throughout the run.
 
+#### Analog delay buffers
+
+Hybrid treats the delayed output of an analog buffer as a held voltage when
+the input is imposed by an ideal source or an isolated resistive network. It
+advances the existing delay timer from the sampled input, then integrates
+the load over the interval. A pulse must persist for the configured delay
+before it changes the output. The buffer commits its timer and input history
+only after the step succeeds. A topology rebuild carries a pending delay
+into the new circuit.
+
+Inputs coupled to storage, ambiguous divider thresholds, and directly
+imposed capacitor voltages continue through the numerical solver.
+
+Run `cargo bench --locked --bench execution -- --analog-delay-buffer` for
+a 17.321 kHz triangle input, a 20 µs delay, and a 5 nF load. Against a
+sample-count delay reference and a closed-form RC recurrence, peak load
+error fell from 1.49 V to 2.12 pV at 384 feed resistors. The buffer output
+agreed with the reference throughout. Median Hybrid step times on Apple
+silicon fell from 3.59 µs to 1.01 µs with 96 resistors and from 14.04 µs to
+12.48 µs with 384 resistors. The 384-resistor batch has 96 steps and includes
+building the analytical transition.
+
 #### Relays
 
 Hybrid integrates the coil as a series RL branch. Pull-in, drop-out and

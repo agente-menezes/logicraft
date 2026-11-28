@@ -2124,6 +2124,61 @@ fn hybrid_divider_control_resumes_after_a_threshold_ambiguous_sample() {
 }
 
 #[test]
+fn hybrid_delay_buffer_rejects_short_pulses_and_preserves_pending_delay_on_rebuild() {
+    let drive = Point(220, 0);
+    let divider = Point(320, 0);
+    for duty in [20.0, 50.0] {
+        let mut clock = valued(Part::SquareRail, &[INPUT], 2.5);
+        clock.analog.set_extra(Part::SquareRail, 0, 2.5);
+        clock.analog.set_extra(Part::SquareRail, 2, duty);
+        clock.analog.set_frequency(12_000.0);
+        let mut buffer = valued(Part::DelayBuffer, &[divider, drive], 20.0);
+        buffer.analog.set_extra(Part::DelayBuffer, 0, 1.25);
+        let mut circuit = circuit(vec![
+            clock,
+            valued(Part::Resistor, &[INPUT, divider], 1000.0),
+            valued(Part::Resistor, &[divider, GND], 1000.0),
+            buffer,
+            valued(Part::Resistor, &[drive, OUTPUT], 100.0),
+            valued(Part::Capacitor, &[OUTPUT, GND], 0.05),
+        ]);
+        let mut numerical = solve(&circuit);
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        let mut hybrid = solve(&circuit);
+        assert!(hybrid.exact_switched.is_some());
+        let decay = (-hybrid.settings.step() / 5e-6).exp();
+        let mut capacitor = 0.0;
+        let mut high_seen = false;
+        let mut fell_after_high = false;
+        for index in 0..96 {
+            if index == 3 {
+                // Rebuild between the initial input edge and the propagation deadline.
+                let before = hybrid.branches[3].as_ref().unwrap().state;
+                hybrid = hybrid.after_switch(&circuit);
+                assert_eq!(hybrid.branches[3].as_ref().unwrap().state, before);
+            }
+            let reference = step(&mut numerical);
+            let actual = step(&mut hybrid);
+            assert!(hybrid.newton_reduction_pending);
+            assert_eq!(actual.time, reference.time);
+            let output = reference.voltage(drive).unwrap();
+            capacitor = output + (capacitor - output) * decay;
+            fell_after_high |= high_seen && output == 0.0;
+            high_seen |= output > 0.0;
+            near(actual.voltage(drive).unwrap(), output, 1e-13);
+            near(actual.voltage(OUTPUT).unwrap(), capacitor, 2e-12);
+            near(
+                actual.pin_currents[3][1],
+                (capacitor - output) / 100.0,
+                2e-14,
+            );
+        }
+        assert_eq!(high_seen, duty == 50.0);
+        assert_eq!(fell_after_high, duty == 50.0);
+    }
+}
+
+#[test]
 fn hybrid_schmitt_preserves_hysteresis_and_slew_in_a_loaded_output() {
     let drive = Point(220, 0);
     let frequency = 19_000.0;
