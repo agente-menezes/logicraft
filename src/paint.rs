@@ -2084,6 +2084,7 @@ pub enum Icon {
     Reset,
     Table,
     Scope,
+    Sliders,
     Clock,
     Search,
     Chip,
@@ -2251,6 +2252,12 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, color: Color32, icon: Icon) {
             line(&[(-0.40, 0.12), (0.40, 0.12)]);
             line(&[(-0.13, -0.34), (-0.13, 0.34)]);
             line(&[(0.13, -0.34), (0.13, 0.34)]);
+        }
+        Sliders => {
+            for (y, x) in [(-0.28, -0.13), (0.0, 0.17), (0.28, -0.07)] {
+                line(&[(-0.42, y), (0.42, y)]);
+                dot(x, y);
+            }
         }
         Clock => {
             p.circle_stroke(center, size * 0.41, stroke);

@@ -1,7 +1,5 @@
 use super::*;
-use crate::analog::{
-    Integration, MAX_SWITCH_THROWS, Sample, Settings, TRACE_CHANNELS, TraceChannel, TraceTarget,
-};
+use crate::analog::{MAX_SWITCH_THROWS, Sample, TRACE_CHANNELS, TraceChannel, TraceTarget};
 use crate::model_library::Model;
 use crate::ui::{inspector_card, inspector_row, quantity_drag};
 #[path = "model_libraries.rs"]
@@ -34,6 +32,13 @@ fn numeric_property(
     inspector_row(ui, title, |ui| {
         quantity_drag(ui, caption, value, unit, range, speed).changed()
     })
+}
+
+pub(super) fn source_frequency(ui: &mut Ui, source: &mut Node) {
+    let mut value = source.analog.frequency();
+    if numeric_property(ui, "Frequency (Hz)", &mut value, 0.01..=1e6, 1.0) {
+        source.analog.set_frequency(value);
+    }
 }
 
 fn boolean_property(ui: &mut Ui, caption: &str, enabled: &mut bool) -> bool {
@@ -163,42 +168,6 @@ impl Workbench {
                     .text("Speed"),
             );
         }
-    }
-
-    pub(super) fn analog_settings(&mut self, ui: &mut Ui) {
-        let button = toolbar_button(
-            ui,
-            Icon::Clock,
-            "Solver",
-            74.0,
-            false,
-            true,
-            "Analog time step and integration method",
-        );
-        egui::Popup::menu(&button).width(224.0).show(|ui| {
-            let Some(mut settings) = self.circuit.analog else {
-                return;
-            };
-            ui.strong("Analog solver");
-            let range = Settings::STEP_RANGE;
-            let mut step = f64::from(settings.step_ns) / 1_000.0;
-            if numeric_property(
-                ui,
-                "Time step (µs)",
-                &mut step,
-                f64::from(*range.start()) / 1_000.0..=f64::from(*range.end()) / 1_000.0,
-                0.1,
-            ) {
-                settings.step_ns = (step * 1_000.0).round() as u32;
-            }
-            ui.radio_value(&mut settings.integration, Integration::Trapezoidal, "Trapezoidal");
-            ui.radio_value(&mut settings.integration, Integration::BackwardEuler, "Backward Euler");
-            ui.radio_value(&mut settings.integration, Integration::ExactRcRl, "Hybrid")
-                .on_hover_text("Exact steps for supported linear circuits and a smaller nonlinear solve where possible. Uses trapezoidal integration for other steps.");
-            if Some(settings) != self.circuit.analog {
-                self.edit(|circuit| circuit.analog = Some(settings));
-            }
-        });
     }
 
     pub(super) fn voltage_at(&self, point: Point) -> String {
@@ -358,19 +327,22 @@ impl Workbench {
                         };
                         self.analog_node_header(ui, part);
                         ui.add_space(3.0);
-                        section(ui, "PROPERTIES");
-                        inspector_card(ui, |ui| {
-                            self.analog_node_properties(ui, index, &mut draft, part)
+                        let model = if part == AnalogPart::ConfigurableOpAmp {
+                            Some(Model::OpAmp(draft.analog.op_amp()))
+                        } else {
+                            draft.semiconductor_settings().map(Model::Semiconductor)
+                        };
+                        ui.push_id(index, |ui| {
+                            if let Some(model) = model {
+                                self.configurable_model(ui, &mut draft, model);
+                            } else {
+                                section(ui, "PROPERTIES");
+                                inspector_card(ui, |ui| {
+                                    Self::analog_label(ui, &mut draft);
+                                    self.analog_node_properties(ui, index, &mut draft, part);
+                                });
+                            }
                         });
-                        if part == AnalogPart::ConfigurableOpAmp {
-                            ui.push_id(index, |ui| {
-                                op_amp_inspector::characteristics(ui, draft.analog.op_amp());
-                            });
-                        } else if let Some(settings) = draft.semiconductor_settings() {
-                            ui.push_id(index, |ui| {
-                                semiconductor_inspector::characteristics(ui, settings)
-                            });
-                        }
                         ui.add_space(5.0);
                         section(ui, "LIVE MEASUREMENTS");
                         inspector_card(ui, |ui| self.node_measurements(ui, index, &draft, part));
@@ -393,6 +365,7 @@ impl Workbench {
                             self.delete();
                         }
                     }
+                    None if !self.region.is_empty() => self.region_inspector(ui),
                     None => text(
                         ui,
                         "Select a part or wire to see its measurements.",
@@ -413,13 +386,7 @@ impl Workbench {
         });
     }
 
-    fn analog_node_properties(
-        &mut self,
-        ui: &mut Ui,
-        index: usize,
-        draft: &mut Node,
-        part: AnalogPart,
-    ) {
+    fn analog_label(ui: &mut Ui, draft: &mut Node) {
         inspector_row(ui, "Label", |ui| {
             let width = ui.spacing().interact_size.x;
             ui.add(
@@ -431,45 +398,45 @@ impl Workbench {
             .on_hover_text("Component label");
         });
 
-        if part == AnalogPart::ConfigurableOpAmp {
-            let original = draft.analog.op_amp();
-            let settings = ui
-                .push_id(index, |ui| {
-                    let Model::OpAmp(mut settings) =
-                        self.model_libraries.controls(ui, Model::OpAmp(original))
-                    else {
-                        unreachable!()
-                    };
-                    op_amp_inspector::effects(ui, &mut settings);
-                    settings
-                })
-                .inner;
-            if settings != original {
-                draft.analog.set_op_amp(settings);
+    }
+
+    fn configurable_model(&mut self, ui: &mut Ui, draft: &mut Node, original: Model) {
+        let mut model = original;
+        section(ui, "MODEL PROPERTIES");
+        inspector_card(ui, |ui| {
+            Self::analog_label(ui, draft);
+            model = self.model_libraries.controls(ui, model);
+            if let Model::Semiconductor(settings) = &mut model {
+                semiconductor_inspector::base_fields(ui, settings);
+            }
+        });
+        match model {
+            Model::OpAmp(mut settings) => {
+                op_amp_inspector::effects(ui, &mut settings);
+                op_amp_inspector::characteristics(ui, settings);
+                if Model::OpAmp(settings) != original {
+                    draft.analog.set_op_amp(settings);
+                }
+            }
+            Model::Semiconductor(mut settings) => {
+                semiconductor_inspector::effects(ui, &mut settings);
+                semiconductor_inspector::characteristics(ui, settings);
+                if Model::Semiconductor(settings) != original
+                    && let Err(message) = draft.set_semiconductor_settings(settings)
+                {
+                    text(ui, message, 11.0, ORANGE);
+                }
             }
         }
+    }
 
-        if let Some(original) = draft.semiconductor_settings() {
-            let settings = ui
-                .push_id(index, |ui| {
-                    let Model::Semiconductor(mut settings) = self
-                        .model_libraries
-                        .controls(ui, Model::Semiconductor(original))
-                    else {
-                        unreachable!()
-                    };
-                    semiconductor_inspector::base_fields(ui, &mut settings);
-                    semiconductor_inspector::effects(ui, &mut settings);
-                    settings
-                })
-                .inner;
-            if settings != original
-                && let Err(message) = draft.set_semiconductor_settings(settings)
-            {
-                text(ui, message, 11.0, ORANGE);
-            }
-        }
-
+    fn analog_node_properties(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        draft: &mut Node,
+        part: AnalogPart,
+    ) {
         if let Some((title, _, range)) = part.parameter() {
             let mut value = draft.analog.value();
             let speed = (value.abs() * 0.01).max(0.001);
@@ -478,10 +445,7 @@ impl Workbench {
             }
         }
         if part.periodic() {
-            let mut value = draft.analog.frequency();
-            if numeric_property(ui, "Frequency (Hz)", &mut value, 0.01..=1e6, 1.0) {
-                draft.analog.set_frequency(value);
-            }
+            source_frequency(ui, draft);
         }
         if part.has_series_resistance() {
             let mut value = draft.analog.series_resistance();
@@ -1587,18 +1551,42 @@ mod tests {
                 };
                 render(&mut editor, vec![]);
                 let frame = render(&mut editor, vec![]);
-                locate(&frame, preset.label());
+                let preset_value = locate(&frame, preset.label());
+                assert!((preset_value.y - locate(&frame, "Model preset").y).abs() < 2.0);
+                assert!(locate(&frame, "MODEL PROPERTIES").y < preset_value.y);
+                let effects = locate(&frame, "MODEL EFFECTS");
+                assert!(preset_value.y < effects.y);
+                assert!((locate(&frame, "Disable all").y - effects.y).abs() < 3.0);
+                assert!(effects.y < locate(&frame, "Characteristic curves").y);
                 locate(&frame, "Datasheet reference");
                 click(&mut editor, locate(&frame, initial));
                 let frame = render(&mut editor, vec![]);
                 click(&mut editor, locate(&frame, next));
                 let frame = render(&mut editor, vec![]);
                 locate(&frame, axis);
+                let chart = |frame: &egui::FullOutput| {
+                    frame
+                        .shapes
+                        .iter()
+                        .find_map(|entry| match &entry.shape {
+                            egui::Shape::Rect(shape)
+                                if shape.fill == BG && shape.rect.height() == 156.0 =>
+                            {
+                                Some(shape.rect)
+                            }
+                            _ => None,
+                        })
+                        .expect("characteristic plot background")
+                };
+                let collapsed = chart(&frame);
+                click(&mut editor, locate(&frame, "Plot conditions"));
+                let frame = render(&mut editor, vec![]);
+                assert_eq!(collapsed.x_range(), chart(&frame).x_range());
                 assert_eq!(
                     editor.circuit.nodes[0].semiconductor_settings(),
                     Some(original)
                 );
-                click(&mut editor, locate(&frame, "Disable all effects"));
+                click(&mut editor, locate(&frame, "Disable all"));
                 let disabled = editor.circuit.nodes[0].semiconductor_settings().unwrap();
                 assert!(
                     family

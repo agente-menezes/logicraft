@@ -1,0 +1,477 @@
+//! Selection geometry and connection routing shared by drag previews and edits.
+use super::*;
+use crate::circuit::Wire;
+use std::collections::BTreeSet;
+
+pub(super) const CLIPBOARD_PREFIX: &str = "Logicraft selection\n";
+
+#[derive(Clone, Default)]
+pub(super) struct Region {
+    pub nodes: Vec<usize>,
+    pub wires: Vec<usize>,
+}
+
+impl Region {
+    pub fn all(circuit: &Circuit) -> Self {
+        Self {
+            nodes: (0..circuit.nodes.len()).collect(),
+            wires: (0..circuit.wires.len()).collect(),
+        }
+    }
+
+    pub fn single(item: Selected) -> Self {
+        let mut region = Self::default();
+        region.toggle(item);
+        region
+    }
+
+    pub fn boxed(scene: &Scene, bounds: Rect) -> Self {
+        Self {
+            nodes: scene
+                .parts_in(bounds)
+                .filter(|&index| bounds.contains_rect(scene.parts[index].body))
+                .collect(),
+            wires: scene
+                .wires_in(bounds)
+                .filter(|&index| bounds.contains_rect(scene.wires[index]))
+                .collect(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.wires.is_empty()
+    }
+
+    pub fn contains(&self, item: Selected) -> bool {
+        match item {
+            Selected::Node(index) => self.nodes.binary_search(&index).is_ok(),
+            Selected::Wire(index) => self.wires.binary_search(&index).is_ok(),
+        }
+    }
+
+    pub fn toggle(&mut self, item: Selected) {
+        let (items, index) = match item {
+            Selected::Node(index) => (&mut self.nodes, index),
+            Selected::Wire(index) => (&mut self.wires, index),
+        };
+        match items.binary_search(&index) {
+            Ok(at) => {
+                items.remove(at);
+            }
+            Err(at) => items.insert(at, index),
+        }
+    }
+
+    pub fn extend(&mut self, other: Self) {
+        self.nodes.extend(other.nodes);
+        self.nodes.sort_unstable();
+        self.nodes.dedup();
+        self.wires.extend(other.wires);
+        self.wires.sort_unstable();
+        self.wires.dedup();
+    }
+
+    pub fn bounds(&self, scene: &Scene) -> Rect {
+        self.nodes
+            .iter()
+            .map(|&index| scene.parts[index].body)
+            .chain(self.wires.iter().map(|&index| scene.wires[index]))
+            .fold(Rect::NOTHING, Rect::union)
+    }
+
+    pub fn fragment(&self, circuit: &Circuit) -> Circuit {
+        Circuit {
+            analog: circuit.analog,
+            nodes: self
+                .nodes
+                .iter()
+                .map(|&i| circuit.nodes[i].clone())
+                .collect(),
+            wires: self.wires.iter().map(|&i| circuit.wires[i]).collect(),
+            ..Circuit::default()
+        }
+    }
+
+    pub fn remove(&self, circuit: &mut Circuit) {
+        let mut i = 0;
+        circuit.nodes.retain(|_| {
+            let keep = !self.contains(Selected::Node(i));
+            i += 1;
+            keep
+        });
+        i = 0;
+        circuit.wires.retain(|_| {
+            let keep = !self.contains(Selected::Wire(i));
+            i += 1;
+            keep
+        });
+    }
+
+    pub fn insert(circuit: &mut Circuit, mut fragment: Circuit, delta: Point) -> Self {
+        let nodes = circuit.nodes.len()..circuit.nodes.len() + fragment.nodes.len();
+        let wires = circuit.wires.len()..circuit.wires.len() + fragment.wires.len();
+        for node in &mut fragment.nodes {
+            node.pos = node.pos.add(delta);
+        }
+        for Wire(a, b) in &mut fragment.wires {
+            *a = a.add(delta);
+            *b = b.add(delta);
+        }
+        circuit.nodes.extend(fragment.nodes);
+        circuit.wires.extend(fragment.wires);
+        Self {
+            nodes: nodes.collect(),
+            wires: wires.collect(),
+        }
+    }
+}
+
+impl Workbench {
+    pub(super) fn selection(&self) -> Region {
+        self.selected
+            .map_or_else(|| self.region.clone(), Region::single)
+    }
+
+    pub(super) fn select_region(&mut self, region: Region) {
+        match (region.nodes.as_slice(), region.wires.as_slice()) {
+            ([index], []) => self.select(Some(Selected::Node(*index))),
+            ([], [index]) => self.select(Some(Selected::Wire(*index))),
+            _ => {
+                self.select(None);
+                self.region = region;
+            }
+        }
+    }
+
+    pub(super) fn has_selection(&self) -> bool {
+        self.selected.is_some() || !self.region.is_empty()
+    }
+
+    pub(super) fn region_inspector(&self, ui: &mut Ui) {
+        section(ui, "SELECTION");
+        let nodes = self.region.nodes.len();
+        let wires = self.region.wires.len();
+        text(
+            ui,
+            format!(
+                "{nodes} component{} · {wires} wire segment{}",
+                if nodes == 1 { "" } else { "s" },
+                if wires == 1 { "" } else { "s" },
+            ),
+            13.0,
+            TEXT,
+        );
+    }
+
+    pub(super) fn transform_region(&mut self, transform: Transform) {
+        let region = self.selection();
+        let motion = Motion::new(&self.circuit, &self.scene, &region);
+        self.apply_region_motion(region, &motion, transform);
+    }
+
+    pub(super) fn apply_region_motion(
+        &mut self,
+        region: Region,
+        motion: &Motion,
+        transform: Transform,
+    ) {
+        let mut moved = Region::default();
+        self.edit(|circuit| moved = motion.apply(circuit, region, transform));
+        self.select_region(moved);
+    }
+
+    fn insert_region(&mut self, fragment: Circuit, delta: Point) {
+        self.change_tool(Tool::Select);
+        let mut region = Region::default();
+        self.edit(|circuit| region = Region::insert(circuit, fragment, delta));
+        self.select_region(region);
+    }
+
+    pub(super) fn duplicate_selection(&mut self) {
+        if self.has_selection() {
+            let fragment = self.selection().fragment(&self.circuit);
+            self.insert_region(fragment, Point(GRID, GRID));
+        }
+    }
+
+    pub(super) fn copy_selection(&self, ctx: &Context) -> bool {
+        if !self.has_selection() {
+            return false;
+        }
+        let mut fragment = self.selection().fragment(self.visible_circuit());
+        embed_modules(&mut fragment);
+        let text = fragment.to_json();
+        if text.len() as u64 > crate::format::MAX_FILE_BYTES {
+            return false;
+        }
+        ctx.copy_text(format!("{CLIPBOARD_PREFIX}{text}"));
+        true
+    }
+
+    pub(super) fn paste_selection(&mut self, ctx: &Context, text: &str) {
+        let Some(text) = text.strip_prefix(CLIPBOARD_PREFIX) else {
+            return;
+        };
+        if text.len() as u64 > crate::format::MAX_FILE_BYTES {
+            return;
+        }
+        let fragment = match Circuit::from_json(text) {
+            Ok(fragment) => fragment,
+            Err(error) => {
+                self.notice = Some(format!("Could not paste selection. {error}"));
+                return;
+            }
+        };
+        if fragment.analog.is_some() != self.circuit.analog.is_some() {
+            self.notice = Some("Paste into a circuit of the same type.".into());
+            return;
+        }
+        if fragment.nodes.is_empty() && fragment.wires.is_empty() {
+            return;
+        }
+        let delta = self
+            .canvas_bounds
+            .and_then(|rect| {
+                let pointer = ctx
+                    .input(|i| i.pointer.hover_pos())
+                    .filter(|&p| rect.contains(p))?;
+                let view = View {
+                    origin: rect.center() + self.pan,
+                    zoom: self.zoom,
+                };
+                let anchor = Scene::new(&fragment).bounds.center();
+                Some(paint::snap_offset(view.world(pointer) - anchor))
+            })
+            .unwrap_or(Point(GRID, GRID));
+        self.insert_region(fragment, delta);
+    }
+}
+
+/// A clipboard fragment has no source directory, so include its resolved definitions.
+fn embed_modules(circuit: &mut Circuit) {
+    fn visit(circuit: &mut Circuit, seen: &mut HashMap<*const Module, Arc<Module>>) {
+        for node in &mut circuit.nodes {
+            let Some(module) = &mut node.module else {
+                continue;
+            };
+            if module.built_in {
+                continue;
+            }
+            let key = Arc::as_ptr(module);
+            *module = if let Some(copy) = seen.get(&key) {
+                Arc::clone(copy)
+            } else {
+                let mut copy = (**module).clone();
+                copy.embedded = true;
+                visit(&mut copy.circuit, seen);
+                let copy = Arc::new(copy);
+                seen.insert(key, Arc::clone(&copy));
+                copy
+            };
+        }
+    }
+    visit(circuit, &mut HashMap::new());
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Transform {
+    Translate(Point),
+    Rotate { pivot: Point, turns: u8 },
+}
+
+impl Transform {
+    fn point(self, point: Point) -> Point {
+        match self {
+            Self::Translate(delta) => point.add(delta),
+            Self::Rotate { pivot, turns } => {
+                let Point(x, y) = point.sub(pivot);
+                pivot.add(if turns == 1 {
+                    Point(y, -x)
+                } else {
+                    Point(-y, x)
+                })
+            }
+        }
+    }
+}
+
+pub(super) struct Motion {
+    // Interior contacts on a stretched wire stay connected even if the stored wire
+    // is one long segment. Unaffected wires keep their original representation.
+    attached: HashMap<usize, Vec<(Point, bool)>>,
+    bridges: BTreeSet<Point>,
+}
+
+impl Motion {
+    pub fn new(circuit: &Circuit, scene: &Scene, region: &Region) -> Self {
+        let mut moving = BTreeSet::new();
+        let mut fixed_pins = BTreeSet::new();
+        for (index, part) in scene.parts.iter().enumerate() {
+            let pins = part.pins.iter().map(|&(_, point)| point);
+            if region.contains(Selected::Node(index)) {
+                moving.extend(pins);
+            } else {
+                fixed_pins.extend(pins);
+            }
+        }
+        let mut fixed = fixed_pins.clone();
+        for (index, wire) in circuit.wires.iter().enumerate() {
+            if region.contains(Selected::Wire(index)) {
+                moving.extend([wire.0, wire.1]);
+            } else {
+                fixed.extend([wire.0, wire.1]);
+            }
+        }
+        let mut bridges: BTreeSet<_> = moving.intersection(&fixed_pins).copied().collect();
+        let mut attached = HashMap::new();
+        let moves = |point: Point| moving.contains(&point) && !fixed_pins.contains(&point);
+        for (index, &wire) in circuit.wires.iter().enumerate() {
+            if circuit.analog.is_none() {
+                // Digital junctions only exist at segment ends.
+                if !region.contains(Selected::Wire(index)) && (moves(wire.0) || moves(wire.1)) {
+                    attached.insert(
+                        index,
+                        vec![(wire.0, moves(wire.0)), (wire.1, moves(wire.1))],
+                    );
+                }
+                continue;
+            }
+            let range = wire.0.min(wire.1)..=wire.0.max(wire.1);
+            if region.contains(Selected::Wire(index)) {
+                bridges.extend(fixed.range(range).copied().filter(|&point| {
+                    wire.contains(point)
+                        && (!moving.contains(&point) || fixed_pins.contains(&point))
+                }));
+            } else if moving
+                .range(range.clone())
+                .any(|&point| wire.contains(point) && !fixed_pins.contains(&point))
+            {
+                let contacts: BTreeSet<_> = moving
+                    .range(range.clone())
+                    .chain(fixed.range(range))
+                    .copied()
+                    .filter(|&point| wire.contains(point))
+                    .collect();
+                let mut points: Vec<_> = contacts
+                    .into_iter()
+                    .map(|point| (point, moves(point)))
+                    .collect();
+                if wire.0 > wire.1 {
+                    points.reverse();
+                }
+                attached.insert(index, points);
+            }
+        }
+        Self { attached, bridges }
+    }
+
+    pub fn segments(
+        &self,
+        region: &Region,
+        index: usize,
+        wire: Wire,
+        transform: Transform,
+        mut emit: impl FnMut(Wire),
+    ) {
+        if region.contains(Selected::Wire(index)) {
+            emit(Wire(transform.point(wire.0), transform.point(wire.1)));
+        } else if let Some(path) = self.attached.get(&index) {
+            for pair in path.windows(2) {
+                let [(a, move_a), (b, move_b)] = [pair[0], pair[1]];
+                let a_next = if move_a { transform.point(a) } else { a };
+                let b_next = if move_b { transform.point(b) } else { b };
+                if move_a == move_b || (a.0 != b.0 && a.1 != b.1) {
+                    if a_next != b_next {
+                        emit(Wire(a_next, b_next));
+                    }
+                } else {
+                    // Keep the original direction at the fixed end of an orthogonal wire.
+                    let (fixed, moved) = if move_a {
+                        (b_next, a_next)
+                    } else {
+                        (a_next, b_next)
+                    };
+                    dogleg(fixed, moved, a.1 == b.1, &mut emit);
+                }
+            }
+        } else {
+            emit(wire);
+        }
+    }
+
+    pub fn bridge_segments(&self, transform: Transform, mut emit: impl FnMut(Point, Wire)) {
+        for &point in &self.bridges {
+            dogleg(point, transform.point(point), true, |wire| {
+                emit(point, wire)
+            });
+        }
+    }
+
+    pub fn apply(&self, circuit: &mut Circuit, mut region: Region, transform: Transform) -> Region {
+        for &index in &region.nodes {
+            let node = &mut circuit.nodes[index];
+            node.pos = transform.point(node.pos);
+            if let Transform::Rotate { turns, .. } = transform {
+                node.rotation = (node.rotation + turns) % 4;
+            }
+        }
+        let mut selected_wires = Vec::with_capacity(region.wires.len());
+        for (index, wire) in std::mem::take(&mut circuit.wires).into_iter().enumerate() {
+            if region.contains(Selected::Wire(index)) {
+                selected_wires.push(circuit.wires.len());
+            }
+            self.segments(&region, index, wire, transform, |wire| {
+                circuit.wires.push(wire)
+            });
+        }
+        self.bridge_segments(transform, |_, wire| circuit.wires.push(wire));
+        region.wires = selected_wires;
+        region
+    }
+}
+
+fn dogleg(a: Point, b: Point, horizontal_first: bool, mut emit: impl FnMut(Wire)) {
+    let bend = if horizontal_first {
+        Point(b.0, a.1)
+    } else {
+        Point(a.0, b.1)
+    };
+    if a != bend {
+        emit(Wire(a, bend));
+    }
+    if bend != b {
+        emit(Wire(bend, b));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_a_wire_preserves_implicit_analog_contacts_only() {
+        let original = [
+            Wire(Point(0, 0), Point(120, 0)),
+            Wire(Point(60, 0), Point(60, 40)),
+        ];
+        for analog in [false, true] {
+            let mut circuit = if analog {
+                Circuit::analog_circuit()
+            } else {
+                Circuit::default()
+            };
+            circuit.wires.extend(original);
+            let region = Region::single(Selected::Wire(0));
+            let motion = Motion::new(&circuit, &Scene::new(&circuit), &region);
+            let moved = motion.apply(&mut circuit, region, Transform::Translate(Point(0, -80)));
+            assert_eq!(moved.wires, [0]);
+            assert_eq!(circuit.wires[0], Wire(Point(0, -80), Point(120, -80)));
+            assert_eq!(circuit.wires[1], original[1]);
+            if analog {
+                assert_eq!(circuit.wires[2..], [Wire(Point(60, 0), Point(60, -80))]);
+            } else {
+                assert_eq!(circuit.wires.len(), 2);
+            }
+        }
+    }
+}

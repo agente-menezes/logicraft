@@ -46,8 +46,15 @@ mod analog_ui;
 
 #[path = "workbench/example_browser.rs"]
 mod example_browser;
+#[path = "workbench/model_inspector.rs"]
+mod model_inspector;
 #[path = "workbench/memory.rs"]
 mod memory;
+#[path = "workbench/region.rs"]
+mod region;
+use region::{Motion, Region, Transform};
+#[path = "workbench/simulation_settings.rs"]
+mod simulation_settings;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -310,9 +317,17 @@ impl LibraryResults {
 }
 
 struct Drag {
-    index: usize,
-    original: Point,
+    press: Pos2,
+    single_node: Option<usize>,
+    region: Region,
+    motion: Option<Motion>,
     delta: Point,
+}
+
+struct Marquee {
+    start: Pos2,
+    end: Pos2,
+    extend: bool,
 }
 
 struct RectangleResize {
@@ -490,6 +505,7 @@ struct CanvasTab {
     zoom: f32,
     fit: bool,
     selected: Option<Selected>,
+    region: Region,
     analysis: Option<Analysis>,
 }
 
@@ -503,6 +519,7 @@ impl CanvasTab {
             zoom: 1.25,
             fit: true,
             selected: None,
+            region: Region::default(),
             analysis: None,
         }
     }
@@ -664,6 +681,7 @@ pub struct Workbench {
     kernel: Kernel,
     tool: Tool,
     selected: Option<Selected>,
+    region: Region,
     library: Library,
     analog_category: Option<&'static str>,
     search: String,
@@ -674,6 +692,8 @@ pub struct Workbench {
     wire_start: Option<Point>,
     wire_flip: bool,
     drag: Option<Drag>,
+    marquee: Option<Marquee>,
+    canvas_bounds: Option<Rect>,
     rectangle_resize: Option<RectangleResize>,
     pan: Vec2,
     zoom: f32,
@@ -709,7 +729,7 @@ pub struct Workbench {
     instruction_window: Option<(u64, String)>,
     chip_editor: Option<ChipEditor>,
     allow_close: bool,
-    clocks_open: bool,
+    simulation_settings: simulation_settings::Panel,
     model_libraries: analog_ui::model_libraries::Panel,
     shot: Option<Snapshot>,
 }
@@ -776,6 +796,7 @@ impl Workbench {
             kernel: DEFAULT_DIGITAL_KERNEL,
             tool: Tool::Select,
             selected: Some(Selected::Node(2)),
+            region: Region::default(),
             library: Library::All,
             analog_category: None,
             search: String::new(),
@@ -786,6 +807,8 @@ impl Workbench {
             wire_start: None,
             wire_flip: false,
             drag: None,
+            marquee: None,
+            canvas_bounds: None,
             rectangle_resize: None,
             pan: Vec2::ZERO,
             zoom: 1.25,
@@ -822,7 +845,7 @@ impl Workbench {
             instruction_window: None,
             chip_editor: None,
             allow_close: false,
-            clocks_open: false,
+            simulation_settings: simulation_settings::Panel::default(),
             model_libraries: analog_ui::model_libraries::Panel::default(),
             shot: screenshot.map(|path| Snapshot {
                 path,
@@ -856,7 +879,7 @@ impl Workbench {
             self.search.clear();
             self.library = Library::All;
         }
-        self.clocks_open = false;
+        self.simulation_settings = simulation_settings::Panel::default();
         self.circuit = circuit;
         self.saved = self.circuit.clone();
         self.dirty_cache.set(Some(false));
@@ -871,8 +894,8 @@ impl Workbench {
         self.tabs = vec![CanvasTab::new(1, "Circuit", None)];
         self.active_tab = 0;
         self.next_view_id = 2;
-        self.selected = None;
-        self.property = None;
+        self.select(None);
+        self.canvas_bounds = None;
         self.change_tool(Tool::Select);
         self.undo.clear();
         self.redo.clear();
@@ -1147,6 +1170,8 @@ impl Workbench {
         self.release_control();
         self.matrix_textures.get_mut().clear();
         self.rectangle_resize = None;
+        self.drag = None;
+        self.marquee = None;
         self.electron_display.reset();
         self.scene = Scene::new(&self.circuit);
         self.sample = preview.unwrap_or_default();
@@ -1179,8 +1204,9 @@ impl Workbench {
                 &mut self.redo
             };
             target.push(before);
-            self.selected = None;
-            self.property = None;
+            self.select(None);
+            self.drag = None;
+            self.marquee = None;
             self.wire_start = None;
             self.rebuild(false, None);
         }
@@ -1193,6 +1219,7 @@ impl Workbench {
             self.rectangle_resize = None;
         }
         self.selected = sel;
+        self.region = Region::default();
         self.conflict_cursor = None;
     }
 
@@ -1384,6 +1411,7 @@ impl Workbench {
         tab.zoom = self.zoom;
         tab.fit = self.fit;
         tab.selected = self.selected;
+        tab.region = self.region.clone();
         tab.analysis = self.analysis;
     }
 
@@ -1394,8 +1422,11 @@ impl Workbench {
         self.zoom = tab.zoom;
         self.fit = tab.fit;
         let (analysis, selected) = (tab.analysis, tab.selected);
+        let region = tab.region.clone();
         self.set_analysis_mode(analysis);
         self.select(selected);
+        self.region = region;
+        self.canvas_bounds = None;
         self.property = None;
         self.change_tool(Tool::Select);
     }
@@ -1496,6 +1527,9 @@ impl Workbench {
                 };
                 if invalid {
                     tab.selected = None;
+                }
+                if old != new || wires_changed {
+                    tab.region = Region::default();
                 }
                 return true;
             };
@@ -1610,12 +1644,18 @@ impl Workbench {
         }
         self.wire_start = None;
         self.drag = None;
+        self.marquee = None;
         self.rectangle_resize = None;
         self.notice = None;
     }
 
     fn delete(&mut self) {
         self.sample_simulation();
+        if !self.region.is_empty() {
+            let region = std::mem::take(&mut self.region);
+            self.edit(|circuit| region.remove(circuit));
+            return;
+        }
         match self.selected.take() {
             Some(Selected::Node(i)) => {
                 let timing_column = self.scene.timing.binary_search(&i).ok();
@@ -1648,6 +1688,9 @@ impl Workbench {
                 let node = &c.nodes[i];
                 c.move_node(i, node.pos, (node.rotation + turns) % 4);
             });
+        } else if self.has_selection() {
+            let pivot = paint::snap_offset(self.selection().bounds(&self.scene).center().to_vec2());
+            self.transform_region(Transform::Rotate { pivot, turns });
         }
     }
 
@@ -1876,7 +1919,38 @@ impl Workbench {
             return;
         }
         let editable = self.module_view().is_none();
+        let clipboard = ctx.input(|i| {
+            i.events.iter().find_map(|event| match event {
+                egui::Event::Copy => Some(egui::Event::Copy),
+                egui::Event::Cut if editable => Some(egui::Event::Cut),
+                egui::Event::Paste(text)
+                    if editable
+                        && text.len() as u64
+                            <= crate::format::MAX_FILE_BYTES
+                                + region::CLIPBOARD_PREFIX.len() as u64
+                        && text.starts_with(region::CLIPBOARD_PREFIX) =>
+                {
+                    Some(egui::Event::Paste(text.clone()))
+                }
+                _ => None,
+            })
+        });
+        match clipboard {
+            Some(egui::Event::Copy) => {
+                self.copy_selection(ctx);
+            }
+            Some(egui::Event::Cut) => {
+                if self.copy_selection(ctx) {
+                    self.delete();
+                }
+            }
+            Some(egui::Event::Paste(text)) => self.paste_selection(ctx, &text),
+            _ => {}
+        }
         if command {
+            if on(Key::A) {
+                self.select_region(Region::all(self.visible_circuit()));
+            }
             if on(Key::Plus) || on(Key::Equals) {
                 self.zoom_centered(1.2);
             } else if on(Key::Minus) {
@@ -1891,15 +1965,31 @@ impl Workbench {
             if on(Key::Y) {
                 self.undo(true);
             }
-            if on(Key::D)
-                && let Some(Selected::Node(i)) = self.selected
-            {
-                let mut node = self.circuit.nodes[i].clone();
-                node.pos = node.pos.add(Point(GRID, GRID));
-                self.edit(|c| c.nodes.push(node));
-                self.select(Some(Selected::Node(self.circuit.nodes.len() - 1)));
+            if on(Key::D) {
+                self.duplicate_selection();
             }
             return;
+        }
+        if editable && self.has_selection() && self.tool == Tool::Select {
+            let distance = if shift { GRID * 5 } else { GRID };
+            let delta = [
+                (Key::ArrowLeft, Point(-distance, 0)),
+                (Key::ArrowRight, Point(distance, 0)),
+                (Key::ArrowUp, Point(0, -distance)),
+                (Key::ArrowDown, Point(0, distance)),
+            ]
+            .into_iter()
+            .find_map(|(key, delta)| on(key).then_some(delta));
+            if let Some(delta) = delta {
+                if let Some(Selected::Node(index)) = self.selected {
+                    self.edit(|circuit| {
+                        let node = &circuit.nodes[index];
+                        circuit.move_node(index, node.pos.add(delta), node.rotation);
+                    });
+                } else {
+                    self.transform_region(Transform::Translate(delta));
+                }
+            }
         }
         if shift {
             if editable && on(Key::R) {
@@ -2167,18 +2257,6 @@ impl Workbench {
                                 }
                             }
                             ui.separator();
-                            ui.menu_button("Execution kernel", |ui| {
-                                for (kernel, label) in [
-                                    (Kernel::FullScan, "Simulate (full scan)"),
-                                    (Kernel::Dirty, "Execute (dirty scheduling)"),
-                                    (Kernel::Planned, "Execute (combinational plan)"),
-                                ] {
-                                    if ui.radio_value(&mut self.kernel, kernel, label).changed() {
-                                        self.command(Command::SetKernel(kernel));
-                                        ui.close();
-                                    }
-                                }
-                            });
                             ui.menu_button("Keyboard shortcuts", shortcut_menu);
                         });
                     });
@@ -2367,6 +2445,9 @@ fn shortcut_menu(ui: &mut Ui) {
         .show(ui, |ui| {
             for (action, keys) in [
                 ("Select", "V"),
+                ("Select a region / add to selection", "Drag / Shift+drag"),
+                ("Toggle one item in the selection", "Shift+click"),
+                ("Nudge selection", "Arrow keys"),
                 ("Wire", "W"),
                 ("Pan", "H"),
                 ("Rotate / reverse", "R / Shift+R"),
@@ -2376,7 +2457,7 @@ fn shortcut_menu(ui: &mut Ui) {
                 ("Run or pause", "Space"),
                 ("Step all clocks", "."),
                 ("Pulse selected or only clock", "C"),
-                ("Timing view", "F6"),
+                ("Scope", "F6"),
                 ("Truth table", "F9"),
                 ("Fit to circuit", "0"),
             ] {
@@ -2387,6 +2468,12 @@ fn shortcut_menu(ui: &mut Ui) {
             for (action, keys) in [
                 ("Zoom in / out", format!("{command}+ / {command}−")),
                 ("Find component", format!("{command}F")),
+                ("Select all", format!("{command}A")),
+                (
+                    "Cut / copy / paste",
+                    format!("{command}X / {command}C / {command}V"),
+                ),
+                ("Duplicate selection", format!("{command}D")),
                 ("Undo / redo", format!("{command}Z / {command}Shift+Z")),
             ] {
                 ui.label(action);
@@ -2435,21 +2522,11 @@ fn toolbar_button(
 
 fn run_button(ui: &mut Ui, running: bool) -> Response {
     let (rect, response) =
-        ui.allocate_exact_size(vec2(145.0, TOOLBAR_BUTTON_HEIGHT), Sense::click());
+        ui.allocate_exact_size(vec2(88.0, TOOLBAR_BUTTON_HEIGHT), Sense::click());
     let (tint, icon_kind, title, action) = if running {
-        (
-            MINT,
-            Icon::Pause,
-            "Running · Pause",
-            "Pause simulation (Space)",
-        )
+        (MINT, Icon::Pause, "Running", "Pause simulation (Space)")
     } else {
-        (
-            ORANGE,
-            Icon::Play,
-            "Paused · Resume",
-            "Resume simulation (Space)",
-        )
+        (ORANGE, Icon::Play, "Paused", "Resume simulation (Space)")
     };
     let emphasis = if response.hovered() { 0.25 } else { 0.15 };
     ui.painter().rect(
@@ -2646,7 +2723,7 @@ impl Workbench {
                     Icon::Arrow,
                     "Select",
                     79.0,
-                    "Select or move a part (V)",
+                    "Select or move items. Drag empty space to select a region (V)",
                 ),
                 (
                     Tool::Wire,
@@ -2705,9 +2782,7 @@ impl Workbench {
                 "",
                 32.0,
                 false,
-                editable
-                    && (matches!(self.selected, Some(Selected::Node(_)))
-                        || matches!(self.tool, Tool::Place(_))),
+                editable && (self.has_selection() || matches!(self.tool, Tool::Place(_))),
                 "Rotate part (R · Shift+R reverses)",
             )
             .clicked()
@@ -2720,7 +2795,7 @@ impl Workbench {
                 "",
                 32.0,
                 false,
-                editable && self.selected.is_some(),
+                editable && self.has_selection(),
                 "Delete selection",
             )
             .clicked()
@@ -2730,62 +2805,6 @@ impl Workbench {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let analog = self.circuit.analog.is_some();
-                let concise = compact || ui.available_width() < 530.0;
-                if toolbar_button(
-                    ui,
-                    Icon::Scope,
-                    if concise {
-                        ""
-                    } else if analog {
-                        "Scope"
-                    } else {
-                        "Timing"
-                    },
-                    if concise { 32.0 } else { 86.0 },
-                    self.analysis == Some(Analysis::Timing),
-                    editable,
-                    if analog {
-                        "Open the voltage scope (F6)"
-                    } else {
-                        "Open the timing view (F6)"
-                    },
-                )
-                .clicked()
-                {
-                    self.set_analysis(Analysis::Timing);
-                }
-                if !analog
-                    && toolbar_button(
-                        ui,
-                        Icon::Table,
-                        if concise { "" } else { "Truth table" },
-                        if concise { 32.0 } else { 109.0 },
-                        self.analysis == Some(Analysis::Truth),
-                        editable,
-                        "Generate a truth table (F9)",
-                    )
-                    .clicked()
-                {
-                    self.set_analysis(Analysis::Truth);
-                }
-                divider(ui);
-                if toolbar_button(
-                    ui,
-                    Icon::Reset,
-                    "",
-                    32.0,
-                    false,
-                    true,
-                    if analog {
-                        "Reset simulated time and stored charge"
-                    } else {
-                        "Reset inputs, clocks and memory"
-                    },
-                )
-                .clicked()
-                {
-                    self.rebuild(false, None);
-                }
                 if toolbar_button(
                     ui,
                     Icon::Step,
@@ -2803,129 +2822,60 @@ impl Workbench {
                 {
                     self.step();
                 }
-                if analog {
-                    self.analog_settings(ui);
-                } else {
-                    let clock_menu = toolbar_button(
-                        ui,
-                        Icon::Clock,
-                        "Clocks",
-                        76.0,
-                        self.clocks_open,
-                        editable,
-                        "Add a clock or change its settings",
-                    );
-                    if clock_menu.clicked() {
-                        self.clocks_open = !self.clocks_open;
-                    }
-                    if editable && self.clocks_open {
-                        let mut open = self.clocks_open;
-                        let width = 310.0;
-                        let origin = pos2(
-                            (clock_menu.rect.right() - width).max(ui.ctx().content_rect().left()),
-                            clock_menu.rect.bottom() + 7.0,
-                        );
-                        let (add, dismiss) = settings_window(
-                            ui.ctx(),
-                            ui.id().with("clock settings"),
-                            "Clocks",
-                            origin,
-                            width,
-                            &mut open,
-                            |ui| {
-                                bar_button_sized(
-                                    ui,
-                                    Icon::Plus,
-                                    "Add clock",
-                                    vec2(99.0, 24.0),
-                                    false,
-                                    true,
-                                    "Place a clock on the canvas",
-                                )
-                                .clicked()
-                            },
-                            |ui| self.clock_panel(ui),
-                        )
-                        .unwrap_or_default();
-                        if add {
-                            self.change_tool(Tool::Place(Kind::Clock));
-                        }
-                        self.clocks_open = open && !dismiss && !add;
-                    }
-                }
                 if run_button(ui, self.running).clicked() {
                     self.toggle_run();
                     ui.ctx().request_repaint();
                 }
-            });
-        });
-    }
-
-    fn clock_panel(&mut self, ui: &mut Ui) -> bool {
-        let indices: Vec<_> = self
-            .circuit
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(index, node)| (node.kind == Kind::Clock).then_some(index))
-            .collect();
-        if indices.is_empty() {
-            text(ui, "No clocks in this circuit.", 12.0, MUTED);
-            return false;
-        }
-        let mut dismiss = false;
-        egui::ScrollArea::vertical()
-            .max_height(385.0)
-            .show(ui, |ui| {
-                for index in indices {
-                    ui.push_id(index, |ui| {
-                        let mut clock = self.circuit.nodes[index].clone();
-                        let before = (clock.realtime, clock.frequency, clock.duty);
-                        let mut select = false;
-                        let name = clock.display_label().to_owned();
-                        let pulse = settings_card(
-                            ui,
-                            |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&name).size(13.0).strong().color(TEXT));
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        select = icon_button(
-                                            ui,
-                                            Icon::Arrow,
-                                            false,
-                                            true,
-                                            "Select clock on the canvas",
-                                        )
-                                        .clicked();
-                                    });
-                                });
-                            },
-                            |ui| {
-                                clock_controls(
-                                    ui,
-                                    &mut clock,
-                                    self.signal(index),
-                                    self.running,
-                                    (index, self.runtime.revision()),
-                                )
-                            },
-                        );
-                        if select {
-                            self.select(Some(Selected::Node(index)));
-                            self.signals_tab = false;
-                            dismiss = true;
-                        }
-                        if before != (clock.realtime, clock.frequency, clock.duty) {
-                            self.edit(|circuit| circuit.set_node(index, clock));
-                            ui.ctx().request_repaint();
-                        }
-                        if pulse {
-                            self.pulse_clock(index);
-                        }
-                    });
+                if toolbar_button(
+                    ui,
+                    Icon::Reset,
+                    "",
+                    32.0,
+                    false,
+                    true,
+                    if analog {
+                        "Reset simulated time and stored charge"
+                    } else {
+                        "Reset inputs, clocks and memory"
+                    },
+                )
+                .clicked()
+                {
+                    self.rebuild(false, None);
+                }
+                self.solver_button(ui, editable);
+                divider(ui);
+                let concise = compact || ui.available_width() < 96.0;
+                if toolbar_button(
+                    ui,
+                    Icon::Scope,
+                    if concise { "" } else { "Scope" },
+                    if concise { 32.0 } else { 86.0 },
+                    self.analysis == Some(Analysis::Timing),
+                    editable,
+                    "Open the signal scope (F6)",
+                )
+                .clicked()
+                {
+                    self.set_analysis(Analysis::Timing);
+                }
+                let compact_table = compact || ui.available_width() < 109.0;
+                if !analog
+                    && toolbar_button(
+                        ui,
+                        Icon::Table,
+                        if compact_table { "" } else { "Truth table" },
+                        if compact_table { 32.0 } else { 109.0 },
+                        self.analysis == Some(Analysis::Truth),
+                        editable,
+                        "Generate a truth table (F9)",
+                    )
+                    .clicked()
+                {
+                    self.set_analysis(Analysis::Truth);
                 }
             });
-        dismiss
+        });
     }
 
     fn library(&mut self, ui: &mut Ui) {
@@ -3306,6 +3256,8 @@ impl Workbench {
                                 self.delete();
                             }
                         });
+                    } else if !self.region.is_empty() {
+                        self.region_inspector(ui);
                     } else {
                         text(ui, "Select a component or wire to inspect it.", 13.0, MUTED);
                     }
@@ -3401,6 +3353,7 @@ impl Workbench {
                         }
                         ui.separator();
                     }
+                    None if !self.region.is_empty() => self.region_inspector(ui),
                     None => {}
                 }
                 section(ui, "PUBLIC PINS");
@@ -5686,6 +5639,24 @@ impl Workbench {
         [start, bend, end]
     }
 
+    fn item_at(&self, view: &View, pointer: Pos2, body: Option<usize>) -> Option<Selected> {
+        body.map(Selected::Node)
+            .or_else(|| {
+                self.pin_at_pointer(view, pointer)
+                    .and_then(|(_, _, p)| {
+                        let scene = self.visible_scene();
+                        let position = world_pos(p);
+                        scene.parts_in(Rect::from_pos(position)).rfind(|&index| {
+                            let part = &scene.parts[index];
+                            part.extent.contains(position)
+                                && part.pins.iter().any(|(_, pin)| *pin == p)
+                        })
+                    })
+                    .map(Selected::Node)
+            })
+            .or_else(|| self.hit_wire(view, pointer).map(Selected::Wire))
+    }
+
     fn canvas_click(&mut self, view: &View, pointer: Pos2, double: bool) {
         let editable = self.module_view().is_none();
         if !editable && self.tool != Tool::Select {
@@ -5694,22 +5665,7 @@ impl Workbench {
         match self.tool {
             Tool::Select => {
                 let body = self.hit_node(view, pointer);
-                let selected = body
-                    .map(Selected::Node)
-                    .or_else(|| {
-                        self.pin_at_pointer(view, pointer)
-                            .and_then(|(_, _, p)| {
-                                let scene = self.visible_scene();
-                                let position = world_pos(p);
-                                scene.parts_in(Rect::from_pos(position)).rfind(|&index| {
-                                    let part = &scene.parts[index];
-                                    part.extent.contains(position)
-                                        && part.pins.iter().any(|(_, pin)| *pin == p)
-                                })
-                            })
-                            .map(Selected::Node)
-                    })
-                    .or_else(|| self.hit_wire(view, pointer).map(Selected::Wire));
+                let selected = self.item_at(view, pointer, body);
                 self.select(selected);
                 if let Some(Selected::Node(index)) = selected {
                     let node = &self.visible_circuit().nodes[index];
@@ -5829,6 +5785,7 @@ impl Workbench {
 
     fn canvas(&mut self, ui: &mut Ui) {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.canvas_bounds = Some(rect);
         if self.fit {
             self.fit_canvas(rect);
         }
@@ -5856,6 +5813,7 @@ impl Workbench {
             |p| show_controls && nav.contains(p) || map.is_some_and(|map| map.contains(p));
         let over_nav = pointer.is_some_and(over_overlay);
         let can_resize = editable && self.tool == Tool::Select;
+        let shift = ui.input(|i| i.modifiers.shift);
         let mut button_gesture = self.held_control.is_some();
         if can_resize {
             let events = ui.input(|input| {
@@ -5876,10 +5834,12 @@ impl Workbench {
             for (pos, pressed) in events {
                 if pressed
                     && self.held_control.is_none()
+                    && !shift
                     && rect.contains(pos)
                     && !over_overlay(pos)
                     && (response.contains_pointer() || response.is_pointer_button_down_on())
                     && let Some(index) = self.hit_node(&view, pos)
+                    && !self.region.contains(Selected::Node(index))
                 {
                     let node = &self.circuit.nodes[index];
                     let control = if node.kind.button()
@@ -5922,7 +5882,7 @@ impl Workbench {
         let handle = pointer
             .filter(|_| can_resize && !over_nav)
             .and_then(|p| self.resize_handle_at(&view, p));
-        if response.hovered() && !over_nav {
+        if response.hovered() && !over_nav && self.drag.is_none() && self.marquee.is_none() {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
             if let Some(at) = pointer {
                 if pinch != 1.0 {
@@ -5941,6 +5901,7 @@ impl Workbench {
             });
         }
         if can_resize
+            && !shift
             && !button_gesture
             && response.drag_started_by(PointerButton::Primary)
             && let Some(press) = ui
@@ -5986,51 +5947,107 @@ impl Workbench {
         {
             self.pan += response.drag_delta();
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if editable
-            && self.tool == Tool::Select
-            && !button_gesture
-            && response.dragged_by(PointerButton::Primary)
-            && !over_nav
-        {
-            if self.drag.is_none()
-                && let Some(pos) = ui.input(|i| i.pointer.press_origin())
-                && let Some(index) = self.hit_node(&view, pos)
+        } else if self.tool == Tool::Select && !button_gesture {
+            if response.drag_started_by(PointerButton::Primary)
+                && let Some(press) = ui.input(|i| i.pointer.press_origin())
+                && rect.contains(press)
+                && !over_overlay(press)
             {
-                self.select(Some(Selected::Node(index)));
-                self.drag = Some(Drag {
-                    index,
-                    original: self.circuit.nodes[index].pos,
-                    delta: Point::default(),
-                });
+                let hit = self.item_at(&view, press, self.hit_node(&view, press));
+                let in_region = !self.region.is_empty()
+                    && hit.map_or_else(
+                        || {
+                            self.region
+                                .bounds(self.visible_scene())
+                                .contains(view.world(press))
+                        },
+                        |item| self.region.contains(item),
+                    );
+                if shift || hit.is_none() && !in_region {
+                    self.marquee = Some(Marquee {
+                        start: press,
+                        end: press,
+                        extend: shift,
+                    });
+                } else if editable {
+                    if !in_region {
+                        self.select(hit);
+                    }
+                    let region = self.selection();
+                    let single_node = match self.selected {
+                        Some(Selected::Node(index)) => Some(index),
+                        _ => None,
+                    };
+                    let motion = single_node
+                        .is_none()
+                        .then(|| Motion::new(&self.circuit, &self.scene, &region));
+                    self.drag = Some(Drag {
+                        press,
+                        single_node,
+                        region,
+                        motion,
+                        delta: Point::default(),
+                    });
+                }
             }
             if let Some(drag) = &mut self.drag
-                && let Some(delta) = response.total_drag_delta()
+                && let Some(at) = ui.input(|i| i.pointer.interact_pos())
             {
-                drag.delta = paint::snap_offset(delta / self.zoom);
+                drag.delta = paint::snap_offset((at - drag.press) / self.zoom);
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             }
-        }
-        if response.drag_stopped_by(PointerButton::Primary)
-            && let Some(drag) = self.drag.take()
-        {
-            if drag.delta != Point::default() {
-                self.edit(|c| {
-                    c.move_node(
-                        drag.index,
-                        drag.original.add(drag.delta),
-                        c.nodes[drag.index].rotation,
-                    )
-                });
+            if let Some(marquee) = &mut self.marquee {
+                if let Some(at) = ui.input(|i| i.pointer.interact_pos()) {
+                    marquee.end = rect.clamp(at);
+                }
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
+        }
+        if response.drag_stopped_by(PointerButton::Primary) {
+            if let Some(marquee) = self.marquee.take() {
+                let bounds = Rect::from_two_pos(view.world(marquee.start), view.world(marquee.end));
+                let mut region = Region::boxed(self.visible_scene(), bounds);
+                if marquee.extend {
+                    region.extend(self.selection());
+                }
+                self.select_region(region);
+            }
+            if let Some(drag) = self.drag.take()
+                && drag.delta != Point::default()
+            {
+                if let Some(index) = drag.single_node {
+                    self.edit(|circuit| {
+                        let node = &circuit.nodes[index];
+                        circuit.move_node(index, node.pos.add(drag.delta), node.rotation);
+                    });
+                } else if let Some(motion) = drag.motion {
+                    self.apply_region_motion(
+                        drag.region,
+                        &motion,
+                        Transform::Translate(drag.delta),
+                    );
+                }
+            }
+        } else if !ui.input(|i| i.pointer.primary_down()) {
+            self.marquee = None;
+            self.drag = None;
         }
         let double = response.double_clicked_by(PointerButton::Primary);
         if (double || response.clicked_by(PointerButton::Primary))
             && !over_nav
             && !button_gesture
-            && handle.is_none()
+            && (shift || handle.is_none())
             && let Some(p) = response.interact_pointer_pos()
         {
-            self.canvas_click(&view, p, double);
+            if shift && self.tool == Tool::Select {
+                if let Some(item) = self.item_at(&view, p, self.hit_node(&view, p)) {
+                    let mut selection = self.selection();
+                    selection.toggle(item);
+                    self.select_region(selection);
+                }
+            } else {
+                self.canvas_click(&view, p, double);
+            }
             ui.ctx().request_repaint();
         }
         if response.secondary_clicked() && !over_nav {
@@ -6041,11 +6058,19 @@ impl Workbench {
             } else if self.tool == Tool::Select
                 && let Some(p) = response.interact_pointer_pos()
             {
-                self.select(
-                    self.hit_node(&view, p)
-                        .map(Selected::Node)
-                        .or_else(|| self.hit_wire(&view, p).map(Selected::Wire)),
-                );
+                let hit = self.item_at(&view, p, self.hit_node(&view, p));
+                let keep_region = !self.region.is_empty()
+                    && hit.map_or_else(
+                        || {
+                            self.region
+                                .bounds(self.visible_scene())
+                                .contains(view.world(p))
+                        },
+                        |item| self.region.contains(item),
+                    );
+                if !keep_region {
+                    self.select(hit);
+                }
             }
         }
         if self.tool == Tool::Select {
@@ -6123,23 +6148,43 @@ impl Workbench {
                         ui.close();
                     }
                 }
-                if editable && let Some(Selected::Node(i)) = self.selected {
-                    if ui.button("Rotate").clicked() {
-                        self.rotate(false);
+                if self.has_selection() {
+                    ui.separator();
+                    if ui.button("Copy").clicked() {
+                        self.copy_selection(ui.ctx());
                         ui.close();
                     }
-                    if ui.button("Duplicate").clicked() {
-                        let mut duplicate = self.circuit.nodes[i].clone();
-                        duplicate.pos = duplicate.pos.add(Point(GRID, GRID));
-                        self.edit(|c| c.nodes.push(duplicate));
-                        self.select(Some(Selected::Node(self.circuit.nodes.len() - 1)));
-                        ui.close();
+                    if editable {
+                        if ui.button("Cut").clicked() {
+                            if self.copy_selection(ui.ctx()) {
+                                self.delete();
+                            }
+                            ui.close();
+                        }
+                        if ui.button("Rotate").clicked() {
+                            self.rotate(false);
+                            ui.close();
+                        }
+                        if ui.button("Duplicate").clicked() {
+                            self.duplicate_selection();
+                            ui.close();
+                        }
+                        if ui.button("Delete").clicked() {
+                            self.delete();
+                            ui.close();
+                        }
                     }
                 }
-                if editable && self.selected.is_some() && ui.button("Delete").clicked() {
-                    self.delete();
+                if editable && ui.button("Paste").clicked() {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                     ui.close();
                 }
+                if ui.button("Select all").clicked() {
+                    self.select_region(Region::all(self.visible_circuit()));
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button("Find component…").clicked() {
                     self.open_finder();
                     ui.close();
@@ -6178,7 +6223,7 @@ impl Workbench {
             } else {
                 self.drag
                     .as_ref()
-                    .filter(|drag| drag.index == index)
+                    .filter(|drag| drag.region.contains(Selected::Node(index)))
                     .map(|drag| {
                         let mut moved = node.clone();
                         moved.pos = moved.pos.add(drag.delta);
@@ -6188,6 +6233,27 @@ impl Workbench {
         });
         let preview = preview.as_ref().map(|(index, node)| (*index, node));
         self.paint_circuit(&painter, &view, preview);
+        if !self.region.is_empty() {
+            let mut bounds = self.region.bounds(self.visible_scene());
+            if let Some(drag) = &self.drag {
+                bounds = bounds.translate(world_pos(drag.delta).to_vec2());
+            }
+            painter.rect_stroke(
+                view.project_rect(bounds).expand(5.0),
+                4.0,
+                Stroke::new(1.2, MINT.gamma_multiply(0.65)),
+                StrokeKind::Outside,
+            );
+        }
+        if let Some(marquee) = &self.marquee {
+            painter.rect(
+                Rect::from_two_pos(marquee.start, marquee.end),
+                1.0,
+                MINT.gamma_multiply(0.10),
+                Stroke::new(1.1, MINT),
+                StrokeKind::Inside,
+            );
+        }
         if let Some((index, node)) = preview.or(selected_rectangle) {
             painter.rect_stroke(
                 paint::node_rect(&view, node).expand(2.0),
@@ -6268,7 +6334,11 @@ impl Workbench {
             }
         }
         let tooltip_pointer = pointer.filter(|_| {
-            response.hovered() && !over_nav && matches!(self.tool, Tool::Select | Tool::Wire)
+            response.hovered()
+                && !over_nav
+                && self.marquee.is_none()
+                && self.drag.is_none()
+                && matches!(self.tool, Tool::Select | Tool::Wire)
         });
         let hovered_pin = tooltip_pointer.and_then(|pos| self.pin_at_pointer(&view, pos));
         let hovered_wire = tooltip_pointer
@@ -6399,19 +6469,33 @@ impl Workbench {
         let drag = self.drag.as_ref();
         let parts = scene.drawn_parts(world_clip, view.zoom);
         let mut parts: Vec<_> = parts.collect();
-        for active in rectangle_preview
-            .map(|(index, _)| index)
-            .into_iter()
-            .chain(drag.map(|drag| drag.index))
+        if let Some(drag) = drag {
+            parts.extend(&drag.region.nodes);
+            parts.sort_unstable();
+            parts.dedup();
+        }
+        if let Some((index, _)) = rectangle_preview
+            && let Err(at) = parts.binary_search(&index)
         {
-            if let Err(at) = parts.binary_search(&active) {
-                parts.insert(at, active);
-            }
+            parts.insert(at, index);
         }
         let dragged_pins: HashSet<_> = drag
+            .and_then(|drag| drag.single_node)
             .into_iter()
-            .flat_map(|drag| scene.parts[drag.index].pins.iter().map(|&(_, pin)| pin))
+            .flat_map(|index| scene.parts[index].pins.iter().map(|&(_, pin)| pin))
             .collect();
+        let delta_for = |index| {
+            drag.filter(|drag| drag.region.contains(Selected::Node(index)))
+                .map_or(Point::default(), |drag| drag.delta)
+        };
+        let group_motion = drag.and_then(|drag| {
+            let motion = drag.motion.as_ref()?;
+            (drag.delta != Point::default()).then_some((
+                drag,
+                motion,
+                Transform::Translate(drag.delta),
+            ))
+        });
         let shifted = |point: Point| {
             if let Some(drag) = drag
                 && dragged_pins.contains(&point)
@@ -6427,8 +6511,17 @@ impl Workbench {
             if node.kind == Kind::Rectangle {
                 if let Some((_, draft)) = rectangle_preview.filter(|(active, _)| *active == index) {
                     paint::node(painter, view, draft, Signal::Z, false, false, |_| Signal::Z);
-                } else if part.visible(view, clip, Vec2::ZERO, true) {
-                    paint::node(painter, view, node, Signal::Z, false, false, |_| Signal::Z);
+                } else {
+                    let offset = world_pos(delta_for(index)).to_vec2();
+                    if part.visible(view, clip, offset, true) {
+                        let shifted = View {
+                            origin: view.origin + offset * view.zoom,
+                            zoom: view.zoom,
+                        };
+                        paint::node(painter, &shifted, node, Signal::Z, false, false, |_| {
+                            Signal::Z
+                        });
+                    }
                 }
             }
         }
@@ -6454,18 +6547,11 @@ impl Workbench {
         } else {
             scene.wires_in(wire_clip)
         };
-        for index in wires {
-            let wire = circuit.wires[index];
-            let (a, b) = (shifted(wire.0), shifted(wire.1));
-            let bounds = if a == wire.0 && b == wire.1 {
-                scene.wires[index]
-            } else {
-                Rect::from_two_pos(world_pos(a), world_pos(b))
-            };
-            if !wire_clip.intersects(bounds) {
-                continue;
+        let mut queue_wire = |point, wire: crate::circuit::Wire, selected| {
+            if !wire_clip.intersects(Rect::from_two_pos(world_pos(wire.0), world_pos(wire.1))) {
+                return;
             }
-            let signal = at(wire.0);
+            let signal = at(point);
             let layer = match signal {
                 Signal::Z => 0,
                 Signal::Unknown | Signal::PartialBus { .. } => 1,
@@ -6473,19 +6559,37 @@ impl Workbench {
                 Signal::Bits(_, _) => 3,
                 Signal::Conflict => 4,
             };
-            layers[layer].push((index, wire.0, [view.at(a), view.at(b)], signal));
+            layers[layer].push((selected, point, [view.at(wire.0), view.at(wire.1)], signal));
+        };
+        for index in wires {
+            let wire = circuit.wires[index];
+            let selected = self.region.contains(Selected::Wire(index))
+                || matches!(self.selected, Some(Selected::Wire(i)) if i == index);
+            if let Some((drag, motion, transform)) = group_motion {
+                motion.segments(&drag.region, index, wire, transform, |segment| {
+                    queue_wire(wire.0, segment, selected);
+                });
+            } else {
+                queue_wire(
+                    wire.0,
+                    crate::circuit::Wire(shifted(wire.0), shifted(wire.1)),
+                    selected,
+                );
+            }
+        }
+        if let Some((_, motion, transform)) = group_motion {
+            motion.bridge_segments(transform, |point, wire| queue_wire(point, wire, false));
         }
         let width = (2.0 * view.zoom).clamp(1.3, 4.4);
-        for (index, point, points, signal) in layers.into_iter().flatten() {
-            let selected = matches!(self.selected, Some(Selected::Wire(i)) if i == index);
+        for (selected, point, points, signal) in layers.into_iter().flatten() {
             let highlighted = highlighted_net.is_some()
                 && scope.and_then(|scope| self.sample.signals.scoped_net(scope, point))
                     == highlighted_net;
             painter.line_segment(
                 points,
                 Stroke::new(
-                    width + if highlighted { 7.0 } else { 4.0 },
-                    if highlighted {
+                    width + if highlighted || selected { 7.0 } else { 4.0 },
+                    if highlighted || selected {
                         MINT.gamma_multiply(0.36)
                     } else {
                         BG
@@ -6500,7 +6604,10 @@ impl Workbench {
                 ),
             );
         }
-        if electrons && let Some(sample) = &self.sample.analog {
+        if electrons
+            && group_motion.is_none()
+            && let Some(sample) = &self.sample.analog
+        {
             for wire in &sample.wire_flow {
                 if !crate::analog::wire_flow::moving(wire.current) {
                     continue;
@@ -6521,7 +6628,7 @@ impl Workbench {
         } else {
             scene.junctions_in(wire_clip)
         };
-        for index in junctions {
+        for index in junctions.filter(|_| group_motion.is_none()) {
             let (point, count) = scene.junctions[index];
             let shifted = shifted(point);
             if wire_clip.contains(world_pos(shifted)) {
@@ -6536,13 +6643,12 @@ impl Workbench {
 
         for index in parts {
             let (node, part) = (&circuit.nodes[index], &scene.parts[index]);
-            let selected = matches!(self.selected, Some(Selected::Node(i)) if i == index);
+            let selected = self.region.contains(Selected::Node(index))
+                || matches!(self.selected, Some(Selected::Node(i)) if i == index);
             if node.kind == Kind::Rectangle {
                 continue;
             }
-            let delta = drag
-                .filter(|drag| drag.index == index)
-                .map_or(Point::default(), |drag| drag.delta);
+            let delta = delta_for(index);
             let offset = world_pos(delta).to_vec2();
             let overview = view.zoom < 0.30 && !selected;
             if !part.visible(view, clip, offset, !overview) {
@@ -8657,6 +8763,159 @@ mod tests {
         let before = editor.signal(clock);
         press(&mut editor, Key::C, none);
         assert_ne!(editor.signal(clock), before);
+    }
+
+    #[test]
+    fn canvas_marquee_moves_connected_parts_and_supports_clipboard_edits() {
+        use crate::circuit::Wire;
+
+        let ctx = Context::default();
+        let mut editor = Workbench::new(&ctx, None, None);
+        let mut source = Node::new(Kind::Input, Point(-160, 0), "A");
+        source.initial = 1;
+        let buffer = Node::new(Kind::Buffer, Point(-40, 0), "");
+        let output = Node::new(Kind::Output, Point(200, 0), "Y");
+        let buffer_in = buffer
+            .positioned_pins()
+            .find(|(pin, _)| !pin.output)
+            .unwrap()
+            .1;
+        let buffer_out = buffer
+            .positioned_pins()
+            .find(|(pin, _)| pin.output)
+            .unwrap()
+            .1;
+        let circuit = Circuit {
+            wires: vec![Wire(source.pos, buffer_in), Wire(buffer_out, output.pos)],
+            nodes: vec![source, buffer, output],
+            ..Circuit::default()
+        };
+        editor.load(circuit.clone(), "Region test".into(), None);
+        editor.fit = false;
+        editor.zoom = 1.0;
+        editor.pan = Vec2::ZERO;
+        editor.panels.map = false;
+        editor.panels.controls = false;
+
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 650.0));
+        let mut time = 0.0;
+        let mut render = |editor: &mut Workbench, mut events: Vec<_>, modifiers| {
+            time += 1.0 / 60.0;
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.shortcuts(&ctx);
+                    editor.canvas(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let none = egui::Modifiers::NONE;
+        render(&mut editor, Vec::new(), none);
+        let origin = editor.canvas_bounds.unwrap().center();
+        let pointer_with = |pos, pressed, modifiers| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        let pointer = |pos, pressed| pointer_with(pos, pressed, none);
+        let from = origin + vec2(editor.scene.parts[0].body.left() - 30.0, -100.0);
+        let to = origin + vec2(70.0, 70.0);
+        render(
+            &mut editor,
+            vec![egui::Event::PointerMoved(from), pointer(from, true)],
+            none,
+        );
+        render(&mut editor, vec![egui::Event::PointerMoved(to)], none);
+        assert!(editor.marquee.is_some());
+        render(&mut editor, vec![pointer(to, false)], none);
+        assert_eq!(editor.region.nodes, [0, 1]);
+        assert_eq!(editor.region.wires, [0]);
+        assert_eq!(editor.circuit, circuit);
+
+        let shift = egui::Modifiers::SHIFT;
+        let output_pos = origin + editor.scene.parts[2].body.center().to_vec2();
+        for expected in [&[0, 1, 2][..], &[0, 1][..]] {
+            render(
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(output_pos),
+                    pointer_with(output_pos, true, shift),
+                ],
+                shift,
+            );
+            render(
+                &mut editor,
+                vec![pointer_with(output_pos, false, shift)],
+                shift,
+            );
+            assert_eq!(editor.region.nodes, expected);
+        }
+
+        let from = origin + editor.scene.parts[1].body.center().to_vec2();
+        let to = from + vec2(40.0, 80.0);
+        render(
+            &mut editor,
+            vec![egui::Event::PointerMoved(from), pointer(from, true)],
+            none,
+        );
+        render(&mut editor, vec![egui::Event::PointerMoved(to)], none);
+        assert_eq!(editor.drag.as_ref().unwrap().delta, Point(40, 80));
+        assert_eq!(editor.circuit, circuit);
+        render(&mut editor, vec![pointer(to, false)], none);
+        assert_eq!(editor.circuit.nodes[0].pos, Point(-120, 80));
+        assert_eq!(editor.circuit.nodes[1].pos, Point(0, 80));
+        assert_eq!(editor.circuit.nodes[2], circuit.nodes[2]);
+        assert_eq!(editor.signal(2), Signal::Bits(1, 1));
+        assert_eq!(editor.undo.len(), 1);
+
+        let moved = editor.circuit.clone();
+        let command = egui::Modifiers::COMMAND;
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        render(&mut editor, vec![key(Key::R, none)], none);
+        assert_eq!(editor.circuit.nodes[1].rotation, 1);
+        assert_eq!(editor.signal(2), Signal::Bits(1, 1));
+        render(&mut editor, vec![key(Key::Z, command)], command);
+        assert_eq!(editor.circuit, moved);
+        render(&mut editor, vec![key(Key::Z, command)], command);
+        assert_eq!(editor.circuit, circuit);
+
+        render(&mut editor, vec![key(Key::A, command)], command);
+        let output = render(&mut editor, vec![egui::Event::Copy], command);
+        let text = output
+            .platform_output
+            .commands
+            .into_iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            })
+            .expect("selection copied to the clipboard");
+        render(
+            &mut editor,
+            vec![egui::Event::PointerGone, egui::Event::Paste(text)],
+            command,
+        );
+        assert_eq!(editor.region.nodes, [3, 4, 5]);
+        assert_eq!(editor.region.wires, [2, 3]);
+        assert_eq!(editor.circuit.nodes[3].pos, Point(-160 + GRID, GRID));
+        render(&mut editor, vec![egui::Event::Cut], command);
+        assert_eq!(editor.circuit, circuit);
+        assert!(!editor.has_selection());
     }
 
     #[test]

@@ -35,34 +35,31 @@ impl Panel {
             .catalog
             .find(model)
             .filter(|preset| preset.model == model);
-        inspector_row(ui, "Model preset", |ui| {
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("model preset")
-                    .width(ui.available_width().max(1.0))
-                    .wrap_mode(egui::TextWrapMode::Truncate)
-                    .selected_text(selected.map_or("Custom", |preset| preset.name.as_str()))
-                    .show_ui(ui, |ui| {
-                        for library in self.catalog.iter() {
-                            let mut entries = library
-                                .presets
-                                .iter()
-                                .filter(|preset| preset.model.family() == family)
-                                .peekable();
-                            if entries.peek().is_some() {
-                                ui.label(RichText::new(&library.name).size(10.0).color(MUTED));
-                                for preset in entries {
-                                    if ui
-                                        .selectable_label(model == preset.model, &preset.name)
-                                        .clicked()
-                                    {
-                                        model = preset.model;
-                                    }
-                                }
+        model_inspector::selector_row(
+            ui,
+            "Model preset",
+            selected.map_or("Custom", |preset| preset.name.as_str()),
+            |ui| {
+                for library in self.catalog.iter() {
+                    let mut entries = library
+                        .presets
+                        .iter()
+                        .filter(|preset| preset.model.family() == family)
+                        .peekable();
+                    if entries.peek().is_some() {
+                        ui.label(RichText::new(&library.name).size(10.0).color(MUTED));
+                        for preset in entries {
+                            if ui
+                                .selectable_label(model == preset.model, &preset.name)
+                                .clicked()
+                            {
+                                model = preset.model;
                             }
                         }
-                    });
-            });
-        });
+                    }
+                }
+            },
+        );
         ui.horizontal_wrapped(|ui| {
             if let Some(preset) = self
                 .catalog
@@ -328,12 +325,14 @@ impl Panel {
         egui::ScrollArea::vertical()
             .id_salt("preset fields")
             .max_height(310.0)
-            .show(ui, |ui| match &mut draft.model {
-                Model::OpAmp(model) => op_amp_inspector::effects(ui, model),
-                Model::Semiconductor(model) => {
-                    section(ui, "MODEL PROPERTIES");
-                    inspector_card(ui, |ui| semiconductor_inspector::base_fields(ui, model));
-                    semiconductor_inspector::effects(ui, model);
+            .show(ui, |ui| {
+                match &mut draft.model {
+                    Model::OpAmp(model) => op_amp_inspector::effects(ui, model),
+                    Model::Semiconductor(model) => {
+                        section(ui, "MODEL PROPERTIES");
+                        inspector_card(ui, |ui| semiconductor_inspector::base_fields(ui, model));
+                        semiconductor_inspector::effects(ui, model);
+                    }
                 }
             });
         let mut keep = true;

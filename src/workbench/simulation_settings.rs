@@ -1,0 +1,384 @@
+use super::*;
+use crate::analog::{Integration, Settings};
+use crate::ui::{inspector_row, quantity_drag, settings_group};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Solver,
+    Clocks,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Panel {
+    open: bool,
+    page: Page,
+}
+
+impl Workbench {
+    pub(super) fn solver_button(&mut self, ui: &mut Ui, editable: bool) {
+        let mut panel = self.simulation_settings;
+        let button = toolbar_button(
+            ui,
+            Icon::Sliders,
+            "Solver",
+            76.0,
+            panel.open && editable,
+            editable,
+            "Simulation settings, clocks and timing sources",
+        );
+        if button.clicked() {
+            panel.open = !panel.open;
+        }
+        if !panel.open || !editable {
+            self.simulation_settings = panel;
+            return;
+        }
+
+        let width = 310.0;
+        let origin = pos2(
+            (button.rect.right() - width - 12.0).max(ui.ctx().content_rect().left()),
+            button.rect.bottom() + 7.0,
+        );
+        let (_, dismiss) = settings_window(
+            ui.ctx(),
+            ui.id().with("simulation settings"),
+            "Simulation settings",
+            origin,
+            width,
+            &mut panel.open,
+            |_| {},
+            |ui| {
+                segments(
+                    ui,
+                    &mut panel.page,
+                    &[
+                        (Page::Solver, "Solver", "Configure how the simulation runs"),
+                        (
+                            Page::Clocks,
+                            "Clocks & sources",
+                            "Place and configure timing sources",
+                        ),
+                    ],
+                );
+                match panel.page {
+                    Page::Solver => {
+                        self.solver_settings(ui);
+                        false
+                    }
+                    Page::Clocks => self.timing_sources(ui),
+                }
+            },
+        )
+        .unwrap_or_default();
+        panel.open &= !dismiss;
+        self.simulation_settings = panel;
+    }
+
+    fn solver_settings(&mut self, ui: &mut Ui) {
+        if let Some(mut settings) = self.circuit.analog {
+            settings_group(ui, "Integration method", |ui| {
+                ui.radio_value(
+                    &mut settings.integration,
+                    Integration::Trapezoidal,
+                    "Trapezoidal",
+                );
+                ui.radio_value(
+                    &mut settings.integration,
+                    Integration::BackwardEuler,
+                    "Backward Euler",
+                );
+                ui.radio_value(&mut settings.integration, Integration::ExactRcRl, "Hybrid")
+                    .on_hover_text("Uses exact steps for supported circuits and trapezoidal integration for other steps.");
+                ui.separator();
+                inspector_row(ui, "Time step", |ui| {
+                    let mut step = f64::from(settings.step_ns) / 1_000.0;
+                    let range = Settings::STEP_RANGE;
+                    if quantity_drag(
+                        ui,
+                        "Time step",
+                        &mut step,
+                        "µs",
+                        f64::from(*range.start()) / 1_000.0..=f64::from(*range.end()) / 1_000.0,
+                        0.1,
+                    )
+                    .changed()
+                    {
+                        settings.step_ns = (step * 1_000.0).round() as u32;
+                    }
+                });
+            });
+            if Some(settings) != self.circuit.analog {
+                self.edit(|circuit| circuit.analog = Some(settings));
+            }
+        } else {
+            let mut kernel = self.kernel;
+            settings_group(ui, "Execution kernel", |ui| {
+                for (option, label, hint) in [
+                    (
+                        Kernel::Dirty,
+                        "Changed signals",
+                        "Recompute only the parts affected by signal changes.",
+                    ),
+                    (
+                        Kernel::Planned,
+                        "Combinational plan",
+                        "Evaluate supported logic in dependency order.",
+                    ),
+                    (
+                        Kernel::FullScan,
+                        "Full scan",
+                        "Evaluate every part on each pass.",
+                    ),
+                ] {
+                    ui.radio_value(&mut kernel, option, label)
+                        .on_hover_text(hint);
+                }
+            });
+            if kernel != self.kernel {
+                self.kernel = kernel;
+                self.command(Command::SetKernel(kernel));
+            }
+        }
+    }
+
+    fn timing_sources(&mut self, ui: &mut Ui) -> bool {
+        let analog = self.circuit.analog.is_some();
+        let kind = if analog {
+            Kind::Analog(AnalogPart::Clock)
+        } else {
+            Kind::Clock
+        };
+        if bar_button_sized(
+            ui,
+            Icon::Plus,
+            "Add clock",
+            vec2(99.0, 24.0),
+            false,
+            true,
+            "Place a clock on the canvas",
+        )
+        .clicked()
+        {
+            self.change_tool(Tool::Place(kind));
+            return true;
+        }
+
+        let indices: Vec<_> = self
+            .circuit
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| {
+                let timing_source = if analog {
+                    matches!(node.kind, Kind::Analog(part) if part.periodic())
+                } else {
+                    node.kind == Kind::Clock
+                };
+                timing_source.then_some(index)
+            })
+            .collect();
+        if indices.is_empty() {
+            text(
+                ui,
+                if analog {
+                    "No periodic sources in this circuit."
+                } else {
+                    "No clocks in this circuit."
+                },
+                12.0,
+                MUTED,
+            );
+            return false;
+        }
+
+        let mut target = None;
+        egui::ScrollArea::vertical()
+            .max_height(365.0)
+            .show(ui, |ui| {
+                for index in indices {
+                    ui.push_id(index, |ui| {
+                        let mut source = self.circuit.nodes[index].clone();
+                        let name = source.display_label().to_owned();
+                        let pulse = settings_card(
+                            ui,
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if icon_button(
+                                            ui,
+                                            Icon::Arrow,
+                                            false,
+                                            true,
+                                            "Show on canvas",
+                                        )
+                                        .clicked()
+                                        {
+                                            target = Some(index);
+                                        }
+                                        ui.add_sized(
+                                            [ui.available_width(), 24.0],
+                                            egui::Label::new(
+                                                RichText::new(&name).size(13.0).strong(),
+                                            )
+                                            .halign(Align::Min)
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&name);
+                                    });
+                                });
+                            },
+                            |ui| {
+                                if let Kind::Analog(part) = source.kind {
+                                    analog_ui::source_frequency(ui, &mut source);
+                                    if matches!(
+                                        part,
+                                        AnalogPart::Clock
+                                            | AnalogPart::SquareVoltage
+                                            | AnalogPart::SquareRail
+                                            | AnalogPart::PulseVoltage
+                                    ) {
+                                        // Pulse-shaped sources share the duty-cycle field.
+                                        let duty = part.extras()[2];
+                                        let mut value = source.analog.extra(2);
+                                        if inspector_row(ui, "High time", |ui| {
+                                            quantity_drag(
+                                                ui,
+                                                "High time",
+                                                &mut value,
+                                                "%",
+                                                duty.min..=duty.max,
+                                                1.0,
+                                            )
+                                            .changed()
+                                        }) {
+                                            source.analog.set_extra(part, 2, value);
+                                        }
+                                    }
+                                    false
+                                } else {
+                                    clock_controls(
+                                        ui,
+                                        &mut source,
+                                        self.signal(index),
+                                        self.running,
+                                        (index, self.runtime.revision()),
+                                    )
+                                }
+                            },
+                        );
+                        if source != self.circuit.nodes[index] {
+                            self.edit(|circuit| circuit.set_node(index, source));
+                        }
+                        if pulse {
+                            self.pulse_clock(index);
+                        }
+                    });
+                }
+            });
+        if let Some(index) = target {
+            self.center_node(index);
+        }
+        target.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_opens_the_same_settings_and_places_the_correct_clock_in_each_mode() {
+        for analog in [false, true] {
+            let ctx = Context::default();
+            let mut editor = Workbench::new(&ctx, None, None);
+            let (mut circuit, clock) = if analog {
+                (Circuit::analog_circuit(), Kind::Analog(AnalogPart::Clock))
+            } else {
+                (Circuit::default(), Kind::Clock)
+            };
+            let mut reference = Node::new(clock, Point(0, 0), "Reference clock");
+            reference.realtime = !analog;
+            circuit.nodes.push(reference);
+            if analog {
+                circuit.nodes.push(Node::new(
+                    Kind::Analog(AnalogPart::AcVoltage),
+                    Point(0, 80),
+                    "Sine source",
+                ));
+            }
+            editor.load(circuit, "Settings test".into(), None);
+            let render = |editor: &mut Workbench, events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1352.0, 816.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::Panel::top("test toolbar")
+                            .exact_size(TOOLBAR_HEIGHT)
+                            .show(ui, |ui| editor.toolbar(ui));
+                    },
+                );
+                output.textures_delta.clear();
+                output
+            };
+            let locate = |output: &egui::FullOutput, caption: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|entry| match &entry.shape {
+                        egui::Shape::Text(text) if text.galley.text() == caption => {
+                            Some(text.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("Missing {caption} in analog={analog}"))
+            };
+            let click = |editor: &mut Workbench, pos: Pos2| {
+                let pointer = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                render(editor, vec![egui::Event::PointerMoved(pos), pointer(true)]);
+                render(editor, vec![pointer(false)]);
+            };
+            render(&mut editor, Vec::new());
+            let toolbar = render(&mut editor, Vec::new());
+            locate(&toolbar, "Scope");
+            click(&mut editor, locate(&toolbar, "Solver"));
+            render(&mut editor, Vec::new());
+            let solver = render(&mut editor, Vec::new());
+            locate(&solver, "Simulation settings");
+            if analog {
+                locate(&solver, "Time step");
+                click(&mut editor, locate(&solver, "Backward Euler"));
+                assert_eq!(
+                    editor.circuit.analog.unwrap().integration,
+                    Integration::BackwardEuler
+                );
+            } else {
+                locate(&solver, "Execution kernel");
+                click(&mut editor, locate(&solver, "Full scan"));
+                assert_eq!(editor.kernel, Kernel::FullScan);
+            }
+            let solver = render(&mut editor, Vec::new());
+            click(&mut editor, locate(&solver, "Clocks & sources"));
+            let clocks = render(&mut editor, Vec::new());
+            locate(&clocks, "Reference clock");
+            locate(&clocks, "Frequency");
+            if analog {
+                locate(&clocks, "Sine source");
+                locate(&clocks, "High time");
+            } else {
+                locate(&clocks, "Manual");
+            }
+            click(&mut editor, locate(&clocks, "Add clock"));
+            assert!(editor.tool == Tool::Place(clock));
+            assert!(!editor.simulation_settings.open);
+        }
+    }
+}
