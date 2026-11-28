@@ -323,33 +323,29 @@ impl Workbench {
 
     pub(super) fn reconcile_module_tabs(&mut self, edit: &CircuitEdit) {
         let after = &self.circuit;
-        let new = after.nodes.len();
-        let (old, prefix, suffix) = edit.node_positions(new);
+        let positions = edit.node_positions(after.nodes.len());
         let wires_changed = edit.changes_wires();
         let active_id = self.tabs.entries[self.tabs.active].id;
         // Drop deleted instances in a single pass, adjusting the paths of surviving siblings.
         self.tabs.entries.retain_mut(|tab| {
             let Some(target) = &mut tab.target else {
                 let invalid = match tab.selected {
-                    Some(Selected::Node(_)) => old != new,
+                    Some(Selected::Node(_)) => positions.changes_count(),
                     Some(Selected::Wire(_)) => wires_changed,
                     None => false,
                 };
                 if invalid {
                     tab.selected = None;
                 }
-                if old != new || wires_changed {
+                if positions.changes_count() || wires_changed {
                     tab.region = Region::default();
                 }
                 return true;
             };
-            let original = target.path[0];
-            if original >= prefix {
-                if original < old - suffix {
-                    return false;
-                }
-                target.path[0] = new - (old - original);
-            }
+            let Some(index) = positions.after_index(target.path[0]) else {
+                return false;
+            };
+            target.path[0] = index;
             let instance = target.path.iter().try_fold(after, |owner, &i| {
                 owner
                     .nodes

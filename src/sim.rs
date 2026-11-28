@@ -655,12 +655,7 @@ impl Simulator {
     pub fn after_edit(&self, before: &Circuit, after: &Circuit) -> Self {
         let mut sim = Self::unsettled(after, self.kernel());
         sim.view.mounted_sd_images = Arc::clone(&self.view.mounted_sd_images);
-        let prefix = before
-            .nodes
-            .iter()
-            .zip(&after.nodes)
-            .take_while(|(old, new)| old == new)
-            .count();
+        let positions = crate::circuit::EditPositions::between(&before.nodes, &after.nodes);
         let old_paths: HashMap<_, _> = self
             .nodes
             .iter()
@@ -669,19 +664,9 @@ impl Simulator {
             .collect();
         for (new_index, entry) in sim.nodes.iter().enumerate() {
             let new_root = entry.path[0];
-            let old_root = if new_root < prefix || before.nodes.len() == after.nodes.len() {
-                Some(new_root)
-            } else {
-                (new_root + before.nodes.len()).checked_sub(after.nodes.len())
-            };
-            let Some(old_root) = old_root.filter(|&i| i < before.nodes.len()) else {
+            let Some(old_root) = positions.before_index(new_root) else {
                 continue;
             };
-            if before.nodes.len() != after.nodes.len()
-                && before.nodes[old_root] != after.nodes[new_root]
-            {
-                continue;
-            }
             let old_index = if entry.path.len() == 1 {
                 old_root
             } else {

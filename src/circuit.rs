@@ -2308,6 +2308,78 @@ pub(crate) struct CircuitEdit {
     analog: Option<Option<AnalogSettings>>,
 }
 
+/// Unchanged ends of a contiguous sequence edit. Same-length edits keep
+/// positional identity; callers can check the content of each mapped item.
+pub(crate) struct EditPositions {
+    before: usize,
+    after: usize,
+    prefix: usize,
+    suffix: usize,
+}
+
+impl EditPositions {
+    pub(crate) fn between<T: PartialEq>(before: &[T], after: &[T]) -> Self {
+        let prefix = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+        let suffix = before[prefix..]
+            .iter()
+            .rev()
+            .zip(after[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        Self {
+            before: before.len(),
+            after: after.len(),
+            prefix,
+            suffix,
+        }
+    }
+
+    pub(crate) fn changes_count(&self) -> bool {
+        self.before != self.after
+    }
+
+    pub(crate) fn after_index(&self, before_index: usize) -> Option<usize> {
+        self.remap(before_index, self.before, self.after)
+    }
+
+    pub(crate) fn before_index(&self, after_index: usize) -> Option<usize> {
+        self.remap(after_index, self.after, self.before)
+    }
+
+    fn remap(&self, index: usize, from: usize, to: usize) -> Option<usize> {
+        if index >= from {
+            return None;
+        }
+        if from == to || index < self.prefix {
+            Some(index)
+        } else if index >= from - self.suffix {
+            Some(to - (from - index))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod edit_position_tests {
+    use super::EditPositions;
+
+    #[test]
+    fn remaps_unchanged_ends_and_rejects_the_replaced_span() {
+        let positions = EditPositions::between(&[1, 2, 3, 4, 5], &[1, 8, 2, 9, 4, 5]);
+        assert!(positions.changes_count());
+        let forward = (0..=5).map(|index| positions.after_index(index));
+        let backward = (0..=6).map(|index| positions.before_index(index));
+        assert!(forward.eq([Some(0), None, None, Some(4), Some(5), None]));
+        assert!(backward.eq([Some(0), None, None, None, Some(3), Some(4), None]));
+
+        let positions = EditPositions::between(&[1, 2], &[1, 3]);
+        assert!(!positions.changes_count());
+        assert_eq!(positions.after_index(1), Some(1));
+        assert_eq!(positions.before_index(1), Some(1));
+    }
+}
+
 struct Splice<T> {
     start: usize,
     replaced: usize,
@@ -2316,26 +2388,17 @@ struct Splice<T> {
 
 impl<T: PartialEq> Splice<T> {
     fn between(mut previous: Vec<T>, current: &[T]) -> Option<Self> {
-        let start = previous
-            .iter()
-            .zip(current)
-            .take_while(|(a, b)| a == b)
-            .count();
-        if start == previous.len() && start == current.len() {
+        let positions = EditPositions::between(&previous, current);
+        let start = positions.prefix;
+        if start == positions.before && start == positions.after {
             return None;
         }
-        let suffix = previous[start..]
-            .iter()
-            .rev()
-            .zip(current[start..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let end = previous.len() - suffix;
+        let end = positions.before - positions.suffix;
         let mut values = Vec::with_capacity(end - start);
         values.extend(previous.drain(start..end));
         Some(Self {
             start,
-            replaced: current.len() - suffix - start,
+            replaced: positions.after - positions.suffix - start,
             values,
         })
     }
@@ -2395,14 +2458,21 @@ impl CircuitEdit {
         }
     }
 
-    pub(crate) fn node_positions(&self, len: usize) -> (usize, usize, usize) {
-        match &self.nodes {
-            Some(change) if change.replaced != change.values.len() => (
-                len - change.replaced + change.values.len(),
-                change.start,
-                len - change.start - change.replaced,
-            ),
-            _ => (len, len, 0),
+    pub(crate) fn node_positions(&self, len: usize) -> EditPositions {
+        if let Some(change) = &self.nodes {
+            EditPositions {
+                before: len - change.replaced + change.values.len(),
+                after: len,
+                prefix: change.start,
+                suffix: len - change.start - change.replaced,
+            }
+        } else {
+            EditPositions {
+                before: len,
+                after: len,
+                prefix: len,
+                suffix: 0,
+            }
         }
     }
 
