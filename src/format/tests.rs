@@ -487,7 +487,7 @@ fn malformed_documents_are_rejected_with_a_reason() {
         ),
         (
             document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"bitz\":2}]"),
-            "Unknown property “bitz”",
+            "Unknown property “bitz” on component 1 (and).",
         ),
         (
             document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"bits\":\"x\"}]"),

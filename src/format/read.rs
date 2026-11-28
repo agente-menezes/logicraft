@@ -1,11 +1,27 @@
 //! Reads a native document into a circuit.
 use super::*;
+use std::fmt;
+
+#[derive(Clone, Copy)]
+enum Owner<'a> {
+    Document(&'a str),
+    Component { number: usize, kind: &'a str },
+}
+
+impl fmt::Display for Owner<'_> {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Document(label) => output.write_str(label),
+            Self::Component { number, kind } => write!(output, "component {number} ({kind})"),
+        }
+    }
+}
 
 /// The members of one JSON object, consumed as they are read so leftovers can
 /// be reported as unknown keys.
 struct Members<'a> {
     map: Map<String, Value>,
-    owner: &'a str,
+    owner: Owner<'a>,
 }
 
 impl Members<'_> {
@@ -14,7 +30,11 @@ impl Members<'_> {
     }
 
     fn take(&mut self, key: &str) -> Option<Value> {
-        self.map.remove(key)
+        if self.map.is_empty() {
+            None
+        } else {
+            self.map.remove(key)
+        }
     }
 
     fn boolean(&mut self, key: &str) -> Result<Option<bool>, String> {
@@ -168,7 +188,7 @@ impl<Effects: TryFrom<u64>> ModelHeader<Effects> {
 
 fn read_op_amp(
     map: Map<String, Value>,
-    owner: &str,
+    owner: Owner<'_>,
 ) -> Result<crate::analog::op_amp::OpAmpSettings, String> {
     use crate::analog::op_amp::{Encoding, OpAmpSettings};
     let mut model = Members { map, owner };
@@ -205,7 +225,7 @@ fn read_op_amp(
 
 fn read_semiconductor(
     map: Map<String, Value>,
-    owner: &str,
+    owner: Owner<'_>,
     family: crate::analog::semiconductor::Family,
 ) -> Result<crate::analog::semiconductor::Settings, String> {
     use crate::analog::semiconductor::{Encoding, Settings};
@@ -357,18 +377,19 @@ impl Scope<'_> {
         index: usize,
         references: &References<'_>,
     ) -> Result<Node, String> {
-        let Value::Object(map) = value else {
+        let Value::Object(mut map) = value else {
             return Err(format!("Component {} must be an object.", index + 1));
         };
-        let kind_name = match map.get("kind") {
-            Some(Value::String(name)) => name.clone(),
-            _ => return Err(format!("Component {} needs a “kind”.", index + 1)),
+        let Some(Value::String(kind_name)) = map.remove("kind") else {
+            return Err(format!("Component {} needs a “kind”.", index + 1));
         };
-        let owner = format!("component {} ({kind_name})", index + 1);
         let kind = kind_from_id(&kind_name)
             .ok_or_else(|| format!("Unknown component kind “{kind_name}”."))?;
-        let mut members = Members { map, owner: &owner };
-        members.take("kind");
+        let owner = Owner::Component {
+            number: index + 1,
+            kind: &kind_name,
+        };
+        let mut members = Members { map, owner };
         let pos = members
             .point("at")?
             .ok_or_else(|| format!("“at” is missing on {owner}."))?;
@@ -450,7 +471,7 @@ impl Scope<'_> {
             if let Some(family) = part.semiconductor_family()
                 && let Some(model) = members.object("semiconductor")?
             {
-                let settings = read_semiconductor(model, &owner, family)?;
+                let settings = read_semiconductor(model, owner, family)?;
                 node.set_semiconductor_settings(settings)
                     .map_err(str::to_owned)?;
             }
@@ -485,7 +506,7 @@ impl Scope<'_> {
             if part == AnalogPart::ConfigurableOpAmp
                 && let Some(map) = members.object("opAmp")?
             {
-                node.analog.set_op_amp(read_op_amp(map, &owner)?);
+                node.analog.set_op_amp(read_op_amp(map, owner)?);
             }
             if let Some(geometry) = members.take("geometry") {
                 let pins = geometry
@@ -521,7 +542,7 @@ impl Scope<'_> {
         }
         number!("busSpacing", node.bus_spacing, 1u8, 16u8);
         if let Some(map) = members.object("splitter")? {
-            let mut splitter = Members { map, owner: &owner };
+            let mut splitter = Members { map, owner };
             let fresh = Splitter::default();
             let inputs = splitter.text("inputs")?.unwrap_or(fresh.inputs);
             let outputs = splitter.text("outputs")?.unwrap_or(fresh.outputs);
@@ -590,7 +611,7 @@ impl Scope<'_> {
             }
         }
         if let Some(map) = members.object("matrix")? {
-            let mut matrix = Members { map, owner: &owner };
+            let mut matrix = Members { map, owner };
             number!(@in matrix, "width", node.matrix.width, 1u16, MAX_MATRIX_SIZE);
             number!(@in matrix, "height", node.matrix.height, 1u16, MAX_MATRIX_SIZE);
             if let Some(depth) = matrix.unsigned("depth")? {
@@ -610,7 +631,7 @@ impl Scope<'_> {
             matrix.finish()?;
         }
         if let Some(map) = members.object("terminal")? {
-            let mut terminal = Members { map, owner: &owner };
+            let mut terminal = Members { map, owner };
             let settings = &mut node.terminal;
             number!(@in terminal, "baud", settings.baud, *BAUD_RANGE.start(), *BAUD_RANGE.end());
             number!(@in terminal, "columns", settings.columns, *COLUMNS.start(), *COLUMNS.end());
@@ -719,6 +740,7 @@ impl Scope<'_> {
         let Value::Object(map) = value else {
             return Err(format!("The {owner} must be an object."));
         };
+        let owner = Owner::Document(owner);
         let mut members = Members { map, owner };
         let mut circuit = Circuit::default();
         let domain = members.text("domain")?;
