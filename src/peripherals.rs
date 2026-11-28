@@ -1,15 +1,17 @@
 use crate::circuit::{Kind, Signal};
 use crate::keypad::{KEY_BITS, Tone};
 use crate::sim::Simulator;
-use crate::terminal::{KeyboardMode, Telnet, TelnetStatus, TerminalSettings};
+use crate::terminal::{KeyboardMode, Telnet, TelnetStatus};
 use crate::uart::{Receiver, Transmitter, TxFormat};
 use std::collections::HashMap;
 
 struct Port {
     index: usize,
     key: (usize, usize),
-    settings: TerminalSettings,
-    kind: Kind,
+    receive_baud: Option<u32>,
+    transmit_format: Option<TxFormat>,
+    local_echo: bool,
+    network_port: u16,
     tx: Transmitter,
     rx: Receiver,
     telnet: Option<Telnet>,
@@ -23,17 +25,9 @@ impl Port {
         }
     }
 
-    fn can_send(&self) -> bool {
-        if self.kind == Kind::Terminal {
-            self.settings.tx
-        } else {
-            self.settings.keyboard_mode != KeyboardMode::Matrix
-        }
-    }
-
     fn enqueue(&mut self, sim: &mut Simulator, bytes: &[u8]) -> bool {
         self.tx.queue(bytes);
-        if self.kind == Kind::Terminal && self.settings.local_echo {
+        if self.local_echo {
             for &byte in bytes {
                 sim.terminal_byte(self.key, byte);
             }
@@ -58,25 +52,37 @@ impl Peripherals {
         let mut available: HashMap<_, _> = previous
             .ports
             .into_iter()
-            .filter_map(|port| Some((port.settings.port, port.telnet?)))
+            .filter_map(|port| Some((port.network_port, port.telnet?)))
             .filter(|(_, telnet)| preserve && telnet.status() != TelnetStatus::Unavailable)
             .collect();
         let mut ports = Vec::new();
         for (index, key, kind, settings) in sim.terminal_nodes() {
-            let telnet = (kind == Kind::Terminal && settings.telnet && network).then(|| {
+            let terminal = kind == Kind::Terminal;
+            let transmit_format = if terminal {
+                settings.tx.then_some(TxFormat::Uart(settings.baud))
+            } else {
+                match settings.keyboard_mode {
+                    KeyboardMode::Uart => Some(TxFormat::Uart(settings.baud)),
+                    KeyboardMode::Ps2 => Some(TxFormat::Ps2),
+                    KeyboardMode::Matrix => None,
+                }
+            };
+            let telnet = (terminal && settings.telnet && network).then(|| {
                 available
                     .remove(&settings.port)
                     .unwrap_or_else(|| Telnet::bind(settings.port))
             });
-            if kind == Kind::Terminal {
+            if terminal {
                 let status = telnet.as_ref().map_or(TelnetStatus::Off, Telnet::status);
                 sim.terminal_status(key, status);
             }
             ports.push(Port {
                 index,
                 key,
-                settings,
-                kind,
+                receive_baud: (terminal && settings.rx).then_some(settings.baud),
+                transmit_format,
+                local_echo: terminal && settings.local_echo,
+                network_port: settings.port,
                 tx: Transmitter::default(),
                 rx: Receiver::default(),
                 telnet,
@@ -95,7 +101,7 @@ impl Peripherals {
         if let Some(port) = self
             .ports
             .iter_mut()
-            .find(|port| port.key == (0, index) && port.can_send())
+            .find(|port| port.key == (0, index) && port.transmit_format.is_some())
         {
             port.enqueue(sim, bytes);
         }
@@ -103,9 +109,8 @@ impl Peripherals {
 
     pub fn observe(&mut self, sim: &Simulator, now: f64) {
         for port in &mut self.ports {
-            if port.kind == Kind::Terminal && port.settings.rx {
-                port.rx
-                    .observe(port.receive_level(sim), now, port.settings.baud);
+            if let Some(baud) = port.receive_baud {
+                port.rx.observe(port.receive_level(sim), now, baud);
             }
         }
     }
@@ -167,14 +172,16 @@ impl Peripherals {
             }
         }
         for port in &mut self.ports {
-            if deadline_reached(port.rx.deadline(), now) {
+            if deadline_reached(port.rx.deadline(), now)
+                && let Some(baud) = port.receive_baud
+            {
                 let input = port.receive_level(sim);
-                if let Some(byte) = port.rx.tick(input, now, port.settings.baud) {
+                if let Some(byte) = port.rx.tick(input, now, baud) {
                     if let Some(net) = &mut port.telnet {
                         net.send(byte);
                     }
                     if let Some(reply) = sim.terminal_byte(port.key, byte)
-                        && port.settings.tx
+                        && port.transmit_format.is_some()
                     {
                         port.tx.queue(reply);
                         port.tx.arm(now);
@@ -183,14 +190,9 @@ impl Peripherals {
             }
         }
         for port in &mut self.ports {
-            if deadline_reached(port.tx.deadline(), now) {
-                let ps2 =
-                    port.kind == Kind::Keyboard && port.settings.keyboard_mode == KeyboardMode::Ps2;
-                let format = if ps2 {
-                    TxFormat::Ps2
-                } else {
-                    TxFormat::Uart(port.settings.baud)
-                };
+            if deadline_reached(port.tx.deadline(), now)
+                && let Some(format) = port.transmit_format
+            {
                 let pins = port.tx.tick(now, format);
                 let data = u64::from(pins.data);
                 let signal = match pins.clock {
@@ -210,7 +212,7 @@ impl Peripherals {
                 data.clear();
                 telnet.poll(&mut data);
                 changed |= sim.terminal_status(port.key, telnet.status());
-                if !data.is_empty() && port.settings.tx {
+                if !data.is_empty() && port.transmit_format.is_some() {
                     changed |= port.enqueue(sim, &data);
                 }
             }
