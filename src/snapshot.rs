@@ -7,12 +7,11 @@ use std::time::Duration;
 pub const WINDOW_SIZE: [f32; 2] = [1440.0, 900.0];
 
 pub fn write(path: &Path, image: &ColorImage) -> Result<(), String> {
-    let rgba: Vec<_> = image
-        .pixels
-        .iter()
-        .flat_map(|pixel| pixel.to_array())
-        .collect();
-    write_png(path, &rgba, image.size.map(|dimension| dimension as u32))
+    write_png(
+        path,
+        image.as_raw(),
+        image.size.map(|dimension| dimension as u32),
+    )
 }
 
 fn write_png(path: &Path, rgba: &[u8], [width, height]: [u32; 2]) -> Result<(), String> {
@@ -58,7 +57,8 @@ pub fn render(
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
-    let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let row_bytes = width * 4;
+    let stride = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Screenshot readback"),
         size: u64::from(stride) * u64::from(height),
@@ -132,9 +132,13 @@ pub fn render(
     let mapped = slice
         .get_mapped_range()
         .map_err(|error| error.to_string())?;
-    let rgba: Vec<_> = mapped
-        .chunks_exact(stride as usize)
-        .flat_map(|row| row[..(width * 4) as usize].iter().copied())
-        .collect();
+    if stride == row_bytes {
+        return write_png(path, &mapped, [width, height]);
+    }
+    let row_bytes = row_bytes as usize;
+    let mut rgba = Vec::with_capacity(row_bytes * height as usize);
+    for row in mapped.chunks_exact(stride as usize) {
+        rgba.extend_from_slice(&row[..row_bytes]);
+    }
     write_png(path, &rgba, [width, height])
 }
