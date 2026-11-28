@@ -316,7 +316,7 @@ struct Divider {
 
 impl Divider {
     fn new(matrix: &Matrix, branches: &[Option<Branch>], pin: usize) -> Option<Self> {
-        let size = matrix.size;
+        let size = matrix.size();
         let mut sources = vec![None; size];
         let mut blocked = vec![false; size];
         for (index, branch) in branches.iter().enumerate() {
@@ -372,14 +372,11 @@ impl Divider {
             if blocked[node] {
                 return None;
             }
-            for (other, &value) in matrix.cells[node * size..(node + 1) * size]
-                .iter()
-                .enumerate()
-            {
+            for (other, &value) in matrix.row(node).iter().enumerate() {
                 if value == 0.0 || other == node {
                     continue;
                 }
-                if value > 0.0 || value != matrix.cells[other * size + node] {
+                if value > 0.0 || value != matrix.coefficient(other, node) {
                     return None;
                 }
                 if !included[other] && sources[other].is_none() {
@@ -389,12 +386,7 @@ impl Divider {
             }
             row += 1;
         }
-        let mut internal = Matrix::zero(nodes.len());
-        for (row, &node) in nodes.iter().enumerate() {
-            for (column, &other) in nodes.iter().enumerate() {
-                internal.add(Some(row), Some(column), matrix.cells[node * size + other]);
-            }
-        }
+        let internal = matrix.principal(&nodes);
         // The passive nodal matrix is symmetric. One checked solve gives
         // the transfer from every boundary voltage by reciprocity.
         let mut rhs = vec![0.0; nodes.len()];
@@ -410,10 +402,12 @@ impl Divider {
         let mut weights = vec![0.0; size];
         let mut amplification = 0.0;
         for (&node, &resistance) in nodes.iter().zip(&response) {
-            amplification = matrix.cells[node * size + node].mul_add(resistance, amplification);
+            amplification = matrix
+                .coefficient(node, node)
+                .mul_add(resistance, amplification);
             for (column, weight) in weights.iter_mut().enumerate() {
                 if sources[column].is_some() {
-                    *weight = (-matrix.cells[node * size + column]).mul_add(resistance, *weight);
+                    *weight = (-matrix.coefficient(node, column)).mul_add(resistance, *weight);
                 }
             }
         }

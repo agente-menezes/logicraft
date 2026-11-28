@@ -245,7 +245,7 @@ mod tests {
             }
             let mut original = Solver::new(&circuit, circuit.analog.unwrap());
             let mut expanded = Solver::new(&padded, padded.analog.unwrap());
-            assert!(expanded.base.size >= crate::analog::matrix::DENSE_KERNEL_MIN_SIZE);
+            assert!(expanded.base.size() >= crate::analog::matrix::DENSE_KERNEL_MIN_SIZE);
             for tick in 0..256 {
                 assert!(original.advance(), "{} at {tick}", example.id);
                 assert!(

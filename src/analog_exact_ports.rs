@@ -153,7 +153,7 @@ impl Clamped {
         indices: &[usize],
         settings: Settings,
     ) -> Option<Self> {
-        let mut size = base.size;
+        let mut size = base.size();
         let mut physical = Vec::new();
         for &index in indices {
             let branch = branches[index].as_ref()?;
@@ -259,14 +259,7 @@ impl Clamped {
                 }
             }
         }
-        let mut matrix = Matrix::zero(size);
-        for (row, destination) in base
-            .cells
-            .chunks_exact(base.size)
-            .zip(matrix.cells.chunks_exact_mut(size))
-        {
-            destination[..base.size].copy_from_slice(row);
-        }
+        let mut matrix = base.expanded_to(size);
         for port in &ports {
             if let Some(source) = port.clamp {
                 // Clamp the internal capacitor voltage behind its series resistor.
@@ -291,7 +284,7 @@ impl Clamped {
             ports,
             members,
             fixed,
-            output_size: base.size,
+            output_size: base.size(),
             matrix,
             factor,
             rhs: vec![0.0; size],
@@ -333,7 +326,7 @@ impl Clamped {
             stamp_current(&mut self.rhs, port.terminals, amplitude);
         }
         if let Some(response) = port.direct_response {
-            let mut solution = vec![0.0; self.matrix.size];
+            let mut solution = vec![0.0; self.matrix.size()];
             match response {
                 // The clamped motional current disconnects this internal
                 // terminal from the rest of the algebraic network.
@@ -386,7 +379,7 @@ impl Clamped {
     }
 
     fn solve(&mut self) -> Option<Vec<f64>> {
-        let mut solution = vec![0.0; self.matrix.size];
+        let mut solution = vec![0.0; self.matrix.size()];
         self.factor
             .solve_checked(&self.matrix, &self.rhs, &mut solution, &mut self.correction)
             .then_some(solution)
@@ -500,7 +493,7 @@ fn replace_open_winding_rows(
     {
         return Some(());
     }
-    let mut terminals_used = vec![0_u8; base.size];
+    let mut terminals_used = vec![0_u8; base.size()];
     for port in ports.iter() {
         for terminal in port.terminals.into_iter().flatten() {
             if let Some(used) = terminals_used.get_mut(terminal) {
@@ -528,10 +521,7 @@ fn replace_open_winding_rows(
             continue;
         }
         let free = winding.terminals.into_iter().flatten().find(|&node| {
-            terminals_used[node] == 1
-                && base.cells[node * base.size..(node + 1) * base.size]
-                    .iter()
-                    .all(|&value| value == 0.0)
+            terminals_used[node] == 1 && base.row(node).iter().all(|&value| value == 0.0)
         });
         if let Some(node) = free {
             // This terminal carries no current. Its voltage is therefore

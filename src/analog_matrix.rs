@@ -9,10 +9,10 @@ mod sparse_lu;
 // Below this size, the portable factorization avoids LAPACK setup overhead.
 pub(super) const DENSE_KERNEL_MIN_SIZE: usize = 24;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Matrix {
-    pub(super) size: usize,
-    pub(super) cells: Vec<f64>,
+    size: usize,
+    cells: Vec<f64>,
 }
 
 pub(super) trait Stamp {
@@ -72,6 +72,63 @@ impl Matrix {
         }
     }
 
+    pub(super) fn from_fn(size: usize, mut coefficient: impl FnMut(usize, usize) -> f64) -> Self {
+        let mut matrix = Self::zero(size);
+        for (row, cells) in matrix.cells.chunks_exact_mut(size.max(1)).enumerate() {
+            for (column, value) in cells.iter_mut().enumerate() {
+                *value = coefficient(row, column);
+            }
+        }
+        matrix
+    }
+
+    pub(super) fn size(&self) -> usize {
+        self.size
+    }
+
+    pub(super) fn rows(&self) -> std::slice::ChunksExact<'_, f64> {
+        self.cells.chunks_exact(self.size.max(1))
+    }
+
+    pub(super) fn row(&self, row: usize) -> &[f64] {
+        &self.cells[row * self.size..(row + 1) * self.size]
+    }
+
+    pub(super) fn coefficient(&self, row: usize, column: usize) -> f64 {
+        self.row(row)[column]
+    }
+
+    pub(super) fn principal(&self, indices: &[usize]) -> Self {
+        Self::from_fn(indices.len(), |row, column| {
+            self.coefficient(indices[row], indices[column])
+        })
+    }
+
+    pub(super) fn expanded_to(&self, size: usize) -> Self {
+        assert!(size >= self.size);
+        let mut expanded = Self::zero(size);
+        for (source, destination) in self
+            .rows()
+            .zip(expanded.cells.chunks_exact_mut(size.max(1)))
+        {
+            destination[..self.size].copy_from_slice(source);
+        }
+        expanded
+    }
+
+    pub(super) fn copy_from(&mut self, source: &Self) {
+        assert_eq!(self.size, source.size);
+        self.cells.copy_from_slice(&source.cells);
+    }
+
+    pub(super) fn assign_sum(&mut self, left: &Self, right: &Self) {
+        assert_eq!(self.size, left.size);
+        assert_eq!(self.size, right.size);
+        for ((value, &a), &b) in self.cells.iter_mut().zip(&left.cells).zip(&right.cells) {
+            *value = a + b;
+        }
+    }
+
     pub(super) fn factor(&self) -> Option<Lu> {
         if self.size < DENSE_KERNEL_MIN_SIZE {
             let kernel = self.factor_portable(self.row_maxima()?)?;
@@ -121,8 +178,7 @@ impl Matrix {
         if self.cells.iter().any(|v| !v.is_finite()) {
             return None;
         }
-        self.cells
-            .chunks(self.size.max(1))
+        self.rows()
             .map(|row| {
                 let max = row.iter().fold(0.0_f64, |max, v| max.max(v.abs()));
                 (max > 0.0).then_some(max)
@@ -132,7 +188,7 @@ impl Matrix {
 
     fn check_residual(&self, rhs: &[f64], x: &[f64], out: &mut [f64]) -> bool {
         let mut accurate = true;
-        for ((row, &rhs), correction) in self.cells.chunks(self.size.max(1)).zip(rhs).zip(out) {
+        for ((row, &rhs), correction) in self.rows().zip(rhs).zip(out) {
             let entries = row.iter().copied().enumerate().filter(|&(_, a)| a != 0.0);
             accurate &= check_row(rhs, x, entries, correction);
         }
@@ -185,7 +241,7 @@ impl ResidualRows {
     pub(super) fn from_matrix(matrix: &Matrix, keep: impl Fn(usize, usize) -> bool) -> Self {
         let mut offsets = Vec::with_capacity(matrix.size + 1);
         let mut entries = Vec::with_capacity(matrix.size * 4);
-        for (row, coefficients) in matrix.cells.chunks(matrix.size.max(1)).enumerate() {
+        for (row, coefficients) in matrix.rows().enumerate() {
             offsets.push(entries.len());
             entries.extend(
                 coefficients

@@ -966,10 +966,10 @@ impl ExactDrive {
             amplifier.stamp_op_amp(&mut clamped, Constraint::TrackDrive);
         }
         let mut factor = clamped.factor_cached()?;
-        let mut rhs = vec![0.0; base.size];
-        let mut bias = vec![0.0; base.size];
-        let mut response = vec![0.0; base.size];
-        let mut correction = vec![0.0; base.size];
+        let mut rhs = vec![0.0; base.size()];
+        let mut bias = vec![0.0; base.size()];
+        let mut response = vec![0.0; base.size()];
+        let mut correction = vec![0.0; base.size()];
         for branch in branches.iter().flatten() {
             if let Some(source) = branch.source {
                 rhs[source] = branch.source_voltage(0.0);

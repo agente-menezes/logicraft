@@ -8,7 +8,7 @@ pub(super) struct Reduction {
     linear: Vec<usize>,
     lookup: Vec<Option<usize>>,
     base_port: Matrix,
-    feedback: Vec<f64>,
+    feedback: Matrix,
     response: Response,
     port_rows: Vec<Vec<(usize, f64)>>,
     // Port rows hold only their linear columns. The full port block is
@@ -87,7 +87,7 @@ impl Response {
 
 impl Reduction {
     pub(super) fn new(matrix: &Matrix, branches: &[Option<Branch>]) -> Option<Self> {
-        let mut retained = vec![false; matrix.size];
+        let mut retained = vec![false; matrix.size()];
         for branch in branches
             .iter()
             .flatten()
@@ -111,12 +111,12 @@ impl Reduction {
             }
         }
         let mut count = retained.iter().filter(|&&keep| keep).count();
-        if count == 0 || count > MAX_PORTS || matrix.size - count < MIN_ELIMINATED {
+        if count == 0 || count > MAX_PORTS || matrix.size() - count < MIN_ELIMINATED {
             return None;
         }
         loop {
             let previous = count;
-            for (index, row) in matrix.cells.chunks_exact(matrix.size).enumerate() {
+            for (index, row) in matrix.rows().enumerate() {
                 if !retained[index]
                     && !row
                         .iter()
@@ -137,29 +137,19 @@ impl Reduction {
             }
         }
         let (ports, linear): (Vec<_>, Vec<_>) =
-            (0..matrix.size).partition(|&index| retained[index]);
+            (0..matrix.size()).partition(|&index| retained[index]);
         if linear.len() < MIN_ELIMINATED || count >= linear.len() {
             return None;
         }
-        let mut lookup = vec![None; matrix.size];
-        let mut linear_lookup = vec![0; matrix.size];
+        let mut lookup = vec![None; matrix.size()];
+        let mut linear_lookup = vec![0; matrix.size()];
         for (index, &node) in ports.iter().enumerate() {
             lookup[node] = Some(index);
         }
         for (index, &node) in linear.iter().enumerate() {
             linear_lookup[node] = index;
         }
-        let coefficient = |row, column| matrix.cells[row * matrix.size + column];
-        let mut linear_block = Matrix::zero(linear.len());
-        for (row, &full_row) in linear_block
-            .cells
-            .chunks_exact_mut(linear.len())
-            .zip(&linear)
-        {
-            for (cell, &full_column) in row.iter_mut().zip(&linear) {
-                *cell = coefficient(full_row, full_column);
-            }
-        }
+        let linear_block = matrix.principal(&linear);
         let mut linear_factor = linear_block.factor_cached()?;
         let mut linear_rhs = vec![0.0; linear.len()];
         let mut linear_bias = vec![0.0; linear.len()];
@@ -170,7 +160,7 @@ impl Reduction {
         let mut response = vec![0.0; count * linear.len()];
         for (index, &port) in ports.iter().enumerate() {
             for (entry, &node) in linear_rhs.iter_mut().zip(&linear) {
-                *entry = -coefficient(node, port);
+                *entry = -matrix.coefficient(node, port);
             }
             if !linear_factor.solve_checked(
                 &linear_block,
@@ -186,8 +176,7 @@ impl Reduction {
         }
         let static_rows =
             ResidualRows::from_matrix(matrix, |row, column| !(retained[row] && retained[column]));
-        let mut base_port = Matrix::zero(count);
-        let mut feedback = vec![0.0; count * count];
+        let base_port = matrix.principal(&ports);
         let port_rows: Vec<Vec<_>> = ports
             .iter()
             .map(|&row| {
@@ -198,15 +187,11 @@ impl Reduction {
                     .collect()
             })
             .collect();
-        for (index, &row) in ports.iter().enumerate() {
-            for (local, &column) in ports.iter().enumerate() {
-                base_port.cells[index * count + local] = coefficient(row, column);
-                feedback[index * count + local] =
-                    port_rows[index].iter().fold(0.0, |sum, &(linear, cell)| {
-                        cell.mul_add(response[linear * count + local], sum)
-                    });
-            }
-        }
+        let feedback = Matrix::from_fn(count, |index, local| {
+            port_rows[index].iter().fold(0.0, |sum, &(linear, cell)| {
+                cell.mul_add(response[linear * count + local], sum)
+            })
+        });
         Some(Self {
             ports,
             linear,
@@ -255,7 +240,7 @@ impl Reduction {
             return false;
         }
         let mut cached = match self.port_factor.take() {
-            Some(cached) if cached.stamped.cells == port.cells => {
+            Some(cached) if &cached.stamped == port => {
                 #[cfg(test)]
                 {
                     self.port_factor_reuses += 1;
@@ -267,15 +252,8 @@ impl Reduction {
                     || (port.clone(), port.clone()),
                     |cached| (cached.stamped, cached.reduced),
                 );
-                stamped.cells.copy_from_slice(&port.cells);
-                for ((value, &stamped), &feedback) in reduced
-                    .cells
-                    .iter_mut()
-                    .zip(&port.cells)
-                    .zip(&self.feedback)
-                {
-                    *value = stamped + feedback;
-                }
+                stamped.copy_from(port);
+                reduced.assign_sum(port, &self.feedback);
                 let Some(factor) = reduced.factor() else {
                     return false;
                 };
@@ -378,9 +356,7 @@ impl Reduction {
     fn check(&self, port: &Matrix, rhs: &[f64], solution: &[f64], residual: &mut [f64]) -> bool {
         self.static_rows
             .check_with(rhs, solution, residual, |index| {
-                let coefficients = self.lookup[index].map_or(&[][..], |row| {
-                    &port.cells[row * port.size..(row + 1) * port.size]
-                });
+                let coefficients = self.lookup[index].map_or(&[][..], |row| port.row(row));
                 self.ports
                     .iter()
                     .copied()
