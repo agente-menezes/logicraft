@@ -22,6 +22,13 @@ assertions. Times are per simulator update.
 | Wide logic | 2.411 µs | 2.470 µs | 2.387 µs |
 | Deep dense inverter chains | 2.197 µs | 1.499 µs | 1.458 µs |
 
+The full 30-fixture digital suite ran on Alpha 2 and `557e9394fcf4` in
+two alternating pairs using the same harness. Combinational Plan's wide-logic
+median was 2.414 µs versus 2.329 µs on Alpha 2 (+3.6%), with overlapping
+sample ranges in both pairs. Dense inverter chains took 1.464 µs versus
+2.209 µs (−33.8%). Changed signals' wide-logic fixture had the largest slower
+median at 4.6%, with overlapping ranges in one pair.
+
 ## I²C and SPI decode follow-up
 
 The decoders now carry forward the previous levels and read each capture row
