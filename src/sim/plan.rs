@@ -1,10 +1,35 @@
 use super::{
-    GateFold, OSCILLATION_LIMIT, Signal, Simulator,
+    OSCILLATION_LIMIT, Signal, Simulator,
     dirty::{Net, Pending},
     gate,
 };
 use crate::circuit::connections::NetGroups;
 use crate::circuit::{Kind, OSCILLATION_GRACE, mask};
+
+#[derive(Clone, Copy)]
+enum GateFold {
+    And,
+    Or,
+    Xor,
+}
+
+impl GateFold {
+    fn of(kind: Kind) -> Self {
+        match kind {
+            Kind::And | Kind::Nand => Self::And,
+            Kind::Or | Kind::Nor => Self::Or,
+            _ => Self::Xor,
+        }
+    }
+
+    fn combine(self, left: u64, right: u64) -> u64 {
+        match self {
+            Self::And => left & right,
+            Self::Or => left | right,
+            Self::Xor => left ^ right,
+        }
+    }
+}
 
 struct Operation {
     node: usize,
@@ -42,14 +67,67 @@ impl Operation {
 
     fn run(&self, sim: &mut Simulator) {
         let value = self.evaluate(&sim.view.nets);
+        self.publish(sim, value);
+    }
+
+    fn publish(&self, sim: &mut Simulator, value: Signal) {
         sim.view.nets[self.output] = value;
         sim.outputs[self.node][0] = value;
     }
 }
 
+struct Region {
+    operations: Vec<Operation>,
+    inverter_width: Option<u8>,
+}
+
+impl Region {
+    fn new(operations: Vec<Operation>) -> Self {
+        let inverter_width = operations
+            .first()
+            .filter(|first| {
+                first.kind == Kind::Not
+                    && operations.windows(2).all(|pair| {
+                        let previous = &pair[0];
+                        let next = &pair[1];
+                        next.kind == Kind::Not
+                            && next.width == first.width
+                            && next.inputs[0] == previous.output
+                    })
+            })
+            .map(|first| first.width);
+        Self {
+            operations,
+            inverter_width,
+        }
+    }
+
+    fn run(&self, sim: &mut Simulator) {
+        if let Some(width) = self.inverter_width {
+            let input = self.operations[0].inputs[0];
+            if let Signal::Bits(value, _) = sim.view.nets[input] {
+                let mask = mask(width);
+                let mut value = value & mask;
+                for operation in &self.operations {
+                    value ^= mask;
+                    operation.publish(sim, Signal::Bits(value, width));
+                }
+            } else {
+                for operation in &self.operations {
+                    operation.publish(sim, Signal::Unknown);
+                }
+            }
+        } else {
+            for operation in &self.operations {
+                operation.run(sim);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Plan {
-    regions: Vec<Vec<Operation>>,
+    regions: Vec<Region>,
     readers: Vec<Vec<usize>>,
     pending: Pending,
 }
@@ -202,7 +280,7 @@ impl Plan {
         pending.reset(0..regions.len());
         Self {
             pending,
-            regions,
+            regions: regions.into_iter().map(Region::new).collect(),
             readers,
         }
     }
@@ -217,9 +295,7 @@ impl Plan {
 
     pub(super) fn run(&mut self, sim: &mut Simulator) {
         for region in self.pending.drain() {
-            for operation in &self.regions[region] {
-                operation.run(sim);
-            }
+            self.regions[region].run(sim);
         }
     }
 }
@@ -231,6 +307,7 @@ fn direct_source(kind: Kind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::circuit::{Circuit, Node, Point, Wire};
 
     #[test]
     fn planned_gate_matches_the_reference_for_known_and_indeterminate_inputs() {
@@ -271,6 +348,38 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn planned_inverter_chain_publishes_intermediate_bus_values() {
+        let mut circuit = Circuit::default();
+        let mut source = Node::new(Kind::Input, Point(0, 0), "");
+        source.bits = 8;
+        circuit.nodes.push(source);
+        let mut previous = Point(0, 0);
+        let taps = std::array::from_fn::<_, 3, _>(|index| {
+            let mut node = Node::new(Kind::Not, Point(100 * (index as i32 + 1), 0), "");
+            node.bits = 8;
+            let pins = node.pins();
+            circuit
+                .wires
+                .push(Wire(previous, node.transform(pins[0].offset)));
+            previous = node.transform(pins[1].offset);
+            circuit.nodes.push(node);
+            previous
+        });
+        let mut full = Simulator::new(&circuit);
+        let mut planned = Simulator::with_kernel(&circuit, super::super::Kernel::Planned);
+        for input in [Signal::Bits(0xa5, 8), Signal::Z, Signal::Bits(0x3c, 8)] {
+            for sim in [&mut full, &mut planned] {
+                sim.set_source(0, input);
+                sim.settle();
+            }
+            assert_eq!(
+                taps.map(|tap| planned.at(tap)),
+                taps.map(|tap| full.at(tap))
+            );
         }
     }
 }
