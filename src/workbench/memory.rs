@@ -1,5 +1,6 @@
 use super::{BG, BLUE, BORDER, DIM, MINT, MINT_BG, MUTED, ORANGE, SURFACE, TEXT, mono, text};
 use crate::atomic_file::{self, Operation, Publish};
+use crate::bounded_file;
 use crate::circuit::{Kind, Node, Signal, mask};
 use crate::sim::RegisterWords;
 use eframe::egui::{
@@ -176,7 +177,6 @@ impl Viewer {
 
     fn image_tools(&mut self, ui: &mut Ui, memory: &Memory<'_>, editable: bool) {
         use crate::rom::RomImage;
-        use std::io::Read;
 
         ui.collapsing("Memory image", |ui| {
             let start = self.selected as u32;
@@ -203,15 +203,19 @@ impl Viewer {
                         && ui.button("Import binary…").clicked()
                         && let Some(path) = rfd::FileDialog::new().pick_file()
                     {
-                        candidate = Some((|| {
-                            let mut bytes = Vec::new();
-                            std::fs::File::open(path)
-                                .and_then(|file| {
-                                    file.take(remaining as u64 + 1).read_to_end(&mut bytes)
+                        candidate = Some(
+                            bounded_file::read(&path, remaining)
+                                .map_err(|error| match error {
+                                    bounded_file::Error::Open(error)
+                                    | bounded_file::Error::Read(error) => error.to_string(),
+                                    bounded_file::Error::TooLarge => {
+                                        "The data exceeds memory at this address.".into()
+                                    }
                                 })
-                                .map_err(|error| error.to_string())?;
-                            RomImage::from_bytes(&bytes).map_err(str::to_owned)
-                        })());
+                                .and_then(|bytes| {
+                                    RomImage::from_bytes(&bytes).map_err(str::to_owned)
+                                }),
+                        );
                     }
                 });
             }

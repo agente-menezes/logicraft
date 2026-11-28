@@ -1,11 +1,12 @@
 //! Versioned model libraries. Circuit components keep effective model settings of their own.
 use crate::analog::{op_amp as op, semiconductor as sc};
 use crate::atomic_file::{self, Operation, Publish, parent_directory};
+use crate::bounded_file;
 use serde_json::{Map, Value, json};
 use std::collections::{HashSet, hash_map::RandomState};
 use std::fs::{self, OpenOptions};
 use std::hash::BuildHasher;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::{error::Error, fmt};
@@ -82,7 +83,7 @@ impl Error for LibraryError {
 
 const FORMAT: &str = "logicraft-model-library";
 const FIRST_USER_ID: u32 = 256;
-const MAX_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Family {
@@ -677,16 +678,13 @@ impl Catalog {
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>, LibraryError> {
-    let file =
-        fs::File::open(path).map_err(|error| LibraryError::io("Open library", path, error))?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| LibraryError::io("Read library", path, error))?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(LibraryError::from("The library exceeds 8 MiB.").in_file(path));
-    }
-    Ok(bytes)
+    bounded_file::read(path, MAX_BYTES).map_err(|error| match error {
+        bounded_file::Error::Open(error) => LibraryError::io("Open library", path, error),
+        bounded_file::Error::Read(error) => LibraryError::io("Read library", path, error),
+        bounded_file::Error::TooLarge => {
+            LibraryError::from("The library exceeds 8 MiB.").in_file(path)
+        }
+    })
 }
 
 fn lock_directory(directory: &Path) -> Result<fs::File, LibraryError> {
@@ -704,7 +702,7 @@ fn lock_directory(directory: &Path) -> Result<fs::File, LibraryError> {
 }
 
 fn write_file(path: &Path, bytes: &[u8], publish: Publish) -> Result<(), LibraryError> {
-    if bytes.len() as u64 > MAX_BYTES {
+    if bytes.len() > MAX_BYTES {
         return Err("The library exceeds 8 MiB.".into());
     }
     atomic_file::write(path, bytes, publish).map_err(|error| LibraryError::Io {

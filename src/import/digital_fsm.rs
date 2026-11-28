@@ -25,7 +25,7 @@ struct Transition {
 }
 
 pub fn load(path: &Path) -> Result<Circuit, String> {
-    let xml = std::fs::read_to_string(path).map_err(|err| err.to_string())?;
+    let xml = super::read_text(path)?;
     compile(&xml)
 }
 

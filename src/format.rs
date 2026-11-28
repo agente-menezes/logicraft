@@ -2,6 +2,7 @@
 //! circuits. `docs/file-format.md` is the reference for the schema.
 use crate::analog::{Integration, Part as AnalogPart, Settings as AnalogSettings};
 use crate::atomic_file::{self, Publish};
+use crate::bounded_file;
 use crate::bus::Splitter;
 use crate::circuit::{
     BUTTON_CYCLES, ButtonMode, Circuit, Kind, MAX_DELAY_CYCLES, MAX_RECTANGLE_STROKE,
@@ -20,7 +21,6 @@ use serde_json::{Map, Value};
 use std::{
     collections::HashMap,
     fmt::Write as _,
-    io::Read as _,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
 };
@@ -132,19 +132,10 @@ fn keypad_mode_id(mode: KeypadMode) -> &'static str {
 
 /// Reads a text file, rejecting files that are too large or not UTF-8.
 pub fn read_text(path: &Path) -> Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let size = file.metadata().map_err(|e| e.to_string())?.len();
-    let too_large = "The file is too large to be a circuit.";
-    if size > MAX_FILE_BYTES {
-        return Err(too_large.into());
-    }
-    let mut bytes = Vec::with_capacity((size + 1) as usize);
-    file.take(MAX_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(too_large.into());
-    }
+    let bytes = bounded_file::read(path, MAX_FILE_BYTES as usize).map_err(|error| match error {
+        bounded_file::Error::Open(error) | bounded_file::Error::Read(error) => error.to_string(),
+        bounded_file::Error::TooLarge => "The file is too large to be a circuit.".into(),
+    })?;
     String::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text.".into())
 }
 
