@@ -1411,6 +1411,24 @@ impl Node {
         })
     }
 
+    /// Give each bidirectional terminal separate read and drive slots on the same net.
+    pub(crate) fn simulation_pins(&self) -> Vec<Pin> {
+        let mut pins = self.pins();
+        let end = pins.len();
+        let start = if self.kind.shared_ram_bus() {
+            end.checked_sub(1).expect("shared RAM data pin")
+        } else if self.kind == Kind::BusTransceiver {
+            1 // Every terminal after OE reads and drives.
+        } else {
+            return pins;
+        };
+        pins.extend_from_within(start..end);
+        for pin in &mut pins[start..end] {
+            pin.output = false;
+        }
+        pins
+    }
+
     pub fn supports_pin_layout(&self) -> bool {
         if self.kind == Kind::Subcircuit {
             return self

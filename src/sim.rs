@@ -201,21 +201,7 @@ impl Connections {
             .nodes
             .iter()
             .map(|entry| {
-                let mut pins = entry.node.pins();
-                if entry.node.kind.shared_ram_bus() {
-                    let mut read_pin = *pins.last().expect("shared RAM data pin");
-                    read_pin.output = false;
-                    pins.insert(pins.len() - 1, read_pin);
-                } else if entry.node.kind == Kind::BusTransceiver {
-                    let read_pins: Vec<_> = pins[1..]
-                        .iter()
-                        .map(|pin| crate::circuit::Pin {
-                            output: false,
-                            ..*pin
-                        })
-                        .collect();
-                    pins.splice(1..1, read_pins);
-                }
+                let pins = entry.node.simulation_pins();
                 let primary = pins
                     .iter()
                     .position(|pin| pin.output)
