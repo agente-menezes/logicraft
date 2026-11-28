@@ -1,10 +1,19 @@
-//! One-pole integration with a conductance held at each accepted step.
+//! Integration with a conductance held at each accepted step.
 use super::super::{Branch, Matrix, Settings, Stamp, difference};
-use super::{held_resistance, linear_algebraic, ports, storage_count};
+use super::{held_resistance, linear_algebraic, network, ports, storage_count};
 
 pub(in super::super) struct VariablePlan {
-    storage: ports::Port,
     device: usize,
+    engine: Engine,
+}
+
+enum Engine {
+    One(OnePole),
+    Network(network::Network),
+}
+
+struct OnePole {
+    storage: ports::Port,
     reference: f64,
     bias: Projection,
     state: Projection,
@@ -44,35 +53,92 @@ impl VariablePlan {
         device: usize,
         settings: Settings,
     ) -> Option<Self> {
-        let [storage] = *indices else { return None };
-        if storage_count(branches[storage].as_ref()?) != 1
-            || !branches.iter().enumerate().all(|(index, branch)| {
-                branch.as_ref().is_none_or(|branch| {
-                    index == device || index == storage || linear_algebraic(branch)
+        let one_pole = if let &[storage] = indices {
+            let stored = branches[storage].as_ref()?;
+            storage_count(stored) == 1
+                && !super::held_voltage(stored)
+                && branches.iter().enumerate().all(|(index, branch)| {
+                    branch.as_ref().is_none_or(|branch| {
+                        index == device || index == storage || linear_algebraic(branch)
+                    })
                 })
-            })
-            || super::held_voltage(branches[storage].as_ref()?)
-        {
-            return None;
-        }
+        } else {
+            false
+        };
         let mut branch = *branches[device].as_ref()?;
         debug_assert!(held_resistance(branch.kind));
         let terminals = branch.terminals;
         // Prefer an open reference port. If opening it leaves a floating
         // net in the clamped system, use the device's initial resistance.
-        let (mut clamped, reference) =
-            match ports::Clamped::new(matrix, branches, indices, settings) {
-                Some(clamped) => (clamped, 0.0),
-                None => {
-                    branch.prepare_model(settings);
-                    let mut reference_matrix = matrix.clone();
-                    reference_matrix.conductance(terminals, branch.conductance);
-                    (
-                        ports::Clamped::new(&reference_matrix, branches, indices, settings)?,
-                        branch.conductance,
-                    )
+        let (clamped, reference) = match ports::Clamped::new(matrix, branches, indices, settings) {
+            Some(clamped) => (clamped, 0.0),
+            None => {
+                branch.prepare_model(settings);
+                let mut reference_matrix = matrix.clone();
+                reference_matrix.conductance(terminals, branch.conductance);
+                (
+                    ports::Clamped::new(&reference_matrix, branches, indices, settings)?,
+                    branch.conductance,
+                )
+            }
+        };
+        let engine = if one_pole && clamped.ports.len() == 1 {
+            Engine::One(OnePole::new(clamped, terminals, reference, branches)?)
+        } else {
+            Engine::Network(network::Network::with_variable(
+                clamped, branches, settings, device, reference,
+            )?)
+        };
+        Some(Self { device, engine })
+    }
+
+    pub(in super::super) fn advance(
+        &mut self,
+        branches: &mut [Option<Branch>],
+        lines: &[Option<super::models::Line>],
+        candidate: &mut [f64],
+        time: f64,
+        settings: Settings,
+    ) -> Option<f64> {
+        branches[self.device].as_mut()?.prepare_model(settings);
+        match &mut self.engine {
+            Engine::One(pole) => {
+                let result = pole.step(branches, self.device, candidate, settings.step());
+                if result.is_none() {
+                    pole.compensation = 0.0;
                 }
-            };
+                result.map(|()| time + settings.step())
+            }
+            Engine::Network(network) => {
+                if !network.ready(branches, time) {
+                    return None;
+                }
+                let result = network.advance(branches, lines, candidate, time, settings.step());
+                if result.is_none() {
+                    network.restart();
+                }
+                result
+            }
+        }
+    }
+}
+
+// The checked reference solves lose precision near a singular update or
+// when the updated system depends on cancellation between large responses.
+pub(super) fn conductance_update(delta: f64, resistance: f64) -> Option<(f64, f64)> {
+    let product = delta * resistance;
+    let denominator = delta.mul_add(resistance, 1.0);
+    ((1e-8..=1e8).contains(&denominator) && denominator > 1e-8 * product.abs())
+        .then(|| (delta / denominator, denominator))
+}
+
+impl OnePole {
+    fn new(
+        mut clamped: ports::Clamped,
+        terminals: [Option<usize>; 2],
+        reference: f64,
+        branches: &[Option<Branch>],
+    ) -> Option<Self> {
         let [port] = clamped.ports.as_slice() else {
             return None;
         };
@@ -82,7 +148,6 @@ impl VariablePlan {
         let injection = Projection::new(clamped.injection(terminals)?, &clamped, terminals, 0.0);
         Some(Self {
             storage,
-            device,
             reference,
             bias,
             state,
@@ -91,42 +156,17 @@ impl VariablePlan {
         })
     }
 
-    pub(in super::super) fn advance(
-        &mut self,
-        branches: &mut [Option<Branch>],
-        candidate: &mut [f64],
-        time: f64,
-        settings: Settings,
-    ) -> Option<f64> {
-        let device = branches[self.device].as_mut()?;
-        device.prepare_model(settings);
-        let result = self.step(branches, candidate, settings.step());
-        if result.is_none() {
-            self.compensation = 0.0;
-        }
-        result.map(|()| time + settings.step())
-    }
-
     fn step(
         &mut self,
         branches: &mut [Option<Branch>],
+        device: usize,
         candidate: &mut [f64],
         dt: f64,
     ) -> Option<()> {
-        let device = branches[self.device].as_ref()?;
+        let device = branches[device].as_ref()?;
         let terminals = device.terminals;
         let delta = device.conductance - self.reference;
-        let product = delta * self.injection.device_voltage;
-        let denominator = delta.mul_add(self.injection.device_voltage, 1.0);
-        // A nearly singular or highly amplified rank-one update can erase
-        // the precision of the checked reference solves.
-        if !denominator.is_finite()
-            || !(1e-8..=1e8).contains(&denominator)
-            || denominator <= 1e-8 * product.abs()
-        {
-            return None;
-        }
-        let response = delta / denominator;
+        let (response, denominator) = conductance_update(delta, self.injection.device_voltage)?;
         let drive_shift = -self.injection.drive * response;
         let bias = drive_shift.mul_add(self.bias.device_voltage, self.bias.drive);
         let slope = drive_shift.mul_add(self.state.device_voltage, self.state.drive);

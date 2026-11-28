@@ -1748,6 +1748,7 @@ impl Solver {
         } else if let Some(plan) = &mut self.exact_variable {
             plan.advance(
                 &mut self.branches,
+                &self.lines,
                 &mut self.candidate,
                 self.time,
                 self.settings,

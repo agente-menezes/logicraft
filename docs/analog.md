@@ -454,14 +454,16 @@ verify the contact timing and capacitor loads during pull-in and release.
 
 #### Lamps and memristors
 
-For a single lamp or memristor in a DC-driven circuit with one free
-storage state, Hybrid integrates the storage exactly at each selected
-conductance. It retains the existing sampled updates for lamp temperature
-and memristor state. Three checked reference solves describe the DC
-drive, storage response, and effect of a current injected at the device.
-A rank-one update adjusts these responses each step without refactoring
-the circuit. Ill-conditioned updates use the numerical solver from
-the last accepted storage state.
+For a single lamp or memristor, Hybrid retains the sampled updates for lamp
+temperature and memristor state. It holds the resulting conductance for the
+interval and uses a rank-one update to adjust the checked reference circuit
+responses without refactoring the circuit. A DC-driven circuit with one free
+storage state uses a scalar exponential. Coupled storage and supported sine,
+AM, or sampled drives use the updated network transition and reuse it when
+the conductance is unchanged. An ill-conditioned update uses the numerical
+solver. Hybrid can resume from the resulting accepted storage state.
+Networks with multiple changing resistances, piecewise drives, or saturating
+windings use the numerical path.
 
 Run `cargo bench --locked --bench execution -- --analog-memristor` for a
 30 nF capacitor and a 100 Ω parallel load fed through a memristor and
@@ -470,6 +472,24 @@ silicon, median step time fell from 795 µs with trapezoidal integration
 to 2.63 µs with Hybrid. Peak voltage error against the exact held-resistance
 recurrence fell from 457 mV to 0.095 pV. Setup took 0.19 ms and 2.54 ms,
 respectively.
+
+Run `cargo bench --locked --bench execution -- --analog-memristor-network`
+for a 30 nF and 50 nF ladder driven through the memristor at the same 5 µs
+step. A two-mode closed-form recurrence supplies the reference voltages and
+memristor current for the sampled model. These are median step times on
+Apple silicon over nine runs.
+
+| Feed resistors | Trapezoidal (µs/step) | Backward Euler (µs/step) | Hybrid (µs/step) |
+| --- | ---: | ---: | ---: |
+| 1 | 0.666 | 0.650 | 0.942 |
+| 96 | 41.45 | 41.32 | 1.59 |
+| 384 | 707.27 | 861.53 | 4.30 |
+
+On the 384-resistor fixture, maximum capacitor-voltage error fell from
+574 mV with trapezoidal integration to 0.19 pV with Hybrid. Peak memristor
+current error fell from 1.91 mA to 0.95 fA. Setup took 0.19 ms and 2.86 ms,
+respectively. A separate sine-driven test checks both device types and both
+capacitor voltages against fine-step RK4.
 
 #### Controlled sources and ohmmeters
 

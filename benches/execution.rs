@@ -1101,7 +1101,7 @@ fn analog_op_amp_dynamic_workloads() {
     }
 }
 
-fn analog_memristor_workloads() {
+fn analog_memristor_workloads(coupled: bool) {
     use analog::{Integration, Part, Solver};
 
     print_columns();
@@ -1124,9 +1124,24 @@ fn analog_memristor_workloads() {
         capacitor.analog.set_value(Part::Capacitor, 0.03);
         let mut load = make(Part::Resistor, stages + 1);
         load.analog.set_value(Part::Resistor, 100.0);
+        let first = Point((stages + 1) * 80, 0);
+        let second = Point((stages + 2) * 80, 0);
+        if coupled {
+            capacitor
+                .analog
+                .set_geometry(Part::Capacitor, &[Point(0, 0), Point(160, 0)]);
+        }
+        circuit.nodes.extend([device, capacitor, load]);
+        if coupled {
+            let mut capacitor = make(Part::Capacitor, stages + 2);
+            capacitor.analog.set_value(Part::Capacitor, 0.05);
+            let mut resistor = make(Part::Resistor, stages + 2);
+            resistor.analog.set_value(Part::Resistor, 150.0);
+            circuit.nodes.extend([capacitor, resistor]);
+        }
         circuit
             .nodes
-            .extend([device, capacitor, load, make(Part::Ground, stages + 2)]);
+            .push(make(Part::Ground, stages + 2 + i32::from(coupled)));
         for (integration, suffix) in [
             (Integration::Trapezoidal, "trap"),
             (Integration::BackwardEuler, "be"),
@@ -1135,29 +1150,59 @@ fn analog_memristor_workloads() {
             let mut settings = circuit.analog.unwrap();
             settings.integration = integration;
             let setup = || Solver::new(black_box(&circuit), settings);
-            let name = format!("memristor-{stages}-{suffix}");
+            let prefix = if coupled {
+                "memristor-two-pole"
+            } else {
+                "memristor"
+            };
+            let name = format!("{prefix}-{stages}-{suffix}");
             let mut solver = setup();
             let mut voltage_error = 0.0_f64;
             let mut current_error = 0.0_f64;
-            let mut reference = 0.0;
+            let mut reference = [0.0; 2];
             let mut current = 0.0;
             let mut fraction: f64 = 0.0;
             for _ in 0..64 {
                 let resistance = 300.0 - 190.0 * fraction;
                 fraction = (fraction + 1000.0 * settings.step() * current).clamp(0.0, 1.0);
-                let target = 500.0 / (100.0 + resistance);
-                reference = target
-                    + (reference - target)
-                        * (-settings.step() * (0.01 + resistance.recip()) / 30e-9).exp();
-                current = (5.0 - reference) / resistance;
+                let dt = settings.step();
+                if coupled {
+                    let equilibrium = 5.0 / (resistance + 250.0);
+                    let target = [250.0 * equilibrium, 150.0 * equilibrium];
+                    let [x, y] = std::array::from_fn(|i| reference[i] - target[i]);
+                    let a = -(resistance.recip() + 0.01) / 30e-9;
+                    let b = 0.01 / 30e-9;
+                    let c = 0.01 / 50e-9;
+                    let d = -(0.01 + 1.0 / 150.0) / 50e-9;
+                    let mean = (a + d) / 2.0;
+                    let spread = ((a - mean).powi(2) + b * c).sqrt();
+                    let fast = ((mean - spread) * dt).exp();
+                    let slow = ((mean + spread) * dt).exp();
+                    let gain = (slow + fast) / 2.0;
+                    let mix = (slow - fast) / (2.0 * spread);
+                    reference = [
+                        target[0] + gain * x + mix * ((a - mean) * x + b * y),
+                        target[1] + gain * y + mix * (c * x + (d - mean) * y),
+                    ];
+                } else {
+                    let target = 500.0 / (100.0 + resistance);
+                    reference[0] = target
+                        + (reference[0] - target)
+                            * (-dt * (0.01 + resistance.recip()) / 30e-9).exp();
+                }
+                current = (5.0 - reference[0]) / resistance;
                 assert!(
                     solver.advance(),
                     "{name}: {:?}",
                     solver.sample_with_flow(false).error
                 );
                 let sample = solver.sample_with_flow(false);
-                let terminal = sample.voltage(Point((stages + 1) * 80, 0)).unwrap();
-                voltage_error = voltage_error.max((terminal - reference).abs());
+                voltage_error =
+                    voltage_error.max((sample.voltage(first).unwrap() - reference[0]).abs());
+                if coupled {
+                    voltage_error =
+                        voltage_error.max((sample.voltage(second).unwrap() - reference[1]).abs());
+                }
                 current_error = current_error
                     .max((sample.currents[stages as usize + 1].unwrap() - current).abs());
             }
@@ -1897,7 +1942,11 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-memristor") {
-        analog_memristor_workloads();
+        analog_memristor_workloads(false);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-memristor-network") {
+        analog_memristor_workloads(true);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-rlc-pulse") {

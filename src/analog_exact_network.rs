@@ -1,6 +1,7 @@
 use super::super::waveform::Piecewise;
-use super::super::{Branch, Part, Settings, models};
+use super::super::{Branch, Part, Settings, difference, models};
 use super::ports::{Clamped, FixedCapacitor, Member, Port, winding_rates};
+use super::variable::conductance_update;
 use super::{Harmonic, harmonics, held_voltage};
 use std::f64::consts::TAU;
 
@@ -71,7 +72,7 @@ pub(super) struct Network {
     sampled_clock: bool,
     ramps: Vec<forcing::Periodic>,
     transition: Vec<Transition>,
-    adaptive: Option<AdaptiveWindings>,
+    adaptive: Option<Adaptive>,
     projection: Vec<Projection>,
     input: Vec<f64>,
     next: Vec<f64>,
@@ -97,6 +98,48 @@ struct Oscillator {
 struct Transition {
     coefficients: Vec<f64>,
     incremental: bool,
+}
+
+enum Adaptive {
+    Windings(AdaptiveWindings),
+    Conductance(VariableConductance),
+}
+
+struct VariableConductance {
+    device: usize,
+    terminals: [Option<usize>; 2],
+    reference: f64,
+    resistance: f64,
+    state_drive: Vec<f64>,
+    voltage: Vec<f64>,
+    gain: f64,
+    denominator: f64,
+    generator: Vec<f64>,
+    updated: Vec<f64>,
+    exponential: Exponential,
+}
+
+impl VariableConductance {
+    fn update(&mut self, conductance: f64, transition: &mut [Transition]) -> Option<()> {
+        let (gain, denominator) =
+            conductance_update(conductance - self.reference, self.resistance)?;
+        if gain != self.gain {
+            let width = self.voltage.len();
+            for (row, &drive) in self.state_drive.iter().enumerate() {
+                let start = row * width;
+                let shift = -gain * drive;
+                for (column, &voltage) in self.voltage.iter().enumerate() {
+                    let index = start + column;
+                    self.updated[index] = shift.mul_add(voltage, self.generator[index]);
+                }
+            }
+            self.exponential.compute(&self.updated, width)?;
+            self.exponential.update(transition, width);
+            self.gain = gain;
+        }
+        self.denominator = denominator;
+        Some(())
+    }
 }
 
 struct AdaptiveWindings {
@@ -145,14 +188,7 @@ impl AdaptiveWindings {
         }
         if changed {
             self.exponential.compute(&self.generator, width)?;
-            for (index, row) in transition.iter_mut().enumerate() {
-                row.update(
-                    index,
-                    width,
-                    &self.exponential.flow,
-                    &self.exponential.delta,
-                );
-            }
+            self.exponential.update(transition, width);
         }
         Some(())
     }
@@ -186,9 +222,28 @@ impl Projection {
 
 impl Network {
     pub(super) fn new(
+        clamped: Clamped,
+        branches: &[Option<Branch>],
+        settings: Settings,
+    ) -> Option<Self> {
+        Self::build(clamped, branches, settings, None)
+    }
+
+    pub(super) fn with_variable(
+        clamped: Clamped,
+        branches: &[Option<Branch>],
+        settings: Settings,
+        device: usize,
+        reference: f64,
+    ) -> Option<Self> {
+        Self::build(clamped, branches, settings, Some((device, reference)))
+    }
+
+    fn build(
         mut clamped: Clamped,
         branches: &[Option<Branch>],
         settings: Settings,
+        variable: Option<(usize, f64)>,
     ) -> Option<Self> {
         let ports: Vec<_> = clamped
             .ports
@@ -216,10 +271,14 @@ impl Network {
                 });
             }
         }
-        if !blocks.is_empty() && ramps(branches).next().is_some() {
+        let count = ports.len();
+        if (!blocks.is_empty() || variable.is_some()) && ramps(branches).next().is_some()
+            || variable.is_some()
+                && (!blocks.is_empty() || ports.iter().any(|storage| storage.port.open))
+            || !fits(branches, count)
+        {
             return None;
         }
-        let count = ports.len();
         let mut oscillators = Vec::new();
         let held = held_inputs(branches).collect::<Vec<_>>();
         let held_start = count + 2 * tones(branches).count();
@@ -232,6 +291,11 @@ impl Network {
         let step = settings.step();
         let weights = state_rates(&ports, branches, settings)?;
         let mut drives = vec![0.0; count];
+        let terminals = match variable {
+            Some((device, _)) => Some(branches[device].as_ref()?.terminals),
+            None => None,
+        };
+        let mut voltage = vec![0.0; if terminals.is_some() { dimension } else { 0 }];
         for column in 0..dimension {
             let (response, clamp_value) = if column < count {
                 let amplitude = ports[column].scale.recip();
@@ -270,6 +334,9 @@ impl Network {
                 clamp_value,
                 &response,
             );
+            if let Some(terminals) = terminals {
+                voltage[column] = difference(terminals, &response);
+            }
             for (row, weight) in weights.iter().enumerate() {
                 generator[row * dimension + column] = weight.evaluate(&drives);
             }
@@ -308,13 +375,50 @@ impl Network {
                 transition
             })
             .collect();
-        let adaptive = (!blocks.is_empty()).then(|| AdaptiveWindings {
-            generator,
-            settings,
-            blocks,
-            exponential,
-        });
-        let mut input = vec![0.0; dimension + periodic.len()];
+        let adaptive = if let (Some((device, reference)), Some(terminals)) = (variable, terminals) {
+            let injection = clamped.injection(terminals)?;
+            let resistance = difference(terminals, &injection);
+            for (drive, storage) in drives.iter_mut().zip(&ports) {
+                *drive = storage.port.drive(&injection, 0.0);
+            }
+            let state_drive = weights
+                .iter()
+                .map(|weight| weight.evaluate(&drives))
+                .collect();
+            // The final projection column represents a current injection at
+            // the changed resistor. The transition only sees physical inputs.
+            for (row, response) in projection.iter_mut().zip(
+                injection[..clamped.output_size]
+                    .iter()
+                    .copied()
+                    .chain(drives),
+            ) {
+                row.store(dimension, response);
+            }
+            Some(Adaptive::Conductance(VariableConductance {
+                device,
+                terminals,
+                reference,
+                resistance,
+                state_drive,
+                voltage,
+                gain: 0.0,
+                denominator: 1.0,
+                updated: generator.clone(),
+                generator,
+                exponential,
+            }))
+        } else if !blocks.is_empty() {
+            Some(Adaptive::Windings(AdaptiveWindings {
+                generator,
+                settings,
+                blocks,
+                exponential,
+            }))
+        } else {
+            None
+        };
+        let mut input = vec![0.0; dimension + periodic.len() + usize::from(variable.is_some())];
         input[dc] = 1.0;
         let sampled_clock = held
             .iter()
@@ -384,14 +488,25 @@ impl Network {
         let held_start = count + 2 * self.oscillators.len();
         let held_end = held_start + self.held.len();
         let phase_start = held_end + 1;
-        if let Some(adaptive) = &mut self.adaptive {
-            adaptive.update(
-                &self.ports,
-                branches,
-                &self.projection[candidate.len()..],
-                &mut self.transition,
-            )?;
-        }
+        let variable = match &mut self.adaptive {
+            Some(Adaptive::Windings(adaptive)) => {
+                adaptive.update(
+                    &self.ports,
+                    branches,
+                    &self.projection[candidate.len()..],
+                    &mut self.transition,
+                )?;
+                None
+            }
+            Some(Adaptive::Conductance(adaptive)) => {
+                adaptive.update(
+                    branches[adaptive.device].as_ref()?.conductance,
+                    &mut self.transition,
+                )?;
+                Some(adaptive)
+            }
+            None => None,
+        };
         if self.origin.is_none() {
             self.origin = Some(time);
             for (port, state) in self.ports.iter().zip(&mut self.input) {
@@ -453,6 +568,11 @@ impl Network {
         // Make the same physical state available to algebraic output recovery
         // and to the storage branch reports before committing either.
         let width = candidate.len();
+        let expected = variable.map(|adaptive| {
+            let voltage = dot(&adaptive.voltage, &self.input);
+            self.input[phase_start] = -adaptive.gain * voltage;
+            (adaptive.terminals, voltage / adaptive.denominator)
+        });
         for (output, row) in candidate
             .iter_mut()
             .chain(&mut self.rates)
@@ -460,6 +580,12 @@ impl Network {
         {
             *output = row.evaluate(&self.input);
             if !output.is_finite() {
+                return None;
+            }
+        }
+        if let Some((terminals, expected)) = expected {
+            let actual = difference(terminals, candidate);
+            if !expected.is_finite() || (actual - expected).abs() > 1e-10 * (1.0 + expected.abs()) {
                 return None;
             }
         }
@@ -594,6 +720,12 @@ impl Exponential {
             delta: matrix(),
             scratch: matrix(),
             flow: matrix(),
+        }
+    }
+
+    fn update(&self, transition: &mut [Transition], width: usize) {
+        for (index, row) in transition.iter_mut().enumerate() {
+            row.update(index, width, &self.flow, &self.delta);
         }
     }
 
