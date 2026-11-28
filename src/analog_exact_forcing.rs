@@ -45,6 +45,16 @@ pub(super) struct AdaptivePeriodic {
     width: usize,
     generator: Vec<f64>,
     exponential: Exponential,
+    flow_duration: Option<f64>,
+    cycle_flow: Vec<f64>,
+    squared_flow: Vec<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct FrozenDynamics<'a> {
+    rows: &'a [f64],
+    width: usize,
+    drive: &'a [f64],
 }
 
 impl AdaptivePeriodic {
@@ -56,10 +66,11 @@ impl AdaptivePeriodic {
         step: f64,
     ) -> Option<Self> {
         let step_cycles = frequency * step;
-        if !(0.0 < step_cycles && step_cycles <= 1.0) {
+        if !(0.0 < step_cycles && step_cycles < u64::MAX as f64) {
             return None;
         }
         let width = count + 2;
+        let cycle_cells = if step_cycles >= 1.0 { count * count } else { 0 };
         Some(Self {
             shape,
             segments: shape.segments(),
@@ -70,6 +81,9 @@ impl AdaptivePeriodic {
             width,
             generator: vec![0.0; width * width],
             exponential: Exponential::new(width),
+            flow_duration: None,
+            cycle_flow: vec![0.0; cycle_cells],
+            squared_flow: vec![0.0; cycle_cells],
         })
     }
 
@@ -89,52 +103,46 @@ impl AdaptivePeriodic {
         }
         let phase_at =
             |index| (self.start_phase + (index as f64 * self.step_cycles.fract()).fract()).fract();
-        let mut phase = phase_at(index);
+        let phase = phase_at(index);
         let endpoint = phase_at(index + 1);
         let count = forcing.len();
-        let mut remaining = self.step_cycles;
+        if count == 0 {
+            return Some(self.shape.value(endpoint));
+        }
+        // Equal-length segments share the same transition for these frozen
+        // dynamics, even when the voltage and slope differ.
+        self.flow_duration = None;
         let mut kick = [0.0; MAX_STATES];
         let mut next = [0.0; MAX_STATES];
-        for _ in 0..2 {
-            let mut start = 0.0;
-            for segment in &self.segments {
-                if remaining <= 0.0 {
-                    break;
-                }
-                if phase < segment.end {
-                    let available = segment.end - phase;
-                    let fraction = remaining.min(available) / self.step_cycles;
-                    for ((row, dynamics), &gain) in self
-                        .generator
-                        .chunks_exact_mut(self.width)
-                        .zip(dynamics.chunks_exact(dynamics_width))
-                        .zip(drive)
-                    {
-                        for (entry, &coefficient) in row[..count].iter_mut().zip(dynamics) {
-                            *entry = coefficient * fraction;
-                        }
-                        row[count] = gain * fraction;
-                    }
-                    self.generator[count * self.width + count + 1] = fraction;
-                    self.exponential.compute(&self.generator, self.width)?;
-                    let value = segment.slope.mul_add(phase - start, segment.value);
-                    let slope = segment.slope * self.step_cycles;
-                    for (output, row) in next[..count]
-                        .iter_mut()
-                        .zip(self.exponential.flow.chunks_exact(self.width))
-                    {
-                        *output = row[count + 1].mul_add(
-                            slope,
-                            row[count].mul_add(value, dot(&row[..count], &kick[..count])),
-                        );
-                    }
-                    std::mem::swap(&mut kick, &mut next);
-                    phase = segment.end;
-                    remaining -= available;
-                }
-                start = segment.end;
-            }
-            phase = 0.0;
+        let model = FrozenDynamics {
+            rows: dynamics,
+            width: dynamics_width,
+            drive,
+        };
+        let leading = if phase == 0.0 && self.step_cycles > 1.0 {
+            0.0
+        } else {
+            self.step_cycles.min(1.0 - phase)
+        };
+        self.integrate(
+            phase,
+            leading,
+            model,
+            &mut kick[..count],
+            &mut next[..count],
+        )?;
+        let remaining = self.step_cycles - leading;
+        if remaining >= 1.0 {
+            self.complete_cycles(
+                remaining.floor() as u64,
+                model,
+                &mut kick[..count],
+                &mut next[..count],
+            )?;
+        }
+        let tail = remaining.fract();
+        if tail > 0.0 {
+            self.integrate(0.0, tail, model, &mut kick[..count], &mut next[..count])?;
         }
         for (value, added) in forcing.iter_mut().zip(kick) {
             *value += added;
@@ -143,6 +151,119 @@ impl AdaptivePeriodic {
             }
         }
         Some(self.shape.value(endpoint))
+    }
+
+    fn integrate(
+        &mut self,
+        mut phase: f64,
+        mut remaining: f64,
+        model: FrozenDynamics<'_>,
+        kick: &mut [f64],
+        next: &mut [f64],
+    ) -> Option<()> {
+        let count = kick.len();
+        let mut start = 0.0;
+        for index in 0..self.segments.len() {
+            if remaining <= 0.0 {
+                break;
+            }
+            let Segment { end, value, slope } = self.segments[index];
+            if phase < end {
+                let available = end - phase;
+                self.flow(remaining.min(available), model)?;
+                let value = slope.mul_add(phase - start, value);
+                let slope = slope * self.step_cycles;
+                for (output, row) in next
+                    .iter_mut()
+                    .zip(self.exponential.flow.chunks_exact(self.width))
+                {
+                    *output = row[count + 1]
+                        .mul_add(slope, row[count].mul_add(value, dot(&row[..count], kick)));
+                }
+                kick.copy_from_slice(next);
+                phase = end;
+                remaining -= available;
+            }
+            start = end;
+        }
+        Some(())
+    }
+
+    fn flow(&mut self, duration: f64, model: FrozenDynamics<'_>) -> Option<()> {
+        if self.flow_duration == Some(duration) {
+            return Some(());
+        }
+        let count = self.width - 2;
+        let fraction = duration / self.step_cycles;
+        for ((row, dynamics), &gain) in self
+            .generator
+            .chunks_exact_mut(self.width)
+            .zip(model.rows.chunks_exact(model.width))
+            .zip(model.drive)
+        {
+            for (entry, &coefficient) in row[..count].iter_mut().zip(dynamics) {
+                *entry = coefficient * fraction;
+            }
+            row[count] = gain * fraction;
+        }
+        self.generator[count * self.width + count + 1] = fraction;
+        self.exponential.compute(&self.generator, self.width)?;
+        self.flow_duration = Some(duration);
+        Some(())
+    }
+
+    fn complete_cycles(
+        &mut self,
+        mut periods: u64,
+        model: FrozenDynamics<'_>,
+        kick: &mut [f64],
+        next: &mut [f64],
+    ) -> Option<()> {
+        let count = kick.len();
+        let mut offset = [0.0; MAX_STATES];
+        self.integrate(0.0, 1.0, model, &mut offset[..count], next)?;
+        self.flow(1.0, model)?;
+        for (output, row) in self
+            .cycle_flow
+            .chunks_exact_mut(count)
+            .zip(self.exponential.flow.chunks_exact(self.width))
+        {
+            output.copy_from_slice(&row[..count]);
+        }
+        // Square the affine cycle map so long steps cost logarithmically many
+        // compositions. Dynamics are frozen for the whole timestep.
+        loop {
+            if periods & 1 != 0 {
+                for ((value, row), &shift) in next
+                    .iter_mut()
+                    .zip(self.cycle_flow.chunks_exact(count))
+                    .zip(&offset)
+                {
+                    *value = dot(row, kick) + shift;
+                }
+                kick.copy_from_slice(next);
+            }
+            periods >>= 1;
+            if periods == 0 {
+                break;
+            }
+            for ((value, row), &shift) in next
+                .iter_mut()
+                .zip(self.cycle_flow.chunks_exact(count))
+                .zip(&offset)
+            {
+                *value = dot(row, &offset[..count]) + shift;
+            }
+            offset[..count].copy_from_slice(next);
+            product(
+                &self.cycle_flow,
+                &self.cycle_flow,
+                &mut self.squared_flow,
+                count,
+            );
+            std::mem::swap(&mut self.cycle_flow, &mut self.squared_flow);
+        }
+        Some(())
     }
 }
 
@@ -364,6 +485,50 @@ impl Periodic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_pulse_composes_complete_cycles_with_current_dynamics() {
+        let waveform = Piecewise::Pulse {
+            duty: 0.35,
+            edge: 0.0,
+            bipolar: true,
+        };
+        let periods = 10_000;
+        let duration = f64::from(periods) + 0.25;
+        let mut source = AdaptivePeriodic::new(waveform, 1, 1.0, 0.6, duration).unwrap();
+        // The first step starts at 0.6 and ends at 0.85. The second wraps
+        // to 0.1 and uses a different frozen rate and drive.
+        for (index, (decay, drive, leading, complete, tail, sample)) in [
+            (0.75_f64, 2.0, 0.4, periods - 1, 0.85_f64, -1.0),
+            (1.25, 3.0, 0.15, periods, 0.1, 1.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let propagate = |state, span, level| {
+                let exponent: f64 = -decay * span / duration;
+                exponent
+                    .exp()
+                    .mul_add(state, -exponent.exp_m1() * drive * level / decay)
+            };
+            let mut expected = propagate(0.0, leading, -1.0);
+            for _ in 0..complete {
+                expected = propagate(propagate(expected, 0.35, 1.0), 0.65, -1.0);
+            }
+            expected = propagate(expected, tail.min(0.35), 1.0);
+            expected = propagate(expected, (tail - 0.35).max(0.0), -1.0);
+            let mut forcing = [0.0];
+            let actual = source
+                .advance(0.0, index as u64, &[-decay], 1, &[drive], &mut forcing)
+                .unwrap();
+            assert_eq!(actual, sample);
+            assert!(
+                (forcing[0] - expected).abs() < 2e-11,
+                "{} vs {expected}",
+                forcing[0]
+            );
+        }
+    }
 
     #[test]
     fn adaptive_pulse_integrates_across_edges_and_period_wrap() {

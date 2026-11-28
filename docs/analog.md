@@ -410,10 +410,10 @@ companion does. It integrates the resulting coupled linear equations over
 that interval, including other supported storage and harmonic sources.
 Unchanged inductance reuses the previous transition. For piecewise periodic
 sources, Hybrid integrates each linear segment with the same frozen winding
-dynamics, including edges and phase wrap within a step. This path supports
-up to one period of each piecewise source per step. Open saturating windings,
-longer piecewise intervals, and rejected transitions use the numerical
-solver starting from the last accepted state.
+dynamics, including edges and phase wrap within a step. When a step spans
+multiple periods, Hybrid composes their response by repeated squaring.
+Open saturating windings and rejected transitions use the numerical solver
+starting from the last accepted state.
 
 Run `cargo bench --locked --bench execution -- --analog-saturating-transformer`
 for the sampled-inductance comparison. The reference independently freezes
@@ -439,6 +439,18 @@ integration to 27 fV with Hybrid, and peak primary-current error fell from
 181.5 mA to 31 fA against the independent frozen-inductance reference.
 Median Hybrid step time fell from 14.11 µs to 5.84 µs at 384 feed resistors.
 At two feed resistors, it rose from 0.83 µs to 2.47 µs.
+
+Run `cargo bench --locked --bench execution -- --analog-fast-triangle-transformer`
+for an 800 kHz triangle. A 5 µs step spans four periods, so the comparison
+uses a fine-step reference with the inductance held across all four periods.
+At 384 feed resistors, the median Hybrid step fell from 14.27 µs to 5.99 µs
+on Apple silicon. Peak secondary-voltage error fell from 24.16 mV to 2.40 pV,
+and peak primary-current error fell from 320.1 mA to 1.76 pA. The two- and
+96-resistor fixtures took 2.45 µs and 4.42 µs per step, up from 0.83 µs and
+3.48 µs, respectively.
+
+An independent pulse regression also checks composition of 10,000 periods
+and a change in the frozen dynamics between steps.
 
 #### Quartz crystal
 
@@ -740,7 +752,7 @@ responses without refactoring the circuit. A DC-driven circuit with one free
 storage state uses a scalar exponential. Coupled storage and supported sine,
 AM, sampled, or piecewise periodic drives use the updated network transition.
 The conductance update also adjusts the effect of each piecewise waveform
-segment. Each piecewise source can span up to one period per step. Hybrid can
+segment and any complete periods within the step. Hybrid can
 resume from the accepted storage and source phase after a numerical step.
 Ill-conditioned updates, multiple changing resistances, and saturating
 windings in the same circuit use the numerical path.

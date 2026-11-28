@@ -2127,13 +2127,12 @@ fn analog_line_workloads() {
     }
 }
 
-fn analog_transformer_workloads(drive_kind: analog::Part) {
+fn analog_transformer_workloads(drive_kind: analog::Part, frequency: f64) {
     use analog::{Integration, Part, Solver};
 
     print_columns();
     let saturating = drive_kind != Part::DcRail;
     let triangular = drive_kind == Part::TriangleVoltage;
-    let frequency = if triangular { 25_000.0 } else { 19_000.0 };
     for stages in [1, 48, 192] {
         let mut circuit = Circuit::analog_circuit();
         let make = |part, point| Node::new(Kind::Analog(part), point, "");
@@ -2185,7 +2184,9 @@ fn analog_transformer_workloads(drive_kind: analog::Part) {
         ] {
             let mut settings = circuit.analog.unwrap();
             settings.integration = integration;
-            let prefix = if triangular {
+            let prefix = if triangular && frequency > 25_000.0 {
+                "fast-triangle-transformer"
+            } else if triangular {
                 "triangle-transformer"
             } else if saturating {
                 "saturating-transformer"
@@ -2526,15 +2527,19 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-transformer") {
-        analog_transformer_workloads(analog::Part::DcRail);
+        analog_transformer_workloads(analog::Part::DcRail, 0.0);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-saturating-transformer") {
-        analog_transformer_workloads(analog::Part::AcRail);
+        analog_transformer_workloads(analog::Part::AcRail, 19_000.0);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-triangle-transformer") {
-        analog_transformer_workloads(analog::Part::TriangleVoltage);
+        analog_transformer_workloads(analog::Part::TriangleVoltage, 25_000.0);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-fast-triangle-transformer") {
+        analog_transformer_workloads(analog::Part::TriangleVoltage, 800_000.0);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-crystal") {

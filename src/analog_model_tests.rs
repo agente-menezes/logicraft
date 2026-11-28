@@ -2670,11 +2670,15 @@ fn hybrid_variable_resistors_follow_their_sampled_state_and_exact_rc_response() 
 
 #[test]
 fn hybrid_variable_resistors_integrate_two_poles_with_sine_and_triangle_drives() {
-    for waveform in [Part::AcRail, Part::TriangleVoltage] {
+    for (waveform, frequency) in [
+        (Part::AcRail, 19_000.0),
+        (Part::TriangleVoltage, 19_000.0),
+        (Part::TriangleVoltage, 800_000.0),
+    ] {
         let second = Point(220, 0);
-        let frequency = 19_000.0;
+        let phase_offset = if frequency == 800_000.0 { 0.5 } else { 0.0 };
         let source = |time: f64| {
-            let phase = (frequency * time).rem_euclid(1.0);
+            let phase = (frequency * time + phase_offset).rem_euclid(1.0);
             3.0 + 2.0
                 * if waveform == Part::AcRail {
                     (TAU * phase).sin()
@@ -2690,6 +2694,7 @@ fn hybrid_variable_resistors_integrate_two_poles_with_sine_and_triangle_drives()
             };
             input.analog.set_frequency(frequency);
             input.analog.set_extra(waveform, 0, 3.0);
+            input.analog.set_extra(waveform, 1, phase_offset * 360.0);
             let rating = if kind == Part::Lamp { 5.0 } else { 10.0 };
             let mut device = valued(kind, &[INPUT, OUTPUT], rating);
             if kind == Part::Lamp {
