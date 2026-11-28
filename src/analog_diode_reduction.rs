@@ -7,9 +7,90 @@ pub(super) struct Reduction {
     diode: usize,
     model: Option<usize>,
     factor: Lu,
-    response: Vec<f64>,
+    response: Response,
     resistance: f64,
     accepted: Option<semiconductor_solver::DiodeSample>,
+}
+
+enum Response {
+    Dense(Vec<f64>),
+    Sparse(Vec<(usize, f64)>),
+}
+
+impl Response {
+    fn new(values: Vec<f64>) -> Self {
+        let nonzero = values.iter().filter(|&&value| value != 0.0).count();
+        if nonzero < values.len() / 2 {
+            Self::Sparse(
+                values
+                    .into_iter()
+                    .enumerate()
+                    .filter(|&(_, value)| value != 0.0)
+                    .collect(),
+            )
+        } else {
+            Self::Dense(values)
+        }
+    }
+
+    fn apply(&self, candidate: &mut [f64], current: f64) {
+        match self {
+            Self::Dense(response) => {
+                for (value, &response) in candidate.iter_mut().zip(response) {
+                    *value = (-current).mul_add(response, *value);
+                }
+            }
+            Self::Sparse(response) => {
+                for &(index, response) in response {
+                    candidate[index] = (-current).mul_add(response, candidate[index]);
+                }
+            }
+        }
+    }
+
+    fn refine(&self, candidate: &mut [f64], correction: &mut [f64], current: f64) {
+        match self {
+            Self::Dense(response) => {
+                for ((value, &delta), &response) in
+                    candidate.iter_mut().zip(correction.iter()).zip(response)
+                {
+                    *value += (-current).mul_add(response, delta);
+                }
+            }
+            Self::Sparse(response) => {
+                for &(index, response) in response {
+                    correction[index] = (-current).mul_add(response, correction[index]);
+                }
+                for (value, &delta) in candidate.iter_mut().zip(correction.iter()) {
+                    *value += delta;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::Response;
+
+    #[test]
+    fn sparse_refinement_corrects_variables_outside_the_diode_response() {
+        let coefficients = vec![0.0, 0.5, 0.0, 0.0, 0.0, -3.0, 0.0, 0.0];
+        let dense = Response::Dense(coefficients.clone());
+        let sparse = Response::new(coefficients);
+        assert!(matches!(sparse, Response::Sparse(_)));
+        let mut expected = [2.0; 8];
+        let mut actual = expected;
+        dense.apply(&mut expected, 4.0);
+        sparse.apply(&mut actual, 4.0);
+        assert_eq!(actual, expected);
+
+        let mut correction = [0.25; 8];
+        dense.refine(&mut expected, &mut correction, -5.0);
+        sparse.refine(&mut actual, &mut correction, -5.0);
+        assert_eq!(actual, expected);
+        assert_eq!(actual[0], 2.25);
+    }
 }
 
 impl Reduction {
@@ -66,7 +147,7 @@ impl Reduction {
             diode,
             model,
             factor,
-            response,
+            response: Response::new(response),
             resistance,
             accepted: None,
         })
@@ -163,9 +244,10 @@ impl Reduction {
         let junction_current = port.load_current;
         let expected_voltage = (-loaded_resistance).mul_add(junction_current, loaded_voltage);
         let current = conductance.mul_add(expected_voltage, junction_current);
-        for (value, &response) in candidate.iter_mut().zip(&self.response) {
-            *value = (-current).mul_add(response, *value);
+        if !current.is_finite() {
+            return false;
         }
+        self.response.apply(candidate, current);
 
         for attempt in 0..=2 {
             let voltage = difference(branch.terminals, candidate);
@@ -245,13 +327,10 @@ impl Reduction {
             // Apply its rank-one correction using the same unit-current response.
             let delta_voltage = difference(branch.terminals, correction);
             let delta_current = slope / self.resistance.mul_add(slope, 1.0) * delta_voltage;
-            for ((value, &delta), &response) in candidate
-                .iter_mut()
-                .zip(correction.iter())
-                .zip(&self.response)
-            {
-                *value += (-delta_current).mul_add(response, delta);
+            if !delta_current.is_finite() {
+                return false;
             }
+            self.response.refine(candidate, correction, delta_current);
         }
         false
     }

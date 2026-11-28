@@ -545,7 +545,7 @@ fn analog_workloads(compare_diode_reduction: bool) {
     }
 }
 
-fn analog_junction_workloads(part: analog::Part) {
+fn analog_junction_workloads(part: analog::Part, isolated_loads: bool) {
     use analog::semiconductor::{Family, Model, Preset, Settings};
     use analog::{Integration, Part, Solver};
     use std::f64::consts::TAU;
@@ -595,6 +595,16 @@ fn analog_junction_workloads(part: analog::Part) {
             device,
             Node::new(Kind::Analog(Part::Ground), point(stages + 1), ""),
         ]);
+        if isolated_loads {
+            for index in 0..48 {
+                let at = Point(0, 80 * (index + 1));
+                let mut rail = Node::new(Kind::Analog(Part::DcRail), at, "");
+                rail.analog.set_value(Part::DcRail, 2.0);
+                let resistor = Node::new(Kind::Analog(Part::Resistor), at, "");
+                let ground = Node::new(Kind::Analog(Part::Ground), at + Point(80, 0), "");
+                circuit.nodes.extend([rail, resistor, ground]);
+            }
+        }
         for (integration, label) in [
             (Integration::Trapezoidal, "trap"),
             (Integration::ExactRcRl, "hybrid"),
@@ -603,7 +613,8 @@ fn analog_junction_workloads(part: analog::Part) {
                 integration,
                 ..circuit.analog.unwrap()
             };
-            let name = format!("{family}-{stages}-{label}");
+            let suffix = if isolated_loads { "-isolated-loads" } else { "" };
+            let name = format!("{family}-{stages}-{label}{suffix}");
             let setup = || Solver::new(black_box(&circuit), settings);
             let mut solver = setup();
             let dt = settings.step();
@@ -2491,16 +2502,20 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-varactor") {
-        analog_junction_workloads(analog::Part::Varactor);
+        analog_junction_workloads(analog::Part::Varactor, false);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-junction-load-line") {
-        analog_junction_workloads(analog::Part::Zener);
-        analog_junction_workloads(analog::Part::TunnelDiode);
+        analog_junction_workloads(analog::Part::Zener, false);
+        analog_junction_workloads(analog::Part::TunnelDiode, false);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-configurable-diode") {
-        analog_junction_workloads(analog::Part::ConfigurableDiode);
+        analog_junction_workloads(analog::Part::ConfigurableDiode, false);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-configurable-diode-isolated-loads") {
+        analog_junction_workloads(analog::Part::ConfigurableDiode, true);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-newton-reduction") {

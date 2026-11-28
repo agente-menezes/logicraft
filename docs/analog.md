@@ -215,6 +215,15 @@ The 96-resistor timings overlapped. Reported peak waveform errors matched
 in all six configurations, and the charge-history test verifies the
 handoff under both companion methods and across a solver rebuild.
 
+The rank-one update can store the unit-current response sparsely and skip
+variables with exactly zero response. Refinement still applies the base
+circuit correction to every variable. The
+`--analog-configurable-diode-isolated-loads` benchmark adds 48 independent
+resistive loads. Compared with `ed40dc0` on Apple silicon, the one-feed
+Hybrid fixture went from 2.45 to 2.40 µs per step. Timing shifts across the
+isolated and original fixtures were below 3%, and their reported peak
+waveform errors matched.
+
 #### Reduced Newton systems
 
 For several nonlinear ports, Hybrid factors the unchanged linear block once.
