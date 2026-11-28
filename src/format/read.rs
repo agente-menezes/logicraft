@@ -145,25 +145,47 @@ fn real_array<const N: usize>(value: Value) -> Option<[f64; N]> {
     Some(numbers)
 }
 
+impl<Effects: TryFrom<u64>> ModelHeader<Effects> {
+    fn read(model: &mut Members<'_>, version_expected: &str) -> Result<Option<Self>, String> {
+        if model.unsigned("version")? != Some(MODEL_VERSION) {
+            return model.fail("version", version_expected);
+        }
+        let source = model.narrow_unsigned("source")?;
+        let revision = model.narrow_unsigned("revision")?;
+        let effects = model.narrow_unsigned("effects")?;
+        let custom = model.boolean("custom")?;
+        Ok(match (source, revision, effects, custom) {
+            (Some(source), Some(revision), Some(effects), Some(custom)) => Some(Self {
+                source,
+                revision,
+                effects,
+                custom,
+            }),
+            _ => None,
+        })
+    }
+}
+
 fn read_op_amp(
     map: Map<String, Value>,
     owner: &str,
 ) -> Result<crate::analog::op_amp::OpAmpSettings, String> {
     use crate::analog::op_amp::{Encoding, OpAmpSettings};
     let mut model = Members { map, owner };
-    if model.unsigned("version")? != Some(1) {
-        return model.fail("version", "1 for a configurable op-amp model");
-    }
-    let source = model.narrow_unsigned("source")?;
-    let revision = model.narrow_unsigned("revision")?;
-    let effects = model.narrow_unsigned("effects")?;
-    let custom = model.boolean("custom")?;
+    let header = ModelHeader::read(&mut model, "1 for a configurable op-amp model")?;
     let values = model.take("values").and_then(real_array);
     let common_mode_headroom = model.optional_real_array("commonModeHeadroom", "two numbers")?;
     let dynamics = model.optional_real_array("dynamics", "three numbers")?;
     model.finish()?;
-    let (Some(source), Some(revision), Some(effects), Some(custom), Some(values)) =
-        (source, revision, effects, custom, values)
+    let (
+        Some(ModelHeader {
+            source,
+            revision,
+            effects,
+            custom,
+        }),
+        Some(values),
+    ) = (header, values)
     else {
         return model.fail("opAmp", "a complete configurable op-amp model");
     };
@@ -188,13 +210,7 @@ fn read_semiconductor(
 ) -> Result<crate::analog::semiconductor::Settings, String> {
     use crate::analog::semiconductor::{Encoding, Settings};
     let mut model = Members { map, owner };
-    if model.unsigned("version")? != Some(1) {
-        return model.fail("version", "1 for a semiconductor model");
-    }
-    let source = model.narrow_unsigned("source")?;
-    let revision = model.narrow_unsigned("revision")?;
-    let effects = model.narrow_unsigned("effects")?;
-    let custom = model.boolean("custom")?;
+    let header = ModelHeader::read(&mut model, "1 for a semiconductor model")?;
     let negative = model.boolean("negative")?;
     let values = model.take("values").and_then(|value| {
         value
@@ -203,8 +219,16 @@ fn read_semiconductor(
             .map(Value::as_f64)
             .collect::<Option<Vec<_>>>()
     });
-    let (Some(source), Some(revision), Some(effects), Some(custom), Some(negative), Some(values)) =
-        (source, revision, effects, custom, negative, values)
+    let (
+        Some(ModelHeader {
+            source,
+            revision,
+            effects,
+            custom,
+        }),
+        Some(negative),
+        Some(values),
+    ) = (header, negative, values)
     else {
         return model.fail("semiconductor", "a complete semiconductor model");
     };

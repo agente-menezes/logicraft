@@ -37,6 +37,16 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 type Object = Vec<(&'static str, Value)>;
 
+/// Fields shared by the two versioned device-model payloads.
+struct ModelHeader<Effects> {
+    source: u32,
+    revision: u16,
+    effects: Effects,
+    custom: bool,
+}
+
+const MODEL_VERSION: u64 = 1;
+
 // ---------------------------------------------------------------------------
 // Kind identifiers
 // ---------------------------------------------------------------------------
