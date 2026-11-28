@@ -28,14 +28,15 @@ pub fn parse(text: &str) -> Result<(Circuit, Report), String> {
         facing: 0,
     };
     let mut header = false;
+    let mut tokens = Vec::new();
     for line in text.lines() {
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        let Some(&kind) = tokens.first() else {
+        let mut words = line.split_whitespace();
+        let Some(kind) = words.next() else {
             continue;
         };
         if kind == "$" {
             header = true;
-            if let Some(step) = tokens.get(2).and_then(|token| token.parse::<f64>().ok())
+            if let Some(step) = words.nth(1).and_then(|token| token.parse::<f64>().ok())
                 && step.is_finite()
                 && step > 0.0
             {
@@ -57,7 +58,9 @@ pub fn parse(text: &str) -> Result<(Circuit, Report), String> {
         if reader.circuit.nodes.len() + reader.circuit.wires.len() >= MAX_ELEMENTS {
             return Err("The circuit has too many elements.".into());
         }
-        reader.element(kind, &tokens[1..])?;
+        tokens.clear();
+        tokens.extend(words);
+        reader.element(kind, &tokens)?;
     }
     if !header {
         return Err("This file is not a CircuitJS1 text export.".into());
@@ -184,7 +187,7 @@ impl Reader {
             let value = token
                 .parse::<i64>()
                 .ok()
-                .filter(|value| value.abs() <= MAX_COORDINATE)
+                .filter(|value| (-MAX_COORDINATE..=MAX_COORDINATE).contains(value))
                 .ok_or_else(|| format!("Invalid coordinates on a “{kind}” element."))?;
             *slot = scale(value);
         }
@@ -595,6 +598,10 @@ mod tests {
             ("$ 1 5e-6\nr 0 0 64", "incomplete"),
             ("$ 1 5e-6\nr 0 0 x 0 0 100", "Invalid coordinates"),
             ("$ 1 5e-6\nr 0 0 99999999999 0 0 100", "Invalid coordinates"),
+            (
+                "$ 1 5e-6\nr -9223372036854775808 0 64 0 0 100",
+                "Invalid coordinates",
+            ),
             ("$ 1 5e-6\nr 0 0 64 0 q 100", "Invalid flags"),
         ] {
             let error = parse(text).err().unwrap_or_else(|| panic!("{text}"));
