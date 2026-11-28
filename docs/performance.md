@@ -1,10 +1,10 @@
 # Solver performance
 
-These measurements use the public `v0.1.0-alpha.1` source on an Apple M1 Pro, macOS 27.2.1, and Rust 1.99.0. Each Logicraft timing is the median of nine optimized runs. The headless benchmarks time steady simulation separately from setup and omit UI drawing and wall-clock pacing.
+The **Analog** and **Digital** sections record measurements from the public `v0.1.0-alpha.1` source on an Apple M1 Pro, macOS 27.2.1, and Rust 1.99.0. Each Logicraft timing is the median of nine optimized runs. The headless benchmarks time steady simulation separately from setup and omit UI drawing and wall-clock pacing.
 
 ## Analog
 
-On supported topologies, **Solver → Hybrid** integrates the modeled response analytically, reduces nonlinear junctions to small load-line problems, and reuses factorizations across steps. The solver checks candidate solutions and falls back to numerical integration when the circuit or result requires it. [Solver design and supported cases](analog.md#hybrid-nonlinear-solving)
+On supported topologies, **Hybrid** integrates the modeled response analytically, reduces nonlinear junctions to small load-line problems, and reuses factorizations across steps. The solver checks candidate solutions and falls back to numerical integration when the circuit or result requires it. [Solver design and supported cases](analog.md#hybrid-nonlinear-solving)
 
 Each fixture below has 384 feed resistors. Both modes use the same circuit and time step.
 
@@ -35,7 +35,7 @@ cargo bench --locked --bench execution -- --analog-speed
 
 ## Digital
 
-Dirty scheduling propagates changes through affected components and nets. The optional combinational plan evaluates eligible logic regions in dependency order. On the imported **Crazy Small CPU** example, the Dirty kernel replayed a settled clock edge in 1.32 µs versus 23.41 µs with Full Scan, an approximately 18× speedup. The Dirty worker reached 338 kHz in the separate unpaced run with snapshot sampling. [Digital kernels and benchmark](simulation-kernels.md#crazy-small-cpu)
+Dirty scheduling propagates changes through affected components and nets. The optional combinational plan evaluates eligible logic regions in dependency order. In the Alpha 1 measurement on the imported **Crazy Small CPU** example, the Dirty kernel replayed a settled clock edge in 1.32 µs versus 23.41 µs with Full Scan, an approximately 18× speedup. The Dirty worker reached 338 kHz in the separate unpaced run with snapshot sampling. [Digital kernels and benchmark](simulation-kernels.md#crazy-small-cpu)
 
 A headless run in Digital itself on the same host took 1.18 µs per settled edge. It used the installed Digital build `5e3e6e4` on OpenJDK 27.0.1.1. For each replay a fresh model was initialized, the clock output was set high and low for 729 cycles with one `Model.doStep()` call per edge, and an in-memory terminal checked that the result contained `6765`. The median uses nine runs after 30 JVM warm-up replays. The nine-run ranges were 1.16–1.99 µs for Digital and 1.31–1.42 µs for Logicraft Dirty. [Digital upstream](https://github.com/hneemann/Digital)
 
@@ -62,7 +62,7 @@ The Dirty scheduler now resolves ordinary single-driver nets directly. Matching-
 
 Crazy Small CPU times are the median of three run medians, each based on nine replays. The Java runner uses Digital `5e3e6e4` and OpenJDK 27.0.1.1. Both replay the original example’s 729 clock cycles and check the terminal result `6765`. A separate set of three paired runs against Digital v0.31 used the byte-identical example and measured 1.231 µs per edge for Digital and 1.103 µs for Logicraft Dirty. [Digital v0.31](https://github.com/hneemann/Digital/releases/tag/v0.31)
 
-The chain tests check every output against the expected Boolean result before timing. Both engines change the same inputs, settle, and read every output for 4,096 updates per run. Digital uses prebound output values. Logicraft’s existing benchmark looks up each output by schematic coordinate, so this test includes that lookup cost. Logicraft Planned is selected under **View options → Execution kernel**. [Benchmark harness](../benches/execution.rs)
+The chain tests check every output against the expected Boolean result before timing. Both engines change the same inputs, settle, and read every output for 4,096 updates per run. Digital uses prebound output values. Logicraft’s existing benchmark looks up each output by schematic coordinate, so this test includes that lookup cost. The headless harness runs each kernel directly. The equivalent app label for `Planned` is **Combinational plan**. [Simulation settings](user-guide.md#configure-simulation) · [Benchmark harness](../benches/execution.rs)
 
 ```sh
 DIGITAL_EXAMPLES=/Applications/Digital/examples cargo bench --locked --bench execution -- --crazy-small-cpu

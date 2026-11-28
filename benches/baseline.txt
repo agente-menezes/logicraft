@@ -1,6 +1,8 @@
 Logicraft Simulate baseline, 2026-11-23
 
-Run from app/
+Historical snapshot. Kernel naming and current benchmark entry points are documented in docs/simulation-kernels.md.
+
+Run from the repository root
     cargo bench --locked --bench execution
 
 Apple M1 Pro (MacBookPro18,3), macOS 27.2.1 (26B131), aarch64-apple-darwin

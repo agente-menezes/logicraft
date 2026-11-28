@@ -1,8 +1,14 @@
 # Simulation kernels
 
-Logicraft uses three kernels to propagate signals between runtime events.
-Choose one under **View options → Execution kernel**. Dirty scheduling is
-the default. Full scan remains the reference for checking the two Execute kernels.
+Logicraft uses three digital kernels to propagate signals between runtime events.
+
+| Label in Simulation settings | Benchmark name | Use |
+| --- | --- | --- |
+| **Changed signals** | `Dirty` | Default in the desktop app. Visits components affected by changes. |
+| **Combinational plan** | `Planned` | Runs eligible gate regions in dependency order and uses dirty scheduling elsewhere. |
+| **Full scan** | `FullScan` | Reference kernel that visits every component on each pass. |
+
+Choose a kernel under **Execution kernel** on the **Solver** tab of the toolbar’s **Solver** panel. [Simulation settings](user-guide.md#configure-simulation)
 
 ## Shared netlist and timing
 
@@ -38,7 +44,8 @@ pin or wire and choose **Add to timing view** to capture that instance's net,
 including inside subcircuits. Adding channels starts a fresh live capture. Circuit
 edits clear custom channels because their points may refer to different nets
 after rebuilding. Frozen captures carry their own labels. VCD uses elapsed
-simulation time; the timeline and CSV retain their update indices.
+simulation time when timestamps are available. The horizontal axis can also
+show update order.
 
 ## Full scan
 
@@ -58,8 +65,10 @@ explicit.
 
 The dirty scheduler stores reverse dependencies for each net and caches the
 last output of each driver. An external source change queues its component.
-A delta evaluates the queued components, gathers the nets they drive, and
-resolves each gathered net from all its cached drivers in circuit order. A net
+A delta evaluates the queued components and gathers the nets they drive. A
+single-driver net with matching widths and no pulls takes that driver’s value
+directly. An unchanged direct net skips the resolution queue. Other nets
+resolve their cached drivers in circuit order. A net
 whose resolved value changes queues its readers for the next delta.
 Scheduler initialization seeds the work queues. After reaching the oscillation
 limit, the scheduler also reseeds them for the next update.
@@ -84,13 +93,12 @@ When a boundary net changes, the dirty scheduler queues the region. After
 delta propagation finishes, the region runs once in topological order, writing
 each result directly to its single-driver net and updating its cached output.
 A later gate can read that result in the same pass. The current implementation
-still publishes the resulting internal net values. The whole-subcircuit design
-extends this approach by defining observability at the box boundary.
-[Execute mode design](execute-mode.md)
+still publishes the resulting internal net values. The proposed whole-subcircuit design defines observability at the box boundary.
+[Subcircuit execution design](execute-mode.md)
 
 ## Verification
 
-From `app/`, run `cargo bench --locked --bench execution` to compare all
+From the repository root, run `cargo bench --locked --bench execution` to compare all
 three kernels. The harness checks expected outputs before timing, measures
 startup separately, and includes a deadline-driven UART replay. Simulator tests
 also compare settled nets and state across kernels and exercise a derived clock
@@ -104,7 +112,7 @@ written to the host file.
 
 ### Crazy Small CPU
 
-With Digital installed, run the following from `app/`. The replay checks that
+With Digital installed, run the following from the repository root. The replay checks that
 the terminal prints `6765` after 729 cycles. A separate one-second run measures
 full clock cycles per second on the background worker with snapshot sampling.
 Set `CPU_CLOCK_HZ=10000` to override the original maximum-speed clock and
@@ -121,7 +129,7 @@ DIGITAL_EXAMPLES=/Applications/Digital/examples cargo bench --locked --bench exe
 | Dirty scheduling | 1.53 µs | 298.21 kHz | 9.99 kHz |
 | Combinational plan | 1.54 µs | 294.09 kHz | 9.92 kHz |
 
-These optimized-build measurements were taken on Apple silicon on macOS.
+These historical optimized-build measurements were taken on Apple silicon on macOS. Later measurements include the direct-net optimization and an external Digital comparison. [Solver performance](performance.md#head-to-head-development-measurements)
 The macOS sampling profiler placed the busy worker stacks in gate evaluation
 and net resolution. Dirty scheduling visits only affected components and nets.
 At 10 kHz the background worker processed edges without reporting a clock

@@ -1,6 +1,6 @@
 # File format
 
-Logicraft saves digital and analog circuits in one JSON format with the `.logicraft` extension. Circuits from Digital, Logisim-evolution and CircuitJS1 are imported: an import opens as an untitled circuit with a report of what was not carried over, and is saved in the native format.
+Logicraft saves digital and analog circuits as `.logicraft` JSON. Use **File → Open…** for native documents and **File → Import…** for Digital, Logisim-evolution, or CircuitJS1 files. An import opens as an untitled circuit. If the conversion reports omissions, Logicraft shows an import report. Save the untitled circuit to keep a native copy.
 
 - Reader and writer: [`src/format.rs`](../src/format.rs), [`src/format/`](../src/format)
 - Format detection and importers: [`src/import.rs`](../src/import.rs), [`src/import/`](../src/import)
@@ -14,17 +14,22 @@ Logicraft saves digital and analog circuits in one JSON format with the `.logicr
   "domain": "digital",
   "components": [
     { "kind": "input", "at": [0, 0], "label": "A", "initial": 1 },
-    { "kind": "and", "at": [200, 120], "inputs": 3 },
-    { "kind": "subcircuit", "at": [400, 0], "definition": "Counter" }
+    { "kind": "subcircuit", "at": [60, 0], "definition": "Inverter" },
+    { "kind": "output", "at": [180, 0], "label": "Y" }
   ],
   "wires": [
-    [0, 0, 60, 0]
+    [0, 0, 60, 0],
+    [120, 0, 180, 0]
   ],
   "definitions": {
-    "Counter": {
-      "symbol": { "layout": "dil", "width": 5, "pinCount": 16 },
-      "components": [],
-      "wires": []
+    "Inverter": {
+      "symbol": { "layout": "default", "width": 3 },
+      "components": [
+        { "kind": "input", "at": [0, 0], "label": "A" },
+        { "kind": "not", "at": [40, 0] },
+        { "kind": "output", "at": [120, 0], "label": "Y" }
+      ],
+      "wires": [[0, 0, 40, 0], [80, 0, 120, 0]]
     }
   }
 }
@@ -36,11 +41,11 @@ Logicraft saves digital and analog circuits in one JSON format with the `.logicr
 | --- | --- |
 | `format` | Always `"logicraft"`. |
 | `version` | Schema version, currently `1`. A higher version is rejected. |
-| `domain` | `"digital"` or `"analog"`. One simulator runs each circuit; mixed-signal circuits are not supported. |
-| `simulation` | Analog only. Stores `stepNs` (1 to 10,000,000 ns, default 5,000 ns) and `integration` (`"trapezoidal"`, `"backwardEuler"`, or `"exactRcRl"`). |
+| `domain` | `"digital"` or `"analog"`. Each circuit uses one simulation domain. Mixed-signal circuits are not supported. |
+| `simulation` | Analog only. Stores `stepNs` (1 to 10,000,000 ns, default 5,000 ns) and `integration` (`"trapezoidal"`, `"backwardEuler"`, or `"exactRcRl"` for **Hybrid**). Digital execution kernel selection is a session setting. |
 | `symbol` | How the circuit is drawn as a subcircuit: `generic`, `layout` (`default`, `simple`, `dil`, `custom`), `width`, `pinCount`, `pinSpacing`, and `pins` (label → offset) for the custom layout. |
-| `components` | One object per line. |
-| `wires` | One `[x1, y1, x2, y2]` segment per line. |
+| `components` | Array of component objects. The writer emits one object per line. |
+| `wires` | Array of `[x1, y1, x2, y2]` segments. The writer emits one segment per line. |
 | `definitions` | Embedded subcircuits by name. Each has `symbol`, `components` and `wires`. Definitions refer to each other by name. |
 
 ### Components
@@ -48,7 +53,7 @@ Logicraft saves digital and analog circuits in one JSON format with the `.logicr
 A component stores `kind`, `at`, and the properties that differ from the defaults of its kind. A default component is `{ "kind": "and", "at": [0, 0] }`.
 
 - `kind` is the lower-camel-case name of the component, such as `jkFlipFlop`, `sevenSegment` or `analog.resistor`.
-- Coordinates are integers on a 20-unit grid, within ±10 000 000.
+- Coordinates are integers within ±10,000,000. The editor snaps to a 20-unit grid. The format also accepts off-grid positions.
 - A subcircuit has exactly one of `builtin` (a 74xx chip number), `definition` (a name in `definitions`) or `file` (a `.logicraft` path relative to the referring file).
 - A multi-throw analog switch stores its contact count as `throws` when it is not 2.
 - A configurable op-amp with settings beyond the Ideal default stores its
@@ -86,7 +91,7 @@ A component stores `kind`, `at`, and the properties that differ from the default
 | --- | --- |
 | Unknown member or component kind | Error naming the member and component. |
 | Wrong value type, unknown enumeration value | Error. |
-| Number outside a property's range | Clamped into the range. |
+| Out-of-range value for a clamped property, such as bus width or `stepNs` | Clamped into the property range. Invalid coordinates and model parameters are rejected. |
 | Subcircuit that is missing, cyclic or invalid | The component stays, marked unsupported, and keeps its reference when saved. |
 | File over 64 MiB, or not UTF-8 | Error. |
 | Nesting deeper than 32 subcircuits | Error on the component. |
@@ -104,14 +109,14 @@ Spellings written by earlier builds of version 1 are still read: `"element": "Dr
 
 ## Importers
 
-Files are identified by content: a JSON object is native, an XML root of `circuit`, `fsm` or `project` selects Digital, a Digital state machine or Logisim-evolution, and a first line starting with `$ ` selects CircuitJS1. The extension decides only when the content is empty or ambiguous.
+Logicraft identifies a JSON object as native and uses the XML roots `circuit`, `fsm` and `project` for Digital circuits, Digital state machines and Logisim-evolution. A leading `$ ` options line identifies CircuitJS1 text. The `.logicraft`, `.dig`, `.fsm`, and `.circ` extensions provide a fallback when the content does not identify the format.
 
 ### Digital (`.dig`, `.fsm`)
 
 - Reads the version-1 and version-2 XML structure. [MECHANICS.md](../MECHANICS.md) lists the component rules.
 - Referenced `.dig` files, including those of a Digital installation, become embedded definitions.
 - Test-case vectors are kept as `testData`.
-- Dropped and reported: properties the model does not represent, custom symbol drawings (pin positions are kept), and unknown components, which stay as inert placeholders.
+- Unsupported properties and custom symbol drawings are reported. The importer keeps custom pin positions and can retain unknown components as inert placeholders.
 - Circuits that earlier Logicraft versions saved in this encoding, digital or analog, are read by the same importer.
 
 ### Logisim-evolution (`.circ`)
@@ -127,25 +132,15 @@ Files are identified by content: a JSON object is native, an XML root of `circui
 
 - Covered: wires, grounds, resistors, capacitors, inductors, voltage sources and rails (DC, AC, square; triangle, sawtooth and pulse for two-terminal sources), adjustable rails, sweeps, current sources, switches, switches with 2 to 10 throws, diodes, Zener diodes, LEDs, bipolar transistors, MOSFETs, op-amps, potentiometers, outputs, probes and text.
 - Coordinates scale from the 16-unit grid by 1.25. Long component spans are shortened to native symbols and the remainder becomes wire.
-- The 28 shipped analog examples are reproduced component for component from their CircuitJS1 sources.
-- Reported: logic elements, named diode models (replaced by the default diode), and all other element types. Of the 337 text circuits shipped with CircuitJS1, 138 import with an empty report.
+- The [bundled analog examples](../examples/analog/README.md) document their CircuitJS1 sources.
+- Logicraft reports skipped logic and other unsupported element types. Named diode models are reported and replaced by the default diode. To measure coverage of a local CircuitJS1 example set, run the importer test with `CIRCUITJS_EXAMPLES` pointing to its folder and `LOGICRAFT_IMPORT_AUDIT=1`. [Coverage test](../src/import/circuitjs.rs)
 - XML exports (`<cir>`) are rejected.
 
-## Decisions
+## Editing imported circuits
 
-| Decision | Choice | Reason |
-| --- | --- | --- |
-| Encoding | JSON | Requested. |
-| Component schema | Difference from per-kind defaults | Small files, one generic codec, a round-trip test over every property of every kind. |
-| Out-of-range numbers | Clamp | The editor's ranges can widen without making saved files unreadable. |
-| Subcircuit storage | Embedded definitions plus external `.logicraft` references | A Logisim project holds several circuits; an import must be self-contained. |
-| Embedded definition editing | **Open definition** opens an untitled copy | Editing in place is not implemented. |
-| Previous `.logicraft` files | Read through the Digital importer | The encodings are identical; detection is one root-element check. |
-| Export to other formats | None | Other formats are import-only. |
-| Logisim variant | Logisim-evolution only | Requested. |
+An imported circuit starts unmodified. Closing it without saving leaves the
+source file intact. Logicraft saves conversions in its native format and
+does not export to Digital, Logisim-evolution, or CircuitJS1.
 
-## Limits
-
-- A circuit saved by Logicraft cannot be opened in Digital, Logisim-evolution or CircuitJS1.
-- The Logisim importer was verified against circuits written from Logisim-evolution's sources and against the two sample projects in its repository. No Logisim-evolution installation was available to compare simulation results.
-- An imported circuit is not marked as modified. Closing it without saving discards the conversion, not the source file.
+**Open definition** on an embedded subcircuit opens an untitled, editable
+copy of the definition. The parent circuit retains its embedded definition.

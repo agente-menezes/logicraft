@@ -9,10 +9,7 @@ primer](https://www.tek.com/en/documents/primer/oscilloscope-systems-and-control
 
 ## Available now
 
-1. Open either scope with **F6** and add the signals you want to inspect.
-   Analog traces come from the Inspector or wire menu. Digital traces include
-   built-in signal sources and net probes. The **Scope → Signals** menu hides
-   or shows traces.
+1. Click the toolbar’s **Scope** button or press **F6**. In an analog circuit, use **Add signal…** in the docked scope to browse voltages and currents in the Inspector’s **Signals** tab. You can also plot live measurements from the Inspector or right-click a wire and choose **Plot voltage in scope**. In a digital circuit, right-click a wire or pin and choose **Add to timing view**. The scope menu’s **Signals** submenu controls visibility of existing traces.
 2. Pick **Scope → Trigger settings…**. Live scrolls without a trigger, Auto returns to
    the rolling view after 350 ms without a new sweep, Normal holds the last
    sweep, and Single captures one new sweep after arming. Pick a rising,
@@ -22,9 +19,9 @@ primer](https://www.tek.com/en/documents/primer/oscilloscope-systems-and-control
 3. Compare sweeps at the orange **T** marker. Analog uses recorded simulation
    time, and digital can use simulation time or update order. Digital time
    view anchors the first complete record's time scale until the trigger is
-   reconfigured. Both scopes support zoom, freeze, A/B cursors, and CSV export.
-   The digital scope also exports VCD. In a triggered mode, exports include
-   the captured window.
+   reconfigured. Both scopes support zoom, freeze, and A/B cursors. The scope’s download
+   button offers **Export CSV…** and, in digital circuits, **Export VCD…**.
+   In a triggered mode, exports include the captured window.
 4. Pick **Scope → Persistence** to fade earlier waveforms over 750 ms or
    hold up to six. Live mode aligns history at the newest sample, and
    triggered modes align it at the trigger. Fading continues when you pause
@@ -38,11 +35,12 @@ primer](https://www.tek.com/en/documents/primer/oscilloscope-systems-and-control
    shows start, repeated start, stop, 7-bit address and direction, data, and
    ACK/NACK. SPI shows one 8-bit data lane with configurable sample edge,
    bit order and optional active-low select. Hover a decoded annotation or
-   click the decoder lane label to see the event list. Increase **History
-   depth** for longer transactions. [NXP I²C specification](https://www.nxp.com/docs/en/user-guide/UM10204.pdf)
+   click the decoder lane label to see the event list. **Scope → History
+   depth** defaults to 96 updates and supports up to 2,048 for longer
+   transactions. [NXP I²C specification](https://www.nxp.com/docs/en/user-guide/UM10204.pdf)
    · [Analog Devices logic analyzer tests](https://developer.analog.com/docs/scopy/latest/tests/plugins/m2k/logic_analyzer_tests.html)
 
-## Next stages
+## Proposed improvements
 
 | Stage | Work | Verification |
 | --- | --- | --- |

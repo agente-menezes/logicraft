@@ -1,7 +1,7 @@
 # Paused editor profile
 
-The native macOS release build was profiled on Apple silicon with simulation
-paused. A temporary driver panned the canvas or requested frames at the same
+This historical profile compares two optimized native macOS builds on Apple
+silicon with simulation paused. A temporary driver panned the canvas or requested frames at the same
 cadence in both builds. The large fixture had 4,096 gates, 4,096 wires, and one
 rectangle. The tab case kept 40 views of that same design open. The library
 case displayed the 74xx list, and the scope case displayed a paused digital
@@ -31,9 +31,7 @@ scenes also use indexed bounds for hit testing and drawing, and keep one
 mesh for the stationary portion of the navigation map. The library caches
 filtered results and creates row widgets only for the visible list area.
 
-Undo still retains 100 edits. It stores the changed spans of components,
-wires and document properties. Rectangle-only edits can create their undo
-entry directly from the previous rectangle. In the 100-edit fixture, the
+In the measured build, undo retained up to 100 edits and stored changed spans of components, wires, and document properties. The rectangle-only path created an undo entry from the previous rectangle. In the 100-edit fixture, the
 time to apply the local changes and submit the worker commands fell from
 29.5 ms to 0.053 ms. That timing excludes the worker's processing and the
 next paint. Scope and library repaint CPU remained close to their original

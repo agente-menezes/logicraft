@@ -4,7 +4,7 @@ Logicraft is a desktop schematic editor and simulator for learning, prototyping,
 
 Logicraft is built for fast simulation. On two published analog fixtures, its Hybrid solver cut step time by **179–183×** while keeping peak voltage error below **1 pV** against the fixture references. The digital engine skips unchanged logic so you can run and inspect larger circuits without repeatedly evaluating the entire design. [Benchmark results and methodology](docs/performance.md)
 
-> **First public alpha.** Expect bugs, gaps in the component library, and changes to the UI and file format. Keep copies of original designs and verify imported circuits before relying on their results. Each circuit is digital or analog. Mixed-signal co-simulation is outside the alpha's scope.
+> **Public alpha.** Expect bugs, gaps in the component library, and changes to the UI and file format. Keep copies of original designs and verify imported circuits before relying on their results. Each circuit is digital or analog. Mixed-signal co-simulation is outside the alpha's scope.
 
 > **AI development disclosure.** I use AI coding agents to develop Logicraft. I respect anyone who chooses to avoid software developed this way, and I want you to know how Logicraft was built before you decide whether to use it.
 
@@ -12,7 +12,7 @@ Logicraft is built for fast simulation. On two published analog fixtures, its Hy
 
 ## Solver speed and accuracy
 
-Choose **Solver → Hybrid** in analog projects. Hybrid uses closed-form stepping for supported dynamics and reduces selected nonlinear solves to smaller systems. It checks the results and falls back to numerical solving when needed. The digital engine uses dirty scheduling by default, with an optional preplanned path for eligible combinational logic. [Analog solver](docs/analog.md#hybrid-nonlinear-solving) · [Digital kernels](docs/simulation-kernels.md)
+For analog projects, open the toolbar’s **Solver** panel and select **Hybrid** under **Integration method**. Hybrid uses closed-form stepping for supported dynamics and reduces selected nonlinear solves to smaller systems. It checks the results and falls back to numerical solving when needed. For digital projects, **Changed signals** is the default. Choose **Combinational plan** in the same panel to evaluate eligible gate regions in dependency order. [Analog solver](docs/analog.md#hybrid-nonlinear-solving) · [Simulation settings](docs/user-guide.md#configure-simulation)
 
 | Analog benchmark | Trapezoidal | Hybrid | Speedup | Peak voltage error, Trapezoidal → Hybrid |
 | --- | ---: | ---: | ---: | ---: |
