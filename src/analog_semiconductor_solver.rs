@@ -1,6 +1,6 @@
 //! Modified nodal analysis for the shared configurable semiconductor models.
 use super::semiconductor::{Effect, Family, Model, Parameter, Settings};
-use super::transistors::Linearization;
+use super::transistors::{Linearization, limit_bipolar_bias, limit_polarized_junction};
 use super::{PORTS, Stamp, THERMAL_VOLTAGE, limit_forward};
 
 pub(super) struct Device {
@@ -99,39 +99,24 @@ impl Device {
     }
 
     fn limit(&self, mut target: [f64; 3], old: [f64; 3]) -> [f64; 3] {
-        let limit = |a: usize, b: usize, reverse: bool, saturation: f64, scale: f64| {
-            let sign = if reverse { -1.0 } else { 1.0 };
-            let next = sign * (target[a] - target[b]);
-            let previous = sign * (old[a] - old[b]);
-            sign * limit_forward(next, previous, saturation, scale)
-        };
+        let polarity = || if self.settings.negative() { -1.0 } else { 1.0 };
+        let saturation = || self.settings.value(Parameter::SaturationCurrent);
         match self.settings.family() {
             Family::Diode => {
                 let scale = THERMAL_VOLTAGE * self.settings.value(Parameter::Ideality);
-                let forward = limit(
-                    0,
-                    1,
-                    false,
-                    self.settings.value(Parameter::SaturationCurrent),
-                    scale,
-                );
+                let forward =
+                    limit_forward(target[0] - target[1], old[0] - old[1], saturation(), scale);
                 target[0] = target[1] + forward;
             }
             Family::Bjt => {
-                let reverse = self.settings.negative();
-                let saturation = self.settings.value(Parameter::SaturationCurrent);
-                let collector = limit(0, 1, reverse, saturation, THERMAL_VOLTAGE);
-                let emitter = limit(0, 2, reverse, saturation, THERMAL_VOLTAGE);
-                target[1] = target[0] - collector;
-                target[2] = target[0] - emitter;
+                return limit_bipolar_bias(target, old, polarity(), saturation());
             }
             Family::Mosfet if self.settings.enabled(Effect::BodyDiode) => {
-                let reverse = self.settings.negative();
-                let diode = limit(
-                    2,
-                    1,
-                    reverse,
-                    self.settings.value(Parameter::SaturationCurrent),
+                let diode = limit_polarized_junction(
+                    target[2] - target[1],
+                    old[2] - old[1],
+                    polarity(),
+                    saturation(),
                     self.settings.value(Parameter::Ideality) * THERMAL_VOLTAGE,
                 );
                 target[1] = target[2] - diode;

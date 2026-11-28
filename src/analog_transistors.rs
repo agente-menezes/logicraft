@@ -5,6 +5,35 @@ const BODY_SATURATION: f64 = 1.7143528192808883e-7;
 const JUNCTION_LEAKAGE: f64 = 1e-12;
 const CHANNEL_LEAKAGE: f64 = 1e-8;
 
+pub(super) fn limit_polarized_junction(
+    target: f64,
+    old: f64,
+    polarity: f64,
+    saturation: f64,
+    scale: f64,
+) -> f64 {
+    polarity * limit_forward(polarity * target, polarity * old, saturation, scale)
+}
+
+pub(super) fn limit_bipolar_bias(
+    target: [f64; 3],
+    old: [f64; 3],
+    polarity: f64,
+    saturation: f64,
+) -> [f64; 3] {
+    let [base, collector, emitter] = target;
+    let limit = |terminal, old_terminal| {
+        base - limit_polarized_junction(
+            base - terminal,
+            old[0] - old_terminal,
+            polarity,
+            saturation,
+            THERMAL_VOLTAGE,
+        )
+    };
+    [base, limit(collector, old[1]), limit(emitter, old[2])]
+}
+
 #[derive(Default)]
 pub(super) struct Linearization {
     current: [f64; 3],
@@ -111,39 +140,26 @@ impl Branch {
     }
 
     pub(super) fn limit_transistor(&self, target: [f64; 3], old: [f64; 3]) -> [f64; 3] {
-        let mut next = target;
         if self.kind.bipolar() {
-            let p = self.polarity();
-            for terminal in [1, 2] {
-                let next_v = p * (target[0] - target[terminal]);
-                let old_v = p * (old[0] - old[terminal]);
-                next[terminal] =
-                    target[0] - p * limit_forward(next_v, old_v, self.extra[0], THERMAL_VOLTAGE);
-            }
-        } else if self.kind == Part::Triode {
+            return limit_bipolar_bias(target, old, self.polarity(), self.extra[0]);
+        }
+        let mut next = target;
+        if self.kind == Part::Triode {
             for terminal in [0, 2] {
                 next[terminal] = target[terminal].clamp(old[terminal] - 0.5, old[terminal] + 0.5);
             }
-        } else if let Some([anode, cathode]) = self.jfet_gate() {
+        } else if let Some(([anode, cathode], terminal)) = self
+            .jfet_gate()
+            .map(|junction| (junction, 0))
+            .or_else(|| self.body_diode().map(|junction| (junction, 1)))
+        {
             let v = limit_forward(
                 target[anode] - target[cathode],
                 old[anode] - old[cathode],
                 BODY_SATURATION,
                 2.0 * THERMAL_VOLTAGE,
             );
-            next[0] = if anode == 0 {
-                target[2] + v
-            } else {
-                target[2] - v
-            };
-        } else if let Some([anode, cathode]) = self.body_diode() {
-            let v = limit_forward(
-                target[anode] - target[cathode],
-                old[anode] - old[cathode],
-                BODY_SATURATION,
-                2.0 * THERMAL_VOLTAGE,
-            );
-            next[1] = if anode == 1 {
+            next[terminal] = if anode == terminal {
                 target[2] + v
             } else {
                 target[2] - v

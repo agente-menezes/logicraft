@@ -857,8 +857,9 @@ fn exponential(voltage: f64, saturation: f64, scale: f64) -> (f64, f64) {
 }
 
 fn limit_forward(target: f64, old: f64, saturation: f64, scale: f64) -> f64 {
-    let critical = scale * (scale / (std::f64::consts::SQRT_2 * saturation)).ln();
-    if target > critical && target - old > 2.0 * scale {
+    if target - old > 2.0 * scale
+        && target > scale * (scale / (std::f64::consts::SQRT_2 * saturation)).ln()
+    {
         let old = old.max(0.0);
         old + scale * ((target - old) / scale).ln_1p()
     } else {
