@@ -77,10 +77,7 @@ impl RomImage {
                 ),
                 None => (1, word),
             };
-            let hex = word
-                .strip_prefix("0x")
-                .or_else(|| word.strip_prefix("0X"))
-                .unwrap_or(word);
+            let hex = crate::numeric::hex_digits(word).unwrap_or(word);
             let value = u64::from_str_radix(hex, 16)
                 .map_err(|_| "Enter hexadecimal words up to 64 bits.")?;
             image.push(count, value)?;

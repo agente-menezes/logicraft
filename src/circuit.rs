@@ -2659,17 +2659,4 @@ impl Circuit {
     }
 }
 
-pub fn number(text: &str) -> Option<u64> {
-    let text = text.trim();
-    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        u64::from_str_radix(hex, 16).ok()
-    } else if let Some(binary) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
-        u64::from_str_radix(binary, 2).ok()
-    } else if let Some(octal) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
-        u64::from_str_radix(octal, 8).ok()
-    } else {
-        text.parse()
-            .ok()
-            .or_else(|| text.parse::<i64>().ok().map(|v| v as u64))
-    }
-}
+pub use crate::numeric::number;

@@ -25,6 +25,8 @@ mod bounded_file;
 pub mod snapshot;
 pub mod workbench;
 
+mod numeric;
+
 internal! {
     analog;
     audio;

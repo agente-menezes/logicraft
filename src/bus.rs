@@ -117,11 +117,7 @@ fn parse_ports(text: &str) -> Result<Vec<BitRange>, &'static str> {
 fn integer(text: &str) -> Option<u8> {
     let text = text.trim();
     let text = text.strip_prefix('+').unwrap_or(text);
-    if let Some(hex) = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))
-        .or_else(|| text.strip_prefix('#'))
-    {
+    if let Some(hex) = crate::numeric::hex_digits(text).or_else(|| text.strip_prefix('#')) {
         u8::from_str_radix(hex, 16).ok()
     } else if text.len() > 1 && text.starts_with('0') {
         u8::from_str_radix(text, 8).ok()
