@@ -1,9 +1,9 @@
 //! Rust implementation of CircuitJS1's modified nodal analysis and transient
 //! companion models. See docs/analog.md for upstream references.
 
-use crate::circuit::connections::{NetGroups, NetPoints};
+use crate::circuit::connections::NetGroups;
 use crate::circuit::{Circuit, Kind, Node, Point, Wire};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 const MAX_UNKNOWNS: usize = 512;
@@ -44,6 +44,8 @@ mod parts;
 pub mod semiconductor;
 #[path = "analog_semiconductor_solver.rs"]
 mod semiconductor_solver;
+#[path = "analog_topology.rs"]
+mod topology;
 #[path = "analog_transistors.rs"]
 mod transistors;
 #[path = "analog_waveform.rs"]
@@ -987,128 +989,15 @@ impl Solver {
     }
 
     fn compile(&mut self, circuit: &Circuit) -> Result<(), &'static str> {
-        let mut points = NetPoints::new(1); // ID zero represents ground.
-        for wire in &circuit.wires {
-            points.intern(wire.0);
-            points.intern(wire.1);
-        }
-        let pins: Vec<[usize; PORTS]> = circuit
-            .nodes
-            .iter()
-            .map(|node| {
-                let mut ids = [0; PORTS];
-                for (id, (_, point)) in ids.iter_mut().zip(node.positioned_pins()) {
-                    *id = points.intern(point);
-                }
-                ids
-            })
-            .collect();
-        let (points, mut closure) = points.finish();
-        let mut ordered: Vec<_> = points.into_iter().collect();
-        ordered.sort_unstable_by_key(|&(point, _)| point);
-        let mut segments = HashSet::new();
-        for wire in &circuit.wires {
-            let (start, end) = (wire.0.min(wire.1), wire.0.max(wire.1));
-            let low = ordered.partition_point(|&(point, _)| point < start);
-            let high = ordered.partition_point(|&(point, _)| point <= end);
-            let mut previous: Option<usize> = None;
-            // Sorted points follow the segment in order, including vertical wires.
-            for &(point, id) in &ordered[low..high] {
-                if wire.contains(point) {
-                    if let Some(a) = previous {
-                        closure.join_lowest(a, id);
-                        segments.insert((a.min(id), a.max(id)));
-                    }
-                    previous = Some(id);
-                }
-            }
-        }
-        if circuit.nodes.iter().any(|node| {
-            node.kind == Kind::Analog(Part::ConfigurableOpAmp)
-                && node.analog.op_amp().requires_supplies()
-        }) {
-            let mut contacts = vec![0_u32; closure.len()];
-            for &id in pins.iter().flatten().filter(|&&id| id != 0) {
-                contacts[closure.root(id)] += 1;
-            }
-            for (node, ids) in circuit.nodes.iter().zip(&pins) {
-                if node.kind != Kind::Analog(Part::ConfigurableOpAmp)
-                    || !node.analog.op_amp().requires_supplies()
-                {
-                    continue;
-                }
-                for (index, diagnostic) in [
-                    (
-                        3,
-                        "Configurable op-amp requires a positive supply connection for the enabled effects.",
-                    ),
-                    (
-                        4,
-                        "Configurable op-amp requires a negative supply connection for the enabled effects.",
-                    ),
-                ] {
-                    if contacts[closure.root(ids[index])] == 1 {
-                        return Err(diagnostic);
-                    }
-                }
-            }
-        }
-        let mut grounds = HashSet::new();
-        let mut explicit_ground = false;
-        let mut rail = false;
-        let mut fallback = None;
-        for (node, pins) in circuit.nodes.iter().zip(&pins) {
-            let Kind::Analog(kind) = node.kind else {
-                continue;
-            };
-            explicit_ground |= kind == Part::Ground;
-            rail |= kind.is_voltage_source() && kind.terminals() == 1;
-            if kind == Part::Ground {
-                grounds.insert(pins[0]);
-                closure.join_lowest(0, pins[0]);
-            } else if kind.is_voltage_source() && kind.terminals() == 2 {
-                fallback.get_or_insert(pins[1]);
-            }
-        }
-        if !explicit_ground
-            && !rail
-            && let Some(fallback) = fallback
-        {
-            closure.join_lowest(0, fallback);
-        }
-
-        let mut indices = HashMap::new();
-        let mut physical_points = vec![Point(0, 0); closure.len()];
-        for &(point, id) in &ordered {
-            physical_points[id] = point;
-        }
-        self.flow_topology =
-            wire_flow::Topology::new(physical_points, pins.clone(), segments, grounds);
-        let mut flow_vertices = Vec::new();
-        let mut resolve = |id| {
-            let root = closure.root(id);
-            let next = indices.len();
-            (root != 0).then(|| *indices.entry(root).or_insert(next))
-        };
-        let points = ordered
-            .into_iter()
-            .map(|(point, id)| {
-                let net = resolve(id);
-                if let Some(index) = net {
-                    if index == flow_vertices.len() {
-                        flow_vertices.push(id);
-                    }
-                }
-                (point, net)
-            })
-            .collect();
+        let topology::Topology {
+            points,
+            pins,
+            flow,
+            flow_vertices,
+        } = topology::Topology::new(circuit)?;
+        self.flow_topology = flow;
         self.points = Arc::new(points);
-        let pins = pins
-            .into_iter()
-            .map(|row| row.map(&mut resolve))
-            .collect::<Vec<_>>();
-        let node_count = indices.len();
-        let mut next_index = node_count;
+        let mut next_index = flow_vertices.len();
         let (components, compounds) = compounds::expand(circuit, pins, &mut next_index);
         self.compounds = compounds;
         let physical_count = next_index;
