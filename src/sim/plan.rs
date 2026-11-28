@@ -1,4 +1,8 @@
-use super::{OSCILLATION_LIMIT, Simulator, dirty::Net, gate};
+use super::{
+    OSCILLATION_LIMIT, Simulator,
+    dirty::{Net, Pending},
+    gate,
+};
 use crate::circuit::connections::NetGroups;
 use crate::circuit::{Kind, OSCILLATION_GRACE};
 
@@ -34,8 +38,7 @@ impl Operation {
 pub(super) struct Plan {
     regions: Vec<Vec<Operation>>,
     readers: Vec<Vec<usize>>,
-    pending: Vec<usize>,
-    queued: Vec<bool>,
+    pending: Pending,
 }
 
 impl Plan {
@@ -178,9 +181,10 @@ impl Plan {
             regions.dedup();
         }
         active_nodes.retain(|&node| !compiled[node]);
+        let mut pending = Pending::new(regions.len());
+        pending.reset(0..regions.len());
         Self {
-            pending: (0..regions.len()).collect(),
-            queued: vec![true; regions.len()],
+            pending,
             regions,
             readers,
         }
@@ -189,16 +193,13 @@ impl Plan {
     pub(super) fn net_changed(&mut self, net: usize) {
         if let Some(readers) = self.readers.get(net) {
             for &region in readers {
-                if !std::mem::replace(&mut self.queued[region], true) {
-                    self.pending.push(region);
-                }
+                self.pending.insert(region);
             }
         }
     }
 
     pub(super) fn run(&mut self, sim: &mut Simulator) {
-        for region in self.pending.drain(..) {
-            self.queued[region] = false;
+        for region in self.pending.drain() {
             for operation in &self.regions[region] {
                 operation.run(sim);
             }

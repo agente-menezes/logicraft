@@ -1,6 +1,50 @@
 use super::{Kernel, OSCILLATION_LIMIT, Signal, Simulator, apply_pull, drive, plan::Plan};
 use crate::circuit::{Kind, OSCILLATION_GRACE};
 
+/// Duplicate-free work scheduled for the next simulator pass.
+#[derive(Default)]
+pub(super) struct Pending {
+    order: Vec<usize>,
+    queued: Vec<bool>,
+}
+
+impl Pending {
+    pub(super) fn new(slots: usize) -> Self {
+        Self {
+            order: Vec::new(),
+            queued: vec![false; slots],
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    #[inline(always)]
+    pub(super) fn insert(&mut self, index: usize) {
+        if !std::mem::replace(&mut self.queued[index], true) {
+            self.order.push(index);
+        }
+    }
+
+    pub(super) fn reset(&mut self, indices: impl IntoIterator<Item = usize>) {
+        for index in self.order.drain(..) {
+            self.queued[index] = false;
+        }
+        for index in indices {
+            self.insert(index);
+        }
+    }
+
+    /// Exhaust the iterator to clear every queued flag in this pass.
+    #[inline(always)]
+    pub(super) fn drain(&mut self) -> impl Iterator<Item = usize> + '_ {
+        self.order.drain(..).inspect(|&index| {
+            self.queued[index] = false;
+        })
+    }
+}
+
 pub(super) struct Net {
     pub(super) readers: Vec<usize>,
     pub(super) drivers: Vec<(usize, usize)>,
@@ -17,10 +61,8 @@ impl Net {
 pub(super) struct DirtyScheduler {
     nets: Vec<Net>,
     active_nodes: Vec<usize>,
-    queued: Vec<bool>,
-    pending: Vec<usize>,
-    touched: Vec<bool>,
-    resolve: Vec<usize>,
+    pending: Pending,
+    resolve: Pending,
     plan: Option<Plan>,
 }
 
@@ -63,10 +105,8 @@ impl DirtyScheduler {
         let plan =
             (kernel == Kernel::Planned).then(|| Plan::build(sim, &mut nets, &mut active_nodes));
         let mut scheduler = Self {
-            touched: vec![false; nets.len()],
-            queued: vec![false; sim.nodes.len()],
-            pending: Vec::new(),
-            resolve: Vec::new(),
+            pending: Pending::new(sim.nodes.len()),
+            resolve: Pending::new(nets.len()),
             nets,
             active_nodes,
             plan,
@@ -84,42 +124,29 @@ impl DirtyScheduler {
     }
 
     fn restart(&mut self) {
-        self.pending.clear();
-        self.queued.fill(false);
-        for &node in &self.active_nodes {
-            self.pending.push(node);
-            self.queued[node] = true;
-        }
-        self.resolve.clear();
-        self.resolve.extend(0..self.nets.len());
-        self.touched.fill(true);
+        self.pending.reset(self.active_nodes.iter().copied());
+        self.resolve.reset(0..self.nets.len());
     }
 
     pub(super) fn queue(&mut self, node: usize) {
-        if !std::mem::replace(&mut self.queued[node], true) {
-            self.pending.push(node);
-        }
+        self.pending.insert(node);
     }
 
     pub(super) fn settle(&mut self, sim: &mut Simulator) {
         let limit = OSCILLATION_LIMIT + OSCILLATION_GRACE;
         for delta in 0..=limit {
             let (mut evaluator, nodes, outputs) = sim.evaluation();
-            for node in self.pending.drain(..) {
-                self.queued[node] = false;
+            for node in self.pending.drain() {
                 evaluator.evaluate(node, &nodes[node], &mut outputs[node]);
                 let connections = &evaluator.view.connections;
                 let output_nets = &connections.pins[node][connections.input_counts[node]..];
                 for &net in output_nets {
-                    if !std::mem::replace(&mut self.touched[net], true) {
-                        self.resolve.push(net);
-                    }
+                    self.resolve.insert(net);
                 }
             }
             // All evaluations above sampled the previous delta. Net resolution
             // depends only on driver outputs, so publishing here is safe.
-            for index in self.resolve.drain(..) {
-                self.touched[index] = false;
+            for index in self.resolve.drain() {
                 let net = &self.nets[index];
                 let mut value = net.base;
                 for &(node, output) in &net.drivers {
@@ -136,9 +163,7 @@ impl DirtyScheduler {
                             plan.net_changed(index);
                         }
                         for &node in &net.readers {
-                            if !std::mem::replace(&mut self.queued[node], true) {
-                                self.pending.push(node);
-                            }
+                            self.pending.insert(node);
                         }
                     }
                 }
