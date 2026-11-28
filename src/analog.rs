@@ -1,19 +1,19 @@
 //! Rust implementation of CircuitJS1's modified nodal analysis and transient
 //! companion models. See docs/analog.md for upstream references.
 
-use crate::circuit::connections::NetGroups;
 use crate::circuit::{Circuit, Kind, Node, Point, Wire};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-const MAX_UNKNOWNS: usize = 512;
 pub(crate) const TRACE_SAMPLES: usize = 2048;
 pub const TRACE_CHANNELS: usize = 4;
-const FLOATING_CONDUCTANCE: f64 = 1.0 / 1e8;
 const THERMAL_VOLTAGE: f64 = 0.025865;
 const SINGULAR_CIRCUIT: &str = "Singular circuit matrix. Check voltage source loops and shorts.";
 const CAPACITOR_REVERSE_VOLTAGE: &str = "Polarized capacitor exceeded its maximum reverse voltage.";
 
+#[path = "analog_assembly.rs"]
+mod assembly;
+use assembly::{FLOATING_CONDUCTANCE, Stamping};
 #[path = "analog_compounds.rs"]
 mod compounds;
 #[path = "analog_diode_reduction.rs"]
@@ -1029,91 +1029,22 @@ impl Solver {
             )));
         }
         let size = next_index;
-        if size > MAX_UNKNOWNS {
-            return Err("Analog matrix exceeds 512 unknowns.");
-        }
-        let mut connected = NetGroups::new(size + 1);
-        let mut matrix = Matrix::zero(size);
-        let exact_branches = (self.settings.integration == Integration::ExactRcRl)
-            .then(|| exact::storage_branches(&branches))
-            .flatten();
-        for (index, branch) in branches.iter().enumerate() {
-            let Some(branch) = branch else { continue };
-            let clamp = exact_branches
-                .as_ref()
-                .is_some_and(|indices| indices.binary_search(&index).is_ok());
-            let node_index = |pin: Option<usize>| pin.map_or(0, |i| i + 1);
-            let mut connect =
-                |[a, b]: [Option<usize>; 2]| connected.join_lowest(node_index(a), node_index(b));
-            if branch.conductance > 0.0 {
-                if !clamp {
-                    matrix.conductance(branch.terminals, branch.conductance);
-                }
-                connect(branch.terminals);
-            }
-            for (pins, g) in [branch.secondary, branch.internal].into_iter().flatten() {
-                if g > 0.0 {
-                    matrix.conductance(pins, g);
-                    connect(pins);
-                }
-            }
-            if let Some(source) = branch.source {
-                matrix.voltage_source(branch.terminals, source);
-                if branch.kind == Part::Battery {
-                    matrix.add(Some(source), Some(source), -branch.extra[0]);
-                }
-                if let Some(model) = branch.op_amp.filter(|model| !model.has_limits()) {
-                    let constraint = if branch.op_amp_drive.is_some() {
-                        op_amp::Constraint::TrackDrive
-                    } else {
-                        op_amp::Constraint::Gain(model.gain())
-                    };
-                    branch.stamp_op_amp(&mut matrix, constraint);
-                }
-                if branch.kind == Part::Vcvs {
-                    let [plus, minus] = branch.controls;
-                    matrix.add(Some(source), plus, -branch.value);
-                    matrix.add(Some(source), minus, branch.value);
-                }
-                connect(branch.terminals);
-            }
-            if branch.kind == Part::Vccs {
-                matrix.vccs(branch.terminals, branch.controls, branch.value);
-            }
-            branch.stamp_model(&mut matrix, &mut connect, self.settings, clamp);
-            if branch.kind.junction()
-                || branch.kind == Part::AnalogSwitch
-                || branch.kind.transistor()
-                || branch.kind.semiconductor_family().is_some()
-            {
-                if branch.kind.bipolar() || branch.kind == Part::ConfigurableBjt {
-                    connect([branch.controls[0], branch.terminals[0]]);
-                } else if matches!(branch.kind, Part::Njfet | Part::Pjfet | Part::Triode) {
-                    connect([branch.controls[0], branch.terminals[1]]);
-                }
-                connect(branch.terminals);
-            }
-            if branch.kind == Part::AnalogSwitch && branch.extra[3] != 0.0 {
-                for pin in branch.terminals {
-                    matrix.conductance([pin, None], branch.extra[0].recip());
-                    connect([pin, None]);
-                }
-            }
-            self.nonlinear |= branch.nonlinear();
-        }
-        let internal_pins = branches
-            .iter()
-            .flatten()
-            .filter_map(|branch| branch.internal.and_then(|(pins, _)| pins[0]));
-        for i in (0..physical_count).chain(internal_pins) {
-            if connected.root(i + 1) == i + 1 {
-                matrix.conductance([Some(i), None], FLOATING_CONDUCTANCE);
-                if let Some(&point) = flow_vertices.get(i) {
-                    self.flow_shunts.push((point, i));
-                }
-                self.floating += 1;
-            }
-        }
+        let assembly::Assembly {
+            mut matrix,
+            exact_branches,
+            nonlinear,
+            floating,
+            flow_shunts,
+        } = assembly::Assembly::new(
+            &branches,
+            size,
+            physical_count,
+            &flow_vertices,
+            self.settings,
+        )?;
+        self.nonlinear = nonlinear;
+        self.floating = floating;
+        self.flow_shunts = flow_shunts;
         let mut line_samples_remaining = 1_000_000;
         self.lines = branches
             .iter()
@@ -1141,7 +1072,11 @@ impl Solver {
                 let branch = self.branches[index].as_ref().unwrap();
                 matrix.conductance(branch.terminals, branch.conductance);
                 if exact::storage_count(branch) > 1 || branch.kind == Part::Battery {
-                    branch.stamp_model(&mut matrix, &mut |_| {}, self.settings, false);
+                    branch.stamp_model(
+                        &mut Stamping::matrix_only(&mut matrix),
+                        self.settings,
+                        false,
+                    );
                 }
             }
         }

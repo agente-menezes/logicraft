@@ -1,5 +1,5 @@
 //! Additional CircuitJS component models built on the shared MNA stamps.
-use super::{Branch, Matrix, Part, Settings, Stamp, current_agrees, difference, stamp_current};
+use super::{Branch, Part, Settings, Stamp, Stamping, current_agrees, difference, stamp_current};
 use std::f64::consts::TAU;
 
 pub(super) struct Line {
@@ -264,87 +264,79 @@ impl Branch {
             || self.optical_transfer
     }
 
-    pub(super) fn stamp_model(
-        &self,
-        matrix: &mut Matrix,
-        connect: &mut impl FnMut([Option<usize>; 2]),
-        settings: Settings,
-        clamp: bool,
-    ) {
+    pub(super) fn stamp_model(&self, stamp: &mut Stamping<'_>, settings: Settings, clamp: bool) {
         match self.kind {
             Part::Cccs | Part::Ccvs => {
                 if let Some(sense) = self.sense_source {
-                    matrix.voltage_source(self.controls, sense);
-                    connect(self.controls);
+                    stamp.voltage_source(self.controls, sense);
                 }
                 if self.kind == Part::Ccvs {
-                    matrix.add(self.source, self.sense_source, -self.value);
+                    stamp.add(self.source, self.sense_source, -self.value);
                 } else if !self.optical_transfer {
-                    matrix.cccs(self.terminals, self.sense_source, -self.value);
+                    stamp.cccs(self.terminals, self.sense_source, -self.value);
                 }
             }
             Part::CciiPlus | Part::CciiMinus => {
-                matrix.add(self.source, self.controls[0], -1.0);
-                matrix.cccs([self.controls[1], None], self.source, self.conveyor_gain());
+                stamp.add(self.source, self.controls[0], -1.0);
+                stamp.cccs([self.controls[1], None], self.source, self.conveyor_gain());
             }
             Part::Gyrator => {
                 let g = self.value.recip();
-                matrix.vccs(self.terminals, self.controls, g);
-                matrix.vccs(self.controls, self.terminals, -g);
-                connect(self.terminals);
-                connect(self.controls);
+                stamp.vccs(self.terminals, self.controls, g);
+                stamp.vccs(self.controls, self.terminals, -g);
+                stamp.join(self.terminals);
+                stamp.join(self.controls);
             }
             Part::Transformer => {
                 if !clamp && self.extra[3] == 0.0 {
-                    self.stamp_transformer(matrix, settings);
+                    self.stamp_transformer(stamp, settings);
+                } else {
+                    stamp.join(self.terminals);
+                    stamp.join(self.controls);
                 }
-                connect(self.terminals);
-                connect(self.controls);
             }
             Part::TappedTransformer => {
                 let windings = self.tapped_windings();
                 for (port, row) in windings.into_iter().zip(self.tapped_admittance(settings)) {
-                    connect(port);
+                    stamp.join(port);
                     if !clamp {
                         for (control, g) in windings.into_iter().zip(row) {
-                            matrix.vccs(port, control, g);
+                            stamp.vccs(port, control, g);
                         }
                     }
                 }
             }
             Part::Relay => {
                 for [common, throw] in self.relay_pairs() {
-                    matrix.conductance([throw, None], 1e-6);
-                    connect([throw, None]);
-                    connect([common, throw]);
+                    stamp.conductance([throw, None], 1e-6);
+                    stamp.join([common, throw]);
                 }
             }
             Part::TransmissionLine => {
-                matrix.conductance(self.controls, self.value.recip());
-                connect(self.controls);
+                stamp.conductance(self.controls, self.value.recip());
             }
             Part::TriStateBuffer => {
                 if self.extra[1] > 0.0 {
-                    matrix.conductance(self.terminals, self.extra[1].recip());
+                    stamp.conductance(self.terminals, self.extra[1].recip());
+                } else {
+                    stamp.join(self.terminals);
                 }
-                connect(self.terminals);
             }
             Part::Battery if !clamp => {
                 let (resistance, _, _) = self.battery_companion(settings);
-                matrix.add(self.source, self.source, -resistance);
+                stamp.add(self.source, self.source, -resistance);
             }
             Part::Lamp | Part::Fuse | Part::SparkGap | Part::Memristor | Part::Comparator => {
-                connect(self.terminals);
+                stamp.join(self.terminals);
             }
             Part::AnalogSwitchSpdt => {
                 if self.extra[3] != 0.0 {
                     for throw in [self.terminals[1], self.controls[0]] {
-                        matrix.conductance([throw, None], self.extra[0].recip());
-                        connect([throw, None]);
+                        stamp.conductance([throw, None], self.extra[0].recip());
                     }
                 }
-                connect(self.terminals);
-                connect([self.terminals[0], self.controls[0]]);
+                stamp.join(self.terminals);
+                stamp.join([self.terminals[0], self.controls[0]]);
             }
             _ => {}
         }
