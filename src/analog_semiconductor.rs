@@ -528,12 +528,20 @@ impl Junction {
     }
 
     fn diffusion_charge(self, voltage: f64, transit_time: f64) -> (f64, f64) {
-        if voltage <= 0.0 || transit_time == 0.0 {
-            return (0.0, 0.0);
-        }
-        let (current, slope) = self.current(voltage);
-        (current * transit_time, slope * transit_time)
+        diffusion_charge(voltage, transit_time, || self.current(voltage))
     }
+}
+
+fn diffusion_charge(
+    voltage: f64,
+    transit_time: f64,
+    junction: impl FnOnce() -> (f64, f64),
+) -> (f64, f64) {
+    if voltage <= 0.0 || transit_time == 0.0 {
+        return (0.0, 0.0);
+    }
+    let (current, slope) = junction();
+    (current * transit_time, slope * transit_time)
 }
 
 #[derive(Clone, Debug)]
@@ -547,16 +555,31 @@ struct Diode {
     transit_time: f64,
 }
 
-struct DiodeBias {
+struct JunctionBias {
     voltage: f64,
     current: f64,
     slope: f64,
     divisor: f64,
 }
 
-impl DiodeBias {
+impl JunctionBias {
+    fn resolve(terminal_voltage: f64, resistance: f64, law: impl Fn(f64) -> (f64, f64)) -> Self {
+        let voltage = series_voltage(terminal_voltage, resistance, &law);
+        let (current, slope) = law(voltage);
+        Self {
+            voltage,
+            current,
+            slope,
+            divisor: resistance.mul_add(slope, 1.0),
+        }
+    }
+
     fn conduction(&self) -> (f64, f64) {
         (self.current, self.slope / self.divisor)
+    }
+
+    fn diffusion_charge(&self, transit_time: f64) -> (f64, f64) {
+        diffusion_charge(self.voltage, transit_time, || (self.current, self.slope))
     }
 }
 
@@ -707,7 +730,7 @@ impl Model {
                 )
             }
             Device::Bjt(bjt) => (bjt.dc(voltages), bjt.charge(voltages)),
-            Device::Mosfet(mosfet) => (mosfet.dc(voltages), mosfet.charge(voltages)),
+            Device::Mosfet(mosfet) => mosfet.transient(voltages),
         }
     }
 
@@ -790,16 +813,8 @@ impl Diode {
         (current, slope)
     }
 
-    fn bias(&self, terminal_voltage: f64) -> DiodeBias {
-        let voltage = series_voltage(terminal_voltage, self.resistance, |v| self.law(v));
-        let (current, slope) = self.law(voltage);
-        let divisor = self.resistance.mul_add(slope, 1.0);
-        DiodeBias {
-            voltage,
-            current,
-            slope,
-            divisor,
-        }
+    fn bias(&self, terminal_voltage: f64) -> JunctionBias {
+        JunctionBias::resolve(terminal_voltage, self.resistance, |v| self.law(v))
     }
 
     fn charge(&self, terminal_voltage: f64) -> Evaluation {
@@ -809,17 +824,10 @@ impl Diode {
         Evaluation::two_terminal(self.charge_at(&self.bias(terminal_voltage)))
     }
 
-    fn charge_at(&self, bias: &DiodeBias) -> (f64, f64) {
+    fn charge_at(&self, bias: &JunctionBias) -> (f64, f64) {
         // Breakdown and reverse leakage are absent in forward bias, so the
         // resolved junction current and slope also give the diffusion charge.
-        let (diffusion, diffusion_slope) = if bias.voltage <= 0.0 || self.transit_time == 0.0 {
-            (0.0, 0.0)
-        } else {
-            (
-                bias.current * self.transit_time,
-                bias.slope * self.transit_time,
-            )
-        };
+        let (diffusion, diffusion_slope) = bias.diffusion_charge(self.transit_time);
         let (depletion, depletion_slope) =
             self.depletion.map_or((0.0, 0.0), |(c, potential, m)| {
                 depletion_charge(bias.voltage, c, potential, m)
@@ -939,12 +947,30 @@ impl Mosfet {
         if self.polarity > 0.0 { [2, 1] } else { [1, 2] }
     }
 
-    fn body_junction(&self, diode: Junction, terminal_voltage: f64) -> (f64, f64) {
-        let voltage = series_voltage(terminal_voltage, self.body_resistance, |v| diode.current(v));
-        (voltage, diode.current(voltage).1)
+    fn body_bias(&self, voltages: [f64; 3]) -> Option<([usize; 2], JunctionBias)> {
+        let body = self.body?;
+        let [anode, cathode] = self.body_pins();
+        let bias = JunctionBias::resolve(
+            voltages[anode] - voltages[cathode],
+            self.body_resistance,
+            |voltage| body.current(voltage),
+        );
+        Some(([anode, cathode], bias))
+    }
+
+    fn transient(&self, voltages: [f64; 3]) -> (Evaluation, Evaluation) {
+        let body = self.body_bias(voltages);
+        (
+            self.dc_at(voltages, body.as_ref()),
+            self.charge_at(voltages, body.as_ref()),
+        )
     }
 
     fn dc(&self, voltages: [f64; 3]) -> Evaluation {
+        self.dc_at(voltages, self.body_bias(voltages).as_ref())
+    }
+
+    fn dc_at(&self, voltages: [f64; 3], body: Option<&([usize; 2], JunctionBias)>) -> Evaluation {
         let p = self.polarity;
         let (source, drain) = if p * (voltages[2] - voltages[1]) > 0.0 {
             (1, 2)
@@ -964,22 +990,26 @@ impl Mosfet {
         jacobian[source] = -jacobian[0] - jacobian[drain];
         let mut eval = Evaluation::default();
         eval.transfer(drain, source, p * current, jacobian);
-        if let Some(body) = self.body {
-            let [anode, cathode] = self.body_pins();
-            let (voltage, slope) = self.body_junction(body, voltages[anode] - voltages[cathode]);
-            eval.junction(
-                anode,
-                cathode,
-                (
-                    body.current(voltage).0,
-                    slope / self.body_resistance.mul_add(slope, 1.0),
-                ),
-            );
+        if let Some(([anode, cathode], bias)) = body {
+            eval.junction(*anode, *cathode, bias.conduction());
         }
         eval
     }
 
     fn charge(&self, voltages: [f64; 3]) -> Evaluation {
+        let body = if self.transit_time > 0.0 {
+            self.body_bias(voltages)
+        } else {
+            None
+        };
+        self.charge_at(voltages, body.as_ref())
+    }
+
+    fn charge_at(
+        &self,
+        voltages: [f64; 3],
+        body: Option<&([usize; 2], JunctionBias)>,
+    ) -> Evaluation {
         let [cgs, cgd, cds] = self.capacitances;
         let mut eval = Evaluation::default();
         let gate = voltages[0] - voltages[2];
@@ -1003,18 +1033,11 @@ impl Mosfet {
                 ),
             );
         }
-        if let Some(body) = self.body.filter(|_| self.transit_time > 0.0) {
-            let [anode, cathode] = self.body_pins();
-            let (voltage, slope) = self.body_junction(body, voltages[anode] - voltages[cathode]);
-            let (charge, derivative) = body.diffusion_charge(voltage, self.transit_time);
-            eval.junction(
-                anode,
-                cathode,
-                (
-                    charge,
-                    derivative / self.body_resistance.mul_add(slope, 1.0),
-                ),
-            );
+        if self.transit_time > 0.0
+            && let Some(([anode, cathode], bias)) = body
+        {
+            let (charge, derivative) = bias.diffusion_charge(self.transit_time);
+            eval.junction(*anode, *cathode, (charge, derivative / bias.divisor));
         }
         eval
     }

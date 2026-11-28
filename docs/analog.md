@@ -898,6 +898,14 @@ the same terminal equations. In netlist tests, Generic DC currents agree
 with the legacy devices in both polarities where applicable. Charge tests
 check terminal current conservation and history across a rebuild.
 
+The MOSFET body-diode recovery plot and the transient solver each reuse the
+resolved junction bias for conduction and stored charge. On Apple
+silicon, an IRLZ44N with its gate and source grounded and its drain driven
+through 1 Ω by a 2 V peak, 1 MHz sine took about 3.0 µs per 2 ns step,
+down from 4.3 µs at `77c430d`. Trapezoidal and Hybrid each showed this
+change over two interleaved runs per revision. The sum of drain voltage
+times drain current across 4,096 steps was identical.
+
 Run `cargo bench --locked --bench execution -- --analog-semiconductor`
 for an RC ladder with all three configurable families and terminal charge
 enabled. On the 384-stage fixture, the median step time on Apple silicon

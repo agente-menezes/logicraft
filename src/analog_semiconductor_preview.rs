@@ -362,7 +362,10 @@ fn body_recovery(
     for index in 1..=((zero + 300e-9) / dt).ceil() as usize {
         let time = index as f64 * dt;
         let requested = forward - rate * time;
-        let terminal_current = |voltage| dc(voltage) + (charge(voltage) - previous_charge) / dt;
+        let terminal_current = |voltage| {
+            let (dc, charge) = model.transient(voltages(voltage));
+            dc.values[anode] + (charge.values[anode] - previous_charge) / dt
+        };
         let voltage = solve_monotone(-clamp, initial_voltage, requested, terminal_current);
         if time >= (zero - 10.0 * dt).max(0.0) {
             points.push([time - zero, terminal_current(voltage)]);
