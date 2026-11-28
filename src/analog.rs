@@ -1217,6 +1217,10 @@ impl Solver {
         if exact.is_none() && !self.solve_numeric_step(held_models_prepared) {
             return false;
         }
+        let diode_sample = match &mut self.nonlinear_reduction {
+            NonlinearReduction::Diode(plan) if exact.is_none() => plan.take_sample(),
+            _ => None,
+        };
         std::mem::swap(&mut self.solution, &mut self.candidate);
         for (branch, line) in self.branches.iter_mut().zip(&mut self.lines) {
             let Some(branch) = branch else { continue };
@@ -1313,7 +1317,10 @@ impl Solver {
             }
         }
         for device in &mut self.semiconductor_devices {
-            let Some(current) = device.accept(&self.solution, self.settings) else {
+            let sample = diode_sample
+                .filter(|(index, _)| *index == device.index)
+                .map(|(_, sample)| sample);
+            let Some(current) = device.accept(&self.solution, self.settings, sample) else {
                 self.error = Some("Semiconductor solution exceeded the numeric range.");
                 return false;
             };

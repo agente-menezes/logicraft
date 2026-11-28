@@ -10,6 +10,7 @@ pub(super) struct Reduction {
     response: Vec<f64>,
     resistance: f64,
     loaded_rhs: Vec<f64>,
+    accepted: Option<semiconductor_solver::DiodeSample>,
 }
 
 impl Reduction {
@@ -69,7 +70,12 @@ impl Reduction {
             response,
             resistance,
             loaded_rhs,
+            accepted: None,
         })
+    }
+
+    pub(super) fn take_sample(&mut self) -> Option<(usize, semiconductor_solver::DiodeSample)> {
+        self.accepted.take().map(|sample| (self.diode, sample))
     }
 
     #[expect(
@@ -86,6 +92,7 @@ impl Reduction {
         candidate: &mut [f64],
         correction: &mut [f64],
     ) -> bool {
+        self.accepted = None;
         candidate.copy_from_slice(rhs);
         if !self.factor.solve_in_place(candidate) {
             return false;
@@ -94,9 +101,22 @@ impl Reduction {
         let model = self
             .model
             .map(|index| devices[index].diode_evaluator(settings));
-        let evaluate = |voltage| match &model {
-            Some(diode) => diode(voltage),
-            None => diode_at(branch, voltage),
+        let evaluate = |voltage| {
+            let (current, slope, sample) = match &model {
+                Some(diode) => {
+                    let (current, slope, sample) = diode(voltage);
+                    (current, slope, Some(sample))
+                }
+                None => {
+                    let (current, slope) = diode_at(branch, voltage);
+                    (current, slope, None)
+                }
+            };
+            PortEvaluation {
+                current,
+                slope,
+                sample,
+            }
         };
         let allow_roundoff = matches!(branch.kind, Part::Zener | Part::ConfigurableDiode);
         let open_voltage = difference(branch.terminals, candidate);
@@ -133,13 +153,13 @@ impl Reduction {
             let voltage = difference(branch.terminals, candidate);
             // The reconstructed voltage can differ by roundoff from the
             // scalar solution. Reuse the model evaluation only at its own voltage.
-            let (current, slope) = if voltage.to_bits() == port.voltage.to_bits() {
-                (port.model_current, port.slope)
+            let evaluation = if voltage.to_bits() == port.voltage.to_bits() {
+                port.evaluation
             } else {
                 evaluate(voltage)
             };
-            let current = conductance.mul_add(voltage, current);
-            let slope = conductance + slope;
+            let current = conductance.mul_add(voltage, evaluation.current);
+            let slope = conductance + evaluation.slope;
             self.loaded_rhs.copy_from_slice(rhs);
             stamp_current(&mut self.loaded_rhs, branch.terminals, current);
             if self
@@ -148,9 +168,12 @@ impl Reduction {
             {
                 // Large rank-one subtractions can hide an inaccurate port
                 // voltage behind small full-system residuals.
-                return conductance == 0.0
-                    || (voltage - expected_voltage).abs()
-                        <= 1e-12 * (1.0 + expected_voltage.abs());
+                let accepted = conductance == 0.0
+                    || (voltage - expected_voltage).abs() <= 1e-12 * (1.0 + expected_voltage.abs());
+                if accepted {
+                    self.accepted = evaluation.sample;
+                }
+                return accepted;
             }
             if allow_roundoff && attempt == 0 {
                 // A steep current slope can make adjacent representable
@@ -179,6 +202,7 @@ impl Reduction {
                         .factor
                         .check_residual(matrix, &self.loaded_rhs, candidate, correction)
                     {
+                        self.accepted = evaluation.sample;
                         return true;
                     }
                     // Refinement below targets the original junction equation.
@@ -232,10 +256,16 @@ fn diode_at(branch: &Branch, voltage: f64) -> (f64, f64) {
     (current, slope)
 }
 
+#[derive(Clone, Copy)]
+struct PortEvaluation {
+    current: f64,
+    slope: f64,
+    sample: Option<semiconductor_solver::DiodeSample>,
+}
+
 struct PortPoint {
     voltage: f64,
-    model_current: f64,
-    slope: f64,
+    evaluation: PortEvaluation,
     load_current: f64,
 }
 
@@ -243,7 +273,7 @@ fn solve_port(
     branch: &Branch,
     open_voltage: f64,
     resistance: f64,
-    evaluate: impl Fn(f64) -> (f64, f64),
+    evaluate: impl Fn(f64) -> PortEvaluation,
     allow_roundoff: bool,
 ) -> Option<PortPoint> {
     if !open_voltage.is_finite() {
@@ -251,12 +281,11 @@ fn solve_port(
     }
     let configurable = branch.kind == Part::ConfigurableDiode;
     if resistance == 0.0 || (open_voltage == 0.0 && !configurable) {
-        let (current, slope) = evaluate(open_voltage);
+        let evaluation = evaluate(open_voltage);
         return Some(PortPoint {
             voltage: open_voltage,
-            model_current: current,
-            slope,
-            load_current: current,
+            evaluation,
+            load_current: evaluation.current,
         });
     }
     if branch.kind == Part::Zener
@@ -280,7 +309,7 @@ fn solve_port(
         branch.last_voltage.clamp(low, high)
     };
     let mut point = evaluate(voltage);
-    let mut residual = resistance.mul_add(point.0, voltage - open_voltage);
+    let mut residual = resistance.mul_add(point.current, voltage - open_voltage);
     if configurable {
         let bound = voltage - residual;
         if !bound.is_finite() {
@@ -289,7 +318,7 @@ fn solve_port(
         (low, high) = (voltage.min(bound), voltage.max(bound));
     }
     for _ in 0..128 {
-        let (current, slope) = point;
+        let PortEvaluation { current, slope, .. } = point;
         let drop = resistance * current;
         let scale = open_voltage.abs().max(voltage.abs()).max(drop.abs());
         let derivative = resistance.mul_add(slope, 1.0);
@@ -297,8 +326,7 @@ fn solve_port(
         {
             return Some(PortPoint {
                 voltage,
-                model_current: current,
-                slope,
+                evaluation: point,
                 load_current: current,
             });
         }
@@ -310,8 +338,7 @@ fn solve_port(
         {
             return Some(PortPoint {
                 voltage,
-                model_current: current,
-                slope,
+                evaluation: point,
                 load_current: (open_voltage - voltage) / resistance,
             });
         }
@@ -330,7 +357,7 @@ fn solve_port(
             return None;
         }
         point = evaluate(voltage);
-        residual = resistance.mul_add(point.0, voltage - open_voltage);
+        residual = resistance.mul_add(point.current, voltage - open_voltage);
     }
     None
 }

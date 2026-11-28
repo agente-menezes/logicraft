@@ -205,6 +205,14 @@ fixture from about 0.81 to 0.75 µs per step. The 96- and 384-resistor
 fixtures had overlapping timing ranges. Reported peak waveform errors
 matched in all six configurations.
 
+After residual validation, the scalar solver passes the diode's conduction
+current and charge to the accepted-step update. Against `3c5066b` on
+Apple silicon, the one-resistor Hybrid fixture went from about 0.75 to
+0.69 µs per step and the 384-resistor fixture from 11.54 to 11.38 µs.
+The 96-resistor timings overlapped. Reported peak waveform errors matched
+in all six configurations, and the charge-history test verifies the
+handoff under both companion methods and across a solver rebuild.
+
 #### Reduced Newton systems
 
 For several nonlinear ports, Hybrid factors the unchanged linear block once.

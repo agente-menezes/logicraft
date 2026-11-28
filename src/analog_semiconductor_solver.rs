@@ -55,6 +55,16 @@ pub(super) struct Trial {
     linearization: Linearization,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct DiodeSample {
+    conduction: f64,
+    charge: Option<f64>,
+}
+
+fn diode_terminals(value: f64) -> [f64; 3] {
+    [0.0 + value, 0.0 - value, 0.0]
+}
+
 impl Device {
     pub(super) fn new(index: usize, settings: Settings, pins: [Option<usize>; 3]) -> Self {
         let model = Model::new(&settings);
@@ -129,19 +139,28 @@ impl Device {
     pub(super) fn diode_evaluator(
         &self,
         settings: super::Settings,
-    ) -> impl Fn(f64) -> (f64, f64) + '_ {
+    ) -> impl Fn(f64) -> (f64, f64, DiodeSample) + '_ {
         let step = self.history.as_ref().map(|history| history.step(settings));
         move |voltage| {
             let port = self.model.diode_port(voltage, step.is_some()).unwrap();
             let (current, slope) = port.conduction;
-            if let Some((step, (charge, capacitance))) = step.as_ref().zip(port.charge) {
-                (
-                    current + step.current(0, charge),
-                    slope + step.scale * capacitance,
-                )
-            } else {
-                (current, slope)
-            }
+            let (current, slope) =
+                if let Some((step, (charge, capacitance))) = step.as_ref().zip(port.charge) {
+                    (
+                        current + step.current(0, charge),
+                        slope + step.scale * capacitance,
+                    )
+                } else {
+                    (current, slope)
+                };
+            (
+                current,
+                slope,
+                DiodeSample {
+                    conduction: port.conduction.0,
+                    charge: port.charge.map(|(charge, _)| charge),
+                },
+            )
         }
     }
 
@@ -191,26 +210,33 @@ impl Device {
         )
     }
 
-    pub(super) fn accept(&mut self, solution: &[f64], settings: super::Settings) -> Option<f64> {
-        let voltages = self.voltages(solution);
-        let (currents, history) = if let Some(history) = &self.history {
-            let (dc, evaluation) = self.model.transient(voltages);
-            let mut currents = dc.values;
-            let charge = evaluation.values;
+    pub(super) fn accept(
+        &mut self,
+        solution: &[f64],
+        settings: super::Settings,
+        diode: Option<DiodeSample>,
+    ) -> Option<f64> {
+        let (mut currents, charge) = if let Some(diode) = diode {
+            (
+                diode_terminals(diode.conduction),
+                diode.charge.map(diode_terminals),
+            )
+        } else if self.history.is_some() {
+            let (dc, charge) = self.model.transient(self.voltages(solution));
+            (dc.values, Some(charge.values))
+        } else {
+            (self.model.dc(self.voltages(solution)).values, None)
+        };
+        let history = self.history.as_ref().zip(charge).map(|(history, charge)| {
             let displacement = history.step(settings).currents(charge);
             for (current, displacement) in currents.iter_mut().zip(displacement) {
                 *current += displacement;
             }
-            (
-                currents,
-                Some(ChargeHistory {
-                    charge,
-                    current: displacement,
-                }),
-            )
-        } else {
-            (self.model.dc(voltages).values, None)
-        };
+            ChargeHistory {
+                charge,
+                current: displacement,
+            }
+        });
         if !currents.iter().all(|value| value.is_finite())
             || history.is_some_and(|history| !history.charge.iter().all(|value| value.is_finite()))
         {
