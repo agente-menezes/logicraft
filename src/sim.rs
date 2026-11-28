@@ -40,13 +40,13 @@ pub struct SpeakerTap {
 struct RuntimeNode {
     node: Node,
     scope: usize,
-    path: Vec<usize>,
+    index: usize,
     driven_in_parent: bool,
 }
 
 impl RuntimeNode {
     fn scoped_index(&self) -> ScopedNode {
-        (self.scope, *self.path.last().unwrap())
+        (self.scope, self.index)
     }
 }
 
@@ -56,6 +56,7 @@ struct ExpandedCircuit {
     links: Vec<(NetPoint, NetPoint)>,
     next_scope: usize,
     scopes: HashMap<Vec<usize>, usize>,
+    scope_starts: Vec<usize>,
     truncated: bool,
 }
 
@@ -69,15 +70,15 @@ impl ExpandedCircuit {
     ) {
         if scope != 0 {
             self.scopes.insert(path.to_vec(), scope);
+            // Non-root scope IDs follow the expansion order.
+            self.scope_starts.push(self.nodes.len());
         }
         self.nodes
             .extend(circuit.nodes.iter().enumerate().map(|(i, node)| {
-                let mut path = path.to_vec();
-                path.push(i);
                 RuntimeNode {
                     node: node.clone(),
                     scope,
-                    path,
+                    index: i,
                     driven_in_parent: ports.iter().any(|port| !port.output && port.node == i),
                 }
             }));
@@ -400,6 +401,7 @@ struct MatrixFrame {
 pub struct Simulator {
     view: SignalView,
     nodes: Vec<RuntimeNode>,
+    scope_starts: Vec<usize>,
     outputs: Vec<Vec<Signal>>,
     memory: Vec<Signal>,
     last_clock: Vec<bool>,
@@ -663,6 +665,7 @@ impl Simulator {
             sram_writes: HashMap::new(),
             instructions: None,
             nodes: expanded.nodes,
+            scope_starts: expanded.scope_starts,
         };
         sim.set_kernel(kernel);
         sim
@@ -703,44 +706,15 @@ impl Simulator {
     ) -> Self {
         let mut sim = Self::unsettled(after, self.kernel());
         sim.view.mounted_sd_images = Arc::clone(&self.view.mounted_sd_images);
-        let mut old_paths = None;
-        let mut remapped = Vec::new();
+        let old_scope_starts = self.previous_scope_starts(&sim, before, after, positions);
         for (new_index, entry) in sim.nodes.iter().enumerate() {
-            let new_root = entry.path[0];
-            let Some(old_root) = positions.before_index(new_root) else {
-                continue;
-            };
-            let old_index = if entry.path.len() == 1 {
-                old_root
+            let old_index = if entry.scope == 0 {
+                positions.before_index(entry.index)
             } else {
-                let same_module = before.nodes[old_root]
-                    .module
-                    .as_ref()
-                    .zip(after.nodes[new_root].module.as_ref())
-                    .is_some_and(|(before, after)| std::sync::Arc::ptr_eq(before, after));
-                if !same_module {
-                    continue;
-                }
-                let path = if old_root == new_root {
-                    entry.path.as_slice()
-                } else {
-                    remapped.clear();
-                    remapped.extend_from_slice(&entry.path);
-                    remapped[0] = old_root;
-                    &remapped
-                };
-                let paths = old_paths.get_or_insert_with(|| {
-                    self.nodes
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, entry)| entry.path.len() > 1)
-                        .map(|(index, entry)| (entry.path.as_slice(), index))
-                        .collect::<HashMap<_, _>>()
-                });
-                let Some(&old) = paths.get(path) else {
-                    continue;
-                };
-                old
+                old_scope_starts[entry.scope - 1].map(|start| start + entry.index)
+            };
+            let Some(old_index) = old_index else {
+                continue;
             };
             let old = &self.nodes[old_index].node;
             let new = &entry.node;
@@ -836,6 +810,43 @@ impl Simulator {
         sim.release_startup_resets();
         sim.settle();
         sim
+    }
+
+    fn previous_scope_starts(
+        &self,
+        sim: &Self,
+        before: &Circuit,
+        after: &Circuit,
+        positions: &crate::circuit::EditPositions,
+    ) -> Vec<Option<usize>> {
+        let mut starts = vec![None; sim.scope_starts.len()];
+        let mut remapped = Vec::new();
+        for (path, &scope) in sim.view.scopes.iter() {
+            let new_root = path[0];
+            let Some(old_root) = positions.before_index(new_root) else {
+                continue;
+            };
+            let same_module = before.nodes[old_root]
+                .module
+                .as_ref()
+                .zip(after.nodes[new_root].module.as_ref())
+                .is_some_and(|(before, after)| Arc::ptr_eq(before, after));
+            if !same_module {
+                continue;
+            }
+            let previous_path = if old_root == new_root {
+                path.as_slice()
+            } else {
+                remapped.clear();
+                remapped.extend_from_slice(path);
+                remapped[0] = old_root;
+                &remapped
+            };
+            if let Some(&old_scope) = self.view.scopes.get(previous_path) {
+                starts[scope - 1] = Some(self.scope_starts[old_scope - 1]);
+            }
+        }
+        starts
     }
 
     pub fn set_source(&mut self, index: usize, value: Signal) {

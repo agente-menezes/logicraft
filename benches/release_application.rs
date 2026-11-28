@@ -1,9 +1,11 @@
 //! Application workloads that can be built unchanged against the public release.
 use eframe::egui::{Rect, pos2};
 use logic_workbench::circuit::{Circuit, Kind, Node, Point, Signal, Wire};
+use logic_workbench::examples::Example;
 use logic_workbench::rom::RomImage;
 use logic_workbench::scene::Scene;
 use logic_workbench::sim::{Kernel, Simulator};
+use logic_workbench::{import, subcircuit};
 use std::{hint::black_box, path::Path, time::Instant};
 
 const SAMPLES: usize = 9;
@@ -47,6 +49,55 @@ fn schematic() -> Circuit {
     circuit
 }
 
+fn measure_nested_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let child_path = dir.path().join("Register.logicraft");
+    Example::Register.circuit().save(&child_path).unwrap();
+    let module = import::module(&child_path).unwrap();
+    let mut circuit = Circuit::default();
+    for row in 0..8 {
+        for column in 0..16 {
+            let instance = subcircuit::component(module.clone(), Point(column * 400, row * 300));
+            for pin in instance.pins().into_iter().filter(|pin| !pin.output) {
+                let mut input = Node::new(
+                    Kind::Input,
+                    instance.transform(pin.offset),
+                    instance.pin_name(&pin),
+                );
+                input.bits = pin.bits.unwrap();
+                circuit.nodes.push(input);
+            }
+            circuit.nodes.push(instance);
+        }
+    }
+    let mut original = Simulator::with_kernel(&circuit, Kernel::Dirty);
+    for (index, base) in (0..circuit.nodes.len()).step_by(4).enumerate() {
+        original.set_source(base, Signal::Bits((index % 16) as u64, 4));
+        original.set_source(base + 1, Signal::Bits(0, 1));
+        original.set_source(base + 2, Signal::Bits(1, 1));
+    }
+    original.settle();
+    for base in (0..circuit.nodes.len()).step_by(4) {
+        original.set_source(base + 1, Signal::Bits(1, 1));
+    }
+    original.settle();
+    let mut edited = circuit.clone();
+    edited
+        .nodes
+        .insert(0, Node::new(Kind::Note, Point(0, -160), "An annotation"));
+    measure("nested-edit-rebuild", edited.nodes.len(), 96, || {
+        let rebuilt = original.after_edit(black_box(&circuit), black_box(&edited));
+        for index in [1, 126] {
+            let node = index * 4 + 4;
+            assert_eq!(
+                rebuilt.read_node(node, &edited.nodes[node]),
+                Signal::Bits((index % 16) as u64, 4)
+            );
+        }
+        black_box(rebuilt);
+    });
+}
+
 fn main() {
     println!("{} · {SAMPLES} samples per fixture", std::env::consts::ARCH);
     let circuit = schematic();
@@ -76,19 +127,34 @@ fn main() {
         black_box(scene.drawn_parts(black_box(visible), 1.0).count());
     });
 
-    let mut edited = circuit.clone();
+    let mut wired = circuit.clone();
+    for ([source, inverter, sink], [incoming, outgoing]) in wired
+        .nodes
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(wired.wires.as_chunks_mut::<2>().0)
+    {
+        let source = source.positioned_pins().next().unwrap().1;
+        let mut inverter = inverter.positioned_pins().map(|(_, position)| position);
+        let sink = sink.positioned_pins().next().unwrap().1;
+        *incoming = Wire(source, inverter.next().unwrap());
+        *outgoing = Wire(inverter.next().unwrap(), sink);
+    }
+    let mut edited = wired.clone();
     edited
         .nodes
         .push(Node::new(Kind::Note, Point(0, -160), "An annotation"));
-    let mut original = Simulator::with_kernel(&circuit, Kernel::Dirty);
+    let mut original = Simulator::with_kernel(&wired, Kernel::Dirty);
     original.set_source(0, Signal::Bits(1, 1));
     original.settle();
-    assert_eq!(original.at(Point(280, 0)), Signal::Bits(0, 1));
+    assert_eq!(original.read_node(2, &wired.nodes[2]), Signal::Bits(0, 1));
     measure("edit-rebuild", edited.nodes.len(), 96, || {
-        let rebuilt = original.after_edit(black_box(&circuit), black_box(&edited));
-        assert_eq!(rebuilt.at(Point(280, 0)), Signal::Bits(0, 1));
+        let rebuilt = original.after_edit(black_box(&wired), black_box(&edited));
+        assert_eq!(rebuilt.read_node(2, &edited.nodes[2]), Signal::Bits(0, 1));
         black_box(rebuilt);
     });
+    measure_nested_edit();
 
     let mut ram = Circuit::default();
     let mut node = Node::new(Kind::Sram, Point(0, 0), "");

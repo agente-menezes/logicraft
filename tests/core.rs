@@ -1116,6 +1116,14 @@ fn nested_register_instances_keep_separate_state_and_round_trip_relative_paths()
     let sim = sim.after_edit(&parent, &edited);
     assert_eq!(sim.read_node(3, &edited.nodes[3]), Signal::Bits(9, 4));
     assert_eq!(sim.read_node(7, &edited.nodes[7]), Signal::Bits(3, 4));
+    let mut shifted = edited.clone();
+    shifted.nodes.insert(
+        0,
+        Node::new(Kind::Note, Point(100, 160), "Edit before both instances"),
+    );
+    let sim = sim.after_edit(&edited, &shifted);
+    assert_eq!(sim.read_node(4, &shifted.nodes[4]), Signal::Bits(9, 4));
+    assert_eq!(sim.read_node(8, &shifted.nodes[8]), Signal::Bits(3, 4));
     assert!(parent.save(&child_path).unwrap_err().contains("itself"));
 }
 
