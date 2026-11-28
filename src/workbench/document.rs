@@ -51,8 +51,7 @@ impl Workbench {
         self.select(None);
         self.canvas_bounds = None;
         self.change_tool(Tool::Select);
-        self.undo.clear();
-        self.redo.clear();
+        self.history = History::default();
         self.fit = true;
         self.rebuild(false, None);
         let unsupported = self.circuit.unsupported();

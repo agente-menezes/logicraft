@@ -1,5 +1,6 @@
 //! View lifecycles, module navigation, and the tab strip.
 use super::*;
+use crate::circuit::EditPositions;
 use crate::ui::TabStrip;
 use std::rc::Rc;
 
@@ -321,10 +322,8 @@ impl Workbench {
         self.restore_tab(self.tabs.entries.len() - 1);
     }
 
-    pub(super) fn reconcile_module_tabs(&mut self, edit: &CircuitEdit) {
+    pub(super) fn reconcile_module_tabs(&mut self, positions: EditPositions, wires_changed: bool) {
         let after = &self.circuit;
-        let positions = edit.node_positions(after.nodes.len());
-        let wires_changed = edit.changes_wires();
         let active_id = self.tabs.entries[self.tabs.active].id;
         // Drop deleted instances in a single pass, adjusting the paths of surviving siblings.
         self.tabs.entries.retain_mut(|tab| {

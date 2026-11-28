@@ -55,6 +55,10 @@ use document::Action;
 
 #[path = "workbench/example_browser.rs"]
 mod example_browser;
+#[path = "workbench/history.rs"]
+mod history;
+use history::History;
+
 #[path = "workbench/inspector.rs"]
 mod inspector;
 use inspector::{clock_controls, fast_clock, toggling_label};
@@ -265,8 +269,7 @@ pub struct Workbench {
     pan: Vec2,
     zoom: f32,
     fit: bool,
-    undo: Vec<CircuitEdit>,
-    redo: Vec<CircuitEdit>,
+    history: History,
     table: Option<Result<TruthTable, &'static str>>,
     truth_task: TruthTask,
     analysis: Option<Analysis>,
@@ -374,8 +377,7 @@ impl Workbench {
             pan: Vec2::ZERO,
             zoom: 1.25,
             fit: true,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            history: History::default(),
             table: None,
             truth_task: TruthTask::default(),
             analysis: None,
@@ -446,7 +448,10 @@ impl Workbench {
     }
 
     fn finish_edit(&mut self, edit: CircuitEdit, preview: Option<Arc<SimulationFrame>>) {
-        self.reconcile_module_tabs(&edit);
+        self.reconcile_module_tabs(
+            edit.node_positions(self.circuit.nodes.len()),
+            edit.changes_wires(),
+        );
         self.rebuild(true, preview);
         self.record_edit(edit);
     }
@@ -469,11 +474,7 @@ impl Workbench {
 
     fn record_edit(&mut self, edit: CircuitEdit) {
         self.dirty_cache.set(None);
-        self.undo.push(edit);
-        if self.undo.len() > 100 {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        self.history.record(edit);
     }
 
     fn rebuild(&mut self, preserve: bool, preview: Option<Arc<SimulationFrame>>) {
@@ -498,21 +499,9 @@ impl Workbench {
     fn undo(&mut self, reverse: bool) {
         self.release_keyboard();
         self.release_control();
-        let source = if reverse {
-            &mut self.redo
-        } else {
-            &mut self.undo
-        };
-        if let Some(previous) = source.pop() {
-            let before = previous.apply(&mut self.circuit);
+        if let Some((positions, wires_changed)) = self.history.step(&mut self.circuit, reverse) {
             self.dirty_cache.set(None);
-            self.reconcile_module_tabs(&before);
-            let target = if reverse {
-                &mut self.undo
-            } else {
-                &mut self.redo
-            };
-            target.push(before);
+            self.reconcile_module_tabs(positions, wires_changed);
             self.select(None);
             self.wire_start = None;
             self.rebuild(false, None);
@@ -1598,7 +1587,7 @@ impl Workbench {
                 "",
                 32.0,
                 false,
-                editable && !self.undo.is_empty(),
+                editable && self.history.can_undo(),
                 "Undo last edit",
             )
             .clicked()
@@ -1611,7 +1600,7 @@ impl Workbench {
                 "",
                 32.0,
                 false,
-                editable && !self.redo.is_empty(),
+                editable && self.history.can_redo(),
                 "Redo last edit",
             )
             .clicked()
@@ -3165,7 +3154,7 @@ mod tests {
         frame(&mut editor, vec![button(outside, false)]);
         assert_eq!(editor.signal(0), Signal::Bits(0, 1));
         assert_eq!(editor.circuit.nodes[0].pos, Point(0, 0));
-        assert!(editor.undo.is_empty());
+        assert!(!editor.history.can_undo());
     }
 
     #[test]

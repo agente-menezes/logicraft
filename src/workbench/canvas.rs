@@ -1628,7 +1628,7 @@ mod tests {
         assert_eq!(editor.circuit.nodes[0].pos, rectangle.pos);
         assert_eq!(editor.circuit.nodes[0].rectangle, rectangle.rectangle);
         assert_eq!(editor.runtime.revision(), revision);
-        assert_eq!(editor.undo.len(), 1);
+        assert_eq!(editor.history.undo_len(), 1);
         editor.undo(false);
         assert_eq!(editor.circuit.nodes[0], rectangle);
     }
@@ -1743,7 +1743,7 @@ mod tests {
         assert_eq!(editor.circuit.nodes[1].pos, Point(0, 80));
         assert_eq!(editor.circuit.nodes[2], circuit.nodes[2]);
         assert_eq!(editor.signal(2), Signal::Bits(1, 1));
-        assert_eq!(editor.undo.len(), 1);
+        assert_eq!(editor.history.undo_len(), 1);
 
         let moved = editor.circuit.clone();
         let command = egui::Modifiers::COMMAND;
