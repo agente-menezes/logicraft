@@ -16,6 +16,13 @@ pub(super) enum Action {
     Quit,
 }
 
+pub(super) const NATIVE_CIRCUITS: (&str, &[&str]) =
+    ("Logicraft circuits", &[crate::format::EXTENSION]);
+pub(super) const IMPORTED_CIRCUITS: (&str, &[&str]) = (
+    "Circuits from other applications",
+    crate::import::EXTENSIONS,
+);
+
 impl Workbench {
     pub(super) fn dirty(&self) -> bool {
         if let Some(dirty) = self.dirty_cache.get() {
@@ -203,12 +210,9 @@ impl Workbench {
                 }
             }
             Action::Open | Action::Import => {
-                let (name, extensions): (&str, &[&str]) = match action {
-                    Action::Open => ("Logicraft circuits", &[crate::format::EXTENSION]),
-                    _ => (
-                        "Circuits from other applications",
-                        crate::import::EXTENSIONS,
-                    ),
+                let (name, extensions) = match action {
+                    Action::Open => NATIVE_CIRCUITS,
+                    _ => IMPORTED_CIRCUITS,
                 };
                 if let Some(file) = rfd::FileDialog::new()
                     .add_filter(name, extensions)

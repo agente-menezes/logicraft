@@ -462,12 +462,11 @@ impl Workbench {
     }
 
     fn choose_subcircuit(&mut self) {
+        let (native_name, native_extensions) = document::NATIVE_CIRCUITS;
+        let (import_name, import_extensions) = document::IMPORTED_CIRCUITS;
         let mut dialog = rfd::FileDialog::new()
-            .add_filter("Logicraft circuits", &[crate::format::EXTENSION])
-            .add_filter(
-                "Circuits from other applications",
-                crate::import::EXTENSIONS,
-            );
+            .add_filter(native_name, native_extensions)
+            .add_filter(import_name, import_extensions);
         if let Some(directory) = self.path.as_deref().and_then(std::path::Path::parent) {
             dialog = dialog.set_directory(directory);
         }
