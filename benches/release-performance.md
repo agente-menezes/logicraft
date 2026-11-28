@@ -6,6 +6,58 @@ The current baseline is the `release` branch at `482bca089a7e`
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
 
+## Sixth profile-guided checkpoint
+
+The five-milestone revision is `fc493c6af403`. The optimized revision is
+`8d81fc1ba993`. A macOS stack sample at 1 ms intervals on the previous
+checkpoint (`4f93fe1`) showed edit rebuild time in connection construction
+and circuit expansion. The simulator now stores instance paths per subcircuit
+scope and uses scope offsets to find the previous state. This removes the
+per-node path vectors and the per-node path lookup during hierarchical edits.
+
+The same application harness ran four times per revision in varied order. The
+flat edit fixture checks that a live output survives rebuilding. The nested
+fixture inserts an annotation before 128 register instances and checks that
+selected instances retain distinct values. Both edit medians stayed within
+0.4% of the previous checkpoint, with overlapping ranges in all four rounds.
+
+| Application fixture | Alpha 2 | Previous checkpoint | Optimized | Change from Alpha 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Native decode | 642.40 µs | 468.87 µs | 468.58 µs | −27.1% |
+| Native encode | 350.17 µs | 283.88 µs | 284.12 µs | −18.9% |
+| Legacy circuit import | 57.12 µs | 56.87 µs | 56.64 µs | −0.8% |
+| Canvas scene construction | 301.50 µs | 163.87 µs | 162.85 µs | −46.0% |
+| Canvas candidate query | 299.1 ns | 297.2 ns | 294.2 ns | −1.7% |
+| Flat edit rebuild | 361.69 µs | 310.59 µs | 309.44 µs | −14.4% |
+| Nested edit rebuild | 669.50 µs | 562.69 µs | 561.22 µs | −16.2% |
+| Patch 16,384 RAM words | 180.91 µs | 22.53 µs | 22.33 µs | −87.7% |
+
+The 30-fixture digital suite ran in two alternating pairs. The planned
+clocked-display fixture had the largest slower median, with overlapping
+sample ranges in one pair. Changed Signals' shared ROM bus was 4.6% slower,
+with overlapping ranges in both pairs.
+
+| Digital fixture | Alpha 2 | Optimized | Change from Alpha 2 |
+| --- | ---: | ---: | ---: |
+| Combinational Plan, deep dense | 2.182 µs | 1.426 µs | −34.6% |
+| Combinational Plan, wide logic | 2.336 µs | 2.330 µs | −0.3% |
+| Combinational Plan, clocked display | 89.70 ns | 97.75 ns | +9.0% |
+
+An eight-round follow-up ran only the clocked display and shared ROM bus
+with Changed Signals and Combinational Plan. The planned display measured
+94.75 ns on Alpha 2, 93.75 ns on the previous checkpoint, and 90.90 ns on
+the optimized revision. The Changed Signals ROM bus measured 100.05 ns,
+116.45 ns, and 112.40 ns in the same order. Its optimized sample ranges
+overlapped Alpha 2 in six of eight rounds. The planned ROM bus also remained
+slower than Alpha 2 in this probe (+7.3%) and improved on the previous
+checkpoint (−2.6%).
+
+Analog speed ran in three alternating pairs and Newton ran in two. The
+largest slower medians were the inverting amplifier with tracing (+1.6%) and
+the reduced 24-device MOS/Zener ladder (+1.5%). Their sample ranges overlapped
+in one of three and both of two pairs, respectively. In every round both
+paced workers stayed above 198,000 steps/s at a target of 200,000 steps/s.
+
 ## Combinational Plan follow-up
 
 The fifth checkpoint's wide-logic result prompted a focused benchmark of
