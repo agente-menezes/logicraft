@@ -2689,6 +2689,7 @@ fn spi_sd_card_persists_sectors_and_runs_under_every_kernel() {
         assert_eq!(master.read_sector(), vec![0; 512]);
         let pattern: Vec<_> = (0..512).map(|i| (i * 43) as u8).collect();
         let other = vec![0x69; 512];
+        let last = vec![0x17; 512];
 
         assert_eq!(master.command(24, 1, 1), 0);
         master.byte(0xfe);
@@ -2704,6 +2705,7 @@ fn spi_sd_card_persists_sectors_and_runs_under_every_kernel() {
         master.write_sector(0xfe, &pattern);
         assert_eq!(master.command(25, 2, 1), 0);
         master.write_sector(0xfc, &other);
+        master.write_sector(0xfc, &last);
         master.byte(0xfd);
         assert_eq!(master.byte(0xff), 0);
         assert_eq!(master.byte(0xff), 0xff);
@@ -2716,6 +2718,7 @@ fn spi_sd_card_persists_sectors_and_runs_under_every_kernel() {
         assert_eq!(master.command(18, 1, 1), 0);
         assert_eq!(master.read_sector(), pattern);
         assert_eq!(master.read_sector(), other);
+        assert_eq!(master.read_sector(), last);
         assert_eq!(master.command(12, 0, 1), 0);
         assert_eq!(master.byte(0xff), 0);
         assert_eq!(master.byte(0xff), 0xff);
@@ -2724,9 +2727,10 @@ fn spi_sd_card_persists_sectors_and_runs_under_every_kernel() {
 
         let mut file = std::fs::File::open(image).unwrap();
         file.seek(SeekFrom::Start(512)).unwrap();
-        let mut disk = vec![0; 1024];
+        let mut disk = vec![0; 1536];
         file.read_exact(&mut disk).unwrap();
         assert_eq!(&disk[..512], pattern);
-        assert_eq!(&disk[512..], other);
+        assert_eq!(&disk[512..1024], other);
+        assert_eq!(&disk[1024..], last);
     }
 }
