@@ -258,7 +258,9 @@ impl Runtime {
 
     #[cfg(test)]
     pub fn next_edge(&self) -> f64 {
-        self.manual.as_ref().unwrap().clocks[0].deadline.unwrap()
+        self.manual.as_ref().unwrap().clocks.paced[0]
+            .deadline
+            .unwrap()
     }
 }
 
@@ -311,6 +313,76 @@ impl Clock {
     }
 }
 
+#[derive(Default)]
+struct Clocks {
+    paced: Vec<Clock>,
+    unpaced: Vec<usize>,
+}
+
+impl Clocks {
+    fn new(circuit: &Circuit) -> Self {
+        let mut clocks = Self::default();
+        for (index, node) in circuit.nodes.iter().enumerate() {
+            if node.kind != Kind::Clock || !node.realtime {
+                continue;
+            }
+            if node.clock_unpaced() {
+                clocks.unpaced.push(index);
+            } else {
+                clocks.paced.push(Clock {
+                    index,
+                    durations: node.clock_durations(),
+                    deadline: None,
+                });
+            }
+        }
+        clocks
+    }
+
+    fn preserve_phase(&mut self, old: &Self) {
+        let mut previous = old.paced.iter().peekable();
+        for clock in &mut self.paced {
+            while previous.peek().is_some_and(|old| old.index < clock.index) {
+                previous.next();
+            }
+            if let Some(old) = previous.peek()
+                && old.index == clock.index
+                && old.durations == clock.durations
+            {
+                clock.deadline = old.deadline;
+            }
+        }
+    }
+
+    fn index_of(&self, node: usize) -> Option<usize> {
+        self.paced
+            .binary_search_by_key(&node, |clock| clock.index)
+            .ok()
+    }
+
+    fn deadline_for(&self, node: usize) -> Option<f64> {
+        self.paced[self.index_of(node)?].deadline
+    }
+
+    fn shift(&mut self, by: f64) {
+        for deadline in self
+            .paced
+            .iter_mut()
+            .filter_map(|clock| clock.deadline.as_mut())
+        {
+            *deadline += by;
+        }
+    }
+
+    fn arm(&mut self, sim: &Simulator, now: f64) {
+        for clock in &mut self.paced {
+            if clock.deadline.is_none() {
+                clock.deadline = Some(now + clock.duration(sim.source_value(clock.index)));
+            }
+        }
+    }
+}
+
 struct TraceSample {
     time: f64,
     values: Vec<Signal>,
@@ -325,8 +397,7 @@ struct Engine {
     audio: Option<SpeakerOutput>,
     peripherals: Peripherals,
     network: bool,
-    clocks: Vec<Clock>,
-    unpaced_clocks: Vec<usize>,
+    clocks: Clocks,
     timing: Arc<Vec<TraceChannel>>,
     trace: VecDeque<TraceSample>,
     capture_trace: bool,
@@ -359,8 +430,7 @@ impl Engine {
             analog_flow: false,
             analog,
             analog_wall_time: 0.0,
-            clocks: automatic_clocks(&circuit),
-            unpaced_clocks: unpaced_clocks(&circuit),
+            clocks: Clocks::new(&circuit),
             timing: Arc::new(timing_channels(&circuit)),
             circuit,
             sim,
@@ -408,14 +478,7 @@ impl Engine {
                     && running
                     && let Some(pause) = self.paused_at.take()
                 {
-                    for deadline in self
-                        .clocks
-                        .iter_mut()
-                        .filter_map(|clock| clock.deadline.as_mut())
-                    {
-                        *deadline += (now - pause).max(0.0);
-                    }
-                    self.peripherals.shift((now - pause).max(0.0));
+                    self.shift_schedules((now - pause).max(0.0));
                 }
                 if self.running != running {
                     self.analog_wall_time = now;
@@ -479,7 +542,7 @@ impl Engine {
                 }
                 self.running = false;
                 self.clock_limited = false;
-                for clock in &mut self.clocks {
+                for clock in &mut self.clocks.paced {
                     clock.deadline = None;
                 }
                 for (index, node) in self.circuit.nodes.iter().enumerate() {
@@ -495,7 +558,8 @@ impl Engine {
             }
             Command::Pulse(index) => {
                 self.toggle_input(index);
-                if let Some(clock) = self.clocks.iter_mut().find(|clock| clock.index == index) {
+                if let Some(slot) = self.clocks.index_of(index) {
+                    let clock = &mut self.clocks.paced[slot];
                     clock.deadline = self
                         .running
                         .then(|| now + clock.duration(self.sim.source_value(index)));
@@ -644,25 +708,13 @@ impl Engine {
             solver
         });
         self.analog_wall_time = now;
-        let mut clocks = automatic_clocks(&circuit);
+        let mut clocks = Clocks::new(&circuit);
         if preserve && self.circuit.nodes.len() == circuit.nodes.len() {
-            let mut previous = self.clocks.iter().peekable();
-            for clock in &mut clocks {
-                while previous.peek().is_some_and(|old| old.index < clock.index) {
-                    previous.next();
-                }
-                if let Some(old) = previous.peek()
-                    && old.index == clock.index
-                    && old.durations == clock.durations
-                {
-                    clock.deadline = old.deadline;
-                }
-            }
+            clocks.preserve_phase(&self.clocks);
         } else {
             self.paused_at = None;
         }
         self.clocks = clocks;
-        self.unpaced_clocks = unpaced_clocks(&circuit);
         self.timing = Arc::new(timing_channels(&circuit));
         self.sim = if self.analog.is_some() {
             Simulator::with_kernel(&Circuit::default(), self.sim.kernel())
@@ -696,7 +748,7 @@ impl Engine {
             audio.update_level(&self.sim);
             if self.running && audio.can_resume_oscillator(&self.sim) {
                 audio.restart(&self.sim, now, true, |index| {
-                    clock_deadline(&self.clocks, index)
+                    self.clocks.deadline_for(index)
                 });
             }
         }
@@ -707,7 +759,7 @@ impl Engine {
     fn configure_audio(&mut self, now: f64) {
         if let Some(audio) = &mut self.audio {
             audio.configure(&self.sim, now, self.running, |index| {
-                clock_deadline(&self.clocks, index)
+                self.clocks.deadline_for(index)
             });
         }
     }
@@ -715,7 +767,7 @@ impl Engine {
     fn restart_audio(&mut self, now: f64) {
         if let Some(audio) = &mut self.audio {
             audio.restart(&self.sim, now, self.running, |index| {
-                clock_deadline(&self.clocks, index)
+                self.clocks.deadline_for(index)
             });
         }
     }
@@ -747,6 +799,11 @@ impl Engine {
             TraceTarget::Net(scope, point) => self.sim.scoped_at(scope, point),
         }));
         self.trace.push_back(TraceSample { time, values });
+    }
+
+    fn shift_schedules(&mut self, by: f64) {
+        self.clocks.shift(by);
+        self.peripherals.shift(by);
     }
 
     fn advance(&mut self, now: f64, stop: Option<Instant>) -> Option<f64> {
@@ -787,18 +844,15 @@ impl Engine {
             return Some((self.analog_wall_time + interval - now).max(0.0));
         }
         self.peripherals.arm(now);
-        for clock in &mut self.clocks {
-            if clock.deadline.is_none() {
-                clock.deadline = Some(now + clock.duration(self.sim.source_value(clock.index)));
-            }
-        }
-        let unpaced = !self.unpaced_clocks.is_empty();
+        self.clocks.arm(&self.sim, now);
+        let unpaced = !self.clocks.unpaced.is_empty();
         let started = (unpaced && stop.is_some()).then(Instant::now);
         let mut paced_update = false;
         for batch in 0..=EDGE_BUDGET {
             let current = now + started.map_or(0.0, |start| start.elapsed().as_secs_f64());
             let next = self
                 .clocks
+                .paced
                 .iter()
                 .filter_map(|clock| clock.deadline)
                 .chain(self.peripherals.deadline())
@@ -822,10 +876,7 @@ impl Engine {
                     // Rebase an excessive backlog without dropping or reordering edges.
                     let retry = CLOCK_RETRY_INTERVAL.as_secs_f64();
                     let shift = current - next + retry;
-                    for clock in &mut self.clocks {
-                        *clock.deadline.as_mut().unwrap() += shift;
-                    }
-                    self.peripherals.shift(shift);
+                    self.shift_schedules(shift);
                     self.clock_limited = true;
                     return Some(current - now + retry);
                 }
@@ -838,7 +889,7 @@ impl Engine {
             if due.is_some() {
                 paced_update = true;
                 self.peripherals.tick(&mut self.sim, next);
-                for clock in &mut self.clocks {
+                for clock in &mut self.clocks.paced {
                     if clock
                         .deadline
                         .is_some_and(|deadline| (deadline - next).abs() < 1e-9)
@@ -850,7 +901,7 @@ impl Engine {
                     }
                 }
             } else {
-                for &index in &self.unpaced_clocks {
+                for &index in &self.clocks.unpaced {
                     let value = self.circuit.nodes[index]
                         .next_single_bit_value(self.sim.source_value(index));
                     self.sim.set_source(index, value);
@@ -1007,38 +1058,6 @@ fn run_worker(
         published_limited = engine.clock_limited;
         network_changed = false;
     }
-}
-
-fn automatic_clocks(circuit: &Circuit) -> Vec<Clock> {
-    circuit
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| node.kind == Kind::Clock && node.realtime && !node.clock_unpaced())
-        .map(|(index, node)| Clock {
-            index,
-            durations: node.clock_durations(),
-            deadline: None,
-        })
-        .collect()
-}
-
-fn unpaced_clocks(circuit: &Circuit) -> Vec<usize> {
-    circuit
-        .nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(index, node)| {
-            (node.kind == Kind::Clock && node.realtime && node.clock_unpaced()).then_some(index)
-        })
-        .collect()
-}
-
-fn clock_deadline(clocks: &[Clock], index: usize) -> Option<f64> {
-    clocks
-        .binary_search_by_key(&index, |clock| clock.index)
-        .ok()
-        .and_then(|i| clocks[i].deadline)
 }
 
 fn timing_channels(circuit: &Circuit) -> Vec<TraceChannel> {
