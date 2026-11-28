@@ -16,6 +16,7 @@ import tempfile
 
 SUITES = {
     "digital": [],
+    "application": [],
     "analog-speed": ["--analog-speed"],
     "analog-newton": ["--analog-newton-reduction"],
 }
@@ -30,7 +31,7 @@ def capture(command, cwd, **kwargs):
     return subprocess.check_output(command, cwd=cwd, text=True, **kwargs)
 
 
-def build(root, folder, revision, offline):
+def build(root, folder, revision, targets, offline):
     folder.mkdir()
     archive = folder / "source.tar"
     subprocess.run(
@@ -44,19 +45,29 @@ def build(root, folder, revision, offline):
     env = os.environ.copy()
     target = Path(env.get("CARGO_TARGET_DIR", "target"))
     env["CARGO_TARGET_DIR"] = str((root / target).resolve())
-    command = [
-        "cargo", "bench", "--locked", "--no-run", "--bench", "execution",
-        "--message-format=json",
-    ]
+    if "release_application" in targets:
+        benchmark = "release_application"
+        shutil.copyfile(Path(__file__).with_name(f"{benchmark}.rs"), folder / "benches" / f"{benchmark}.rs")
+        manifest = folder / "Cargo.toml"
+        if f'name = "{benchmark}"' not in manifest.read_text():
+            with manifest.open("a") as cargo:
+                cargo.write(f'\n[[bench]]\nname = "{benchmark}"\nharness = false\n')
+    command = ["cargo", "bench", "--locked", "--no-run", "--message-format=json"]
+    for target in targets:
+        command.extend(["--bench", target])
     if offline:
         command.append("--offline")
+    executables = {}
     for line in capture(command, folder, env=env).splitlines():
         message = json.loads(line)
-        if message.get("target", {}).get("name") == "execution" and message.get("executable"):
-            executable = folder / "execution"
+        name = message.get("target", {}).get("name")
+        if name in targets and message.get("executable"):
+            executable = folder / name
             shutil.copy2(message["executable"], executable)
-            return executable
-    raise ValueError(f"Cargo yielded no execution benchmark for {revision}")
+            executables[name] = executable
+    if set(executables) != set(targets):
+        raise ValueError(f"Cargo yielded no {set(targets) - executables.keys()} benchmark for {revision}")
+    return executables
 
 
 def read_rows(output):
@@ -84,6 +95,10 @@ def read_rows(output):
     if not rows:
         raise ValueError("the benchmark printed no recognized fixture rows")
     return rows
+
+
+def target_for(suite):
+    return "release_application" if suite == "application" else "execution"
 
 
 def compare(suite, runs):
@@ -126,17 +141,19 @@ def main():
             capture(["git", "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"], root).strip()
             for ref in (options.baseline, options.candidate)
         ]
+        suites = dict.fromkeys(options.suite or SUITES)
+        targets = sorted({target_for(suite) for suite in suites})
         results = []
         with tempfile.TemporaryDirectory(prefix="logicraft-benchmark-") as directory:
             builds = []
             for label, revision in zip(("baseline", "candidate"), revisions):
                 print(f"Building {label} {revision[:12]}", file=sys.stderr)
-                builds.append(build(root, Path(directory) / label, revision, options.offline))
-            for suite in dict.fromkeys(options.suite or SUITES):
+                builds.append(build(root, Path(directory) / label, revision, targets, options.offline))
+            for suite in suites:
                 runs = [[], []]
                 for index in range(options.rounds):
                     for side in (index % 2, 1 - index % 2):
-                        executable = builds[side]
+                        executable = builds[side][target_for(suite)]
                         print(f"{suite}: round {index + 1}/{options.rounds}, {revisions[side][:12]}", file=sys.stderr)
                         output = capture([str(executable), *SUITES[suite]], executable.parent)
                         runs[side].append(read_rows(output))

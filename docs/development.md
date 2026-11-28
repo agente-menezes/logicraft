@@ -58,7 +58,10 @@ python3 benches/compare.py --offline --suite analog-speed --rounds 1
 
 The comparison builds committed snapshots and alternates their run order over
 two rounds. It covers digital kernels, analog solver and worker throughput,
-and full and reduced Newton solves by default. Use `--baseline` and
+full and reduced Newton solves, and application workloads by default. The
+application suite runs the same harness against both revisions for document
+encoding and decoding, legacy imports, canvas geometry, and RAM patches.
+Use `--baseline` and
 `--candidate` to reproduce a comparison between exact Git revisions. The
 JSON report records both commit IDs and each round's timing range so a later
 review can distinguish a change from measurement noise. Lower ns/update and
