@@ -1,0 +1,22 @@
+{
+  "format": "logicraft",
+  "version": 1,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.potentiometer", "at": [400, 320], "rotation": 1 },
+    { "kind": "analog.dcVoltage", "at": [300, 240], "rotation": 3 },
+    { "kind": "analog.probe", "at": [400, 120], "label": "V1", "rotation": 1 },
+    { "kind": "analog.probe", "at": [480, 280], "label": "V2", "rotation": 1 },
+    { "kind": "analog.probe", "at": [400, 440], "label": "V3", "rotation": 1 }
+  ],
+  "wires": [
+    [300, 120, 400, 120],
+    [300, 440, 400, 440],
+    [400, 440, 400, 320],
+    [400, 120, 400, 240],
+    [480, 280, 440, 280],
+    [300, 120, 300, 240],
+    [300, 440, 300, 320]
+  ]
+}

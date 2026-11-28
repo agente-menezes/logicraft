@@ -1,0 +1,482 @@
+use crate::circuit::{Circuit, Kind, Node, Pin, Point, Signal};
+use crate::paint::{self, View};
+use eframe::egui::emath::TSTransform;
+use eframe::egui::epaint::{TessellationOptions, Tessellator};
+use eframe::egui::{self, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub struct PartGeometry {
+    pub body: Rect,
+    pub extent: Rect,
+    pub pins: Vec<(Pin, Point)>,
+    pub primary_pin: Option<Point>,
+    pub label_chars: usize,
+}
+
+impl PartGeometry {
+    pub fn visible(&self, view: &View, clip: Rect, offset: Vec2, detailed: bool) -> bool {
+        let margin = if detailed {
+            caption_margin(self.label_chars, view.zoom)
+        } else {
+            vec2(3.0, 3.0)
+        };
+        clip.intersects(
+            view.project_rect(self.extent.translate(offset))
+                .expand2(margin),
+        )
+    }
+}
+
+fn caption_margin(label_chars: usize, zoom: f32) -> Vec2 {
+    // Symbols and pin leads use world bounds. Captions use screen-space font sizes.
+    vec2(
+        (label_chars as f32 * (17.0 * zoom).clamp(12.0, 45.0)).max(84.0),
+        44.0,
+    )
+}
+
+pub struct Scene {
+    pub bounds: Rect,
+    pub parts: Vec<PartGeometry>,
+    pub wires: Vec<Rect>,
+    pub junctions: Vec<(Point, usize)>,
+    pub signals: Vec<usize>,
+    pub timing: Vec<usize>,
+    max_label_chars: usize,
+    part_index: BoundsIndex,
+    wire_index: BoundsIndex,
+    junction_index: BoundsIndex,
+    map: RefCell<Option<MapMesh>>,
+}
+
+struct MapMesh {
+    projection: TSTransform,
+    pixels_per_point: f32,
+    mesh: Arc<Mesh>,
+}
+
+impl Scene {
+    pub fn new(circuit: &Circuit) -> Self {
+        let mut bounds = Rect::NOTHING;
+        let mut signals = Vec::new();
+        let timing = crate::runtime::timing_indices(circuit).collect();
+        let parts: Vec<_> = circuit
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| {
+                let monitored =
+                    node.kind.sink() && node.kind != Kind::MatrixDisplay || node.kind.live_source();
+                if monitored {
+                    signals.push(index);
+                }
+                let body = paint::node_rect(&View::WORLD, node);
+                bounds = bounds.union(body);
+                let mut extent = body;
+                let pins: Vec<_> = node
+                    .positioned_pins()
+                    .inspect(|&(_, point)| {
+                        extent.extend_with(world_pos(point));
+                    })
+                    .collect();
+                let primary_pin = pins
+                    .iter()
+                    .find(|(pin, _)| pin.output)
+                    .or_else(|| pins.first())
+                    .map(|(_, point)| *point);
+                PartGeometry {
+                    body,
+                    extent,
+                    pins,
+                    primary_pin,
+                    label_chars: node.display_label().chars().count(),
+                }
+            })
+            .collect();
+        let mut connections = HashMap::new();
+        let wires: Vec<_> = circuit
+            .wires
+            .iter()
+            .map(|wire| {
+                *connections.entry(wire.0).or_insert(0) += 1;
+                *connections.entry(wire.1).or_insert(0) += 1;
+                let extent = Rect::from_two_pos(world_pos(wire.0), world_pos(wire.1));
+                bounds = bounds.union(extent);
+                extent
+            })
+            .collect();
+        let junctions: Vec<_> = connections
+            .into_iter()
+            .filter(|&(_, count)| count >= 2)
+            .collect();
+        let part_index = BoundsIndex::new(parts.len(), |index| parts[index].extent);
+        let wire_index = BoundsIndex::new(wires.len(), |index| wires[index]);
+        let junction_index = BoundsIndex::new(junctions.len(), |index| {
+            Rect::from_pos(world_pos(junctions[index].0))
+        });
+        let max_label_chars = parts.iter().map(|part| part.label_chars).max().unwrap_or(0);
+        Self {
+            bounds,
+            parts,
+            wires,
+            junctions,
+            signals,
+            timing,
+            max_label_chars,
+            part_index,
+            wire_index,
+            junction_index,
+            map: RefCell::default(),
+        }
+    }
+
+    pub fn parts_in(&self, area: Rect) -> Candidates {
+        self.part_index.candidates(area)
+    }
+
+    pub fn drawn_parts(&self, area: Rect, zoom: f32) -> Candidates {
+        let margin = caption_margin(self.max_label_chars, zoom);
+        self.parts_in(area.expand2(margin / zoom))
+    }
+
+    pub fn wires_in(&self, area: Rect) -> Candidates {
+        self.wire_index.candidates(area)
+    }
+
+    pub fn junctions_in(&self, area: Rect) -> Candidates {
+        self.junction_index.candidates(area)
+    }
+
+    pub fn map_mesh(&self, painter: &Painter, circuit: &Circuit, view: &View) -> Arc<Mesh> {
+        let pixels_per_point = painter.pixels_per_point();
+        let projection = TSTransform::new(view.origin.to_vec2(), view.zoom);
+        let mut cached = self.map.borrow_mut();
+        if let Some(entry) = &*cached
+            && entry.projection == projection
+            && entry.pixels_per_point == pixels_per_point
+        {
+            return Arc::clone(&entry.mesh);
+        }
+        let mut mesh = Mesh::default();
+        let wire_stride = circuit.wires.len().div_ceil(1500).max(1);
+        let node_stride = self.parts.len().div_ceil(1000).max(1);
+        // Once a grid interval is only a couple of points wide, internal
+        // symbol details run together. Keep the same scale in the dense view.
+        let detailed = view.zoom * crate::circuit::GRID as f32 >= 2.0 || self.parts.len() <= 64;
+        let nodes = circuit.nodes.iter().step_by(node_stride);
+        if detailed {
+            map_symbols(
+                painter,
+                nodes.clone().filter(|node| node.kind == Kind::Rectangle),
+                projection,
+                &mut mesh,
+            );
+        }
+        for wire in circuit.wires.iter().step_by(wire_stride) {
+            let from = view.at(wire.0);
+            let to = view.at(wire.1);
+            let normal = (to - from).normalized().rot90() * 0.35;
+            let base = mesh.vertices.len() as u32;
+            for point in [from + normal, to + normal, to - normal, from - normal] {
+                mesh.colored_vertex(point, paint::DIM);
+            }
+            mesh.add_triangle(base, base + 1, base + 2);
+            mesh.add_triangle(base, base + 2, base + 3);
+        }
+        if detailed {
+            map_symbols(
+                painter,
+                nodes.filter(|node| !matches!(node.kind, Kind::Rectangle | Kind::Note)),
+                projection,
+                &mut mesh,
+            );
+        } else {
+            for (node, part) in circuit.nodes.iter().zip(&self.parts).step_by(node_stride) {
+                if !matches!(node.kind, Kind::Rectangle | Kind::Note) {
+                    mesh.add_colored_rect(view.project_rect(part.body), paint::BLUE);
+                }
+            }
+        }
+        let mesh = Arc::new(mesh);
+        *cached = Some(MapMesh {
+            projection,
+            pixels_per_point,
+            mesh: Arc::clone(&mesh),
+        });
+        mesh
+    }
+}
+
+fn map_symbols<'a>(
+    painter: &Painter,
+    nodes: impl Iterator<Item = &'a Node>,
+    projection: TSTransform,
+    mesh: &mut Mesh,
+) {
+    let mut nodes = nodes.peekable();
+    if nodes.peek().is_none() {
+        return;
+    }
+    let ctx = painter.ctx();
+    let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("map symbol capture"));
+    let capture = Painter::new(ctx.clone(), layer, Rect::EVERYTHING);
+    // Render at unit scale, then project the finished shapes. Drawing directly
+    // at map zoom would apply the canvas's minimum sizes for strokes and pins.
+    for node in nodes {
+        if matches!(node.kind, Kind::Analog(_)) {
+            paint::analog_node(
+                &capture,
+                &View::WORLD,
+                node,
+                false,
+                node.initial,
+                None,
+                |_, _| (paint::MUTED, None),
+            );
+        } else {
+            paint::node(
+                &capture,
+                &View::WORLD,
+                node,
+                Signal::Z,
+                false,
+                false,
+                |_| Signal::Z,
+            );
+        }
+    }
+    let list = ctx.graphics_mut(|layers| std::mem::take(layers.entry(layer)));
+    let options = TessellationOptions {
+        round_line_segments_to_pixels: false,
+        round_rects_to_pixels: false,
+        prerasterized_discs: false,
+        ..Default::default()
+    };
+    let mut tessellator = Tessellator::new(painter.pixels_per_point(), options, [1, 1], vec![]);
+    for entry in list.all_entries() {
+        if matches!(entry.shape, Shape::Text(_)) {
+            continue;
+        }
+        let mut shape = entry.shape.clone();
+        shape.transform(projection);
+        tessellator.tessellate_shape(shape, mesh);
+    }
+}
+
+pub fn world_pos(point: Point) -> Pos2 {
+    pos2(point.0 as f32, point.1 as f32)
+}
+
+const INDEX_THRESHOLD: usize = 128;
+const LEAF_SIZE: usize = 12;
+
+#[derive(Default)]
+struct BoundsIndex {
+    length: usize,
+    order: Vec<usize>,
+    branches: Vec<BoundsBranch>,
+}
+
+struct BoundsBranch {
+    bounds: Rect,
+    escape: usize,
+    leaf: std::ops::Range<usize>,
+}
+
+impl BoundsIndex {
+    fn new(length: usize, bounds: impl Fn(usize) -> Rect) -> Self {
+        if length < INDEX_THRESHOLD {
+            return Self {
+                length,
+                ..Self::default()
+            };
+        }
+        let mut order: Vec<_> = (0..length).collect();
+        let mut branches = Vec::new();
+        Self::build(&mut branches, &mut order, 0, &bounds);
+        Self {
+            length,
+            order,
+            branches,
+        }
+    }
+
+    fn build(
+        branches: &mut Vec<BoundsBranch>,
+        order: &mut [usize],
+        start: usize,
+        bounds: &impl Fn(usize) -> Rect,
+    ) {
+        let extent = order
+            .iter()
+            .fold(Rect::NOTHING, |extent, &entry| extent.union(bounds(entry)));
+        let index = branches.len();
+        branches.push(BoundsBranch {
+            bounds: extent,
+            escape: index + 1,
+            leaf: start..start,
+        });
+        if order.len() <= LEAF_SIZE {
+            branches[index].leaf = start..start + order.len();
+            return;
+        }
+        let horizontal = extent.width() >= extent.height();
+        let middle = order.len() / 2;
+        order.select_nth_unstable_by(middle, |&a, &b| {
+            let axis = |entry| {
+                let center = bounds(entry).center();
+                if horizontal { center.x } else { center.y }
+            };
+            axis(a).total_cmp(&axis(b)).then_with(|| a.cmp(&b))
+        });
+        let (left, right) = order.split_at_mut(middle);
+        Self::build(branches, left, start, bounds);
+        Self::build(branches, right, start + middle, bounds);
+        branches[index].escape = branches.len();
+    }
+
+    fn candidates(&self, area: Rect) -> Candidates {
+        if self
+            .branches
+            .first()
+            .is_none_or(|root| area.contains_rect(root.bounds))
+        {
+            return Candidates::All(0..self.length);
+        }
+        let mut found = Vec::new();
+        let mut index = 0;
+        while let Some(branch) = self.branches.get(index) {
+            if branch.bounds.intersects(area) {
+                found.extend_from_slice(&self.order[branch.leaf.clone()]);
+                index += 1;
+            } else {
+                index = branch.escape;
+            }
+        }
+        found.sort_unstable();
+        Candidates::Indexed(found.into_iter())
+    }
+}
+
+pub enum Candidates {
+    All(std::ops::Range<usize>),
+    Indexed(std::vec::IntoIter<usize>),
+}
+
+impl Iterator for Candidates {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        match self {
+            Self::All(range) => range.next(),
+            Self::Indexed(indices) => indices.next(),
+        }
+    }
+}
+
+impl DoubleEndedIterator for Candidates {
+    fn next_back(&mut self) -> Option<usize> {
+        match self {
+            Self::All(range) => range.next_back(),
+            Self::Indexed(indices) => indices.next_back(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_map_reuses_symbol_geometry_and_invalidates_on_rescale() {
+        let mut circuit = Circuit::analog_circuit();
+        circuit.nodes.push(Node::new(
+            Kind::Analog(crate::analog::Part::OpAmp),
+            Point(40, 40),
+            "Amplifier",
+        ));
+        let scene = Scene::new(&circuit);
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut view = View {
+                origin: pos2(20.0, 20.0),
+                zoom: 0.25,
+            };
+            let mesh = scene.map_mesh(ui.painter(), &circuit, &view);
+            assert!(mesh.vertices.len() > 4);
+            assert!(mesh.is_valid());
+            assert!(Arc::ptr_eq(
+                &mesh,
+                &scene.map_mesh(ui.painter(), &circuit, &view)
+            ));
+            view.zoom *= 2.0;
+            let larger = scene.map_mesh(ui.painter(), &circuit, &view);
+            assert!(!Arc::ptr_eq(&mesh, &larger));
+            assert!(larger.calc_bounds().width() > mesh.calc_bounds().width());
+        });
+        output.textures_delta.clear();
+        // Captured world-size text and shapes must never leak onto the canvas.
+        assert!(output.shapes.is_empty());
+    }
+
+    #[test]
+    fn dense_navigation_map_does_not_pad_component_sizes() {
+        let mut circuit = Circuit::default();
+        for index in 0..65 {
+            let kind = if index % 2 == 0 {
+                Kind::Input
+            } else {
+                Kind::And
+            };
+            circuit
+                .nodes
+                .push(Node::new(kind, Point(index * 80, 0), ""));
+        }
+        let scene = Scene::new(&circuit);
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let view = View {
+                origin: pos2(20.0, 20.0),
+                zoom: 0.05,
+            };
+            let mesh = scene.map_mesh(ui.painter(), &circuit, &view);
+            assert_eq!(mesh.vertices.len(), scene.parts.len() * 4);
+            for (vertices, part) in mesh.vertices.as_chunks::<4>().0.iter().zip(&scene.parts) {
+                let positions = [
+                    vertices[0].pos,
+                    vertices[1].pos,
+                    vertices[2].pos,
+                    vertices[3].pos,
+                ];
+                let actual = Rect::from_points(&positions);
+                assert_eq!(actual, view.project_rect(part.body));
+            }
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn spatial_candidates_preserve_order_and_include_crossing_geometry() {
+        let mut rectangles: Vec<_> = (0..512)
+            .map(|index| Rect::from_min_size(pos2(index as f32 * 40.0, 10.0), vec2(16.0, 8.0)))
+            .collect();
+        rectangles.push(Rect::from_min_max(pos2(0.0, 0.0), pos2(20000.0, 0.0)));
+        let query = Rect::from_min_max(pos2(120.0, -5.0), pos2(200.0, 12.0));
+        let expected: Vec<_> = (0..rectangles.len())
+            .filter(|&index| rectangles[index].intersects(query))
+            .collect();
+        let index = BoundsIndex::new(rectangles.len(), |index| rectangles[index]);
+        let candidates: Vec<_> = index.candidates(query).collect();
+        assert!(candidates.len() < rectangles.len() / 4);
+        assert_eq!(
+            candidates
+                .into_iter()
+                .filter(|&index| rectangles[index].intersects(query))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(index.candidates(Rect::EVERYTHING).count(), rectangles.len());
+    }
+}

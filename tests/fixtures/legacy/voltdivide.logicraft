@@ -1,0 +1,179 @@
+<?xml version="1.0" encoding="utf-8"?>
+<circuit>
+  <version>1</version>
+  <logicraftAnalog stepNs="5000" integration="trapezoidal" />
+  <visualElements>
+    <visualElement>
+      <elementName>AnalogDcVoltage</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>10.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,400</string>
+        </entry>
+      </elementAttributes>
+      <pos x="140" y="60" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>10000.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,200</string>
+        </entry>
+      </elementAttributes>
+      <pos x="300" y="60" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>10000.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,200</string>
+        </entry>
+      </elementAttributes>
+      <pos x="300" y="260" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogProbe</elementName>
+      <elementAttributes>
+        <entry>
+          <string>rotation</string>
+          <rotation rotation="1" />
+        </entry>
+        <entry>
+          <string>Label</string>
+          <string>V1</string>
+        </entry>
+      </elementAttributes>
+      <pos x="300" y="260" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>10000.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,100</string>
+        </entry>
+      </elementAttributes>
+      <pos x="540" y="60" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>10000.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,100</string>
+        </entry>
+      </elementAttributes>
+      <pos x="540" y="160" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>10000.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,100</string>
+        </entry>
+      </elementAttributes>
+      <pos x="540" y="260" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogResistor</elementName>
+      <elementAttributes>
+        <entry>
+          <string>logicraftAnalogValue</string>
+          <double>10000.0</double>
+        </entry>
+        <entry>
+          <string>logicraftAnalogGeometry</string>
+          <string>0,0 0,100</string>
+        </entry>
+      </elementAttributes>
+      <pos x="540" y="360" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogProbe</elementName>
+      <elementAttributes>
+        <entry>
+          <string>rotation</string>
+          <rotation rotation="1" />
+        </entry>
+        <entry>
+          <string>Label</string>
+          <string>V2</string>
+        </entry>
+      </elementAttributes>
+      <pos x="540" y="160" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogProbe</elementName>
+      <elementAttributes>
+        <entry>
+          <string>rotation</string>
+          <rotation rotation="1" />
+        </entry>
+        <entry>
+          <string>Label</string>
+          <string>V3</string>
+        </entry>
+      </elementAttributes>
+      <pos x="540" y="260" />
+    </visualElement>
+    <visualElement>
+      <elementName>AnalogProbe</elementName>
+      <elementAttributes>
+        <entry>
+          <string>rotation</string>
+          <rotation rotation="1" />
+        </entry>
+        <entry>
+          <string>Label</string>
+          <string>V4</string>
+        </entry>
+      </elementAttributes>
+      <pos x="540" y="360" />
+    </visualElement>
+  </visualElements>
+  <wires>
+    <wire>
+      <p1 x="140" y="60" />
+      <p2 x="300" y="60" />
+    </wire>
+    <wire>
+      <p1 x="140" y="460" />
+      <p2 x="300" y="460" />
+    </wire>
+    <wire>
+      <p1 x="300" y="60" />
+      <p2 x="540" y="60" />
+    </wire>
+    <wire>
+      <p1 x="300" y="460" />
+      <p2 x="540" y="460" />
+    </wire>
+  </wires>
+</circuit>

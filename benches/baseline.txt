@@ -1,0 +1,143 @@
+Logicraft Simulate baseline, 2026-11-23
+
+Run from app/
+    cargo bench --locked --bench execution
+
+Apple M1 Pro (MacBookPro18,3), macOS 27.2.1 (26B131), aarch64-apple-darwin
+rustc 1.99.0 (b940084d7 2026-09-28), LLVM 23.1.1, optimized Cargo bench profile
+
+Simulate · aarch64 · 9 samples per fixture
+fixture                 nodes  updates  startup µs     ns/update  min, max ns/update
+deep-dense                528     4096       394.9      162887.2  [162146.5, 163589.8]
+deep-sparse               528     4096       387.4      163046.1  [162477.8, 163599.1]
+clocked-counter             7     4096         7.1         250.6  [248.5, 252.2]
+shared-rom-bus              7     4096         6.3         202.2  [199.5, 214.3]
+clocked-display             5     4096         4.0         153.7  [153.0, 156.4]
+uart-loopback               2     4081         1.7          51.9  [51.4, 52.6]
+
+Startup is the median time to build and initially settle a fresh simulator.
+UART startup includes initialization of the terminal peripherals. Each fixture
+warms up once before timing. The update column reports the median of the sample
+means. Updates include applying input changes, settling, and reading outputs.
+UART advances directly to each transmitter or receiver deadline and observes
+the final screen after each replay. Its 204 bytes are checked against the input.
+The other fixtures check independently computed outputs at every update before
+timing. The harness measures headless logic and peripheral processing. UI frame
+publication, wall-clock pacing, network sockets, and audio playback are outside
+this measurement.
+
+Use the same fixtures, input sequences, observations, build profile, and host
+when comparing engines. Rerun both engines on that host for a speedup claim.
+Keep startup and replay results separate to expose compilation amortization.
+
+SHA-256
+bbac6908282f2fed70a1ecebd0d5009b204572d0ed7204398d042fcab691e1b4  benches/execution.rs
+b50e35e5dbe392584d39ff285ed59193a249e9053c0cbb4edd55a051d59c6d93  src/sim.rs
+dc60edcc49a0840af528b317ede236c76d049b160e96814f26699e7f7f8d6642  Cargo.lock
+
+Full scan and dirty scheduling, 2026-11-23
+Same host, toolchain, command and sampling method as above. Both kernels ran in
+one benchmark invocation and passed the same output checks. Shallow-dense
+toggles all 176 one-inverter lanes, giving it the same node count as the deep
+fixtures with less propagation per update.
+
+                              Startup µs              Median ns/update
+Fixture                 Full scan     Dirty          Full scan     Dirty    Speedup
+deep-dense                  406.0     276.2           163722.5   10694.7     15.31x
+deep-sparse                 393.1     250.8           163540.2    1026.1    159.38x
+shallow-dense               190.2     198.6            14521.3    9969.5      1.46x
+clocked-counter               6.8       5.1              215.6      86.7      2.49x
+shared-rom-bus                3.0       4.0              186.1      98.2      1.90x
+clocked-display               4.8       4.0              143.4      76.0      1.89x
+uart-loopback                 1.4       1.5               41.9      30.8      1.36x
+
+Fixture                   Full scan min–max ns/update      Dirty min–max ns/update
+deep-dense                       163386.6–166131.3                10485.5–10906.4
+deep-sparse                      163322.3–163725.4                  943.7–1103.0
+shallow-dense                      14332.9–14981.2                 9829.2–10269.3
+clocked-counter                       207.8–240.7                     85.5–90.4
+shared-rom-bus                        184.8–193.6                     93.6–126.0
+clocked-display                       140.4–153.8                     74.9–83.3
+uart-loopback                          41.8–42.3                      30.7–36.9
+
+SHA-256
+b8dda5a1537df1231f3c317d47ec667ecf90130d3b0c2bf1539cf2f7d2f461e1  benches/execution.rs
+ce6c1954054e1248ffa5f63db37824de470e7cfb159e6d18ca48f5af0fffb442  src/sim.rs
+77741ff0b09f984209b1abd41673aa3c22a3eadb84ee78b7181e5dc7088e8cd8  src/sim/dirty.rs
+dc60edcc49a0840af528b317ede236c76d049b160e96814f26699e7f7f8d6642  Cargo.lock
+
+Combinational plan, 2026-11-23
+Same host, toolchain, command and sampling method as above. All three kernels
+ran in one invocation and passed the same output checks. Wide-logic adds 32
+eight-bit reconvergent gate networks and drives all four signal states.
+
+The planned kernel lowers unary and binary Boolean gates in eligible acyclic
+regions to an ordered list of operations with fixed net IDs. Regions rerun
+when a boundary net changes. Gates that can affect a delta-sensitive device
+keep their original timing. The counter, ROM bus, display and UART workloads
+exercise the dirty fallback in this run. Startup measures topology building
+and the initial settle for each kernel, including plan construction.
+
+aarch64 · 9 samples per fixture
+
+FullScan
+fixture                 nodes  updates  startup µs     ns/update  min, max ns/update
+deep-dense                528     4096       401.5      163722.0  [162347.4, 164900.8]
+deep-sparse               528     4096       392.2      162641.3  [160398.5, 166621.7]
+shallow-dense             528     4096       195.8       14604.9  [13711.4, 15714.3]
+wide-logic                192     4096       109.4        6735.4  [6554.5, 7069.5]
+clocked-counter             7     4096         5.5         206.6  [203.7, 219.3]
+shared-rom-bus              7     4096         3.3         184.3  [182.8, 200.3]
+clocked-display             5     4096         4.2         142.8  [140.9, 154.3]
+uart-loopback               2     4081         3.9          43.6  [41.6, 64.2]
+
+Dirty
+fixture                 nodes  updates  startup µs     ns/update  min, max ns/update
+deep-dense                528     4096       275.6       11021.3  [10744.7, 11298.2]
+deep-sparse               528     4096       264.4        1089.6  [1014.8, 1134.1]
+shallow-dense             528     4096       188.5        9912.8  [9589.6, 10605.9]
+wide-logic                192     4096       104.9        3372.3  [3226.2, 3567.2]
+clocked-counter             7     4096         6.0          86.8  [84.8, 110.0]
+shared-rom-bus              7     4096         3.3          98.7  [93.4, 140.5]
+clocked-display             5     4096         3.9          78.9  [73.9, 86.2]
+uart-loopback               2     4081         2.4          31.6  [31.1, 57.5]
+
+Planned
+fixture                 nodes  updates  startup µs     ns/update  min, max ns/update
+deep-dense                528     4096       259.4        1794.7  [1729.7, 1857.1]
+deep-sparse               528     4096       235.6         492.7  [364.5, 539.1]
+shallow-dense             528     4096       194.4        8081.6  [7701.6, 8572.2]
+wide-logic                192     4096       102.7        2244.7  [2117.8, 2433.5]
+clocked-counter             7     4096         5.2          88.9  [88.1, 92.7]
+shared-rom-bus              7     4096         3.0          96.6  [94.0, 109.7]
+clocked-display             5     4096         4.1          81.3  [79.7, 97.8]
+uart-loopback               2     4081         1.5          32.2  [32.0, 32.7]
+
+SHA-256
+e5fc8d8b30b5eef54ea327f1f5c5c4ffce0935272b0d1e4b331c488aee4e8fb4  benches/execution.rs
+47218468f41718f5bda849bf6375d35a1e661a50860292a6f39aa1c1993fac72  src/sim.rs
+82681f25b3f60807e2e1de4e20cf4a66fc758878d12b73fe5e00baa7ef3cbd8d  src/sim/dirty.rs
+c757963b50a6a411cd901e7c34def03382ce1bbb20a476f8f8ea7c6fa7d45dbc  src/sim/plan.rs
+dc60edcc49a0840af528b317ede236c76d049b160e96814f26699e7f7f8d6642  Cargo.lock
+
+Memory and capture milestones, 2026-11-24 (aarch64, optimized bench, 9 samples)
+Median ns/update for the shared ROM bus fixture
+
+Snapshot                      FullScan     Dirty   Planned
+Pre-milestone working tree       219.6     139.6     113.9
+Editable memory images           185.3     100.2     103.4
+Asynchronous SRAM                190.4      98.7     100.8
+Scoped timing capture            191.3     100.2     100.9
+6502 instruction trace           201.6     104.4     104.5
+
+The instruction-trace milestone adds paired 6502 system fixtures. Each
+replays 4,096 clock edges and checks the firmware counter in SRAM. The
+traced fixture additionally checks that the instruction buffer filled.
+
+Kernel                        Untraced    Traced
+FullScan                         859.4    1588.3
+Dirty                            244.6     233.0
+Planned                          235.9     238.1
+
+FullScan and Dirty had wide sample ranges during this run. The medians are
+measurements of these runs with normal host activity, not regression limits.

@@ -1,0 +1,1594 @@
+{
+  "version": 1,
+  "values": [
+    {
+      "name": "Schematic grid and standard pin spacing",
+      "group": "editor",
+      "value": 20,
+      "unit": "drawing units",
+      "source": "GenericShape.createPins private PC 0x0074 (class code starts at 0x1ada); CircuitComponent.raster PC 0x0009–0x0023 (class code starts at 0xd670)"
+    },
+    {
+      "name": "Regular gate output column",
+      "group": "editor",
+      "value": 3,
+      "unit": "grid intervals",
+      "source": "GenericShape.createPins public PC 0x000c (class code starts at 0x1a2c)"
+    },
+    {
+      "name": "Wide gate output column",
+      "group": "editor",
+      "value": 4,
+      "unit": "grid intervals",
+      "source": "GenericShape.createPins public PC 0x0008 (class code starts at 0x1a2c)"
+    },
+    {
+      "name": "Inverted fan-in output extension",
+      "group": "editor",
+      "value": 1,
+      "unit": "grid interval",
+      "source": "GenericShape.createPins private PC 0x00af–0x00b6 (class code starts at 0x1ada)"
+    },
+    {
+      "name": "Even gate center gap",
+      "group": "editor",
+      "value": 20,
+      "unit": "drawing units",
+      "source": "GenericShape.createPins private PC 0x003a–0x0045 (class code starts at 0x1ada)"
+    },
+    {
+      "name": "NOT output distance",
+      "group": "editor",
+      "value": 40,
+      "unit": "drawing units",
+      "source": "IEEENotShape.getPins PC 0x0035–0x003f (class code starts at 0xaf1)"
+    },
+    {
+      "name": "Default signal width",
+      "group": "signals",
+      "value": 1,
+      "unit": "bit",
+      "source": "Keys.<clinit> PC 0x0004–0x000d (class code starts at 0x4936)"
+    },
+    {
+      "name": "Minimum bus width",
+      "group": "signals",
+      "value": 1,
+      "unit": "bit",
+      "source": "Key$KeyBits.<init> PC 0x0007–0x0008 (class code starts at 0x2c8)"
+    },
+    {
+      "name": "Maximum bus width",
+      "group": "signals",
+      "value": 64,
+      "unit": "bits",
+      "source": "Key$KeyBits.<init> PC 0x000d–0x000f (class code starts at 0x2c8)"
+    },
+    {
+      "name": "Default gate input count",
+      "group": "gates",
+      "value": 2,
+      "unit": "inputs",
+      "source": "Keys.<clinit> PC 0x0036–0x0059 (class code starts at 0x4936)"
+    },
+    {
+      "name": "Minimum gate input count",
+      "group": "gates",
+      "value": 2,
+      "unit": "inputs",
+      "source": "Keys.<clinit> PC 0x0055–0x0059 (class code starts at 0x4936)"
+    },
+    {
+      "name": "AND calculation",
+      "group": "gates",
+      "value": "bitwise AND over all inputs",
+      "source": "And.calculate PC 0x0000–0x002c (class code starts at 0x7c8)"
+    },
+    {
+      "name": "OR calculation",
+      "group": "gates",
+      "value": "bitwise OR over all inputs",
+      "source": "Or.calculate PC 0x0000 and 0x0024 (class code starts at 0x7bc)"
+    },
+    {
+      "name": "XOR calculation",
+      "group": "gates",
+      "value": "bitwise XOR over all inputs",
+      "source": "XOr.calculate PC 0x0000–0x002a (class code starts at 0x7bf)"
+    },
+    {
+      "name": "Inverted gate result",
+      "group": "gates",
+      "value": "bitwise complement",
+      "source": "Not.writeOutputs PC 0x0008–0x000c (class code starts at 0xb75); NAnd.calculate PC 0x0005–0x0008 (class code starts at 0x502); NOr.calculate PC 0x0005–0x0008 (class code starts at 0x4fe); XNOr.calculate PC 0x0005–0x0008 (class code starts at 0x502)"
+    },
+    {
+      "name": "Default constant",
+      "group": "signals",
+      "value": 1,
+      "source": "Keys.<clinit> PC 0x01cb–0x01d7 (class code starts at 0x4936); Const.<init> entry (class code starts at 0x994)"
+    },
+    {
+      "name": "Default input",
+      "group": "signals",
+      "value": 0,
+      "source": "Keys.<clinit> PC 0x01fd–0x0207 (class code starts at 0x4936); In.<init> PC 0x0067–0x007d (class code starts at 0x1207)"
+    },
+    {
+      "name": "Ground output",
+      "group": "signals",
+      "value": 0,
+      "source": "Ground.<init> entry (class code starts at 0x950)"
+    },
+    {
+      "name": "Power output",
+      "group": "signals",
+      "value": "all bits high",
+      "source": "VDD.<init> entry (class code starts at 0x950)"
+    },
+    {
+      "name": "Wire connection rule",
+      "group": "simulation",
+      "value": "shared endpoints",
+      "source": "Net.tryMerge entry (class code starts at 0x176d); NetList.add PC 0x000f–0x0022 (class code starts at 0x1c2b)"
+    },
+    {
+      "name": "Normal propagation phase order",
+      "group": "simulation",
+      "value": "read inputs, then write outputs",
+      "source": "Model.doMicroStep PC 0x005a–0x009f (class code starts at 0x413c)"
+    },
+    {
+      "name": "Oscillation detection threshold",
+      "group": "simulation",
+      "value": 1000,
+      "unit": "microsteps",
+      "source": "Model.<init> PC 0x0004–0x0008 (class code starts at 0x36fa)"
+    },
+    {
+      "name": "Oscillation grace period",
+      "group": "simulation",
+      "value": 100,
+      "unit": "microsteps",
+      "source": "Model.stepWithCondition PC 0x003f–0x0048 (class code starts at 0x3fb6)"
+    },
+    {
+      "name": "Default D flip-flop state",
+      "group": "sequential",
+      "value": 0,
+      "source": "Keys.<clinit> PC 0x01e7–0x01ed (class code starts at 0x4936); FlipflopD.<init> PC 0x0030–0x0046 (class code starts at 0x153e)"
+    },
+    {
+      "name": "D flip-flop capture edge",
+      "group": "sequential",
+      "value": "rising",
+      "source": "FlipflopD.readInputs PC 0x0000–0x0023 (class code starts at 0x161c)"
+    },
+    {
+      "name": "D flip-flop complementary output",
+      "group": "sequential",
+      "value": "bitwise complement of Q",
+      "source": "FlipflopD.writeOutputs PC 0x000c–0x001b (class code starts at 0x16a8)"
+    },
+    {
+      "name": "Real-time clock enabled by default",
+      "group": "clock",
+      "value": false,
+      "source": "Keys.<clinit> PC 0x02a6–0x02ac (class code starts at 0x4936)"
+    },
+    {
+      "name": "Default clock frequency",
+      "group": "clock",
+      "value": 1,
+      "unit": "Hz",
+      "source": "Keys.<clinit> PC 0x02df–0x02e5 (class code starts at 0x4936)"
+    },
+    {
+      "name": "Minimum real-time clock frequency",
+      "group": "clock",
+      "value": 1,
+      "unit": "Hz",
+      "source": "Clock.<init> PC 0x0037–0x003f (class code starts at 0xaf9)"
+    },
+    {
+      "name": "Clock edge period numerator",
+      "group": "clock",
+      "value": 500000,
+      "unit": "microseconds",
+      "source": "RealTimeClock.handleEvent PC 0x002b–0x004c (class code starts at 0xcb8); RealTimeClock$RealTimeRunner.lambda$new$0 entry (class code starts at 0xd4c)"
+    },
+    {
+      "name": "Maximum-speed clock threshold",
+      "group": "clock",
+      "value": 500000,
+      "unit": "Hz",
+      "source": "RealTimeClock.handleEvent PC 0x0024–0x003d; RealTimeClock$ThreadRunner.lambda$new$1 PC 0x002d–0x004c and lambda$new$0 PC 0x0000–0x0016"
+    },
+    {
+      "name": "Quarter-turn rotation",
+      "group": "editor",
+      "value": 90,
+      "unit": "degrees",
+      "source": "TransformRotate.<init> entry (class code starts at 0x504); TransformRotate.transform entry (class code starts at 0x5f8)"
+    },
+    {
+      "name": "Rectangle default size",
+      "group": "editor",
+      "value": 3,
+      "unit": "grid intervals per side",
+      "source": "Keys.<clinit> PC 0x0c36–0x0c59 (class code starts at 0x4936); RectShape.drawTo entry (class code starts at 0xfd0)"
+    },
+    {
+      "name": "Circuit encoding",
+      "group": "files",
+      "value": "UTF-8 XML",
+      "source": "Circuit.save PC 0x0000–0x0020 (class code starts at 0x4a4f); Circuit.getxStream entry (class code starts at 0x44b7)"
+    },
+    {
+      "name": "Grid snap formula",
+      "group": "editor",
+      "value": "floor(coordinate / 20 + 0.5) * 20",
+      "source": "CircuitComponent.raster PC 0x0009–0x0023 (class code starts at 0xd670)"
+    },
+    {
+      "name": "Unsigned bus mask",
+      "group": "signals",
+      "value": "(1 << width) - 1 below 64 bits, all ones at 64 bits",
+      "source": "Bits.mask PC 0x0000–0x000f (class code starts at 0x765); ObservableValue.getValueBits entry (class code starts at 0x15d4)"
+    },
+    {
+      "name": "Ordinary single-bit input click",
+      "group": "controls",
+      "value": "0 → 1 → 0",
+      "source": "InputShape$InputInteractor.lambda$clicked$0 PC 0x0047–0x0051 (class code starts at 0x1617)"
+    },
+    {
+      "name": "Multi-bit input click",
+      "group": "controls",
+      "value": "open live value editor",
+      "source": "InputShape$InputInteractor.clicked PC 0x0008–0x007e (class code starts at 0x1281); SingleValueDialog.lambda$apply$3 entry (class code starts at 0x32a3)"
+    },
+    {
+      "name": "Tri-state input by default",
+      "group": "controls",
+      "value": false,
+      "source": "Keys.<clinit> PC 0x05e3–0x05f2 (class code starts at 0x4936); In.<init> PC 0x0041–0x007d (class code starts at 0x1207)"
+    },
+    {
+      "name": "Tri-state single-bit click",
+      "group": "controls",
+      "value": "0 → 1 → Z → 0",
+      "source": "InputShape$InputInteractor.lambda$clicked$0 PC 0x000a–0x0044 (class code starts at 0x1617)"
+    },
+    {
+      "name": "Tri-state click with avoid-active-low enabled",
+      "group": "controls",
+      "value": "1 → Z → 1",
+      "source": "InputShape$InputInteractor.lambda$clicked$0 PC 0x000a–0x002a (class code starts at 0x1617); Keys.<clinit> PC 0x05f9–0x060b (class code starts at 0x4936)"
+    },
+    {
+      "name": "Manual clock click",
+      "group": "controls",
+      "value": "1 - current value",
+      "source": "ClockShape$1.lambda$clicked$0 PC 0x0000–0x000a (class code starts at 0x908)"
+    },
+    {
+      "name": "Coincident pins",
+      "group": "simulation",
+      "value": "connect at identical coordinates without a wire",
+      "source": "NetList.<init> PC 0x008c–0x00f3 (class code starts at 0x1428)"
+    },
+    {
+      "name": "Driven net disagreement",
+      "group": "simulation",
+      "value": "conflict if active drivers disagree",
+      "source": "AbstractBusHandler.recalculate PC 0x004e–0x00a8 (class code starts at 0xaf2)"
+    },
+    {
+      "name": "Routing selector default width",
+      "group": "routing",
+      "value": 1,
+      "unit": "bit",
+      "source": "Keys.<clinit> PC 0x0342–0x034a"
+    },
+    {
+      "name": "Routing selector maximum width",
+      "group": "routing",
+      "value": 8,
+      "unit": "bits",
+      "source": "Keys.<clinit> PC 0x034b–0x0350"
+    },
+    {
+      "name": "Routing channel count",
+      "group": "routing",
+      "value": "2 raised to selector width",
+      "source": "Multiplexer.setInputs; Demultiplexer.<init> PC 0x0034–0x003a"
+    },
+    {
+      "name": "Multiplexer output",
+      "group": "routing",
+      "value": "output = input[selector]",
+      "source": "Multiplexer.readInputs, ev_9745536a626c6f906286930472b6b27593218bf7e1e1a81276ab5559b3656b30"
+    },
+    {
+      "name": "Demultiplexer outputs",
+      "group": "routing",
+      "value": "selected output receives data, all others receive configurable default",
+      "source": "Demultiplexer.writeOutputs, ev_96f40fa2d285b41c02995853e7abee8dbc1b122fd501c7f86db71d550a459191"
+    },
+    {
+      "name": "Default unselected output",
+      "group": "routing",
+      "value": 0,
+      "source": "Keys.<clinit> PC 0x01e7–0x01ed; Demultiplexer.<init> PC 0x0023–0x0031"
+    },
+    {
+      "name": "Routing terminal positions",
+      "group": "routing",
+      "value": "20-unit row spacing, 40-unit output column, selector at x=20",
+      "source": "MuxerShape.getPins PC 0x001e–0x0032; DemuxerShape.getPins PC 0x001e–0x002f"
+    },
+    {
+      "name": "Adder calculation",
+      "group": "arithmetic",
+      "value": "A + B + carry in, modulo 2 raised to width, with unsigned carry out",
+      "source": "Add.lambda$createCalculation$0; Add.lambda$createCalculation$1, ev_edfdf79e6b7d21030bfe343b443b46ac1a8c37c0d73f8d268d88f7a73d5d1abf"
+    },
+    {
+      "name": "Subtractor calculation",
+      "group": "arithmetic",
+      "value": "A - B - borrow in, modulo 2 raised to width, with unsigned borrow out",
+      "source": "Sub.lambda$createCalculation$0; Sub.lambda$createCalculation$1, ev_6c709660614e31501acda92d2aacbaffc8e90bdc8ceab5a483ac34345ffa6a51"
+    },
+    {
+      "name": "Register capture",
+      "group": "sequential",
+      "value": "sample D on a rising clock edge while enable is high",
+      "source": "Register.readInputs PC 0x0000–0x0035"
+    },
+    {
+      "name": "Default splitter input groups",
+      "group": "bus routing",
+      "value": "4,4",
+      "source": "Keys.<clinit> PC 0x0242–0x0249"
+    },
+    {
+      "name": "Default splitter output groups",
+      "group": "bus routing",
+      "value": "8",
+      "source": "Keys.<clinit> PC 0x0250–0x0257"
+    },
+    {
+      "name": "Default splitter pin spacing",
+      "group": "bus routing",
+      "value": 1,
+      "source": "Keys.<clinit> PC 0x025e–0x0264"
+    },
+    {
+      "name": "Maximum splitter bit count",
+      "group": "bus routing",
+      "value": 64,
+      "source": "Splitter$Ports.<init>(String) PC 0x011e–0x0124"
+    },
+    {
+      "name": "Splitter group syntax",
+      "group": "bus routing",
+      "value": "width, inclusive bit range, or width*count",
+      "source": "Splitter$Ports.<init>(String) PC 0x001f–0x00ea"
+    },
+    {
+      "name": "Splitter input validation",
+      "group": "bus routing",
+      "value": "each input bit must be supplied exactly once",
+      "source": "Splitter$Ports.checkInputConsistency; Splitter.setInputs PC 0x0005–0x001a"
+    },
+    {
+      "name": "Splitter output mapping",
+      "group": "bus routing",
+      "value": "copy overlapping bit positions without changing their order",
+      "source": "Splitter.fillOutput, ev_244357373b32b4aa25f504416dae242d8dba2616f1d601bc2955ba43aa6fd0be"
+    },
+    {
+      "name": "Splitter pin column spacing",
+      "group": "bus routing",
+      "value": 20,
+      "source": "SplitterShape.getPins, ev_43bc175b67278a0ea44f3702767d4f1118a5f091096f1c734dbf7176a9ed3f37"
+    },
+    {
+      "name": "Tunnel name matching",
+      "group": "wiring",
+      "value": "same nonempty trimmed name in the current circuit",
+      "source": "NetList.<init>(Circuit); NetList.mergeLabels, ev_72a51614806883a8539df8048924eb46f24d5872ee2bac55917e88748efce68d"
+    },
+    {
+      "name": "Hex display",
+      "group": "display",
+      "value": "decoded 4-bit hexadecimal digit plus a decimal point",
+      "source": "Out.<clinit>; SevenSegHexShape.getStyle, ev_ae316a3356125f88ea8e88d9fd8de68fb8ee1468d10dc1ae8a1fa5f2ff7c372a"
+    },
+    {
+      "name": "Seven-segment display",
+      "group": "display",
+      "value": "seven segment inputs plus decimal point and optional common pin",
+      "source": "SevenSegShape.getPins; SevenSegShape$CommonConnection.getState, ev_e322ff2e385c394b69be69968086542d8dd377cd252d74d8d40990348c84c12b"
+    },
+    {
+      "name": "Sixteen-segment display",
+      "group": "display",
+      "value": "16-bit segment mask plus decimal point",
+      "source": "SixteenShape.getPins; SixteenShape.drawTo, ev_3e3afff8cdfc0189ce35113d12df3c19c7ba9dce9b77315d58a3bda944dbd55d"
+    },
+    {
+      "name": "Subcircuit public input pins",
+      "group": "hierarchy",
+      "value": "labeled inputs and clocks in document order",
+      "source": "Circuit.getInputNames, ev_c1d5a57fc79a6a55a23519a6a67456c799cfbb5de146d66842d755ba4fe95f36"
+    },
+    {
+      "name": "Subcircuit instance behavior",
+      "group": "hierarchy",
+      "value": "instances have separate internal nets and state",
+      "source": "ElementTypeDescriptionCustom.getModelCreator, ev_7c9c306afa11d1cd4918622267fbc68d02b6a31abfc9be40aa23a4d18d14c162"
+    },
+    {
+      "name": "LED on condition",
+      "group": "display",
+      "value": "a driven input value other than zero",
+      "source": "LEDShape.drawTo PC 0x0009–0x0022, ev_9e118a4cc863f5de91aba031e0f46547e60e64dfe62586317ec47c37310d0b11"
+    },
+    {
+      "name": "Counter start and clock",
+      "group": "sequential",
+      "value": "zero, rising edge",
+      "source": "Counter.<init> at 0x1144 and Counter.readInputs at 0x121e"
+    },
+    {
+      "name": "Counter terminal output",
+      "group": "sequential",
+      "value": "enabled at the width maximum",
+      "source": "Counter.readInputs at 0x121e"
+    },
+    {
+      "name": "Preset counter controls",
+      "group": "sequential",
+      "value": "clear, load, then enabled count",
+      "source": "CounterPreset.readInputs at 0x13e0"
+    },
+    {
+      "name": "Preset counter limit",
+      "group": "sequential",
+      "value": "configured maximum masked to width, zero means full width",
+      "source": "CounterPreset.<init> at 0x12ad"
+    },
+    {
+      "name": "Preset counter terminal output",
+      "group": "sequential",
+      "value": "enabled at zero when counting down or at the limit when counting up",
+      "source": "CounterPreset.getOvfValue at 0x1540"
+    },
+    {
+      "name": "Multiplier maximum input width",
+      "group": "arithmetic",
+      "value": 32,
+      "unit": "bits",
+      "source": "Mul.<init> at 0xc98 and Mul.setInputs at 0xec8"
+    },
+    {
+      "name": "Multiplier signed behavior",
+      "group": "arithmetic",
+      "value": "optional two’s complement",
+      "source": "Mul.readInputs at 0xd61"
+    },
+    {
+      "name": "Comparator outputs",
+      "group": "arithmetic",
+      "value": "one-hot greater, equal, less",
+      "source": "Comparator.readInputs at 0xdd0 and Comparator.writeOutputs at 0xe6a"
+    },
+    {
+      "name": "ROM address width default",
+      "group": "memory",
+      "value": 2,
+      "unit": "bits",
+      "source": "Keys.<clinit> PC 0x0357–0x0365 (class code starts at 0x4936)"
+    },
+    {
+      "name": "ROM maximum address width",
+      "group": "memory",
+      "value": 24,
+      "unit": "bits",
+      "source": "Keys.<clinit> PC 0x0360–0x0365 (class code starts at 0x4936)"
+    },
+    {
+      "name": "ROM output when deselected",
+      "group": "memory",
+      "value": "high impedance",
+      "source": "ROM.writeOutputs at 0x141c and DataField.getDataWord at 0x1003"
+    },
+    {
+      "name": "ROM embedded data format",
+      "group": "memory",
+      "value": "hex words and decimal-count repeats",
+      "source": "DataFieldConverter.unmarshal at 0xe8c"
+    },
+    {
+      "name": "Tri-state buffer behavior",
+      "group": "routing",
+      "value": "selected input or high impedance",
+      "source": "Driver.writeOutputs at 0xc9f, Driver.isOutHighZ at 0xd3d and DriverInvSel.isOutHighZ at 0x5e6"
+    },
+    {
+      "name": "Tri-state buffer pins",
+      "group": "routing",
+      "value": "select above by default, can flip below",
+      "source": "DriverShape.getPins at 0xc82"
+    },
+    {
+      "name": "Decoder outputs",
+      "group": "routing",
+      "value": "one high output at the selected address",
+      "source": "Decoder.writeOutputs PC 0x0000–0x002e, ev_5ca3b5e85857f1d91d7816d475edcb8cf0777983263ef3ea112cf774b66027ca"
+    },
+    {
+      "name": "Chip pin pitch",
+      "group": "layout",
+      "value": 40,
+      "unit": "drawing units",
+      "source": "DILShape$ShapePinMap.getPinPos at 0x105d, ev_238c3c3258f338f11f5b7e6959f632619239a5201890d557d786c37a182537be"
+    },
+    {
+      "name": "Chip row separation",
+      "group": "layout",
+      "value": "(Width + 1) × 20",
+      "unit": "drawing units",
+      "source": "DILShape.<init> at 0xfc7 and DILShape$ShapePinMap.getPinPos at 0x105d"
+    },
+    {
+      "name": "Chip automatic numbering",
+      "group": "layout",
+      "value": "first unused pin; round package size up to even",
+      "source": "DILShape$ShapePinMap.assignNotAssigned at 0xf66, ev_429e8e401eae6bde1c732053c118ec09d3b9c013e719ba2cf13b9113942481f1"
+    },
+    {
+      "name": "74xx package pinouts",
+      "group": "components",
+      "value": "19 built-in logic packages",
+      "source": "Installed lib/DIL Chips/74xx definitions, including 74283.dig, 7486.dig, and 74175.dig; TI SN74LS640 datasheet"
+    },
+    {
+      "name": "Asynchronous flip-flop controls",
+      "group": "sequential",
+      "value": "set before clear; both override edge capture",
+      "source": "FlipflopDAsync.readInputs at 0x9e9, ev_828b8af7ec45d1a3e0f74ba0dc107fb01c1e320f8f3be8d6f2370f976e8c01f5"
+    },
+    {
+      "name": "Bidirectional subcircuit pins",
+      "group": "hierarchy",
+      "value": "one shared net for external and internal reads and drives",
+      "source": "Digital 74245.dig floating In pins; Circuit.getInputNames, ev_bbd5958ae319491acd762245608acc626311eb2d6cecb6c4eb266e9082897320"
+    },
+    {
+      "name": "74245 signal direction",
+      "group": "routing",
+      "value": "enable high isolates; enable low selects A→B on DIR high and B→A on DIR low",
+      "source": "SN74LS245 function table, https://www.ti.com/lit/ds/symlink/sn74ls245.pdf; Digital 74245.dig; Driver.writeOutputs at 0xc9f"
+    },
+    {
+      "name": "74640 signal direction",
+      "group": "routing",
+      "value": "same control polarity as 74245, inverted data in both directions",
+      "source": "SN74LS640 function table, https://www.ti.com/lit/ds/symlink/sn74ls640.pdf"
+    },
+    {
+      "name": "Circuit rate sampling window",
+      "group": "simulation",
+      "value": 2,
+      "unit": "seconds",
+      "source": "RealTimeClock$FrequencyCalculator.calc PC 0x0017–0x0038 (class code starts at 0x610)"
+    },
+    {
+      "name": "Negation",
+      "group": "arithmetic",
+      "value": "(-input) modulo 2^width",
+      "source": "Neg.writeOutputs (class code starts at 0xb15)"
+    },
+    {
+      "name": "Bit count calculation",
+      "group": "arithmetic",
+      "value": "population count",
+      "source": "BitCount.writeOutputs (class code starts at 0xb54)"
+    },
+    {
+      "name": "Bit count output width",
+      "group": "arithmetic",
+      "value": "floor(log2(input width)) + 1",
+      "unit": "bits",
+      "source": "BitCount.<init> (class code starts at 0xa73); Bits.binLn2 (class code starts at 0x8d8)"
+    },
+    {
+      "name": "Sign extender input default",
+      "group": "arithmetic",
+      "value": 8,
+      "unit": "bits",
+      "source": "BitExtender.<init> (class code starts at 0xd28), Keys.INPUT_BITS"
+    },
+    {
+      "name": "Sign extender output default",
+      "group": "arithmetic",
+      "value": 16,
+      "unit": "bits",
+      "source": "BitExtender.<init> (class code starts at 0xd28), Keys.OUTPUT_BITS"
+    },
+    {
+      "name": "Sign extension rule",
+      "group": "arithmetic",
+      "value": "copy the high input bit into every new high output bit",
+      "source": "BitExtender.setInputs (class code starts at 0xdb8); BitExtender$1.hasChanged (class code starts at 0x528)"
+    },
+    {
+      "name": "Bit selector rule",
+      "group": "routing",
+      "value": "(data >> index) & 1",
+      "source": "BitSelector.<init> PC 0x0015–0x0029 (class code starts at 0x9d9); BitSelector.writeOutputs (class code starts at 0xac0)"
+    },
+    {
+      "name": "Bit selector control offset",
+      "group": "editor",
+      "value": 20,
+      "unit": "drawing units",
+      "source": "BitSelShape.getPins PC 0x0017–0x0028 (class code starts at 0xa2b)"
+    },
+    {
+      "name": "Barrel shifter control width",
+      "group": "arithmetic",
+      "value": "floor(log2(data width)) + 1, plus one if signed",
+      "unit": "bits",
+      "source": "BarrelShifter.<init> PC 0x0042–0x0057 (class code starts at 0xd39); Bits.binLn2 (class code starts at 0x8d8)"
+    },
+    {
+      "name": "Barrel shifter modes",
+      "group": "arithmetic",
+      "value": "logical, arithmetic, rotate",
+      "source": "BarrelShifter.readInputs PC 0x0024–0x00d9 (class code starts at 0xe35)"
+    },
+    {
+      "name": "Signal display formats",
+      "group": "display",
+      "value": "decimal, binary, hexadecimal and octal",
+      "source": "IntFormat$ValueFormatterDecimal.format at 0x4b9; ValueFormatterBinary.format at 0x4c8; ValueFormatterHex.format at 0x4db; ValueFormatterOctal.format at 0x513"
+    },
+    {
+      "name": "Original DIP switch width",
+      "group": "inputs",
+      "value": 1,
+      "source": "DipSwitch.<init> at 0x85a PC 0x001a–0x0037"
+    },
+    {
+      "name": "DIP switch toggle",
+      "group": "inputs",
+      "value": "complement the selected bit",
+      "source": "DipSwitchShape$1.lambda$clicked$0 at 0x8db PC 0x0001–0x0007"
+    },
+    {
+      "name": "Pull resistor polarity",
+      "group": "buses",
+      "value": "pull-up fills ones, pull-down fills zeros",
+      "source": "PullUp.<init> at 0x894; PullDown.<init> at 0x874; AbstractBusHandler.recalculate at 0xaf2"
+    },
+    {
+      "name": "Opposing pull resistors",
+      "group": "buses",
+      "value": "conflict",
+      "source": "DataBus.<init> output-array overload at 0x1028, PC 0x0078–0x00b7"
+    },
+    {
+      "name": "JK flip-flop state",
+      "group": "storage",
+      "value": "hold, reset, set, toggle for JK 00, 01, 10, 11",
+      "source": "FlipflopJK.readInputs at 0xb7d"
+    },
+    {
+      "name": "T flip-flop state",
+      "group": "storage",
+      "value": "toggle on a rising edge when enabled",
+      "source": "FlipflopT.readInputs at 0xa6b; Keys.<clinit> at 0x4936 PC 0x0a22–0x0a30"
+    },
+    {
+      "name": "SR latch state",
+      "group": "storage",
+      "value": "S sets, R resets, both high drive both outputs low",
+      "source": "FlipflopRSAsync.readInputs at 0xa36"
+    },
+    {
+      "name": "Register bank size",
+      "group": "storage",
+      "value": "2^address bits",
+      "source": "RegisterFile.<init> at 0xe61 PC 0x005a–0x0061"
+    },
+    {
+      "name": "Register bank write",
+      "group": "storage",
+      "value": "rising clock edge with write enable high",
+      "source": "RegisterFile.readInputs at 0x1078 PC 0x0008–0x0043"
+    },
+    {
+      "name": "Register bank read ports",
+      "group": "storage",
+      "value": 2,
+      "source": "RegisterFile.writeOutputs at 0x117a"
+    },
+    {
+      "name": "Push button output polarity",
+      "group": "controls",
+      "value": "pressed XOR activeLow",
+      "source": "Button.setPressed at 0xdaa PC 0x000d–0x002a"
+    },
+    {
+      "name": "Default resistor",
+      "group": "analog",
+      "value": 1000,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/ResistorElm.ts constructor"
+    },
+    {
+      "name": "Default capacitor",
+      "group": "analog",
+      "value": 1e-05,
+      "unit": "F",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CapacitorElm.ts constructor"
+    },
+    {
+      "name": "Default inductor",
+      "group": "analog",
+      "value": 1,
+      "unit": "H",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/InductorElm.ts constructor"
+    },
+    {
+      "name": "Default inductor series resistance",
+      "group": "analog",
+      "value": 1,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/InductorElm.ts constructor"
+    },
+    {
+      "name": "Default voltage source amplitude",
+      "group": "analog",
+      "value": 5,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/VoltageElm.ts constructor"
+    },
+    {
+      "name": "Default AC source frequency",
+      "group": "analog",
+      "value": 40,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/VoltageElm.ts waveform constructor"
+    },
+    {
+      "name": "Default current source",
+      "group": "analog",
+      "value": 0.01,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CurrentElm.ts constructor and stamp"
+    },
+    {
+      "name": "Floating network reference resistance",
+      "group": "analog",
+      "value": 100000000,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SimulationManager.ts findUnconnectedNodes"
+    },
+    {
+      "name": "Capacitor companion conductance",
+      "group": "analog",
+      "value": "2C/Δt for trapezoidal, C/Δt for backward Euler before series resistance",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CapacitorElm.ts stamp"
+    },
+    {
+      "name": "Inductor companion conductance",
+      "group": "analog",
+      "value": "Δt/(2L) for trapezoidal, Δt/L for backward Euler before series resistance",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/Inductor.ts stamp"
+    },
+    {
+      "name": "Standard diode saturation current",
+      "group": "analog",
+      "value": 1.7143528192808883e-07,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts addDefaultModels"
+    },
+    {
+      "name": "Standard diode ideality factor",
+      "group": "analog",
+      "value": 2,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts addDefaultModels"
+    },
+    {
+      "name": "Diode thermal voltage",
+      "group": "analog",
+      "value": 0.025865,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts vt"
+    },
+    {
+      "name": "Closed ideal switch voltage drop",
+      "group": "analog",
+      "value": 0,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SwitchElm.ts stamp"
+    },
+    {
+      "name": "Square, triangle, sawtooth and pulse source laws",
+      "group": "analog",
+      "value": "Square switches between ±amplitude at the duty boundary, triangle runs from −amplitude to +amplitude and back, sawtooth ramps from −amplitude to +amplitude, and pulse switches between zero and amplitude. Each adds its DC offset.",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/VoltageElm.ts getVoltage and triangleFunc"
+    },
+    {
+      "name": "Frequency sweep start",
+      "group": "analog",
+      "value": 20,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SweepElm.ts constructor"
+    },
+    {
+      "name": "Frequency sweep end",
+      "group": "analog",
+      "value": 4000,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SweepElm.ts constructor"
+    },
+    {
+      "name": "Frequency sweep duration",
+      "group": "analog",
+      "value": 0.1,
+      "unit": "s",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SweepElm.ts constructor and setParams"
+    },
+    {
+      "name": "Frequency sweep bidirectional default",
+      "group": "analog",
+      "value": true,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SweepElm.ts FLAG_BIDIR"
+    },
+    {
+      "name": "Potentiometer resistance split",
+      "group": "analog",
+      "value": "Total resistance multiplied by wiper position and its complement",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/PotElm.ts stamp"
+    },
+    {
+      "name": "Photoresistor law",
+      "group": "analog",
+      "value": "Round 10 × (10001 − illuminance in lux)",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/LDRElm.ts calcResistance"
+    },
+    {
+      "name": "NTC thermistor calibration at 25 °C",
+      "group": "analog",
+      "value": 10000,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/ThermistorNTCElm.ts r25"
+    },
+    {
+      "name": "NTC thermistor calibration at 50 °C",
+      "group": "analog",
+      "value": 3605,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/ThermistorNTCElm.ts r50 and calcResistance"
+    },
+    {
+      "name": "LED saturation current",
+      "group": "analog",
+      "value": 9.32e-11,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts default-led"
+    },
+    {
+      "name": "LED ideality factor",
+      "group": "analog",
+      "value": 3.73,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts default-led"
+    },
+    {
+      "name": "LED series resistance",
+      "group": "analog",
+      "value": 0.042,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts default-led"
+    },
+    {
+      "name": "Zener default breakdown voltage",
+      "group": "analog",
+      "value": 5.6,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts default-zener"
+    },
+    {
+      "name": "Multi-throw switch default throw count",
+      "group": "analog",
+      "value": 2,
+      "source": "CircuitJS1 Switch2Elm.constructor and getEditInfo"
+    },
+    {
+      "name": "Multi-throw switch maximum throw count",
+      "group": "analog",
+      "value": 10,
+      "source": "CircuitJS1 Switch2Elm.getEditInfo"
+    },
+    {
+      "name": "Multi-throw switch contact rule",
+      "group": "analog",
+      "value": "Connect common to the selected throw only, using the configured on resistance or an ideal short at zero ohms.",
+      "source": "CircuitJS1 Switch2Elm.stamp and getConnection"
+    },
+    {
+      "name": "Voltage-controlled switch on resistance",
+      "group": "analog",
+      "value": 20,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/AnalogSwitchElm.ts constructor"
+    },
+    {
+      "name": "Voltage-controlled switch off resistance",
+      "group": "analog",
+      "value": 10000000000.0,
+      "unit": "ohm",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/AnalogSwitchElm.ts constructor"
+    },
+    {
+      "name": "Voltage-controlled switch threshold",
+      "group": "analog",
+      "value": 2.5,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/AnalogSwitchElm.ts doStep"
+    },
+    {
+      "name": "Op-amp default gain",
+      "group": "analog",
+      "value": 100000,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/OpAmpElm.ts constructor and doStep"
+    },
+    {
+      "name": "Op-amp default output limits",
+      "group": "analog",
+      "value": "−15 to +15",
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/OpAmpElm.ts constructor and doStep"
+    },
+    {
+      "name": "Ideal ammeter voltage drop",
+      "group": "analog",
+      "value": 0,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/AmmeterElm.ts stamp"
+    },
+    {
+      "name": "Bipolar transistor forward current gain",
+      "group": "analog",
+      "value": 100,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TransistorElm.ts constructor"
+    },
+    {
+      "name": "Bipolar transistor reverse current gain",
+      "group": "analog",
+      "value": 1,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TransistorModel.ts default"
+    },
+    {
+      "name": "Bipolar transistor saturation current",
+      "group": "analog",
+      "value": 1e-13,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TransistorModel.ts createModelMap"
+    },
+    {
+      "name": "MOSFET default threshold magnitude",
+      "group": "analog",
+      "value": 1.5,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MosfetModel.ts default"
+    },
+    {
+      "name": "MOSFET default channel coefficient",
+      "group": "analog",
+      "value": 0.02,
+      "unit": "A/V²",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MosfetModel.ts default"
+    },
+    {
+      "name": "MOSFET default channel-length modulation",
+      "group": "analog",
+      "value": 0,
+      "unit": "1/V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MosfetModel.ts lambda"
+    },
+    {
+      "name": "MOSFET cutoff conductance",
+      "group": "analog",
+      "value": 1e-08,
+      "unit": "S",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MosfetElm.ts calculate"
+    },
+    {
+      "name": "MOSFET default intrinsic body diode",
+      "group": "analog",
+      "value": true,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MosfetModel.ts default and MosfetElm.ts stamp"
+    },
+    {
+      "name": "Polarized capacitor reverse limit",
+      "group": "analog",
+      "value": 1,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/PolarCapacitorElm.ts constructor"
+    },
+    {
+      "name": "Analog clock frequency",
+      "group": "analog",
+      "value": 100,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/ClockElm.ts constructor"
+    },
+    {
+      "name": "Analog clock amplitude",
+      "group": "analog",
+      "value": 2.5,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/ClockElm.ts constructor"
+    },
+    {
+      "name": "Analog clock bias",
+      "group": "analog",
+      "value": 2.5,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/ClockElm.ts constructor"
+    },
+    {
+      "name": "AM carrier frequency",
+      "group": "analog",
+      "value": 1000,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/AMElm.ts constructor"
+    },
+    {
+      "name": "AM signal frequency",
+      "group": "analog",
+      "value": 40,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/AMElm.ts constructor"
+    },
+    {
+      "name": "FM carrier frequency",
+      "group": "analog",
+      "value": 800,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/FMElm.ts constructor"
+    },
+    {
+      "name": "FM frequency deviation",
+      "group": "analog",
+      "value": 200,
+      "unit": "Hz",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/FMElm.ts constructor"
+    },
+    {
+      "name": "Battery initial open circuit voltage",
+      "group": "analog",
+      "value": 4.2,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/BatteryElm.ts batteryTypeTables (lithium-ion)"
+    },
+    {
+      "name": "Battery capacity",
+      "group": "analog",
+      "value": 2,
+      "unit": "Ah",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/BatteryElm.ts constructor"
+    },
+    {
+      "name": "Battery series resistance",
+      "group": "analog",
+      "value": 0.01,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/BatteryElm.ts constructor"
+    },
+    {
+      "name": "Battery polarization resistance",
+      "group": "analog",
+      "value": 0.02,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/BatteryElm.ts constructor"
+    },
+    {
+      "name": "Battery polarization capacitance",
+      "group": "analog",
+      "value": 2000,
+      "unit": "F",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/BatteryElm.ts constructor"
+    },
+    {
+      "name": "Lamp rated power",
+      "group": "analog",
+      "value": 100,
+      "unit": "W",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/LampElm.ts constructor"
+    },
+    {
+      "name": "Lamp rated voltage",
+      "group": "analog",
+      "value": 120,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/LampElm.ts constructor"
+    },
+    {
+      "name": "Lamp initial filament temperature",
+      "group": "analog",
+      "value": 300,
+      "unit": "K",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/LampElm.ts roomTemp and constructor"
+    },
+    {
+      "name": "Fuse fusing integral",
+      "group": "analog",
+      "value": 6.73,
+      "unit": "A²s",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/FuseElm.ts constructor"
+    },
+    {
+      "name": "Fuse cold resistance",
+      "group": "analog",
+      "value": 0.0613,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/FuseElm.ts constructor"
+    },
+    {
+      "name": "Fuse blown resistance",
+      "group": "analog",
+      "value": 1000000000.0,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/FuseElm.ts blownResistance"
+    },
+    {
+      "name": "Spark gap breakdown voltage",
+      "group": "analog",
+      "value": 1000,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SparkGapElm.ts constructor"
+    },
+    {
+      "name": "Spark gap holding current",
+      "group": "analog",
+      "value": 0.001,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SparkGapElm.ts constructor"
+    },
+    {
+      "name": "Memristor on resistance",
+      "group": "analog",
+      "value": 100,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MemristorElm.ts constructor"
+    },
+    {
+      "name": "Memristor off resistance",
+      "group": "analog",
+      "value": 16000,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/MemristorElm.ts constructor"
+    },
+    {
+      "name": "Transformer coupling coefficient",
+      "group": "analog",
+      "value": 0.999,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TransformerElm.ts constructor"
+    },
+    {
+      "name": "Center-tapped transformer coupling coefficient",
+      "group": "analog",
+      "value": 0.99,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TappedTransformerElm.ts constructor"
+    },
+    {
+      "name": "Gyration resistance",
+      "group": "analog",
+      "value": 1000,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/GyratorElm.ts constructor"
+    },
+    {
+      "name": "Transmission line characteristic impedance",
+      "group": "analog",
+      "value": 75,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TransLineElm.ts constructor"
+    },
+    {
+      "name": "Transmission line default delay",
+      "group": "analog",
+      "value": 5000,
+      "unit": "µs",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TransLineElm.ts constructor (1000 times the default 5 µs maximum step)"
+    },
+    {
+      "name": "Quartz crystal shunt capacitance",
+      "group": "analog",
+      "value": 28.7,
+      "unit": "pF",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CrystalElm.ts constructor"
+    },
+    {
+      "name": "Quartz crystal motional capacitance",
+      "group": "analog",
+      "value": 0.1,
+      "unit": "pF",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CrystalElm.ts constructor"
+    },
+    {
+      "name": "Quartz crystal motional inductance",
+      "group": "analog",
+      "value": 2.5,
+      "unit": "mH",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CrystalElm.ts constructor"
+    },
+    {
+      "name": "Quartz crystal motional resistance",
+      "group": "analog",
+      "value": 6.4,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/CrystalElm.ts constructor"
+    },
+    {
+      "name": "Varactor zero-bias capacitance",
+      "group": "analog",
+      "value": 4,
+      "unit": "pF",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/VaractorElm.ts constructor"
+    },
+    {
+      "name": "JFET default threshold",
+      "group": "analog",
+      "value": -4,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/JfetElm.ts getDefaultThreshold"
+    },
+    {
+      "name": "JFET default channel coefficient",
+      "group": "analog",
+      "value": 0.00125,
+      "unit": "A/V²",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/JfetElm.ts getBackwardCompatibilityBeta"
+    },
+    {
+      "name": "Triode amplification factor",
+      "group": "analog",
+      "value": 93,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TriodeElm.ts constructor"
+    },
+    {
+      "name": "Triode perveance divisor",
+      "group": "analog",
+      "value": 680,
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TriodeElm.ts constructor"
+    },
+    {
+      "name": "Triode grid conduction resistance",
+      "group": "analog",
+      "value": 6000,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/TriodeElm.ts gridCurrentR"
+    },
+    {
+      "name": "Relay pull-in current",
+      "group": "analog",
+      "value": 0.02,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/RelayModel.ts constructor"
+    },
+    {
+      "name": "Relay release current",
+      "group": "analog",
+      "value": 0.015,
+      "unit": "A",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/RelayModel.ts constructor"
+    },
+    {
+      "name": "Relay switching time",
+      "group": "analog",
+      "value": 5,
+      "unit": "ms",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/RelayModel.ts constructor"
+    },
+    {
+      "name": "Relay coil inductance",
+      "group": "analog",
+      "value": 0.2,
+      "unit": "H",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/RelayModel.ts constructor"
+    },
+    {
+      "name": "Relay closed contact resistance",
+      "group": "analog",
+      "value": 0.05,
+      "unit": "Ω",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/RelayModel.ts constructor"
+    },
+    {
+      "name": "Schmitt lower threshold",
+      "group": "analog",
+      "value": 1.66,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/InvertingSchmittElm.ts constructor"
+    },
+    {
+      "name": "Schmitt upper threshold",
+      "group": "analog",
+      "value": 3.33,
+      "unit": "V",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/InvertingSchmittElm.ts constructor"
+    },
+    {
+      "name": "Schmitt slew rate",
+      "group": "analog",
+      "value": 0.5,
+      "unit": "V/ns",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/InvertingSchmittElm.ts constructor"
+    },
+    {
+      "name": "Optocoupler default current transfer ratio",
+      "group": "analog",
+      "value": 100,
+      "unit": "%",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/OptocouplerElm.ts ctr"
+    },
+    {
+      "name": "741 slew rate",
+      "group": "analog",
+      "value": 0.6,
+      "unit": "V/µs",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/OpAmpRealElm.ts constructor"
+    },
+    {
+      "name": "741 default current limit",
+      "group": "analog",
+      "value": 23.1,
+      "unit": "mA",
+      "source": "https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/OpAmpRealElm.ts defaultCurrentLimit"
+    },
+    {
+      "name": "Startup reset active-low default",
+      "group": "initialization",
+      "value": true,
+      "source": "Keys.<clinit> PC 0x02b2–0x02bf (class code starts at 0x4936); Reset.<init> PC 0x0029–0x0039 (class code starts at 0x904)"
+    },
+    {
+      "name": "Startup reset release",
+      "group": "initialization",
+      "value": "release after initialization",
+      "source": "Reset.clearReset PC 0x0000–0x0008 (class code starts at 0xaa9)"
+    },
+    {
+      "name": "Clocked SR flip-flop",
+      "group": "storage",
+      "value": "capture S and R on a rising edge",
+      "source": "FlipflopRS.readInputs PC 0x0000–0x0057 (class code starts at 0xa00)"
+    },
+    {
+      "name": "JK asynchronous override",
+      "group": "storage",
+      "value": "set overrides clear and clock",
+      "source": "FlipflopJKAsync.readInputs PC 0x0000–0x0025 (class code starts at 0x936)"
+    },
+    {
+      "name": "Dual ROM reads",
+      "group": "memory",
+      "value": "independent addresses and output enables",
+      "source": "ROMDualPort.writeOutputs PC 0x0000–0x0026 (class code starts at 0xcda)"
+    },
+    {
+      "name": "Lookup table address",
+      "group": "memory",
+      "value": "sum(input[i] × 2^i)",
+      "source": "LookUpTable.readInputs PC 0x0000–0x003b (class code starts at 0xd1b)"
+    },
+    {
+      "name": "Lookup table minimum inputs",
+      "group": "memory",
+      "value": 2,
+      "unit": "inputs",
+      "source": "Keys.<clinit> PC 0x0089–0x008d (class code starts at 0x4936)"
+    },
+    {
+      "name": "Lookup table maximum inputs",
+      "group": "memory",
+      "value": 20,
+      "unit": "inputs",
+      "source": "Keys.<clinit> PC 0x0084–0x0086 (class code starts at 0x4936)"
+    },
+    {
+      "name": "Asynchronous RAM writes",
+      "group": "memory",
+      "value": "level-sensitive write followed by read",
+      "source": "RAMAsync.readInputs PC 0x0000–0x002f (class code starts at 0xed3)"
+    },
+    {
+      "name": "RAM with separate data pins",
+      "group": "memory",
+      "value": "rising-edge write with asynchronous enabled read",
+      "source": "RAMDualPort.readInputs PC 0x0002–0x006b (class code starts at 0x1497)"
+    },
+    {
+      "name": "RAM shared data terminal",
+      "group": "memory",
+      "value": true,
+      "source": "RAMSinglePort.setInputs PC 0x0030–0x0039 (class code starts at 0x8eb)"
+    },
+    {
+      "name": "Block RAM simultaneous read and write",
+      "group": "memory",
+      "value": "read old word on the rising edge",
+      "source": "BlockRAMDualPort.readInputs PC 0x001c–0x0041 (class code starts at 0xf6e)"
+    },
+    {
+      "name": "RAM with two read addresses",
+      "group": "memory",
+      "value": "first port can write and second port is read only",
+      "source": "RAMDualAccess.readInputs PC 0x0002–0x0077 (class code starts at 0x1122)"
+    },
+    {
+      "name": "RAM with chip select",
+      "group": "memory",
+      "value": "write when CS and WE are high",
+      "source": "RAMSinglePortSel.readInputs PC 0x0000–0x0050 (class code starts at 0xfbf)"
+    },
+    {
+      "name": "Default propagation delay",
+      "group": "timing",
+      "value": 1,
+      "unit": "propagation steps",
+      "source": "Keys.<clinit> PC 0x00a8–0x00ae (class code starts at 0x4936); Delay.writeOutputs PC 0x0000–0x0048 (class code starts at 0xc10)"
+    },
+    {
+      "name": "Maximum configured propagation delay",
+      "group": "timing",
+      "value": 20,
+      "unit": "propagation steps",
+      "source": "Keys.<clinit> PC 0x00cf–0x00d1 (class code starts at 0x4936)"
+    },
+    {
+      "name": "Seeded random words",
+      "group": "arithmetic",
+      "value": "Java Random nextLong masked to word width",
+      "source": "PRNG.readInputs PC 0x0008–0x0042 (class code starts at 0xc47)"
+    },
+    {
+      "name": "Pin priority encoder",
+      "group": "arithmetic",
+      "value": "highest numbered asserted pin",
+      "source": "PriorityEncoder.readInputs PC 0x0000–0x0036 (class code starts at 0xb22)"
+    },
+    {
+      "name": "Divider substitute for zero divisor",
+      "group": "arithmetic",
+      "value": 1,
+      "source": "Div.readInputs PC 0x0017–0x002a and 0x0081–0x009b (class code starts at 0xc6a)"
+    },
+    {
+      "name": "Divider remainder defaults to nonnegative",
+      "group": "arithmetic",
+      "value": true,
+      "source": "Keys.<clinit> PC 0x03a1–0x03b4 (class code starts at 0x4936); Div.readInputs PC 0x002d–0x006e (class code starts at 0xc6a)"
+    },
+    {
+      "name": "Forward digital diode pass level",
+      "group": "wiring",
+      "value": 1,
+      "source": "DiodeForward.hasChanged PC 0x0000–0x002d (class code starts at 0x10a1); DiodeForward.setOutValue PC 0x0000–0x0017 (class code starts at 0x112f)"
+    },
+    {
+      "name": "Backward digital diode pass level",
+      "group": "wiring",
+      "value": 0,
+      "source": "DiodeBackward.setOutValue PC 0x0000–0x0017 (class code starts at 0x6e4)"
+    },
+    {
+      "name": "Fuse link",
+      "group": "wiring",
+      "value": "closed unless blown",
+      "source": "Fuse.<init> PC 0x0004–0x0029 (class code starts at 0x7ea)"
+    },
+    {
+      "name": "No-connect marker",
+      "group": "wiring",
+      "value": "high impedance",
+      "source": "NotConnected.<init> PC 0x0004–0x0034 (class code starts at 0x893)"
+    },
+    {
+      "name": "RGB LED channels",
+      "group": "display",
+      "value": 3,
+      "unit": "channels",
+      "source": "RGBLED.setInputs entry (class code starts at 0x84f); RGBLEDShape.drawTo entry (class code starts at 0x115e)"
+    },
+    {
+      "name": "Light bulb turn-on rule",
+      "group": "display",
+      "value": "both inputs driven and levels differ",
+      "source": "LightBulbShape.drawTo PC 0x000e–0x0038 (class code starts at 0xf31)"
+    },
+    {
+      "name": "Polarity-sensitive LED turn-on rule",
+      "group": "display",
+      "value": "anode high and cathode low",
+      "source": "PolarityAwareLEDShape.drawTo PC 0x01e1–0x021d (class code starts at 0x1147)"
+    },
+    {
+      "name": "Supported Digital circuit revision",
+      "group": "import",
+      "value": 2,
+      "source": "Circuit.loadCircuit PC 0x00bb–0x00f0 (class code starts at 0x4788)"
+    },
+    {
+      "name": "Inverted input extension",
+      "group": "editor",
+      "value": 20,
+      "unit": "drawing units",
+      "source": "GenericShape.createPins private PC 0x004d–0x0066 (class code starts at 0x1ada)"
+    },
+    {
+      "name": "State machine default next state",
+      "group": "logic",
+      "value": "hold current state",
+      "source": "TransitionTableCreator.create PC 0x021c–0x028c (class code starts at 0x1f0d)"
+    },
+    {
+      "name": "State machine unspecified output",
+      "group": "logic",
+      "value": 0,
+      "source": "TransitionTableCreator.create PC 0x01d6–0x0210 (class code starts at 0x1f0d)"
+    },
+    {
+      "name": "State machine transition precedence",
+      "group": "logic",
+      "value": "matched conditional before unconditional",
+      "source": "TransitionTableCreator.create PC 0x0343–0x03b6 (class code starts at 0x1f0d)"
+    },
+    {
+      "name": "Bidirectional splitter direction",
+      "group": "wiring",
+      "value": "OE high splits, OE low joins",
+      "source": "BusSplitter.writeOutputs PC 0x0000–0x0083 (class code starts at 0x11c3)"
+    },
+    {
+      "name": "Bidirectional splitter lane spacing",
+      "group": "editor",
+      "value": 20,
+      "unit": "drawing units per spacing step",
+      "source": "BusSplitterShape.getPins PC 0x0068–0x007f (class code starts at 0xd77)"
+    },
+    {
+      "name": "Parallel EEPROM write pulse",
+      "group": "memory",
+      "value": "latch address at assertion and write when released",
+      "source": "EEPROM.readInputs PC 0x0034–0x0084 (class code starts at 0x1963)"
+    },
+    {
+      "name": "Legacy circuit ROM image key",
+      "group": "memory",
+      "value": "instance label",
+      "source": "ROMManager.getRom entry (class code starts at 0x512); CrazySmallCPU.dig attributes/romContent"
+    },
+    {
+      "name": "Parallel terminal capture edge",
+      "group": "display",
+      "value": "enabled rising edge with a nonzero character",
+      "source": "Terminal.readInputs PC 0x0000–0x006a (class code starts at 0xdf1)"
+    },
+    {
+      "name": "Power check rails",
+      "group": "wiring",
+      "value": "VDD high and GND low",
+      "source": "PowerSupply.readInputs PC 0x0000–0x006a (class code starts at 0x9e4)"
+    }
+  ]
+}

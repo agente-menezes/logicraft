@@ -1,0 +1,701 @@
+//! Importer for CircuitJS1 text exports (**File → Export As Text**).
+//!
+//! Each element line is `type x1 y1 x2 y2 flags parameters…`. Coordinates use
+//! a 16-unit grid and are scaled to the 20-unit grid. Terminal offsets and
+//! parameter conventions follow CircuitJS1 revision 602b43a.
+use super::Report;
+use crate::analog::{MAX_SWITCH_THROWS, Part, Settings};
+use crate::circuit::{Circuit, GRID, Kind, Node, Point, Wire};
+
+const MAX_COORDINATE: i64 = 1_000_000;
+const MAX_ELEMENTS: usize = 100_000;
+/// Thermal voltage and emission coefficient of CircuitJS1's default diode.
+const THERMAL_VOLTAGE: f64 = 0.025865;
+const DEFAULT_FORWARD_DROP: f64 = 0.805904783;
+
+pub fn parse(text: &str) -> Result<(Circuit, Report), String> {
+    let text = text.trim_start_matches('\u{feff}');
+    if text.trim_start().starts_with('<') {
+        return Err(
+            "CircuitJS1 XML exports are not supported. Use File → Export As Text in CircuitJS1."
+                .into(),
+        );
+    }
+    let mut reader = Reader {
+        circuit: Circuit::analog_circuit(),
+        report: Report::default(),
+        outputs: 0,
+        facing: 0,
+    };
+    let mut header = false;
+    for line in text.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let Some(&kind) = tokens.first() else {
+            continue;
+        };
+        if kind == "$" {
+            header = true;
+            if let Some(step) = tokens.get(2).and_then(|token| token.parse::<f64>().ok())
+                && step.is_finite()
+                && step > 0.0
+            {
+                let range = Settings::STEP_RANGE;
+                let step_ns = (step * 1e9)
+                    .round()
+                    .clamp(f64::from(*range.start()), f64::from(*range.end()));
+                reader.circuit.analog = Some(Settings {
+                    step_ns: step_ns as u32,
+                    ..Settings::default()
+                });
+            }
+            continue;
+        }
+        // Scopes, hints and slider definitions carry no circuit content.
+        if matches!(kind, "o" | "h" | "38" | "&" | "%" | "?" | "B" | "!") {
+            continue;
+        }
+        if reader.circuit.nodes.len() + reader.circuit.wires.len() >= MAX_ELEMENTS {
+            return Err("The circuit has too many elements.".into());
+        }
+        reader.element(kind, &tokens[1..])?;
+    }
+    if !header {
+        return Err("This file is not a CircuitJS1 text export.".into());
+    }
+    crate::analog::geometry::separate_legacy_leads(&mut reader.circuit);
+    Ok((reader.circuit, reader.report))
+}
+
+struct Reader {
+    circuit: Circuit,
+    report: Report,
+    outputs: usize,
+    /// Rotation of a one-terminal symbol drawn from the current element's
+    /// first point towards its second: 0 down, 1 right, 2 up, 3 left.
+    facing: u8,
+}
+
+/// The numeric parameters that follow the coordinates and flags.
+struct Parameters<'a>(&'a [&'a str]);
+
+impl Parameters<'_> {
+    fn number(&self, index: usize) -> Option<f64> {
+        self.0
+            .get(index)?
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+    }
+
+    fn or(&self, index: usize, default: f64) -> f64 {
+        // Adding zero turns a negative zero into a positive one.
+        self.number(index).unwrap_or(default) + 0.0
+    }
+}
+
+fn scale(value: i64) -> i32 {
+    // 16-unit grid to 20-unit grid, rounding halves away from zero.
+    let scaled = value * 5;
+    ((scaled + scaled.signum() * 2) / 4) as i32
+}
+
+/// The unit vector from `a` to `b`, and its left-hand perpendicular in screen
+/// coordinates. CircuitJS1 places side terminals along that perpendicular.
+fn frame(a: Point, b: Point) -> (f64, f64) {
+    let (dx, dy) = (f64::from(b.0 - a.0), f64::from(b.1 - a.1));
+    let length = dx.hypot(dy);
+    if length == 0.0 {
+        (1.0, 0.0)
+    } else {
+        (dx / length, dy / length)
+    }
+}
+
+fn beside(a: Point, b: Point, base: Point, offset: i32) -> Point {
+    let (ux, uy) = frame(a, b);
+    Point(
+        base.0 + (uy * f64::from(offset)).round() as i32,
+        base.1 - (ux * f64::from(offset)).round() as i32,
+    )
+}
+
+/// Saturation current of a diode with the default emission coefficient and
+/// the given forward drop at 1 A.
+fn leakage(forward_drop: f64) -> f64 {
+    1.0 / ((forward_drop / (2.0 * THERMAL_VOLTAGE)).exp() - 1.0)
+}
+
+fn element_name(kind: &str) -> String {
+    let name = match kind {
+        "I" => "inverter",
+        "L" => "logic input",
+        "M" => "logic output",
+        "T" => "transformer",
+        "A" => "antenna",
+        "j" => "JFET",
+        "m" => "memristor",
+        "n" => "noise source",
+        "b" | "B" => "box",
+        "150" => "AND gate",
+        "151" => "NAND gate",
+        "152" => "OR gate",
+        "153" => "NOR gate",
+        "154" => "XOR gate",
+        "155" => "D flip-flop",
+        "156" => "JK flip-flop",
+        "159" => "analog switch",
+        "160" => "analog SPDT switch",
+        "165" => "555 timer",
+        "171" => "transmission line",
+        "178" => "relay",
+        "181" => "lamp",
+        "187" => "spark gap",
+        "207" => "labeled node",
+        "209" => "polarized capacitor",
+        other => return format!("CircuitJS1 element type {other}"),
+    };
+    format!("CircuitJS1 {name}")
+}
+
+impl Reader {
+    fn part(&mut self, part: Part, pins: &[Point]) -> &mut Node {
+        let mut node = Node::new(Kind::Analog(part), pins[0], "");
+        if pins.len() > 1 {
+            let relative: Vec<Point> = pins.iter().map(|pin| *pin - pins[0]).collect();
+            node.analog.set_geometry(part, &relative);
+        } else {
+            node.rotation = self.facing;
+        }
+        self.circuit.nodes.push(node);
+        self.circuit.nodes.last_mut().unwrap()
+    }
+
+    fn element(&mut self, kind: &str, tokens: &[&str]) -> Result<(), String> {
+        const SUPPORTED: &[&str] = &[
+            "w", "g", "r", "c", "l", "v", "R", "172", "170", "s", "S", "d", "z", "162", "t", "f",
+            "i", "a", "174", "O", "p", "x",
+        ];
+        if !SUPPORTED.contains(&kind) {
+            self.report.unsupported(&element_name(kind));
+            return Ok(());
+        }
+        let mut coordinates = [0i32; 4];
+        for (slot, token) in coordinates.iter_mut().zip(tokens) {
+            let value = token
+                .parse::<i64>()
+                .ok()
+                .filter(|value| value.abs() <= MAX_COORDINATE)
+                .ok_or_else(|| format!("Invalid coordinates on a “{kind}” element."))?;
+            *slot = scale(value);
+        }
+        if tokens.len() < 5 {
+            return Err(format!("A “{kind}” element is incomplete."));
+        }
+        let flags = tokens[4]
+            .parse::<i64>()
+            .map_err(|_| format!("Invalid flags on a “{kind}” element."))?;
+        let a = Point(coordinates[0], coordinates[1]);
+        let b = Point(coordinates[2], coordinates[3]);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        self.facing = match (dx.abs() > dy.abs(), dx > 0, dy >= 0) {
+            (true, true, _) => 1,
+            (true, false, _) => 3,
+            (false, _, true) => 0,
+            (false, _, false) => 2,
+        };
+        let rest = &tokens[5..];
+        let p = Parameters(rest);
+        let side = GRID;
+        match kind {
+            "w" => {
+                if a != b {
+                    self.circuit.wires.push(Wire(a, b));
+                }
+            }
+            "g" => {
+                self.part(Part::Ground, &[a]);
+            }
+            "r" => {
+                let node = self.part(Part::Resistor, &[a, b]);
+                node.analog.set_value(Part::Resistor, p.or(0, 1000.0));
+            }
+            "c" => {
+                let node = self.part(Part::Capacitor, &[a, b]);
+                node.analog.set_value(Part::Capacitor, p.or(0, 1e-5) * 1e6);
+                node.analog.set_extra(Part::Capacitor, 0, p.or(1, 0.0));
+            }
+            "l" => {
+                let node = self.part(Part::Inductor, &[a, b]);
+                node.analog.set_value(Part::Inductor, p.or(0, 1.0));
+                // CircuitJS1 inductors are ideal.
+                node.analog.set_series_resistance(0.0);
+                node.analog.set_extra(Part::Inductor, 0, p.or(1, 0.0));
+            }
+            "v" | "R" => {
+                let rail = kind == "R";
+                let part = match (p.or(0, 0.0) as i64, rail) {
+                    (0, false) => Part::DcVoltage,
+                    (1, false) => Part::AcVoltage,
+                    (2, false) => Part::SquareVoltage,
+                    (3, false) => Part::TriangleVoltage,
+                    (4, false) => Part::SawVoltage,
+                    (5, false) => Part::PulseVoltage,
+                    (0, true) => Part::DcRail,
+                    (1, true) => Part::AcRail,
+                    (2, true) => Part::SquareRail,
+                    (waveform, _) => {
+                        self.report.unsupported(&format!(
+                            "CircuitJS1 {} with waveform {waveform}",
+                            if rail { "rail" } else { "voltage source" }
+                        ));
+                        return Ok(());
+                    }
+                };
+                // A two-terminal source lists its negative terminal first.
+                let node = if rail {
+                    self.part(part, &[a])
+                } else {
+                    self.part(part, &[b, a])
+                };
+                let (amplitude, bias) = (p.or(2, 5.0), p.or(3, 0.0));
+                if matches!(part, Part::DcVoltage | Part::DcRail) {
+                    node.analog.set_value(part, amplitude + bias);
+                } else {
+                    node.analog.set_value(part, amplitude);
+                    node.analog.set_frequency(p.or(1, 40.0));
+                    node.analog.set_extra(part, 0, bias);
+                    node.analog
+                        .set_extra(part, 1, p.or(4, 0.0).to_degrees() % 360.0);
+                    if matches!(part, Part::SquareVoltage | Part::SquareRail) {
+                        node.analog.set_extra(part, 2, p.or(5, 0.5) * 100.0);
+                    }
+                }
+            }
+            "172" => {
+                // The slider stores whole percent steps between the limits.
+                let (value, high, low) = (p.or(1, 5.0), p.or(2, 5.0), p.or(3, 0.0));
+                let span = high - low;
+                let value = if span > 0.0 {
+                    low + ((value - low) * 100.0 / span).trunc() * span / 100.0
+                } else {
+                    value
+                };
+                let node = self.part(Part::VariableRail, &[a]);
+                node.analog.set_value(Part::VariableRail, value);
+            }
+            "170" => {
+                let node = self.part(Part::Sweep, &[a]);
+                node.analog.set_value(Part::Sweep, p.or(2, 5.0));
+                for (index, value) in [
+                    p.or(0, 20.0),
+                    p.or(1, 4000.0),
+                    p.or(3, 0.1),
+                    f64::from(flags & 1 != 0),
+                    f64::from(flags & 2 != 0),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    node.analog.set_extra(Part::Sweep, index, value);
+                }
+            }
+            "s" => {
+                // Position 1 is open. Older exports write it as `true`.
+                let open = match rest.first() {
+                    Some(&"true") => true,
+                    Some(&"false") => false,
+                    Some(token) => token.parse::<i64>().is_ok_and(|position| position != 0),
+                    None => false,
+                };
+                if rest.get(1) == Some(&"true") {
+                    self.part(Part::PushSwitch, &[a, b]);
+                } else {
+                    self.part(Part::Switch, &[a, b]).initial = u64::from(!open);
+                }
+            }
+            "S" => {
+                let throws = match rest.get(3) {
+                    Some(token) => token.parse::<usize>().unwrap_or(0),
+                    None => 2,
+                };
+                if !(2..=usize::from(MAX_SWITCH_THROWS)).contains(&throws) {
+                    self.report
+                        .unsupported(&format!("CircuitJS1 switch with {throws} throws"));
+                    return Ok(());
+                }
+                let position = match rest.first() {
+                    Some(&"true") => 1,
+                    Some(token) => token.parse::<u64>().unwrap_or(0),
+                    None => 0,
+                };
+                // Throws fan out beside the second point, one grid interval
+                // apart. A two-throw switch has no centre contact.
+                let middle = (throws as i32 - 1) / 2;
+                let mut pins = vec![a];
+                for throw in 0..throws as i32 {
+                    let offset = if throws == 2 && throw == 0 {
+                        side
+                    } else {
+                        -side * (throw - middle)
+                    };
+                    pins.push(beside(a, b, b, offset));
+                }
+                let mut node = Node::new(Kind::Analog(Part::Spdt), a, "");
+                node.analog.set_throw_count(throws as u8);
+                let relative: Vec<Point> = pins.iter().map(|pin| *pin - a).collect();
+                node.analog.set_geometry(Part::Spdt, &relative);
+                node.initial = position.min(throws as u64 - 1);
+                self.circuit.nodes.push(node);
+            }
+            "i" => {
+                // Current flows from the first point to the second.
+                let node = self.part(Part::Current, &[a, b]);
+                node.analog.set_value(Part::Current, p.or(0, 0.01) * 1e3);
+            }
+            "d" | "z" => {
+                let part = if kind == "z" {
+                    Part::Zener
+                } else {
+                    Part::Diode
+                };
+                let node = self.part(part, &[a, b]);
+                // Flag 2 selects a named model, which has no counterpart here.
+                let named = flags & 2 != 0;
+                if !named {
+                    node.analog
+                        .set_extra(part, 0, leakage(p.or(0, DEFAULT_FORWARD_DROP)));
+                    if part == Part::Zener {
+                        node.analog.set_value(part, p.or(1, 5.6));
+                    }
+                } else if rest
+                    .first()
+                    .is_some_and(|model| !model.starts_with("default"))
+                {
+                    let model = rest[0].to_owned();
+                    self.report.note(format!(
+                        "Diode model {model} was replaced by the default diode."
+                    ));
+                }
+            }
+            "162" => {
+                self.part(Part::Led, &[a, b]);
+            }
+            "t" => {
+                let pnp = p.or(0, 1.0) < 0.0;
+                let part = if pnp { Part::Pnp } else { Part::Npn };
+                let flip = (flags & 1 != 0) != pnp;
+                let offset = if flip { -side } else { side };
+                let pins = [a, beside(a, b, b, offset), beside(a, b, b, -offset)];
+                let node = self.part(part, &pins);
+                node.analog.set_value(part, p.or(3, 100.0));
+            }
+            "f" => {
+                if flags & 64 != 0 {
+                    self.report
+                        .unsupported("CircuitJS1 MOSFET with a body terminal");
+                    return Ok(());
+                }
+                let p_channel = flags & 1 != 0;
+                let part = if p_channel { Part::Pmos } else { Part::Nmos };
+                let flip = (flags & 8 != 0) != p_channel;
+                let offset = if flip { -side } else { side };
+                let pins = [a, beside(a, b, b, offset), beside(a, b, b, -offset)];
+                let node = self.part(part, &pins);
+                node.analog.set_value(part, p.or(1, 0.02));
+                node.analog.set_extra(part, 0, p.or(0, 1.5));
+                node.analog.set_extra(part, 2, f64::from(flags & 32 != 0));
+            }
+            "a" => {
+                // Flag 2 draws the small symbol with inputs 8 units apart.
+                let offset = if flags & 2 != 0 { side / 2 } else { side };
+                let offset = if flags & 1 != 0 { -offset } else { offset };
+                let pins = [beside(a, b, a, offset), beside(a, b, a, -offset), b];
+                let node = self.part(Part::OpAmp, &pins);
+                let gain = if flags & 4 != 0 { 1000.0 } else { 100_000.0 };
+                node.analog.set_value(Part::OpAmp, p.or(5, gain));
+                node.analog.set_extra(Part::OpAmp, 0, p.or(0, 15.0));
+                node.analog.set_extra(Part::OpAmp, 1, p.or(1, -15.0));
+            }
+            "174" => {
+                // The body is forced onto one axis. The wiper sits beside its
+                // centre, on the side the second point was dragged to.
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let (end, offset) = if dx.abs() > dy.abs() {
+                    (Point(b.0, a.1), if dx < 0 { dy } else { -dy })
+                } else {
+                    (Point(a.0, b.1), if dy > 0 { dx } else { -dx })
+                };
+                let offset = if offset == 0 { GRID / 2 } else { offset };
+                let centre = Point((a.0 + end.0) / 2, (a.1 + end.1) / 2);
+                let pins = [a, end, beside(a, end, centre, offset)];
+                let node = self.part(Part::Potentiometer, &pins);
+                node.analog.set_value(Part::Potentiometer, p.or(0, 1000.0));
+                node.analog
+                    .set_extra(Part::Potentiometer, 0, (p.or(1, 0.5) * 100.0).round());
+            }
+            "O" => {
+                self.outputs += 1;
+                let label = format!("V{}", self.outputs);
+                self.part(Part::Probe, &[a]).label = label;
+            }
+            "p" => {
+                self.part(Part::DifferentialProbe, &[a, b]);
+            }
+            "x" => {
+                // Text follows the font size. Newer exports escape spaces.
+                let text = rest
+                    .get(1..)
+                    .unwrap_or_default()
+                    .join(" ")
+                    .replace("\\s", " ")
+                    .replace("\\n", "\n")
+                    .replace("\\\\", "\\");
+                if !text.trim().is_empty() {
+                    self.circuit.nodes.push(Node::new(Kind::Note, a, text));
+                }
+            }
+            other => unreachable!("{other} is listed as supported"),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn fixture(name: &str) -> String {
+        let path = format!(
+            "{}/tests/fixtures/circuitjs/circuits/{name}.txt",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    /// The components of a circuit without free text, which the shipped
+    /// examples leave out.
+    fn parts(circuit: &Circuit) -> Vec<Node> {
+        circuit
+            .nodes
+            .iter()
+            .filter(|node| node.kind != Kind::Note)
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn every_shipped_example_is_reproduced_from_its_circuitjs_source() {
+        for example in crate::analog::examples::Example::GROUPS
+            .iter()
+            .flat_map(|(_, group)| *group)
+        {
+            let (imported, report) = parse(&fixture(example.id)).unwrap();
+            assert!(report.is_empty(), "{}: {:?}", example.id, report.lines());
+            let shipped = example.circuit().unwrap();
+            assert_eq!(imported.analog, shipped.analog, "{}", example.id);
+            let (ours, theirs) = (parts(&imported), parts(&shipped));
+            assert_eq!(ours.len(), theirs.len(), "{}", example.id);
+            for (index, (ours, theirs)) in ours.iter().zip(&theirs).enumerate() {
+                let brief = |node: &Node| {
+                    format!(
+                        "{:?} at {:?} rotation {} mirrored {} initial {} label {:?} analog {:?}",
+                        node.kind,
+                        node.pos,
+                        node.rotation,
+                        node.mirrored,
+                        node.initial,
+                        node.label,
+                        node.analog
+                    )
+                };
+                assert_eq!(
+                    brief(ours),
+                    brief(theirs),
+                    "{} component {index}",
+                    example.id
+                );
+                assert_eq!(ours, theirs, "{} component {index}", example.id);
+            }
+            let wires = |circuit: &Circuit| -> BTreeSet<(Point, Point)> {
+                circuit
+                    .wires
+                    .iter()
+                    .map(|&Wire(a, b)| (a.min(b), a.max(b)))
+                    .collect()
+            };
+            assert_eq!(wires(&imported), wires(&shipped), "{}", example.id);
+        }
+    }
+
+    #[test]
+    fn terminals_follow_the_element_direction() {
+        let import = |body: &str| parse(&format!("$ 1 5.0E-6 10 50 5.0\n{body}")).unwrap().0;
+        let terminals = |node: &Node| -> Vec<Point> {
+            node.pins()
+                .iter()
+                .map(|pin| node.transform(pin.offset))
+                .collect()
+        };
+        // An NPN transistor has its collector on the left of base → emitter
+        // travel; a PNP transistor and the flip flag each mirror it.
+        for (line, collector) in [
+            ("t 0 0 48 0 0 1 0 0 100", Point(60, -20)),
+            ("t 0 0 48 0 0 -1 0 0 100", Point(60, 20)),
+            ("t 0 0 48 0 1 1 0 0 100", Point(60, 20)),
+            ("t 0 0 -48 0 0 1 0 0 100", Point(-60, 20)),
+            ("t 0 0 0 48 0 1 0 0 100", Point(20, 60)),
+        ] {
+            let circuit = import(line);
+            assert_eq!(terminals(&circuit.nodes[0])[1], collector, "{line}");
+        }
+        // The swap flag exchanges the op-amp inputs.
+        let plain = import("a 0 16 64 16 0");
+        assert_eq!(
+            terminals(&plain.nodes[0]),
+            [Point(0, 0), Point(0, 40), Point(80, 20)]
+        );
+        let swapped = import("a 0 16 64 16 1");
+        assert_eq!(terminals(&swapped.nodes[0])[0], Point(0, 40));
+    }
+
+    #[test]
+    fn unsupported_and_malformed_input_is_reported() {
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\n150 0 0 64 0 0 2 5.0\nv 0 0 0 64 0 6 40 5 0\n\
+             d 0 0 64 0 2 1N4148\nS 0 0 64 0 0 0 false 0 11\nx 10 10 20 20 0 24 hello\\sworld\n\
+             o 0 64 0 2 5.0 0.025\nr 0 0 64 0 0 470",
+        )
+        .unwrap();
+        assert_eq!(
+            report.lines(),
+            [
+                "Diode model 1N4148 was replaced by the default diode.",
+                "Unsupported component CircuitJS1 AND gate.",
+                "Unsupported component CircuitJS1 switch with 11 throws.",
+                "Unsupported component CircuitJS1 voltage source with waveform 6.",
+            ]
+        );
+        let kinds: Vec<Kind> = circuit.nodes.iter().map(|node| node.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                Kind::Analog(Part::Diode),
+                Kind::Note,
+                Kind::Analog(Part::Resistor)
+            ]
+        );
+        assert_eq!(circuit.nodes[1].label, "hello world");
+        assert_eq!(circuit.nodes[2].analog.value(), 470.0);
+
+        for (text, reason) in [
+            ("", "not a CircuitJS1 text export"),
+            ("r 0 0 64 0 0 100", "not a CircuitJS1 text export"),
+            ("<cir f=\"1\"></cir>", "XML exports are not supported"),
+            ("$ 1 5e-6\nr 0 0 64", "incomplete"),
+            ("$ 1 5e-6\nr 0 0 x 0 0 100", "Invalid coordinates"),
+            ("$ 1 5e-6\nr 0 0 99999999999 0 0 100", "Invalid coordinates"),
+            ("$ 1 5e-6\nr 0 0 64 0 q 100", "Invalid flags"),
+        ] {
+            let error = parse(text).err().unwrap_or_else(|| panic!("{text}"));
+            assert!(error.contains(reason), "{text} → {error}");
+        }
+        // Non-finite and out-of-range parameters fall back to the defaults.
+        let (circuit, _) = parse("$ 1 nan\nr 0 0 64 0 0 inf\nc 0 0 64 0 0 -5 nan").unwrap();
+        assert_eq!(circuit.nodes[0].analog.value(), 1000.0);
+        assert_eq!(circuit.analog, Some(Settings::default()));
+    }
+
+    #[test]
+    fn every_installed_circuit_imports_without_failing_the_solver() {
+        let Some(folder) = std::env::var_os("CIRCUITJS_EXAMPLES") else {
+            return;
+        };
+        let (mut files, mut complete, mut missing) = (0, 0, std::collections::BTreeMap::new());
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|extension| extension != "txt") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            if text.trim_start().starts_with('<') {
+                continue;
+            }
+            files += 1;
+            let (circuit, report) = parse(&text).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            let reread = Circuit::from_json(&circuit.to_json()).unwrap();
+            for (saved, original) in reread.nodes.iter().zip(&circuit.nodes) {
+                assert_eq!(saved, original, "{path:?}");
+            }
+            assert_eq!(reread, circuit, "{path:?}");
+            if report.is_empty() {
+                complete += 1;
+            }
+            for line in report.lines() {
+                *missing.entry(line).or_insert(0) += 1;
+            }
+            let mut solver = crate::analog::Solver::new(&circuit, circuit.analog.unwrap());
+            for _ in 0..20 {
+                solver.advance();
+            }
+        }
+        if std::env::var_os("LOGICRAFT_IMPORT_AUDIT").is_some() {
+            eprintln!("{complete} of {files} circuits import completely");
+            let mut missing: Vec<_> = missing.into_iter().collect();
+            missing.sort_by_key(|(_, files)| std::cmp::Reverse(*files));
+            for (line, files) in missing.iter().take(40) {
+                eprintln!("{files:4} {line}");
+            }
+        }
+        assert!(files > 0);
+    }
+
+    #[test]
+    fn multi_throw_switches_and_current_sources_follow_circuitjs() {
+        use crate::analog::Solver;
+        // A four-throw switch at position 2: throws sit at 16, 0, −16 and
+        // −32 beside the second point, so position 2 is the third contact.
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\nR 0 0 -32 0 0 0 40 5 0\nS 0 0 64 0 0 2 false 0 4\n\
+             r 64 16 64 96 0 1000\ng 64 96 64 112 0\nO 64 16 96 16 0",
+        )
+        .unwrap();
+        assert!(report.is_empty(), "{:?}", report.lines());
+        let switch = &circuit.nodes[1];
+        assert_eq!(switch.analog.throw_count(), 4);
+        assert_eq!(switch.initial, 2);
+        let pins: Vec<Point> = switch
+            .pins()
+            .iter()
+            .map(|pin| switch.transform(pin.offset))
+            .collect();
+        assert_eq!(
+            pins,
+            [
+                Point(0, 0),
+                Point(80, -20),
+                Point(80, 0),
+                Point(80, 20),
+                Point(80, 40)
+            ]
+        );
+        let reread = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(reread, circuit);
+        let mut solver = Solver::new(&circuit, circuit.analog.unwrap());
+        assert!(solver.advance());
+        let voltage = |solver: &Solver, at| solver.sample().voltage(at).unwrap();
+        assert!((voltage(&solver, Point(80, 20)) - 5.0).abs() < 1e-6);
+
+        // 10 mA from the grounded first point to the second develops +10 V
+        // across 1 kΩ at the second point.
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\ni 0 64 0 0 0 0.01\nr 64 0 64 64 0 1000\n\
+             w 0 0 64 0 0\nw 0 64 64 64 0\ng 0 64 0 80 0",
+        )
+        .unwrap();
+        assert!(report.is_empty(), "{:?}", report.lines());
+        let mut solver = Solver::new(&circuit, circuit.analog.unwrap());
+        assert!(solver.advance());
+        assert!((voltage(&solver, Point(0, 0)) - 10.0).abs() < 1e-6);
+    }
+}

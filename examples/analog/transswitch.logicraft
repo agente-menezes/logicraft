@@ -1,0 +1,29 @@
+{
+  "format": "logicraft",
+  "version": 1,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.dcVoltage", "at": [180, 240], "rotation": 3 },
+    { "kind": "analog.npn", "at": [360, 320] },
+    { "kind": "analog.resistor", "at": [320, 120], "rotation": 3, "value": 10000.0 },
+    { "kind": "analog.switch", "at": [320, 240], "rotation": 3 },
+    { "kind": "analog.resistor", "at": [460, 160], "rotation": 3, "value": 300.0 }
+  ],
+  "wires": [
+    [180, 100, 320, 100],
+    [320, 100, 460, 100],
+    [460, 340, 460, 440],
+    [460, 440, 180, 440],
+    [180, 100, 180, 240],
+    [180, 440, 180, 320],
+    [320, 320, 360, 320],
+    [460, 300, 420, 300],
+    [460, 340, 420, 340],
+    [320, 100, 320, 120],
+    [320, 220, 320, 200],
+    [320, 220, 320, 240],
+    [460, 100, 460, 160],
+    [460, 300, 460, 240]
+  ]
+}

@@ -1,0 +1,154 @@
+# Simulation kernels
+
+Logicraft uses three kernels to propagate signals between runtime events.
+Choose one under **View options → Execution kernel**. Dirty scheduling is
+the default. Full scan remains the reference for checking the two Execute kernels.
+
+## Shared netlist and timing
+
+The simulator expands usable subcircuit instances, joins wired points and
+tunnels into numbered nets, and records the net at each component pin.
+Component outputs and resolved net values have separate storage because several
+outputs can drive the same net. The runtime supplies clock and peripheral
+events to the simulator and observes the settled values after each update.
+The UI receives snapshots at its own cadence.
+[Netlist and evaluator](../src/sim.rs) · [Runtime](../src/runtime.rs)
+
+In a delta step, components read the previous set of net values and update
+their own outputs or state. The scheduler then resolves the affected nets
+before any component can sample them again. A delta advances propagation and
+can produce a derived clock edge within a single runtime update. All deltas in
+an update share its simulation timestamp.
+
+The MOS 6502 and the SPI SD card use the shared component evaluator. A 6502
+falling clock edge completes the current bus transaction and publishes the
+next cycle's pins. The SD card samples MOSI on rising edges and updates MISO
+on falling edges. The planned kernel keeps the gate paths that feed these
+components on the dirty scheduler so they receive the same ordered signal
+transitions as under full scan.
+[MOS 6502](../MECHANICS.md#mos-6502) · [SD card](../MECHANICS.md#sd-card-and-serial-interfaces)
+
+The resolver handles known bit vectors, high impedance, unknown values, and
+conflicts. It seeds width mismatches as conflicts, folds drivers in circuit
+order, then applies pulls. Driver order matters. Folding `0, 1, Unknown`
+produces `Conflict`, while folding `Unknown, 0, 1` produces `Unknown`.
+
+The Timing view captures settled simulation updates while it is open. Right-click a
+pin or wire and choose **Add to timing view** to capture that instance's net,
+including inside subcircuits. Adding channels starts a fresh live capture. Circuit
+edits clear custom channels because their points may refer to different nets
+after rebuilding. Frozen captures carry their own labels. VCD uses elapsed
+simulation time; the timeline and CSV retain their update indices.
+
+## Full scan
+
+Each delta visits the expanded components in circuit order. It rebuilds a
+second net array from the driver outputs, mismatches, and pulls. If the two net
+arrays are equal, the circuit has settled. Otherwise the arrays swap roles and
+evaluation repeats. At the propagation limit, the kernel marks the circuit as
+oscillating and sets the nets still changing on that delta to unknown.
+[Full scan implementation](../src/sim.rs)
+
+Full scan pays for every visit and resolution on each delta. A change near the
+start of a long chain can therefore require repeated passes over unrelated
+branches. Its two arrays make the boundary between evaluation and publication
+explicit.
+
+## Dirty scheduling
+
+The dirty scheduler stores reverse dependencies for each net and caches the
+last output of each driver. An external source change queues its component.
+A delta evaluates the queued components, gathers the nets they drive, and
+resolves each gathered net from all its cached drivers in circuit order. A net
+whose resolved value changes queues its readers for the next delta.
+Scheduler initialization seeds the work queues. After reaching the oscillation
+limit, the scheduler also reseeds them for the next update.
+[Dirty scheduler implementation](../src/sim/dirty.rs)
+
+The scheduler skips work on stable branches while retaining the same
+propagation steps. This is why a derived clock pulse can still reach a
+flip-flop even when the pulse disappears before the circuit settles.
+
+## Combinational plan
+
+The planned kernel builds ordered regions of eligible unary and binary Boolean
+gates. Each operation stores its kind, width, and net offsets. The planner
+checks drivers, pulls, and width conflicts, then walks candidates in
+topological order and checks their depth against the propagation limit. A
+backward pass keeps gates on the dirty scheduler when their outputs feed an
+active component outside the plan. In particular, a path to a flip-flop clock
+retains its delta timing.
+[Plan builder and executor](../src/sim/plan.rs)
+
+When a boundary net changes, the dirty scheduler queues the region. After
+delta propagation finishes, the region runs once in topological order, writing
+each result directly to its single-driver net and updating its cached output.
+A later gate can read that result in the same pass. The current implementation
+still publishes the resulting internal net values. The whole-subcircuit design
+extends this approach by defining observability at the box boundary.
+[Execute mode design](execute-mode.md)
+
+## Verification
+
+From `app/`, run `cargo bench --locked --bench execution` to compare all
+three kernels. The harness checks expected outputs before timing, measures
+startup separately, and includes a deadline-driven UART replay. Simulator tests
+also compare settled nets and state across kernels and exercise a derived clock
+pulse alongside a planned branch.
+[Benchmark harness](../benches/execution.rs) · [Measured baseline](../benches/baseline.txt) · [Kernel tests](../src/sim/dirty.rs)
+
+The component integration tests replay a 6502 ROM boot and bus write and an
+SD card SPI session under each kernel. The SD test also checks the sectors
+written to the host file.
+[Component integration tests](../tests/core.rs)
+
+### Crazy Small CPU
+
+With Digital installed, run the following from `app/`. The replay checks that
+the terminal prints `6765` after 729 cycles. A separate one-second run measures
+full clock cycles per second on the background worker with snapshot sampling.
+Set `CPU_CLOCK_HZ=10000` to override the original maximum-speed clock and
+measure pacing. The curated example keeps its 1 kHz clock so the demo can be
+observed without running continuously at full CPU speed.
+
+```sh
+DIGITAL_EXAMPLES=/Applications/Digital/examples cargo bench --locked --bench execution -- --crazy-small-cpu
+```
+
+| Kernel | Median time per settled edge | Worker at maximum speed | Worker at 10 kHz target |
+| --- | ---: | ---: | ---: |
+| Full scan | 25.97 µs | 18.13 kHz | 9.92 kHz |
+| Dirty scheduling | 1.53 µs | 298.21 kHz | 9.99 kHz |
+| Combinational plan | 1.54 µs | 294.09 kHz | 9.92 kHz |
+
+These optimized-build measurements were taken on Apple silicon on macOS.
+The macOS sampling profiler placed the busy worker stacks in gate evaluation
+and net resolution. Dirty scheduling visits only affected components and nets.
+At 10 kHz the background worker processed edges without reporting a clock
+backlog in the sampled frames.
+
+### Native window idle and clock profile
+
+The release build was profiled on macOS on Apple silicon, with the native
+window open and the mouse idle. Each row is the median of three 1.5-second
+intervals after 1.5 seconds of warmup. CPU is the app process's user and
+system time as a percentage of one core. Wakeups are the process interrupt
+wakeups reported by `proc_pid_rusage`. Separate two-second macOS `sample`
+captures checked the main and simulator threads on the active workloads.
+
+| Scenario | CPU after | Wakeups/s before | Wakeups/s after |
+| --- | ---: | ---: | ---: |
+| Half adder at rest | <0.01% | 2 | 1 |
+| RC low-pass paused with scope open | <0.01% | 1 | 1 |
+| Automatic Counter at 1 Hz with scope open | 0.021% | 3 | 3 |
+| Automatic Counter at 5 kHz with scope open | 0.408% | 877 | 565 |
+| Ohm's law with scope open | <0.01% | 1 | 1 |
+| RC low-pass running with scope open | 0.416% | 197 | 193 |
+| RC low-pass running with scope and moving electrons | 0.427% | 197 | 195 |
+
+The fast counter showed repeated simulator timeout waits. A 2 ms minimum
+wait between closely spaced deadlines reduces those wakeups. The worker
+still processes each edge at its scheduled simulation time and can wake
+early for commands, audio refills, and snapshot publication. CPU readings
+also varied in the analog control cases, where wakeups stayed nearly
+constant, so the table uses wakeups for the before-and-after comparison.

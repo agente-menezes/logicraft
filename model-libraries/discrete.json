@@ -1,0 +1,187 @@
+{
+  "format": "logicraft-model-library",
+  "name": "Logicraft discrete semiconductors",
+  "presets": [
+    {
+      "enabledEffects": [],
+      "family": "diode",
+      "id": 0,
+      "name": "Generic",
+      "parameters": {
+        "BreakdownCurrent": 0.005,
+        "BreakdownVoltage": 5.6,
+        "Grading": 0.5,
+        "Ideality": 2.0,
+        "JunctionCapacitance": 4e-12,
+        "JunctionPotential": 0.7,
+        "JunctionTemperature": 25.0,
+        "LeakagePower": 0.5,
+        "Resistance": 0.0,
+        "ReverseLeakageAt20": 0.0,
+        "SaturationCurrent": 1.7143528192808883e-7,
+        "TemperatureActivation": 1.11,
+        "TransitTime": 4e-9
+      },
+      "revision": 1
+    },
+    {
+      "enabledEffects": [
+        "SeriesResistance",
+        "Breakdown",
+        "Capacitance",
+        "Storage",
+        "Temperature",
+        "ReverseLeakage"
+      ],
+      "family": "diode",
+      "id": 1,
+      "name": "1N4148",
+      "parameters": {
+        "BreakdownCurrent": 0.0001,
+        "BreakdownVoltage": 100.0,
+        "Grading": 0.5,
+        "Ideality": 1.936,
+        "JunctionCapacitance": 4e-12,
+        "JunctionPotential": 0.7,
+        "JunctionTemperature": 25.0,
+        "LeakagePower": 0.5,
+        "Resistance": 0.345,
+        "ReverseLeakageAt20": 4.15e-9,
+        "SaturationCurrent": 5.35e-9,
+        "TemperatureActivation": 1.0,
+        "TransitTime": 4e-9
+      },
+      "revision": 1
+    },
+    {
+      "enabledEffects": [
+        "Breakdown"
+      ],
+      "family": "diode",
+      "id": 2,
+      "name": "5.6 V Zener",
+      "parameters": {
+        "BreakdownCurrent": 0.005,
+        "BreakdownVoltage": 5.6,
+        "Grading": 0.5,
+        "Ideality": 2.0,
+        "JunctionCapacitance": 4e-12,
+        "JunctionPotential": 0.7,
+        "JunctionTemperature": 25.0,
+        "LeakagePower": 0.5,
+        "Resistance": 0.0,
+        "ReverseLeakageAt20": 0.0,
+        "SaturationCurrent": 1.7143528192808883e-7,
+        "TemperatureActivation": 1.11,
+        "TransitTime": 4e-9
+      },
+      "revision": 1
+    },
+    {
+      "enabledEffects": [],
+      "family": "bjt",
+      "id": 0,
+      "name": "Generic",
+      "parameters": {
+        "BaseCollectorCapacitance": 4e-12,
+        "BaseEmitterCapacitance": 8e-12,
+        "ForwardGain": 100.0,
+        "GainTempco": 0.0,
+        "HighGainKnee": 0.08,
+        "JunctionTemperature": 25.0,
+        "LowGainKnee": 0.00005,
+        "ReverseGain": 1.0,
+        "ReverseTransitTime": 1e-7,
+        "SaturationCurrent": 1e-13,
+        "TransitTime": 4e-9
+      },
+      "revision": 1
+    },
+    {
+      "enabledEffects": [
+        "GainRollOff",
+        "Capacitance",
+        "Storage",
+        "Temperature"
+      ],
+      "family": "bjt",
+      "id": 3,
+      "name": "2N3904",
+      "parameters": {
+        "BaseCollectorCapacitance": 3.5e-12,
+        "BaseEmitterCapacitance": 4.7e-12,
+        "ForwardGain": 232.0,
+        "GainTempco": 0.0063,
+        "HighGainKnee": 0.205,
+        "JunctionTemperature": 25.0,
+        "LowGainKnee": 3e-7,
+        "ReverseGain": 4.0,
+        "ReverseTransitTime": 5.5e-8,
+        "SaturationCurrent": 6.7e-15,
+        "TransitTime": 3.5e-10
+      },
+      "revision": 1
+    },
+    {
+      "enabledEffects": [
+        "BodyDiode"
+      ],
+      "family": "mosfet",
+      "id": 0,
+      "name": "Generic",
+      "parameters": {
+        "BodyResistance": 0.0,
+        "ChannelCoefficient": 0.02,
+        "ChannelLengthModulation": 0.0,
+        "DrainResistance": 0.0,
+        "DrainSourceCapacitance": 4.5e-10,
+        "GateDrainCapacitance": 1e-9,
+        "GateSourceCapacitance": 1.2e-9,
+        "GateSourceOffCapacitance": 1.2e-9,
+        "Ideality": 2.0,
+        "JunctionTemperature": 25.0,
+        "MillerVoltage": 1.0,
+        "ResistanceTempco": 0.007,
+        "SaturationCurrent": 1.7143528192808883e-7,
+        "Threshold": 1.5,
+        "ThresholdTempco": -0.002,
+        "TransitTime": 4e-9,
+        "VelocityFactor": 0.0
+      },
+      "revision": 1
+    },
+    {
+      "enabledEffects": [
+        "FittedChannel",
+        "Capacitance",
+        "BodyDiode",
+        "BodyRecovery",
+        "Temperature"
+      ],
+      "family": "mosfet",
+      "id": 4,
+      "name": "IRLZ44N",
+      "parameters": {
+        "BodyResistance": 0.00661,
+        "ChannelCoefficient": 48.12,
+        "ChannelLengthModulation": 0.0,
+        "DrainResistance": 0.0173,
+        "DrainSourceCapacitance": 4.5e-10,
+        "GateDrainCapacitance": 9.73e-10,
+        "GateSourceCapacitance": 4.98e-9,
+        "GateSourceOffCapacitance": 1.39e-9,
+        "Ideality": 2.22,
+        "JunctionTemperature": 25.0,
+        "MillerVoltage": 2.82,
+        "ResistanceTempco": 0.008,
+        "SaturationCurrent": 0.0000107,
+        "Threshold": 2.0,
+        "ThresholdTempco": -0.002,
+        "TransitTime": 6.5e-8,
+        "VelocityFactor": 0.4115
+      },
+      "revision": 1
+    }
+  ],
+  "version": 1
+}

@@ -1,0 +1,21 @@
+{
+  "format": "logicraft",
+  "version": 1,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.acRail", "at": [340, 200], "rotation": 3, "value": 1.0, "extra": [6.7, 0.0] },
+    { "kind": "analog.zener", "at": [420, 320], "rotation": 1 },
+    { "kind": "analog.ground", "at": [420, 360] },
+    { "kind": "analog.resistor", "at": [520, 240], "rotation": 3, "value": 10000.0 },
+    { "kind": "analog.ground", "at": [520, 360] },
+    { "kind": "analog.resistor", "at": [340, 200], "value": 500.0, "geometry": [[0, 0], [80, 0]] }
+  ],
+  "wires": [
+    [420, 200, 520, 200],
+    [420, 360, 420, 320],
+    [420, 200, 420, 240],
+    [520, 200, 520, 240],
+    [520, 360, 520, 320]
+  ]
+}

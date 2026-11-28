@@ -1,0 +1,982 @@
+use crate::circuit::{GRID, Point};
+
+/// Connectivity to use when a nonlinear device has no base-matrix stamp.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum JunctionLayout {
+    TwoTerminal,
+    ControlToFirst,
+    ControlToSecond,
+    IsolatedControl,
+}
+
+impl JunctionLayout {
+    fn has_control(self) -> bool {
+        self != Self::TwoTerminal
+    }
+
+    /// Index into the branch terminals, which exclude the separate control pin.
+    pub(super) fn control_connection(self) -> Option<usize> {
+        match self {
+            Self::ControlToFirst => Some(0),
+            Self::ControlToSecond => Some(1),
+            Self::TwoTerminal | Self::IsolatedControl => None,
+        }
+    }
+}
+
+macro_rules! catalog {
+    ($( $part:ident => ($id:literal, $name:literal, $symbol:literal) ),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum Part { $($part),+ }
+
+        impl Part {
+            pub const ALL: &[Self] = &[$(Self::$part),+];
+            pub fn name(self) -> &'static str { match self { $(Self::$part => $name),+ } }
+            pub fn id(self) -> &'static str { match self { $(Self::$part => concat!("Analog", stringify!($part))),+ } }
+            pub(crate) fn native_id(self) -> &'static str { match self { $(Self::$part => concat!("analog.", $id)),+ } }
+            pub fn symbol(self) -> &'static str { match self { $(Self::$part => $symbol),+ } }
+        }
+    };
+}
+
+catalog! {
+    Resistor => ("resistor", "Resistor", "R"),
+    Capacitor => ("capacitor", "Capacitor", "C"),
+    Inductor => ("inductor", "Inductor", "L"),
+    DcVoltage => ("dcVoltage", "DC voltage source", "DC"),
+    AcVoltage => ("acVoltage", "AC voltage source", "SIN"),
+    Current => ("current", "DC current source", "I"),
+    Diode => ("diode", "Diode", "D"),
+    ConfigurableDiode => ("configurableDiode", "Configurable diode", "D"),
+    Switch => ("switch", "Switch", "SW"),
+    Ground => ("ground", "Ground", "GND"),
+    Probe => ("probe", "Voltage probe", "V"),
+    DcRail => ("dcRail", "DC rail", "DC"),
+    AcRail => ("acRail", "AC rail", "SIN"),
+    SquareVoltage => ("squareVoltage", "Square-wave source", "SQ"),
+    SquareRail => ("squareRail", "Square-wave rail", "SQ"),
+    TriangleVoltage => ("triangleVoltage", "Triangle-wave source", "TRI"),
+    SawVoltage => ("sawVoltage", "Sawtooth source", "SAW"),
+    PulseVoltage => ("pulseVoltage", "Pulse source", "PULSE"),
+    VariableRail => ("variableRail", "Adjustable DC rail", "VAR"),
+    Sweep => ("sweep", "Frequency sweep", "SWEEP"),
+    Potentiometer => ("potentiometer", "Potentiometer", "POT"),
+    Spdt => ("spdt", "Multi-throw switch", "SPDT"),
+    PushSwitch => ("pushSwitch", "Momentary switch", "PUSH"),
+    Photoresistor => ("photoresistor", "Photoresistor", "LDR"),
+    Thermistor => ("thermistor", "NTC thermistor", "NTC"),
+    Led => ("led", "LED", "LED"),
+    Zener => ("zener", "Zener diode", "ZD"),
+    Ammeter => ("ammeter", "Ammeter", "A"),
+    DifferentialProbe => ("differentialProbe", "Differential voltmeter", "ΔV"),
+    Vcvs => ("vcvs", "Voltage-controlled voltage source", "VCVS"),
+    Vccs => ("vccs", "Voltage-controlled current source", "VCCS"),
+    OpAmp => ("opAmp", "Operational amplifier", "OP"),
+    ConfigurableOpAmp => ("configurableOpAmp", "Configurable op-amp", "OP"),
+    Npn => ("npn", "NPN transistor", "NPN"),
+    Pnp => ("pnp", "PNP transistor", "PNP"),
+    ConfigurableBjt => ("configurableBjt", "Configurable BJT", "BJT"),
+    Nmos => ("nmos", "N-channel MOSFET", "NMOS"),
+    Pmos => ("pmos", "P-channel MOSFET", "PMOS"),
+    ConfigurableMosfet => ("configurableMosfet", "Configurable MOSFET", "MOS"),
+    AnalogSwitch => ("analogSwitch", "Voltage-controlled switch", "ASW"),
+    PolarCapacitor => ("polarCapacitor", "Polarized capacitor", "C+"),
+    Lamp => ("lamp", "Incandescent lamp", "LAMP"),
+    Fuse => ("fuse", "Fuse", "FUSE"),
+    Memristor => ("memristor", "Memristor", "MEM"),
+    SparkGap => ("sparkGap", "Spark gap", "GAP"),
+    TunnelDiode => ("tunnelDiode", "Tunnel diode", "TD"),
+    Varactor => ("varactor", "Varactor", "VAR D"),
+    Transformer => ("transformer", "Transformer", "XFMR"),
+    Gyrator => ("gyrator", "Gyrator", "GYR"),
+    Clock => ("clock", "Analog clock", "CLK"),
+    Am => ("am", "AM source", "AM"),
+    Fm => ("fm", "FM source", "FM"),
+    Noise => ("noise", "Noise generator", "NOISE"),
+    Antenna => ("antenna", "Simulated antenna", "ANT"),
+    Battery => ("battery", "Battery", "BAT"),
+    Njfet => ("njfet", "N-channel JFET", "NJFET"),
+    Pjfet => ("pjfet", "P-channel JFET", "PJFET"),
+    Ccvs => ("ccvs", "Current-controlled voltage source", "CCVS"),
+    Cccs => ("cccs", "Current-controlled current source", "CCCS"),
+    CciiPlus => ("cciiPlus", "Positive current conveyor", "CCII+"),
+    CciiMinus => ("cciiMinus", "Negative current conveyor", "CCII−"),
+    AnalogSwitchSpdt => ("analogSwitchSpdt", "Voltage-controlled SPDT switch", "SPDT"),
+    Schmitt => ("schmitt", "Schmitt trigger", "SCH"),
+    InvertingSchmitt => ("invertingSchmitt", "Inverting Schmitt trigger", "SCH−"),
+    Comparator => ("comparator", "Open-collector comparator", "CMP"),
+    Ohmmeter => ("ohmmeter", "Ohmmeter", "Ω"),
+    AnalogOutput => ("analogOutput", "Analog output", "OUT"),
+    Crystal => ("crystal", "Quartz crystal", "XTAL"),
+    Triode => ("triode", "Vacuum triode", "TRIODE"),
+    Ndarlington => ("ndarlington", "NPN Darlington pair", "N-DARL"),
+    Pdarlington => ("pdarlington", "PNP Darlington pair", "P-DARL"),
+    Optocoupler => ("optocoupler", "Optocoupler", "OPTO"),
+    Ota => ("ota", "Operational transconductance amplifier", "OTA"),
+    Norton => ("norton", "Norton amplifier", "NORTON"),
+    OpAmp741 => ("opAmp741", "741 transistor-level op-amp", "741"),
+    Dpdt => ("dpdt", "Double-pole double-throw switch", "DPDT"),
+    CrossSwitch => ("crossSwitch", "Crossover switch", "CROSS"),
+    MakeBeforeBreak => ("makeBeforeBreak", "Make-before-break switch", "MBB"),
+    TransmissionLine => ("transmissionLine", "Transmission line", "LINE"),
+    TappedTransformer => ("tappedTransformer", "Center-tapped transformer", "TAP XFMR"),
+    Relay => ("relay", "SPDT relay", "RELAY"),
+    DelayBuffer => ("delayBuffer", "Analog delay buffer", "DELAY"),
+    TriStateBuffer => ("triStateBuffer", "Analog tri-state buffer", "3-STATE"),
+}
+
+#[derive(Clone, Copy)]
+pub struct Field {
+    pub label: &'static str,
+    pub default: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+const fn field(label: &'static str, default: f64, min: f64, max: f64) -> Field {
+    Field {
+        label,
+        default,
+        min,
+        max,
+    }
+}
+
+const BIAS: Field = field("DC offset (V)", 0.0, -1e4, 1e4);
+const PHASE: Field = field("Phase (°)", 0.0, -360.0, 360.0);
+const DUTY: Field = field("Duty (%)", 50.0, 0.0, 100.0);
+const EDGE: Field = field("Rise/fall time (µs)", 0.0, 0.0, 1e7);
+const DIODE_LEAKAGE: Field = field(
+    "Saturation current (A)",
+    1.7143528192808883e-7,
+    1e-24,
+    0.001,
+);
+const DIODE_IDEALITY: Field = field("Ideality factor", 2.0, 0.5, 12.0);
+
+pub const MAX_SWITCH_THROWS: u8 = 10;
+pub const PORTS: usize = MAX_SWITCH_THROWS as usize + 1;
+pub const SPDT_PINS: [(Point, &str); PORTS] = [
+    (Point(0, 0), "Common"),
+    (Point(4 * GRID, -GRID), "1"),
+    (Point(4 * GRID, GRID), "2"),
+    (Point(4 * GRID, 2 * GRID), "3"),
+    (Point(4 * GRID, 3 * GRID), "4"),
+    (Point(4 * GRID, 4 * GRID), "5"),
+    (Point(4 * GRID, 5 * GRID), "6"),
+    (Point(4 * GRID, 6 * GRID), "7"),
+    (Point(4 * GRID, 7 * GRID), "8"),
+    (Point(4 * GRID, 8 * GRID), "9"),
+    (Point(4 * GRID, 9 * GRID), "10"),
+];
+pub const EXTRA_FIELDS: usize = 5;
+
+impl Part {
+    pub fn search_aliases(self) -> &'static str {
+        match self {
+            Self::Current => "constant current source dc current sources",
+            Self::Spdt => {
+                "spdt switch single pole double throw rotary switch multi throw switches multi-throw switches"
+            }
+            Self::Dpdt => "dpdt switch double pole double throw",
+            _ => "",
+        }
+    }
+
+    pub const GROUPS: &[(&str, &[Self])] = &[
+        (
+            "Passives",
+            &[
+                Self::Resistor,
+                Self::Capacitor,
+                Self::PolarCapacitor,
+                Self::Inductor,
+                Self::Potentiometer,
+                Self::Memristor,
+                Self::Crystal,
+            ],
+        ),
+        (
+            "Supplies & ground",
+            &[
+                Self::Ground,
+                Self::DcVoltage,
+                Self::DcRail,
+                Self::VariableRail,
+                Self::Battery,
+                Self::Current,
+            ],
+        ),
+        (
+            "Waveforms & modulation",
+            &[
+                Self::AcVoltage,
+                Self::AcRail,
+                Self::SquareVoltage,
+                Self::SquareRail,
+                Self::Clock,
+                Self::TriangleVoltage,
+                Self::SawVoltage,
+                Self::PulseVoltage,
+                Self::Sweep,
+                Self::Am,
+                Self::Fm,
+                Self::Noise,
+                Self::Antenna,
+            ],
+        ),
+        (
+            "Sensors & protection",
+            &[
+                Self::Photoresistor,
+                Self::Thermistor,
+                Self::Fuse,
+                Self::SparkGap,
+            ],
+        ),
+        (
+            "Transformers & lines",
+            &[
+                Self::Transformer,
+                Self::TappedTransformer,
+                Self::Gyrator,
+                Self::TransmissionLine,
+            ],
+        ),
+        (
+            "Switches & relays",
+            &[
+                Self::Switch,
+                Self::PushSwitch,
+                Self::Spdt,
+                Self::Dpdt,
+                Self::MakeBeforeBreak,
+                Self::CrossSwitch,
+                Self::AnalogSwitch,
+                Self::AnalogSwitchSpdt,
+                Self::Relay,
+            ],
+        ),
+        (
+            "Diodes & light",
+            &[
+                Self::Diode,
+                Self::ConfigurableDiode,
+                Self::Zener,
+                Self::TunnelDiode,
+                Self::Varactor,
+                Self::Led,
+                Self::Lamp,
+                Self::Optocoupler,
+            ],
+        ),
+        (
+            "Transistors & tubes",
+            &[
+                Self::Npn,
+                Self::Pnp,
+                Self::ConfigurableBjt,
+                Self::Nmos,
+                Self::Pmos,
+                Self::ConfigurableMosfet,
+                Self::Njfet,
+                Self::Pjfet,
+                Self::Ndarlington,
+                Self::Pdarlington,
+                Self::Triode,
+            ],
+        ),
+        (
+            "Amplifiers & timing",
+            &[
+                Self::OpAmp,
+                Self::ConfigurableOpAmp,
+                Self::OpAmp741,
+                Self::Norton,
+                Self::Ota,
+                Self::Comparator,
+                Self::Schmitt,
+                Self::InvertingSchmitt,
+                Self::DelayBuffer,
+                Self::TriStateBuffer,
+            ],
+        ),
+        (
+            "Controlled sources",
+            &[
+                Self::Vcvs,
+                Self::Vccs,
+                Self::Ccvs,
+                Self::Cccs,
+                Self::CciiPlus,
+                Self::CciiMinus,
+            ],
+        ),
+        (
+            "Meters & probes",
+            &[
+                Self::Probe,
+                Self::DifferentialProbe,
+                Self::Ammeter,
+                Self::Ohmmeter,
+                Self::AnalogOutput,
+            ],
+        ),
+    ];
+
+    pub fn pins(self) -> &'static [(Point, &'static str)] {
+        const END: Point = Point(4 * GRID, 0);
+        const START: Point = Point(0, 0);
+        match self {
+            Self::Ground | Self::Probe => &[(START, "A")],
+            Self::AnalogOutput => &[(START, "In")],
+            Self::DcRail
+            | Self::AcRail
+            | Self::SquareRail
+            | Self::VariableRail
+            | Self::Sweep
+            | Self::Clock
+            | Self::Am
+            | Self::Fm
+            | Self::Noise
+            | Self::Antenna => &[(START, "Out")],
+            Self::Npn
+            | Self::Pnp
+            | Self::Ndarlington
+            | Self::Pdarlington
+            | Self::ConfigurableBjt => &[
+                (START, "B"),
+                (Point(3 * GRID, -GRID), "C"),
+                (Point(3 * GRID, GRID), "E"),
+            ],
+            Self::Nmos | Self::Pmos | Self::Njfet | Self::Pjfet | Self::ConfigurableMosfet => &[
+                (START, "G"),
+                (Point(3 * GRID, -GRID), "D"),
+                (Point(3 * GRID, GRID), "S"),
+            ],
+            Self::ConfigurableDiode => &[(START, "Anode"), (END, "Cathode")],
+            Self::Triode => &[
+                (START, "Grid"),
+                (Point(3 * GRID, -GRID), "Plate"),
+                (Point(3 * GRID, GRID), "Cathode"),
+            ],
+            Self::Optocoupler => &[
+                (Point(0, -GRID), "Anode"),
+                (Point(0, GRID), "Cathode"),
+                (Point(4 * GRID, -GRID), "Collector"),
+                (Point(4 * GRID, GRID), "Emitter"),
+            ],
+            Self::Norton => &[(Point(0, -GRID), "+"), (Point(0, GRID), "−"), (END, "Out")],
+            Self::Ota => &[
+                (Point(0, -GRID), "−"),
+                (Point(0, GRID), "+"),
+                (START, "Bias ref."),
+                (Point(3 * GRID, 2 * GRID), "Bias current"),
+                (END, "Out"),
+            ],
+            Self::OpAmp741 | Self::ConfigurableOpAmp => &[
+                (Point(0, -GRID), "−"),
+                (Point(0, GRID), "+"),
+                (END, "Out"),
+                (Point(2 * GRID, -2 * GRID), "V+"),
+                (Point(2 * GRID, 2 * GRID), "V−"),
+            ],
+            Self::OpAmp | Self::Comparator => {
+                &[(Point(0, -GRID), "−"), (Point(0, GRID), "+"), (END, "Out")]
+            }
+            Self::Schmitt | Self::InvertingSchmitt | Self::DelayBuffer => {
+                &[(START, "In"), (END, "Out")]
+            }
+            Self::TriStateBuffer => &[
+                (START, "In"),
+                (END, "Out"),
+                (Point(2 * GRID, 2 * GRID), "Enable"),
+            ],
+            Self::CciiPlus | Self::CciiMinus => {
+                &[(Point(0, -GRID), "X"), (Point(0, GRID), "Y"), (END, "Z")]
+            }
+            Self::Potentiometer => &[
+                (START, "A"),
+                (END, "B"),
+                (Point(2 * GRID, 2 * GRID), "Wiper"),
+            ],
+            Self::Spdt => &SPDT_PINS[..3],
+            Self::MakeBeforeBreak => &[
+                (START, "Common"),
+                (Point(4 * GRID, -GRID), "1"),
+                (Point(4 * GRID, GRID), "2"),
+            ],
+            Self::Dpdt => &[
+                (Point(0, -2 * GRID), "A"),
+                (Point(4 * GRID, -3 * GRID), "A1"),
+                (Point(4 * GRID, -GRID), "A2"),
+                (Point(0, 2 * GRID), "B"),
+                (Point(4 * GRID, GRID), "B1"),
+                (Point(4 * GRID, 3 * GRID), "B2"),
+            ],
+            Self::CrossSwitch => &[
+                (Point(0, -GRID), "A"),
+                (Point(4 * GRID, -GRID), "X"),
+                (Point(0, GRID), "B"),
+                (Point(4 * GRID, GRID), "Y"),
+            ],
+            Self::AnalogSwitch => &[
+                (START, "A"),
+                (END, "B"),
+                (Point(2 * GRID, 2 * GRID), "Control"),
+            ],
+            Self::AnalogSwitchSpdt => &[
+                (START, "Common"),
+                (Point(4 * GRID, -GRID), "1"),
+                (Point(4 * GRID, GRID), "2"),
+                (Point(2 * GRID, 2 * GRID), "Control"),
+            ],
+            Self::Transformer | Self::Gyrator => &[
+                (Point(0, -GRID), "P+"),
+                (Point(0, GRID), "P−"),
+                (Point(4 * GRID, -GRID), "S+"),
+                (Point(4 * GRID, GRID), "S−"),
+            ],
+            Self::TappedTransformer => &[
+                (Point(0, -GRID), "P+"),
+                (Point(0, GRID), "P−"),
+                (Point(4 * GRID, -GRID), "S+"),
+                (END, "Tap"),
+                (Point(4 * GRID, GRID), "S−"),
+            ],
+            Self::Relay => &[
+                (Point(0, -GRID), "Coil +"),
+                (Point(0, GRID), "Coil −"),
+                (Point(2 * GRID, 2 * GRID), "Common"),
+                (Point(4 * GRID, -GRID), "NC"),
+                (Point(4 * GRID, GRID), "NO"),
+            ],
+            Self::TransmissionLine => &[
+                (Point(0, -GRID), "Left +"),
+                (Point(0, GRID), "Left return"),
+                (Point(4 * GRID, -GRID), "Right +"),
+                (Point(4 * GRID, GRID), "Right return"),
+            ],
+            Self::Cccs | Self::Ccvs => &[
+                (Point(0, -GRID), "Sense +"),
+                (Point(0, GRID), "Sense −"),
+                (Point(4 * GRID, -GRID), "Out +"),
+                (Point(4 * GRID, GRID), "Out −"),
+            ],
+            Self::PolarCapacitor | Self::Varactor => &[(START, "+"), (END, "−")],
+            Self::Vcvs | Self::Vccs => &[
+                (Point(0, -GRID), "Control +"),
+                (Point(0, GRID), "Control −"),
+                (Point(4 * GRID, -GRID), "Out +"),
+                (Point(4 * GRID, GRID), "Out −"),
+            ],
+            _ if self.is_standalone_source() && self != Self::Current => {
+                &[(START, "+"), (END, "−")]
+            }
+            _ => &[(START, "A"), (END, "B")],
+        }
+    }
+
+    pub fn terminals(self) -> usize {
+        self.pins().len()
+    }
+
+    pub fn semiconductor_family(self) -> Option<super::semiconductor::Family> {
+        use super::semiconductor::Family;
+        match self {
+            Self::ConfigurableDiode => Some(Family::Diode),
+            Self::ConfigurableBjt => Some(Family::Bjt),
+            Self::ConfigurableMosfet => Some(Family::Mosfet),
+            _ => None,
+        }
+    }
+
+    pub fn parameter(self) -> Option<(&'static str, f64, std::ops::RangeInclusive<f64>)> {
+        Some(match self {
+            Self::Resistor | Self::Potentiometer => ("Resistance (Ω)", 1e3, 1e-6..=1e12),
+            Self::Capacitor | Self::PolarCapacitor => ("Capacitance (µF)", 10.0, 1e-6..=1e9),
+            Self::Inductor => ("Inductance (H)", 1.0, 1e-9..=1e6),
+            Self::DcVoltage | Self::DcRail | Self::VariableRail => ("Voltage (V)", 5.0, -1e4..=1e4),
+            Self::AcVoltage
+            | Self::AcRail
+            | Self::SquareVoltage
+            | Self::SquareRail
+            | Self::TriangleVoltage
+            | Self::SawVoltage
+            | Self::PulseVoltage
+            | Self::Sweep => ("Amplitude (V)", 5.0, 0.0..=1e4),
+            Self::Current => ("Current (mA)", 10.0, -1e6..=1e6),
+            Self::Ohmmeter => ("Test current (mA)", 10.0, 1e-9..=1e6),
+            Self::Clock => ("Amplitude (V)", 2.5, 0.0..=1e4),
+            Self::Am | Self::Fm | Self::Noise => ("Amplitude (V)", 5.0, 0.0..=1e4),
+            Self::Lamp => ("Rated power (W)", 100.0, 1e-6..=1e6),
+            Self::Fuse => ("Cold resistance (Ω)", 0.0613, 1e-9..=1e9),
+            Self::SparkGap => ("Breakdown voltage (V)", 1000.0, 1e-6..=1e4),
+            Self::Memristor => ("On resistance (Ω)", 100.0, 1e-6..=1e12),
+            Self::Gyrator => ("Gyration resistance (Ω)", 1000.0, 1e-6..=1e12),
+            Self::Transformer | Self::TappedTransformer => {
+                ("Primary inductance (H)", 4.0, 1e-9..=1e6)
+            }
+            Self::Relay => ("Coil inductance (H)", 0.2, 1e-9..=1e6),
+            Self::DelayBuffer => ("Propagation delay (µs)", 0.0, 0.0..=1e9),
+            Self::TriStateBuffer => ("On resistance (Ω)", 0.1, 1e-6..=1e9),
+            Self::Crystal => ("Series resistance (Ω)", 6.4, 1e-6..=1e12),
+            Self::Battery => ("Capacity (Ah, 0 for unlimited)", 2.0, 0.0..=1e6),
+            Self::Varactor => ("Zero-bias capacitance (pF)", 4.0, 1e-6..=1e12),
+            Self::Photoresistor => ("Illuminance (lux)", 3400.1, 0.1..=10000.1),
+            Self::Thermistor => ("Temperature (°C)", 25.0, -40.0..=150.0),
+            Self::Zener => ("Breakdown voltage (V)", 5.6, 0.1..=200.0),
+            Self::Vcvs => ("Voltage gain", 1.0, -1e6..=1e6),
+            Self::Vccs => ("Transconductance (A/V)", 0.02, -1e6..=1e6),
+            Self::Npn | Self::Pnp => ("Forward current gain (β)", 100.0, 1.0..=10000.0),
+            Self::Nmos | Self::Pmos => ("Channel coefficient (A/V²)", 0.02, 1e-9..=100.0),
+            Self::Njfet | Self::Pjfet => ("Channel coefficient (A/V²)", 0.00125, 1e-9..=100.0),
+            Self::Triode => ("Amplification factor (µ)", 93.0, 1.0..=10000.0),
+            Self::Ndarlington | Self::Pdarlington => {
+                ("Gain per transistor (β)", 100.0, 1.0..=10000.0)
+            }
+            Self::Optocoupler => ("Current transfer ratio (%)", 100.0, 0.0..=10000.0),
+            Self::OpAmp741 => ("Slew rate (V/µs)", 0.6, 1e-4..=1000.0),
+            Self::OpAmp => ("Open-loop gain", 100000.0, 10.0..=1e8),
+            Self::DifferentialProbe => ("Input resistance (Ω, 0 for ideal)", 0.0, 0.0..=1e12),
+            Self::Switch
+            | Self::Spdt
+            | Self::PushSwitch
+            | Self::Dpdt
+            | Self::CrossSwitch
+            | Self::MakeBeforeBreak => ("On resistance (Ω)", 0.0, 0.0..=1e9),
+            Self::TransmissionLine => ("Characteristic impedance (Ω)", 75.0, 1e-6..=1e12),
+            Self::AnalogSwitch | Self::AnalogSwitchSpdt | Self::Comparator => {
+                ("On resistance (Ω)", 20.0, 1e-6..=1e9)
+            }
+            Self::Cccs => ("Current gain", 2.0, -1e6..=1e6),
+            Self::Ccvs => ("Transresistance (Ω)", 2.0, -1e9..=1e9),
+            Self::Schmitt | Self::InvertingSchmitt => ("Slew rate (V/ns)", 0.5, 1e-9..=1e6),
+            _ => return None,
+        })
+    }
+
+    pub fn extras(self) -> &'static [Field] {
+        match self {
+            Self::AcVoltage | Self::AcRail | Self::TriangleVoltage | Self::SawVoltage => {
+                &[BIAS, PHASE]
+            }
+            Self::SquareVoltage | Self::SquareRail => const { &[BIAS, PHASE, DUTY, EDGE] },
+            Self::PulseVoltage => {
+                const {
+                    &[
+                        BIAS,
+                        PHASE,
+                        field("Duty (%)", 100.0 / std::f64::consts::TAU, 0.0, 100.0),
+                        EDGE,
+                    ]
+                }
+            }
+            Self::Sweep => {
+                const {
+                    &[
+                        field("Start frequency (Hz)", 20.0, 0.01, 1e6),
+                        field("End frequency (Hz)", 4000.0, 0.01, 1e6),
+                        field("Sweep duration (s)", 0.1, 1e-5, 1000.0),
+                        field("Logarithmic", 0.0, 0.0, 1.0),
+                        field("Bidirectional", 1.0, 0.0, 1.0),
+                    ]
+                }
+            }
+            Self::Potentiometer => const { &[field("Wiper position (%)", 50.0, 0.001, 99.999)] },
+            Self::Thermistor => {
+                const {
+                    &[
+                        field("Resistance at 25 °C (Ω)", 10000.0, 1.0, 1e8),
+                        field("Resistance at 50 °C (Ω)", 3605.0, 1.0, 1e8),
+                    ]
+                }
+            }
+            Self::Diode | Self::Zener => const { &[DIODE_LEAKAGE, DIODE_IDEALITY] },
+            Self::Led => {
+                const {
+                    &[
+                        field("Saturation current (A)", 93.2e-12, 1e-24, 0.001),
+                        field("Ideality factor", 3.73, 0.5, 12.0),
+                    ]
+                }
+            }
+            Self::Npn | Self::Pnp => {
+                const {
+                    &[
+                        field("Saturation current (A)", 1e-13, 1e-24, 1e-4),
+                        field("Reverse current gain", 1.0, 0.1, 10000.0),
+                    ]
+                }
+            }
+            Self::Nmos | Self::Pmos => {
+                const {
+                    &[
+                        field("Threshold magnitude (V)", 1.5, 0.05, 100.0),
+                        field("Channel-length modulation (1/V)", 0.0, 0.0, 10.0),
+                        field("Intrinsic body diode", 1.0, 0.0, 1.0),
+                    ]
+                }
+            }
+            Self::OpAmp => {
+                const {
+                    &[
+                        field("Upper output limit (V)", 15.0, -1e4, 1e4),
+                        field("Lower output limit (V)", -15.0, -1e4, 1e4),
+                    ]
+                }
+            }
+            Self::AnalogSwitch | Self::AnalogSwitchSpdt => {
+                const {
+                    &[
+                        field("Off resistance (Ω)", 1e10, 1e-6, 1e12),
+                        field("Threshold (V)", 2.5, -1e4, 1e4),
+                        field("Normally closed", 0.0, 0.0, 1.0),
+                        field("Pull outputs down when open", 1.0, 0.0, 1.0),
+                    ]
+                }
+            }
+            Self::Capacitor => const { &[field("Initial voltage (V)", 0.0, -1e4, 1e4)] },
+            Self::PolarCapacitor => {
+                const {
+                    &[
+                        field("Initial voltage (V)", 0.0, -1e4, 1e4),
+                        field("Maximum reverse voltage (V)", 1.0, 0.0, 1e4),
+                    ]
+                }
+            }
+            Self::Clock => const { &[field("DC offset (V)", 2.5, -1e4, 1e4), PHASE, DUTY, EDGE] },
+            Self::Am => const { &[field("Modulation frequency (Hz)", 40.0, 0.01, 1e6)] },
+            Self::Fm => {
+                const {
+                    &[
+                        field("Modulation frequency (Hz)", 40.0, 0.01, 1e6),
+                        field("Deviation (Hz)", 200.0, 0.0, 1e6),
+                    ]
+                }
+            }
+            Self::Noise => &[BIAS],
+            Self::Lamp => {
+                const {
+                    &[
+                        field("Rated voltage (V)", 120.0, 1e-6, 1e4),
+                        field("Warm-up time (s)", 0.4, 0.001, 1e4),
+                        field("Cool-down time (s)", 0.4, 0.001, 1e4),
+                    ]
+                }
+            }
+            Self::Fuse => const { &[field("Fusing integral (A²s)", 6.73, 1e-9, 1e9)] },
+            Self::SparkGap => {
+                const {
+                    &[
+                        field("On resistance (Ω)", 1000.0, 1e-6, 1e12),
+                        field("Off resistance (Ω)", 1e9, 1e-6, 1e12),
+                        field("Holding current (A)", 0.001, 0.0, 1e4),
+                    ]
+                }
+            }
+            Self::Memristor => {
+                const {
+                    &[
+                        field("Off resistance (Ω)", 16000.0, 1e-6, 1e12),
+                        field("Film thickness (nm)", 10.0, 0.001, 10000.0),
+                        field("Ion mobility (10⁻¹² m²/Vs)", 100.0, 1e-9, 1e9),
+                    ]
+                }
+            }
+            Self::TappedTransformer => {
+                const {
+                    &[
+                        field("Secondary to primary turns", 1.0, 0.001, 1000.0),
+                        field("Coupling coefficient", 0.99, 0.0, 0.999999),
+                    ]
+                }
+            }
+            Self::DelayBuffer => {
+                const {
+                    &[
+                        field("Threshold (V)", 2.5, -1e4, 1e4),
+                        field("High output (V)", 5.0, 0.01, 1e4),
+                    ]
+                }
+            }
+            Self::TriStateBuffer => {
+                const {
+                    &[
+                        field("Off resistance (Ω)", 1e10, 1e-6, 1e12),
+                        field("Output pulldown (Ω, 0 for disabled)", 1e8, 0.0, 1e12),
+                        field("High output (V)", 5.0, 0.01, 1e4),
+                    ]
+                }
+            }
+            Self::Relay => {
+                const {
+                    &[
+                        field("Coil resistance (Ω)", 20.0, 1e-6, 1e9),
+                        field("Pull-in current (A)", 0.020, 0.0, 1e4),
+                        field("Drop-out current (A)", 0.015, 0.0, 1e4),
+                        field("Switching time (ms)", 5.0, 0.0, 1e6),
+                        field("Closed contact resistance (Ω)", 0.05, 1e-6, 1e9),
+                    ]
+                }
+            }
+            Self::Transformer => {
+                const {
+                    &[
+                        field("Secondary to primary turns", 1.0, 0.001, 1000.0),
+                        field("Coupling coefficient", 0.999, 0.0, 0.999999),
+                        field("Reversed winding", 0.0, 0.0, 1.0),
+                        field(
+                            "Primary saturation current (A, 0 for linear)",
+                            0.0,
+                            0.0,
+                            1e6,
+                        ),
+                    ]
+                }
+            }
+            Self::Crystal => {
+                const {
+                    &[
+                        field("Parallel capacitance (pF)", 28.7, 1e-6, 1e12),
+                        field("Series capacitance (pF)", 0.1, 1e-6, 1e12),
+                        field("Inductance (mH)", 2.5, 1e-6, 1e9),
+                    ]
+                }
+            }
+            Self::Battery => {
+                const {
+                    &[
+                        field("Series resistance (Ω)", 0.01, 0.0, 1e9),
+                        field("Polarization resistance (Ω)", 0.020, 1e-9, 1e9),
+                        field("Polarization capacitance (F)", 2000.0, 1e-9, 1e9),
+                        field("Initial charge (%)", 100.0, 0.0, 100.0),
+                    ]
+                }
+            }
+            Self::Varactor => {
+                const {
+                    &[
+                        DIODE_LEAKAGE,
+                        DIODE_IDEALITY,
+                        field("Junction potential (V)", 0.8058, 0.01, 10.0),
+                    ]
+                }
+            }
+            Self::Njfet | Self::Pjfet => const { &[field("Threshold (V)", -4.0, -100.0, 100.0)] },
+            Self::Triode => const { &[field("Perveance divisor (Kg1)", 680.0, 1.0, 1e9)] },
+            Self::Ota => {
+                const {
+                    &[
+                        field("Negative supply (V)", -9.0, -1e4, 1e4),
+                        field("Positive supply (V)", 9.0, -1e4, 1e4),
+                    ]
+                }
+            }
+            Self::OpAmp741 => const { &[field("Output current limit (mA)", 23.1, 1.0, 1000.0)] },
+            Self::Schmitt | Self::InvertingSchmitt => {
+                const {
+                    &[
+                        field("Lower threshold (V)", 1.66, -1e4, 1e4),
+                        field("Upper threshold (V)", 3.33, -1e4, 1e4),
+                        field("High output (V)", 5.0, -1e4, 1e4),
+                        field("Low output (V)", 0.0, -1e4, 1e4),
+                    ]
+                }
+            }
+            Self::Comparator => const { &[field("Off resistance (Ω)", 1e10, 1e-6, 1e12)] },
+            Self::TransmissionLine => {
+                const { &[field("Propagation delay (µs)", 5000.0, 0.001, 1e9)] }
+            }
+            Self::Inductor => const { &[field("Initial current (A)", 0.0, -1e4, 1e4)] },
+            _ => const { &[] },
+        }
+    }
+
+    pub fn periodic(self) -> bool {
+        matches!(
+            self,
+            Self::AcVoltage
+                | Self::AcRail
+                | Self::SquareVoltage
+                | Self::SquareRail
+                | Self::TriangleVoltage
+                | Self::SawVoltage
+                | Self::PulseVoltage
+                | Self::Clock
+                | Self::Am
+                | Self::Fm
+        )
+    }
+
+    pub fn is_standalone_source(self) -> bool {
+        self.periodic()
+            || matches!(
+                self,
+                Self::DcVoltage
+                    | Self::DcRail
+                    | Self::VariableRail
+                    | Self::Current
+                    | Self::Sweep
+                    | Self::Noise
+                    | Self::Antenna
+                    | Self::Battery
+            )
+    }
+
+    pub fn is_voltage_source(self) -> bool {
+        self.is_standalone_source() && self != Self::Current
+    }
+
+    pub fn mechanical(self) -> bool {
+        self == Self::PushSwitch || self.toggle_positions() > 0
+    }
+
+    pub(super) fn toggle_positions(self) -> u64 {
+        match self {
+            Self::Switch | Self::Spdt | Self::Dpdt | Self::CrossSwitch => 2,
+            Self::MakeBeforeBreak => 4,
+            _ => 0,
+        }
+    }
+    pub fn junction(self) -> bool {
+        self.legacy_junction_layout() == Some(JunctionLayout::TwoTerminal)
+    }
+
+    pub fn bipolar(self) -> bool {
+        self.legacy_junction_layout() == Some(JunctionLayout::ControlToFirst)
+    }
+
+    pub fn transistor(self) -> bool {
+        self.legacy_junction_layout()
+            .is_some_and(JunctionLayout::has_control)
+    }
+
+    fn legacy_junction_layout(self) -> Option<JunctionLayout> {
+        Some(match self {
+            Self::Diode | Self::Led | Self::Zener | Self::TunnelDiode | Self::Varactor => {
+                JunctionLayout::TwoTerminal
+            }
+            Self::Npn | Self::Pnp => JunctionLayout::ControlToFirst,
+            Self::Njfet | Self::Pjfet | Self::Triode => JunctionLayout::ControlToSecond,
+            Self::Nmos | Self::Pmos => JunctionLayout::IsolatedControl,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn junction_layout(self) -> Option<JunctionLayout> {
+        use super::semiconductor::Family;
+        match self.semiconductor_family() {
+            Some(Family::Diode) => Some(JunctionLayout::TwoTerminal),
+            Some(Family::Bjt) => Some(JunctionLayout::ControlToFirst),
+            Some(Family::Mosfet) => Some(JunctionLayout::IsolatedControl),
+            None => self.legacy_junction_layout(),
+        }
+    }
+
+    pub(crate) fn has_transistor_layout(self) -> bool {
+        self.junction_layout()
+            .is_some_and(JunctionLayout::has_control)
+    }
+
+    pub fn compound_current_pin(self) -> Option<usize> {
+        match self {
+            Self::Ndarlington | Self::Pdarlington => Some(1),
+            Self::Optocoupler | Self::Norton | Self::OpAmp741 => Some(2),
+            Self::Ota => Some(4),
+            Self::Dpdt | Self::CrossSwitch | Self::MakeBeforeBreak => Some(0),
+            _ => None,
+        }
+    }
+
+    pub fn capacitive(self) -> bool {
+        matches!(self, Self::Capacitor | Self::PolarCapacitor)
+    }
+
+    pub fn has_series_resistance(self) -> bool {
+        self.capacitive() || self == Self::Inductor || self.junction() && self != Self::Varactor
+    }
+
+    pub fn has_step_model(self) -> bool {
+        matches!(
+            self,
+            Self::Am
+                | Self::Fm
+                | Self::Noise
+                | Self::Antenna
+                | Self::Battery
+                | Self::Lamp
+                | Self::Fuse
+                | Self::SparkGap
+                | Self::Memristor
+                | Self::Varactor
+                | Self::Transformer
+                | Self::TappedTransformer
+                | Self::Crystal
+                | Self::Gyrator
+                | Self::Cccs
+                | Self::Comparator
+                | Self::Schmitt
+                | Self::InvertingSchmitt
+                | Self::AnalogSwitchSpdt
+                | Self::Relay
+                | Self::DelayBuffer
+                | Self::TriStateBuffer
+        )
+    }
+
+    pub fn current_direction(self) -> Option<&'static str> {
+        match self {
+            Self::ConfigurableOpAmp => Some("Out to load"),
+            Self::ConfigurableDiode => Some("into anode"),
+            Self::ConfigurableBjt => Some("into collector"),
+            Self::ConfigurableMosfet => Some("into drain"),
+            Self::Ground | Self::Probe | Self::AnalogOutput => None,
+            Self::OpAmp
+            | Self::Schmitt
+            | Self::InvertingSchmitt
+            | Self::Comparator
+            | Self::Norton
+            | Self::OpAmp741
+            | Self::Ota => Some("Out to ground"),
+            Self::DelayBuffer | Self::TriStateBuffer => Some("Out to ground"),
+            Self::Npn | Self::Pnp | Self::Ndarlington | Self::Pdarlington | Self::Optocoupler => {
+                Some("into collector")
+            }
+            Self::Triode => Some("into plate"),
+            Self::Nmos | Self::Pmos | Self::Njfet | Self::Pjfet => Some("into drain"),
+            Self::Vcvs | Self::Vccs | Self::Ccvs | Self::Cccs => Some("Out + to Out −"),
+            Self::CciiPlus | Self::CciiMinus => Some("X to ground"),
+            Self::Transformer | Self::TappedTransformer | Self::Gyrator => {
+                Some("Primary + to primary −")
+            }
+            Self::Relay => Some("Coil + to coil −"),
+            Self::AnalogSwitchSpdt => Some("into common"),
+            Self::Dpdt | Self::CrossSwitch => Some("into A"),
+            Self::MakeBeforeBreak => Some("into common"),
+            Self::TransmissionLine => Some("Left + to left return"),
+            Self::Potentiometer => Some("A to wiper"),
+            Self::Spdt => Some("Common to selected throw"),
+            _ if self.is_voltage_source() => Some(if self.terminals() == 1 {
+                "Out to ground"
+            } else {
+                "+ to −"
+            }),
+            _ => Some("A to B"),
+        }
+    }
+}
+
+impl Field {
+    pub fn is_boolean(self) -> bool {
+        matches!(
+            self.label,
+            "Logarithmic"
+                | "Bidirectional"
+                | "Normally closed"
+                | "Pull outputs down when open"
+                | "Intrinsic body diode"
+                | "Reversed winding"
+        )
+    }
+}

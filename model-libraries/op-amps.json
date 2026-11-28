@@ -1,0 +1,49 @@
+{
+  "format": "logicraft-model-library",
+  "name": "Logicraft op-amps",
+  "presets": [
+    {
+      "enabledEffects": [],
+      "family": "opAmp",
+      "id": 1,
+      "name": "Ideal",
+      "parameters": {
+        "Gain": 100000.0,
+        "HighCommonModeHeadroom": 2.0,
+        "HighHeadroom": 1.5,
+        "LowCommonModeHeadroom": 2.0,
+        "LowHeadroom": 1.5,
+        "NegativeSlewRate": 0.5,
+        "PositiveSlewRate": 0.5,
+        "SinkLimit": 0.025,
+        "SourceLimit": 0.025,
+        "UnityGainBandwidth": 1000000.0
+      },
+      "revision": 1
+    },
+    {
+      "enabledEffects": [
+        "FiniteGain",
+        "OutputSwing",
+        "CurrentLimit"
+      ],
+      "family": "opAmp",
+      "id": 2,
+      "name": "Generic",
+      "parameters": {
+        "Gain": 100000.0,
+        "HighCommonModeHeadroom": 2.0,
+        "HighHeadroom": 1.5,
+        "LowCommonModeHeadroom": 2.0,
+        "LowHeadroom": 1.5,
+        "NegativeSlewRate": 0.5,
+        "PositiveSlewRate": 0.5,
+        "SinkLimit": 0.025,
+        "SourceLimit": 0.025,
+        "UnityGainBandwidth": 1000000.0
+      },
+      "revision": 1
+    }
+  ],
+  "version": 1
+}
