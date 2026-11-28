@@ -2404,7 +2404,8 @@ impl<T: PartialEq> Splice<T> {
         }
         let end = positions.before - positions.suffix;
         let mut values = Vec::with_capacity(end - start);
-        values.extend(previous.drain(start..end));
+        previous.truncate(end);
+        values.extend(previous.drain(start..));
         Some(Self {
             start,
             replaced: positions.after - positions.suffix - start,
