@@ -1128,19 +1128,20 @@ pub fn vcd(frame: &SimulationFrame, range: Range<usize>) -> Option<String> {
         "$timescale 1 ns $end\n$comment Capture starts at update {}. {basis} $end\n$scope module circuit $end\n",
         first_update(frame) + range.start as u64
     );
-    let widths: Vec<_> = channels
+    let mut observed_widths = vec![None; channels.len()];
+    for sample in frame.trace.range(range.clone()) {
+        for (observed, &signal) in observed_widths.iter_mut().zip(sample) {
+            if let Signal::Bits(_, width) = signal {
+                *observed = (*observed).max(Some(width));
+            }
+        }
+    }
+    let wires: Vec<_> = channels
         .iter()
+        .zip(observed_widths)
         .enumerate()
-        .map(|(column, node)| {
-            let width = frame
-                .trace
-                .range(range.clone())
-                .filter_map(|sample| match sample[column] {
-                    Signal::Bits(_, width) => Some(width),
-                    _ => None,
-                })
-                .max()
-                .unwrap_or(node.bits);
+        .map(|(column, (node, observed))| {
+            let width = observed.unwrap_or(node.bits);
             let mut reference: String = node
                 .label
                 .chars()
@@ -1155,16 +1156,18 @@ pub fn vcd(frame: &SimulationFrame, range: Range<usize>) -> Option<String> {
             if !reference.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_') {
                 reference.insert(0, '_');
             }
+            let identifier = format!("s{column}");
             let _ = writeln!(
                 output,
-                "$var wire {width} s{column} {reference}_{column} $end"
+                "$var wire {width} {identifier} {reference}_{column} $end"
             );
-            width
+            (width, identifier)
         })
         .collect();
     output.push_str("$upscope $end\n$enddefinitions $end\n#0\n$dumpvars\n");
     for (column, &signal) in first.iter().enumerate() {
-        vcd_value(&mut output, widths[column], column, signal);
+        let (width, identifier) = &wires[column];
+        vcd_value(&mut output, *width, identifier, signal);
     }
     output.push_str("$end\n");
     for row in range.start + 1..range.end {
@@ -1180,32 +1183,33 @@ pub fn vcd(frame: &SimulationFrame, range: Range<usize>) -> Option<String> {
             .enumerate()
         {
             if before != after {
-                vcd_value(&mut output, widths[column], column, after);
+                let (width, identifier) = &wires[column];
+                vcd_value(&mut output, *width, identifier, after);
             }
         }
     }
     Some(output)
 }
 
-fn vcd_value(output: &mut String, width: u8, column: usize, signal: Signal) {
+fn vcd_value(output: &mut String, width: u8, identifier: &str, signal: Signal) {
     let (prefix, separator) = if width == 1 { ("", "") } else { ("b", " ") };
     match signal {
         Signal::Bits(value, _) => {
             let _ = writeln!(
                 output,
-                "{prefix}{value:0width$b}{separator}s{column}",
+                "{prefix}{value:0width$b}{separator}{identifier}",
                 width = width as usize
             );
         }
         Signal::PartialBus { .. } => {
             let binary = signal.display();
-            let _ = writeln!(output, "b{} s{column}", binary[2..].to_ascii_lowercase());
+            let _ = writeln!(output, "b{} {identifier}", binary[2..].to_ascii_lowercase());
         }
         Signal::Z => {
-            let _ = writeln!(output, "{prefix}z{separator}s{column}");
+            let _ = writeln!(output, "{prefix}z{separator}{identifier}");
         }
         Signal::Unknown | Signal::Conflict => {
-            let _ = writeln!(output, "{prefix}x{separator}s{column}");
+            let _ = writeln!(output, "{prefix}x{separator}{identifier}");
         }
     }
 }
@@ -1334,7 +1338,7 @@ mod tests {
         let mut circuit = Circuit::default();
         let clock = Node::new(Kind::Clock, Point(0, 0), "CLK");
         let mut bus = Node::new(Kind::Output, Point(60, 0), "data bus");
-        bus.bits = 4;
+        bus.bits = 8;
         circuit.nodes = vec![clock, bus];
         let mut frame = capture(
             14,
@@ -1356,6 +1360,8 @@ mod tests {
         assert!(text.contains("Capture starts at update 12."));
         assert!(text.contains("$var wire 1 s0 CLK_0 $end\n$var wire 4 s1 data_bus_1 $end"));
         assert!(text.ends_with("#0\n$dumpvars\n0s0\nbz s1\n$end\n#1\n1s0\nb1010 s1\n#2\nbx s1\n"));
+        let floating = vcd(&frame, 0..1).unwrap();
+        assert!(floating.contains("$var wire 8 s1 data_bus_1 $end"));
 
         // Optionally check the generated dump with GTKWave's command-line reader.
         if let Some(reader) = std::env::var_os("GTK_WAVE_VCD_READER") {
