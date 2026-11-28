@@ -22,6 +22,8 @@ For analog projects, open the toolbar’s **Solver** panel and select **Hybrid**
 
 These are headless comparisons of Logicraft solver modes on the same fixtures on Apple M1 Pro. The fixture references quantify solver error for the modeled circuit under the tested conditions. In a separate digital benchmark, Logicraft’s unpaced worker reached **338 kHz** on the imported Crazy Small CPU example. [Reproduction commands and head-to-head Digital result](docs/performance.md)
 
+At a 5 µs timestep, CircuitJS1 overshoots a 5 V supply in a simple RC circuit and reverses the voltage across an inductor in an RL circuit. Logicraft Hybrid follows both analytical waveforms at the same sample times. [Circuit files and waveform comparison](docs/circuitjs-fidelity.md)
+
 ## Configurable device models
 
 Set a datasheet-based preset and control each supported effect in the Inspector. The 1N4148 diode models junction capacitance, charge storage, reverse leakage, and temperature dependence. The 2N3904 BJT adds current-dependent gain and saturation recovery. The IRLZ44N MOSFET models voltage-dependent charge, the Miller plateau, and body-diode recovery. Characteristic curves use the same model equations as simulation and can overlay typical datasheet data at matching conditions. [Device models, fit errors, and screenshots](docs/op-amp-models.md#implemented-preset-fits)

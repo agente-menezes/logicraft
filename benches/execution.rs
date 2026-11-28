@@ -2357,6 +2357,47 @@ fn circuitjs_throughput() {
     }
 }
 
+fn circuitjs_fidelity(path: &str) {
+    use analog::{Integration, Part, Solver};
+
+    let opened = import::open(std::path::Path::new(path)).expect("open the CircuitJS1 fixture");
+    assert!(opened.report.is_empty(), "{:?}", opened.report.lines());
+    let mut circuit = opened.circuit;
+    let mut settings = circuit.analog.expect("analog fixture");
+    let switch = circuit
+        .nodes
+        .iter()
+        .position(|node| node.kind == Kind::Analog(Part::Switch))
+        .expect("switch");
+    let storage = circuit
+        .nodes
+        .iter()
+        .find(|node| matches!(node.kind, Kind::Analog(Part::Capacitor | Part::Inductor)))
+        .expect("capacitor or inductor");
+    let probe = storage.transform(storage.pins()[0].offset);
+
+    for (name, integration) in [
+        ("trapezoidal", Integration::Trapezoidal),
+        ("hybrid", Integration::ExactRcRl),
+    ] {
+        circuit.nodes[switch].initial = 0;
+        settings.integration = integration;
+        let mut solver = Solver::new(&circuit, settings);
+        for _ in 0..10 {
+            assert!(solver.advance(), "settle before closing the switch");
+        }
+        let switched_at = solver.sample_with_flow(false).time;
+        circuit.nodes[switch].initial = 1;
+        let mut solver = solver.after_switch(&circuit);
+        for _ in 0..8 {
+            assert!(solver.advance(), "advance after closing the switch");
+            let sample = solver.sample_with_flow(false);
+            let voltage = sample.voltage(probe).expect("storage terminal voltage");
+            println!("{name},{:.17e},{voltage:.17e}", sample.time - switched_at);
+        }
+    }
+}
+
 fn analog_speed() {
     use analog::{Part, Solver, TraceChannel, TraceTarget};
     use runtime::Runtime;
@@ -2526,6 +2567,14 @@ fn print_columns() {
 }
 
 fn main() {
+    let mut args = std::env::args().skip_while(|arg| arg != "--circuitjs-fidelity");
+    if args.next().is_some() {
+        let fixture = args
+            .next()
+            .expect("--circuitjs-fidelity needs a fixture path");
+        circuitjs_fidelity(&fixture);
+        return;
+    }
     println!("{} · {SAMPLES} samples per fixture", std::env::consts::ARCH);
     if std::env::args().any(|arg| arg == "--crazy-small-cpu") {
         crazy_small_cpu();

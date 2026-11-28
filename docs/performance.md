@@ -77,6 +77,8 @@ java -Djava.awt.headless=true -cp "$digital_jar:$bench_classes" DigitalGateBench
 
 ### CircuitJS1 vs. Logicraft
 
+The [waveform accuracy comparison](circuitjs-fidelity.md) shows where the same 5 µs timestep produces numerical ringing in CircuitJS1 and remains accurate with Logicraft Hybrid.
+
 These fixtures use the original CircuitJS1 example and its shipped Logicraft port. Both engines advance the fixture’s own fixed timestep for 131,072 accepted steps per sample. CircuitJS1 runs through its upstream headless harness with adaptive stepping disabled, using 2,048-step batches and computing wire currents once per batch. Logicraft advances its solver without recording scope traces or computing wire-current overlays. The median of nine timed samples excludes setup, loading, and terminal output. The comparison uses the pinned TypeScript engine under Node 26.13.1. [Upstream headless harness](https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/cxx/tools/simtrace.ts) · [CircuitJS1 waveform verification](analog.md#component-library-and-example-verification)
 
 | Matched circuit | CircuitJS1 | Logicraft Trapezoidal | Logicraft Hybrid | CircuitJS1 time / Hybrid time |
