@@ -711,11 +711,7 @@ impl Workbench {
                     let (instance, label) = if let Some(view) = self.module_view() {
                         (
                             view.path.clone(),
-                            format!(
-                                "{} {:?} · {label}",
-                                self.tabs[self.active_tab].label(),
-                                view.path
-                            ),
+                            format!("{} {:?} · {label}", self.active_view_label(), view.path),
                         )
                     } else {
                         (Vec::new(), label)

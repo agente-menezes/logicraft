@@ -1320,7 +1320,7 @@ impl Workbench {
     fn memory_button(&mut self, ui: &mut Ui, node: &Node, index: usize) {
         ui.separator();
         if ui.button("Browse memory…").clicked() {
-            let tab = self.tabs[self.active_tab].id;
+            let tab = self.active_view_id();
             self.memory_viewer = Some(memory::Viewer::new(
                 tab,
                 index,
@@ -1334,8 +1334,7 @@ impl Workbench {
         let Some(mut viewer) = self.memory_viewer.take() else {
             return;
         };
-        if self.tabs[self.active_tab].id != viewer.tab || self.runtime.revision() != viewer.revision
-        {
+        if self.active_view_id() != viewer.tab || self.runtime.revision() != viewer.revision {
             return;
         }
         let Some(node) = self.visible_circuit().nodes.get(viewer.index) else {

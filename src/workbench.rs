@@ -25,8 +25,8 @@ use crate::subcircuit::{self, Module};
 use crate::terminal::{self, KeyboardMode};
 use crate::timing::{self, TimingView};
 use crate::ui::{
-    TabStrip, bar_button, bar_button_sized, card_frame, divider, focus_outline, icon_button,
-    panel_frame, panel_rows, section, segments, settings_card, settings_window, text, visible_rows,
+    bar_button, bar_button_sized, card_frame, divider, focus_outline, icon_button, panel_frame,
+    panel_rows, section, segments, settings_card, settings_window, text, visible_rows,
 };
 use eframe::egui::{
     self, Align, Align2, Color32, Context, FontId, Frame, Key, Layout, Margin, Painter,
@@ -35,7 +35,6 @@ use eframe::egui::{
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -72,6 +71,9 @@ mod region;
 use region::{Region, Transform};
 #[path = "workbench/simulation_settings.rs"]
 mod simulation_settings;
+#[path = "workbench/tabs.rs"]
+mod tabs;
+use tabs::Tabs;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -208,155 +210,6 @@ impl ComponentFinder {
     }
 }
 
-#[derive(Clone)]
-struct ModuleView {
-    path: Vec<usize>,
-    module: Arc<Module>,
-    scene: Rc<Scene>,
-}
-
-#[derive(Clone)]
-struct CanvasTab {
-    id: usize,
-    title: String,
-    target: Option<ModuleView>,
-    pan: Vec2,
-    zoom: f32,
-    fit: bool,
-    selected: Option<Selected>,
-    region: Region,
-    analysis: Option<Analysis>,
-}
-
-impl CanvasTab {
-    fn new(id: usize, title: impl Into<String>, target: Option<ModuleView>) -> Self {
-        Self {
-            id,
-            title: title.into(),
-            target,
-            pan: Vec2::ZERO,
-            zoom: 1.25,
-            fit: true,
-            selected: None,
-            region: Region::default(),
-            analysis: None,
-        }
-    }
-
-    fn label(&self) -> &str {
-        if self.title.trim().is_empty() {
-            "Untitled view"
-        } else {
-            &self.title
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum TabAction {
-    Activate(usize),
-    Duplicate(usize),
-    Close(usize),
-}
-
-fn tab_widget(
-    ui: &mut Ui,
-    rect: Rect,
-    tab: &mut CanvasTab,
-    index: usize,
-    active: bool,
-) -> Option<TabAction> {
-    let id = ui.id().with(tab.id);
-    let closable = index != 0;
-    let close = Rect::from_center_size(rect.right_center() - vec2(14.0, 0.0), vec2(22.0, 24.0));
-    let main = if closable {
-        Rect::from_min_max(rect.min, pos2(close.left(), rect.bottom()))
-    } else {
-        rect
-    };
-    let selected = ui.interact(main, id, Sense::click());
-    let close_response = closable.then(|| ui.interact(close, id.with("close"), Sense::click()));
-    let hot = selected.hovered()
-        || selected.has_focus()
-        || close_response
-            .as_ref()
-            .is_some_and(|response| response.hovered() || response.has_focus());
-    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
-    let surface = rect.shrink2(vec2(1.5, 1.0));
-    if active || hot {
-        painter.rect_filled(surface, 5.0, if active { SURFACE } else { BG });
-    }
-    if active {
-        painter.hline(
-            (surface.left() + 7.0)..=(surface.right() - 7.0),
-            surface.bottom() - 1.0,
-            Stroke::new(2.0, MINT),
-        );
-    }
-    let title = tab.label();
-    let tint = if active { TEXT } else { MUTED };
-    let layout = paint::one_line(
-        &painter,
-        title,
-        FontId::proportional(12.5),
-        tint,
-        main.width() - 17.0,
-    );
-    painter.galley(
-        Align2::LEFT_CENTER
-            .anchor_size(rect.left_center() + vec2(10.0, 0.0), layout.size())
-            .min,
-        layout,
-        tint,
-    );
-    selected.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, title)
-    });
-    focus_outline(&painter, surface.intersect(main), &selected);
-    let mut action = selected.clicked().then_some(TabAction::Activate(index));
-    if let Some(response) = close_response {
-        if active || hot {
-            if response.hovered() {
-                painter.rect_filled(close.shrink(2.0), 4.0, BORDER);
-            }
-            let center = close.center();
-            for diagonal in [vec2(3.0, 3.0), vec2(3.0, -3.0)] {
-                painter.line_segment(
-                    [center - diagonal, center + diagonal],
-                    Stroke::new(1.3, MUTED),
-                );
-            }
-        }
-        focus_outline(&painter, close, &response);
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close view")
-        });
-        if response.on_hover_text("Close view").clicked() || selected.middle_clicked() {
-            action = Some(TabAction::Close(index));
-        }
-    }
-    // Only the tab under the pointer and the tab with an open menu need a popup.
-    if hot || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&selected)) {
-        selected.on_hover_text(title).context_menu(|ui| {
-            ui.label("View name");
-            ui.add(
-                egui::TextEdit::singleline(&mut tab.title)
-                    .id(id.with("title"))
-                    .desired_width(150.0),
-            );
-            if ui.button("Duplicate view").clicked() {
-                action = Some(TabAction::Duplicate(index));
-                ui.close();
-            }
-            if closable && ui.button("Close view").clicked() {
-                action = Some(TabAction::Close(index));
-                ui.close();
-            }
-        });
-    }
-    action
-}
-
 struct WorkspacePanels {
     library: bool,
     inspector: bool,
@@ -425,9 +278,7 @@ pub struct Workbench {
     inspector_pin: Option<Point>,
     conflict_cursor: Option<Point>,
     finder: Option<ComponentFinder>,
-    tabs: Vec<CanvasTab>,
-    active_tab: usize,
-    next_view_id: usize,
+    tabs: Tabs,
     scene: Scene,
     matrix_textures: RefCell<HashMap<(usize, usize), MatrixTexture>>,
     keyboard_capture: Option<keycapture::Capture>,
@@ -536,9 +387,7 @@ impl Workbench {
             inspector_pin: None,
             conflict_cursor: None,
             finder: None,
-            tabs: vec![CanvasTab::new(1, "Circuit", None)],
-            active_tab: 0,
-            next_view_id: 2,
+            tabs: Tabs::default(),
             scene,
             matrix_textures: RefCell::default(),
             keyboard_capture: None,
@@ -667,26 +516,6 @@ impl Workbench {
         self.selected = sel;
         self.region = Region::default();
         self.conflict_cursor = None;
-    }
-
-    fn module_view(&self) -> Option<&ModuleView> {
-        self.tabs[self.active_tab].target.as_ref()
-    }
-
-    fn visible_circuit(&self) -> &Circuit {
-        self.module_view()
-            .map_or(&self.circuit, |view| &view.module.circuit)
-    }
-
-    fn visible_scene(&self) -> &Scene {
-        self.module_view().map_or(&self.scene, |view| &view.scene)
-    }
-
-    fn view_scope(&self) -> Option<usize> {
-        match self.module_view() {
-            None => Some(0),
-            Some(view) => self.sample.signals.scope(&view.path),
-        }
     }
 
     fn visible_signal(&self, point: Point) -> Signal {
@@ -848,158 +677,6 @@ impl Workbench {
         }
         if let Some(issue) = signals.scoped_issue(scope, point) {
             text(ui, issue, 12.0, ORANGE);
-        }
-    }
-
-    fn save_tab(&mut self) {
-        let tab = &mut self.tabs[self.active_tab];
-        tab.pan = self.pan;
-        tab.zoom = self.zoom;
-        tab.fit = self.fit;
-        tab.selected = self.selected;
-        tab.region = self.region.clone();
-        tab.analysis = self.analysis;
-    }
-
-    fn restore_tab(&mut self, index: usize) {
-        self.active_tab = index;
-        let tab = &self.tabs[index];
-        self.pan = tab.pan;
-        self.zoom = tab.zoom;
-        self.fit = tab.fit;
-        let (analysis, selected) = (tab.analysis, tab.selected);
-        let region = tab.region.clone();
-        self.set_analysis_mode(analysis);
-        self.select(selected);
-        self.region = region;
-        self.canvas_bounds = None;
-        self.property = None;
-        self.change_tool(Tool::Select);
-    }
-
-    fn switch_tab(&mut self, target: usize) {
-        if self.active_tab != target {
-            self.save_tab();
-            self.restore_tab(target);
-        }
-    }
-
-    fn duplicate_tab(&mut self, source: usize) {
-        self.save_tab();
-        let mut tab = self.tabs[source].clone();
-        tab.id = self.next_view_id;
-        tab.title = if tab.target.is_none() {
-            format!("View {}", tab.id)
-        } else {
-            format!("{} ({})", tab.title, tab.id)
-        };
-        self.next_view_id += 1;
-        self.tabs.push(tab);
-        self.restore_tab(self.tabs.len() - 1);
-    }
-
-    fn close_tab(&mut self, index: usize) {
-        if index == 0 {
-            return;
-        }
-        self.save_tab();
-        self.tabs.remove(index);
-        if self.active_tab == index {
-            self.restore_tab(index - 1);
-        } else if self.active_tab > index {
-            self.active_tab -= 1;
-        }
-    }
-
-    fn inspect_module_tab(&mut self, index: usize) {
-        let Some(node) = self
-            .visible_circuit()
-            .nodes
-            .get(index)
-            .filter(|node| node.module_usable())
-        else {
-            return;
-        };
-        let mut path = self
-            .module_view()
-            .map_or_else(Vec::new, |view| view.path.clone());
-        path.push(index);
-        if let Some(existing) = self.tabs.iter().position(|tab| {
-            tab.target
-                .as_ref()
-                .is_some_and(|target| target.path == path)
-        }) {
-            self.switch_tab(existing);
-            return;
-        }
-        let module = node.module.as_ref().unwrap().clone();
-        let scene = self
-            .tabs
-            .iter()
-            .filter_map(|tab| tab.target.as_ref())
-            .find(|target| Arc::ptr_eq(&target.module, &module))
-            .map_or_else(
-                || Rc::new(Scene::new(&module.circuit)),
-                |target| Rc::clone(&target.scene),
-            );
-        let tab = CanvasTab::new(
-            self.next_view_id,
-            node.display_label(),
-            Some(ModuleView {
-                path,
-                scene,
-                module,
-            }),
-        );
-        self.next_view_id += 1;
-        self.save_tab();
-        self.tabs.push(tab);
-        self.restore_tab(self.tabs.len() - 1);
-    }
-
-    fn reconcile_module_tabs(&mut self, edit: &CircuitEdit) {
-        let after = &self.circuit;
-        let new = after.nodes.len();
-        let (old, prefix, suffix) = edit.node_positions(new);
-        let wires_changed = edit.changes_wires();
-        let active_id = self.tabs[self.active_tab].id;
-        // Drop deleted instances in a single pass, adjusting the paths of surviving siblings.
-        self.tabs.retain_mut(|tab| {
-            let Some(target) = &mut tab.target else {
-                let invalid = match tab.selected {
-                    Some(Selected::Node(_)) => old != new,
-                    Some(Selected::Wire(_)) => wires_changed,
-                    None => false,
-                };
-                if invalid {
-                    tab.selected = None;
-                }
-                if old != new || wires_changed {
-                    tab.region = Region::default();
-                }
-                return true;
-            };
-            let original = target.path[0];
-            if original >= prefix {
-                if original < old - suffix {
-                    return false;
-                }
-                target.path[0] = new - (old - original);
-            }
-            let instance = target.path.iter().try_fold(after, |owner, &i| {
-                owner
-                    .nodes
-                    .get(i)?
-                    .module
-                    .as_ref()
-                    .map(|module| &module.circuit)
-            });
-            instance.is_some_and(|instance| std::ptr::eq(instance, &target.module.circuit))
-        });
-        if let Some(index) = self.tabs.iter().position(|tab| tab.id == active_id) {
-            self.active_tab = index;
-        } else {
-            self.restore_tab(0);
         }
     }
 
@@ -1335,11 +1012,10 @@ impl Workbench {
         }
         if command && !ctx.text_edit_focused() {
             if on(Key::T) {
-                self.duplicate_tab(self.active_tab);
+                self.duplicate_active_view();
                 return;
             }
-            if on(Key::W) && self.active_tab != 0 {
-                self.close_tab(self.active_tab);
+            if on(Key::W) && self.close_active_view() {
                 return;
             }
         }
@@ -1576,123 +1252,6 @@ impl eframe::App for Workbench {
 }
 
 impl Workbench {
-    fn view_tabs(&mut self, ui: &mut Ui) {
-        const TAB_HEIGHT: f32 = 30.0;
-        let mut action = None;
-        Frame::NONE
-            .fill(TOP)
-            .inner_margin(Margin::symmetric(8, 3))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    const ADD_AND_OPTIONS_SPACE: f32 = 126.0;
-                    const MORE_WIDTH: f32 = 30.0;
-                    let fit = TabStrip::fit(
-                        self.tabs.len(),
-                        self.active_tab,
-                        ui.available_width() - ADD_AND_OPTIONS_SPACE,
-                        MORE_WIDTH + ui.spacing().item_spacing.x,
-                    );
-                    let (strip, _) = ui.allocate_exact_size(
-                        vec2(fit.width * fit.visible as f32, TAB_HEIGHT),
-                        Sense::hover(),
-                    );
-                    for slot in 0..fit.visible {
-                        let index = fit.visible_index(slot);
-                        let rect = Rect::from_min_size(
-                            strip.min + vec2(slot as f32 * fit.width, 0.0),
-                            vec2(fit.width, TAB_HEIGHT),
-                        );
-                        if let Some(pressed) = tab_widget(
-                            ui,
-                            rect,
-                            &mut self.tabs[index],
-                            index,
-                            self.active_tab == index,
-                        ) {
-                            action = Some(pressed);
-                        }
-                    }
-
-                    if bar_button(
-                        ui,
-                        Icon::Plus,
-                        "",
-                        28.0,
-                        false,
-                        true,
-                        "New view from this tab",
-                    )
-                    .clicked()
-                    {
-                        action = Some(TabAction::Duplicate(self.active_tab));
-                    }
-                    if fit.hidden > 0 {
-                        let more =
-                            bar_button(ui, Icon::More, "", MORE_WIDTH, false, true, "More views");
-                        egui::Popup::menu(&more).show(|ui| {
-                            ui.set_min_width(180.0);
-                            ui.label(RichText::new("More views").strong());
-                            egui::ScrollArea::vertical().max_height(288.0).show_rows(
-                                ui,
-                                23.0,
-                                fit.hidden,
-                                |ui, rows| {
-                                    for row in rows {
-                                        let index = fit.hidden_index(row);
-                                        if ui
-                                            .add_sized(
-                                                [180.0, 23.0],
-                                                egui::Button::new(self.tabs[index].label())
-                                                    .truncate(),
-                                            )
-                                            .clicked()
-                                        {
-                                            action = Some(TabAction::Activate(index));
-                                            ui.close();
-                                        }
-                                    }
-                                },
-                            );
-                        });
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.menu_button("View options", |ui| {
-                            ui.checkbox(&mut self.panels.library, "Component library");
-                            ui.checkbox(&mut self.panels.inspector, "Inspector");
-                            ui.checkbox(&mut self.panels.status, "Status bar");
-                            ui.checkbox(&mut self.panels.map, "Navigation map");
-                            ui.checkbox(&mut self.panels.controls, "Canvas controls");
-                            ui.separator();
-                            if self.circuit.analog.is_some() {
-                                self.analog_signal_display(ui);
-                                ui.separator();
-                            }
-                            ui.label(RichText::new("Canvas background").strong());
-                            for (background, name) in CanvasBackground::OPTIONS {
-                                if ui
-                                    .radio_value(&mut self.panels.background, background, name)
-                                    .changed()
-                                {
-                                    ui.close();
-                                }
-                            }
-                            ui.separator();
-                            ui.menu_button("Keyboard shortcuts", shortcut_menu);
-                        });
-                    });
-                });
-            });
-        if let Some(action) = action {
-            match action {
-                TabAction::Activate(index) => self.switch_tab(index),
-                TabAction::Duplicate(index) => self.duplicate_tab(index),
-                TabAction::Close(index) => self.close_tab(index),
-            }
-            ui.ctx().request_repaint();
-        }
-    }
-
     fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         if self.held_control.is_some() && !ctx.input(|input| input.focused) {
@@ -2323,6 +1882,7 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::rc::Rc;
 
     #[test]
     fn remembered_dip_positions_survive_reset_save_and_undo() {
@@ -2630,7 +2190,7 @@ mod tests {
         editor.switch_tab(0);
         double_click(&mut editor, 0, 2.0);
         assert_eq!(editor.module_view().unwrap().path, [0]);
-        assert_eq!(editor.tabs.len(), 3);
+        assert_eq!(editor.tab_count(), 3);
     }
 
     #[test]
@@ -3245,8 +2805,8 @@ mod tests {
             vec![egui::Event::PointerMoved(close), click(close, true)],
         );
         let output = frame(&mut editor, vec![click(close, false)]);
-        assert_eq!(editor.tabs.len(), 39);
-        assert_eq!(editor.tabs[editor.active_tab].label(), "View 39");
+        assert_eq!(editor.tab_count(), 39);
+        assert_eq!(editor.active_view_label(), "View 39");
         let more = output
             .shapes
             .iter()
@@ -3273,7 +2833,7 @@ mod tests {
             vec![egui::Event::PointerMoved(hidden), click(hidden, true)],
         );
         frame(&mut editor, vec![click(hidden, false)]);
-        assert_eq!(editor.tabs[editor.active_tab].label(), "View 8");
+        assert_eq!(editor.active_view_label(), "View 8");
         let output = frame(&mut editor, vec![]);
         assert!(locate(&output, "View 8").is_some());
     }
@@ -3356,7 +2916,7 @@ mod tests {
         editor.edit(|circuit| {
             circuit.nodes.remove(1);
         });
-        assert_eq!(editor.tabs.len(), 2);
+        assert_eq!(editor.tab_count(), 2);
     }
 
     #[test]

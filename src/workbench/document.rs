@@ -47,9 +47,7 @@ impl Workbench {
         self.instruction_window = None;
         self.chip_editor = None;
         self.finder = None;
-        self.tabs = vec![CanvasTab::new(1, "Circuit", None)];
-        self.active_tab = 0;
-        self.next_view_id = 2;
+        self.tabs = Tabs::default();
         self.select(None);
         self.canvas_bounds = None;
         self.change_tool(Tool::Select);
