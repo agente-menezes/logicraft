@@ -83,7 +83,7 @@ pub(super) fn held_resistance(kind: Part) -> bool {
 pub(super) fn storage_count(branch: &Branch) -> usize {
     match branch.kind {
         Part::Capacitor | Part::PolarCapacitor | Part::Inductor | Part::Battery | Part::Relay => 1,
-        Part::Transformer if branch.extra[3] == 0.0 => 2,
+        Part::Transformer => 2,
         Part::TappedTransformer | Part::Crystal => 3,
         _ => 0,
     }

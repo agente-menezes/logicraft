@@ -1647,7 +1647,10 @@ impl Solver {
                         .map(Box::new);
             }
             if hybrid && self.diode_reduction.is_none() {
-                if self.exact_switched.is_some() || self.exact_variable.is_some() {
+                if self.exact.is_some()
+                    || self.exact_switched.is_some()
+                    || self.exact_variable.is_some()
+                {
                     self.newton_reduction_pending = true;
                 } else {
                     self.newton_reduction =
@@ -1725,10 +1728,10 @@ impl Solver {
                 if ready || self.factor.is_some() {
                     self.exact = None;
                 }
-                if self.factor.is_none() {
+                if !self.nonlinear && self.factor.is_none() {
                     self.factor = self.base.factor();
                 }
-                if self.factor.is_none() {
+                if !self.nonlinear && self.factor.is_none() {
                     self.error = Some(SINGULAR_CIRCUIT);
                     return false;
                 }

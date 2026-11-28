@@ -269,8 +269,7 @@ The solver recovers individual winding currents and terminal voltages for the
 scope and current display. A winding with an electrically open terminal and
 zero current uses the induced-voltage equation for that terminal. Opening
 a winding that still carries current uses the numerical companion for the
-topology change. Saturating transformers use the nonlinear solver. Linear
-gyrators can participate in the same exact networks.
+topology change. Linear gyrators can participate in the same exact networks.
 
 Run `cargo bench --locked --bench execution -- --analog-transformer` for the
 loaded two-winding transformer fixtures. The two resistive paths are driven
@@ -288,6 +287,31 @@ with trapezoidal integration to 95 fV with exact stepping. Peak
 primary-current error fell from 1.628 A to 1.02 pA. Regression tests
 cover open secondary windings, the three center-tapped winding currents,
 gyrator-driven capacitor ramps, and winding state across switch events.
+
+For a saturating transformer, Hybrid samples inductance from the last
+accepted winding currents and holds it for the next step, as the numerical
+companion does. It integrates the resulting coupled linear equations over
+that interval, including other supported storage and harmonic sources.
+Unchanged inductance reuses the previous transition. Open saturating
+windings, time-varying piecewise sources, and rejected transitions use the
+numerical solver, starting from the last accepted state.
+
+Run `cargo bench --locked --bench execution -- --analog-saturating-transformer`
+for the sampled-inductance comparison. The reference independently freezes
+inductance at each 5 µs sample and integrates the interval with 1,024 RK4
+substeps. The table gives median step times over nine samples on aarch64.
+
+| Resistors across both winding paths | Trapezoidal (µs/step) | Backward Euler (µs/step) | Hybrid (µs/step) |
+| --- | ---: | ---: | ---: |
+| 2 | 0.821 | 0.820 | 2.42 |
+| 96 | 40.48 | 40.21 | 3.04 |
+| 384 | 705.08 | 844.72 | 6.36 |
+
+At 384 resistors, peak secondary-voltage error fell from 27.24 mV with
+trapezoidal integration to 89 fV with Hybrid. Peak primary-current error
+fell from 176.8 mA to 0.33 pA. These errors measure integration of the sampled
+model. Its approximation of continuously changing inductance depends on the
+configured step size.
 
 #### Quartz crystal
 

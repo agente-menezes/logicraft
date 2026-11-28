@@ -71,6 +71,7 @@ pub(super) struct Network {
     sampled_clock: bool,
     ramps: Vec<forcing::Periodic>,
     transition: Vec<Transition>,
+    adaptive: Option<AdaptiveWindings>,
     projection: Vec<Projection>,
     input: Vec<f64>,
     next: Vec<f64>,
@@ -96,6 +97,74 @@ struct Oscillator {
 struct Transition {
     coefficients: Vec<f64>,
     incremental: bool,
+}
+
+struct AdaptiveWindings {
+    generator: Vec<f64>,
+    settings: Settings,
+    blocks: Vec<WindingBlock>,
+    exponential: Exponential,
+}
+
+struct WindingBlock {
+    start: usize,
+    inverse: [[f64; 3]; 3],
+}
+
+impl AdaptiveWindings {
+    fn update(
+        &mut self,
+        ports: &[Storage],
+        branches: &[Option<Branch>],
+        rates: &[Projection],
+        transition: &mut [Transition],
+    ) -> Option<()> {
+        let width = transition.first()?.coefficients.len();
+        let mut changed = false;
+        for block in &mut self.blocks {
+            let start = block.start;
+            let branch = branches[ports[start].port.index].as_ref()?;
+            let inverse = winding_rates(branch, self.settings)?;
+            if block.inverse == inverse {
+                continue;
+            }
+            block.inverse = inverse;
+            changed = true;
+            for local in 0..2 {
+                let index = start + local;
+                let row = &mut self.generator[index * width..(index + 1) * width];
+                row.fill(0.0);
+                for (projection, coefficient) in rates[start..start + 2].iter().zip(inverse[local])
+                {
+                    let weight = ports[index].scale * coefficient;
+                    for &(column, drive) in &projection.0 {
+                        row[column] = weight.mul_add(drive, row[column]);
+                    }
+                }
+            }
+        }
+        if changed {
+            self.exponential.compute(&self.generator, width)?;
+            for (index, row) in transition.iter_mut().enumerate() {
+                row.update(
+                    index,
+                    width,
+                    &self.exponential.flow,
+                    &self.exponential.delta,
+                );
+            }
+        }
+        Some(())
+    }
+}
+
+impl Transition {
+    fn update(&mut self, row: usize, width: usize, flow: &[f64], delta: &[f64]) {
+        self.incremental = delta[row * width + row].abs() < 0.5;
+        let matrix = if self.incremental { delta } else { flow };
+        self.coefficients
+            .copy_from_slice(&matrix[row * width..(row + 1) * width]);
+    }
 }
 
 #[derive(Default)]
@@ -129,6 +198,27 @@ impl Network {
                 scale: port.storage().sqrt(),
             })
             .collect();
+        let mut blocks = Vec::new();
+        for (start, storage) in ports.iter().enumerate() {
+            let branch = branches[storage.port.index].as_ref()?;
+            if branch.kind != Part::Transformer || branch.extra[3] == 0.0 {
+                continue;
+            }
+            // An open winding's algebraic constraint depends on inductance.
+            // Piecewise waveform forcing also depends on the full dynamics.
+            if storage.port.open {
+                return None;
+            }
+            if storage.port.winding == 0 {
+                blocks.push(WindingBlock {
+                    start,
+                    inverse: winding_rates(branch, settings)?,
+                });
+            }
+        }
+        if !blocks.is_empty() && ramps(branches).next().is_some() {
+            return None;
+        }
         let count = ports.len();
         let mut oscillators = Vec::new();
         let held = held_inputs(branches).collect::<Vec<_>>();
@@ -206,18 +296,24 @@ impl Network {
                 step,
             )?);
         }
-        let (flow, delta) = exponential(generator, dimension)?;
+        let mut exponential = Exponential::new(dimension);
+        exponential.compute(&generator, dimension)?;
         let transition = (0..count)
             .map(|row| {
-                let range = row * dimension..(row + 1) * dimension;
-                let incremental = delta[row * dimension + row].abs() < 0.5;
-                let matrix = if incremental { &delta } else { &flow };
-                Transition {
-                    coefficients: matrix[range].to_vec(),
-                    incremental,
-                }
+                let mut transition = Transition {
+                    coefficients: vec![0.0; dimension],
+                    incremental: false,
+                };
+                transition.update(row, dimension, &exponential.flow, &exponential.delta);
+                transition
             })
             .collect();
+        let adaptive = (!blocks.is_empty()).then(|| AdaptiveWindings {
+            generator,
+            settings,
+            blocks,
+            exponential,
+        });
         let mut input = vec![0.0; dimension + periodic.len()];
         input[dc] = 1.0;
         let sampled_clock = held
@@ -232,6 +328,7 @@ impl Network {
             sampled_clock,
             ramps: periodic,
             transition,
+            adaptive,
             projection,
             input,
             next: vec![0.0; count],
@@ -287,6 +384,14 @@ impl Network {
         let held_start = count + 2 * self.oscillators.len();
         let held_end = held_start + self.held.len();
         let phase_start = held_end + 1;
+        if let Some(adaptive) = &mut self.adaptive {
+            adaptive.update(
+                &self.ports,
+                branches,
+                &self.projection[candidate.len()..],
+                &mut self.transition,
+            )?;
+        }
         if self.origin.is_none() {
             self.origin = Some(time);
             for (port, state) in self.ports.iter().zip(&mut self.input) {
@@ -328,6 +433,7 @@ impl Network {
                 self.compensation[index] = (next - current) - increment;
                 self.next[index] = next;
             } else {
+                self.compensation[index] = 0.0;
                 self.next[index] = value;
             }
         }
@@ -455,6 +561,9 @@ fn product(left: &[f64], right: &[f64], output: &mut [f64], width: usize) {
     output.fill(0.0);
     for (out, row) in output.chunks_exact_mut(width).zip(left.chunks_exact(width)) {
         for (&a, rhs) in row.iter().zip(right.chunks_exact(width)) {
+            if a == 0.0 {
+                continue;
+            }
             for (value, &b) in out.iter_mut().zip(rhs) {
                 *value = a.mul_add(b, *value);
             }
@@ -462,73 +571,106 @@ fn product(left: &[f64], right: &[f64], output: &mut [f64], width: usize) {
     }
 }
 
-fn exponential(mut generator: Vec<f64>, width: usize) -> Option<(Vec<f64>, Vec<f64>)> {
-    // The final column is a constant forcing term. It scales the affine
-    // response but contributes no eigenvalue or feedback into the dynamics.
-    let norm = generator
-        .chunks_exact(width)
-        .map(|row| row[..width - 1].iter().map(|x| x.abs()).sum::<f64>())
-        .fold(0.0_f64, f64::max);
-    if norm > 32768.0 || generator.iter().any(|x| !x.is_finite()) {
-        return None;
-    }
-    let lossless = (0..width).all(|row| {
-        (row..width)
-            .all(|column| generator[row * width + column] == -generator[column * width + row])
-    });
-    let squares = (2.0 * norm).log2().ceil().max(0.0) as i32;
-    let scale = 2.0_f64.powi(-squares);
-    for coefficient in &mut generator {
-        *coefficient *= scale;
-    }
-    // At norm <= 1/2 the omitted Taylor terms start below 7e-19.
-    let mut term = generator.clone();
-    let mut delta = term.clone();
-    let mut scratch = vec![0.0; term.len()];
-    for degree in 2..=17 {
-        product(&term, &generator, &mut scratch, width);
-        let inv_degree = f64::from(degree).recip();
-        for ((term, delta), &value) in term.iter_mut().zip(&mut delta).zip(&scratch) {
-            *term = value * inv_degree;
-            *delta += *term;
+struct Exponential {
+    scaled: Vec<f64>,
+    term: Vec<f64>,
+    delta: Vec<f64>,
+    scratch: Vec<f64>,
+    flow: Vec<f64>,
+}
+
+fn exponential(generator: Vec<f64>, width: usize) -> Option<(Vec<f64>, Vec<f64>)> {
+    let mut exponential = Exponential::new(width);
+    exponential.compute(&generator, width)?;
+    Some((exponential.flow, exponential.delta))
+}
+
+impl Exponential {
+    fn new(width: usize) -> Self {
+        let matrix = || vec![0.0; width * width];
+        Self {
+            scaled: matrix(),
+            term: matrix(),
+            delta: matrix(),
+            scratch: matrix(),
+            flow: matrix(),
         }
     }
-    let mut flow = delta.clone();
-    for index in 0..width {
-        flow[index * width + index] += 1.0;
-    }
-    for _ in 0..squares {
-        // Track exp(A) and exp(A)-I independently through squaring. This
-        // retains both small deltas and the tiny remnants of strongly damped modes.
-        product(&flow, &delta, &mut scratch, width);
-        for (delta, &increment) in delta.iter_mut().zip(&scratch) {
-            *delta += increment;
+
+    fn compute(&mut self, generator: &[f64], width: usize) -> Option<()> {
+        let Self {
+            scaled,
+            term,
+            delta,
+            scratch,
+            flow,
+        } = self;
+        // The final column is a constant forcing term. It scales the affine
+        // response but contributes no eigenvalue or feedback into the dynamics.
+        let norm = generator
+            .chunks_exact(width)
+            .map(|row| row[..width - 1].iter().map(|x| x.abs()).sum::<f64>())
+            .fold(0.0_f64, f64::max);
+        if norm > 32768.0 || generator.iter().any(|x| !x.is_finite()) {
+            return None;
         }
-        product(&flow, &flow, &mut scratch, width);
-        std::mem::swap(&mut flow, &mut scratch);
-    }
-    if lossless {
-        // For a skew-symmetric generator in energy coordinates the exact
-        // transition is orthogonal. One polar refinement removes rounding
-        // drift in Fᵀ F while retaining the small increments in delta.
-        for row in 0..width {
-            for column in row..width {
-                let mut error = -f64::from(row == column);
-                for values in flow.chunks_exact(width) {
-                    error = values[row].mul_add(values[column], error);
-                }
-                scratch[row * width + column] = -0.5 * error;
-                scratch[column * width + row] = -0.5 * error;
+        let lossless = (0..width).all(|row| {
+            (row..width)
+                .all(|column| generator[row * width + column] == -generator[column * width + row])
+        });
+        let squares = (2.0 * norm).log2().ceil().max(0.0) as i32;
+        let scale = 2.0_f64.powi(-squares);
+        for (coefficient, source) in scaled.iter_mut().zip(generator) {
+            *coefficient = source * scale;
+        }
+        // At norm <= 1/2 the omitted Taylor terms start below 7e-19.
+        term.copy_from_slice(scaled);
+        delta.copy_from_slice(scaled);
+        for degree in 2..=17 {
+            product(term, scaled, scratch, width);
+            let inv_degree = f64::from(degree).recip();
+            for ((term, delta), &value) in term.iter_mut().zip(&mut *delta).zip(&*scratch) {
+                *term = value * inv_degree;
+                *delta += *term;
             }
         }
-        product(&flow, &scratch, &mut term, width);
-        for ((flow, delta), correction) in flow.iter_mut().zip(&mut delta).zip(term) {
-            *flow += correction;
-            *delta += correction;
+        flow.copy_from_slice(delta);
+        for index in 0..width {
+            flow[index * width + index] += 1.0;
         }
+        for _ in 0..squares {
+            // Track exp(A) and exp(A)-I independently through squaring. This
+            // retains both small deltas and the tiny remnants of strongly damped modes.
+            product(flow, delta, scratch, width);
+            for (delta, &increment) in delta.iter_mut().zip(&*scratch) {
+                *delta += increment;
+            }
+            product(flow, flow, scratch, width);
+            std::mem::swap(flow, scratch);
+        }
+        if lossless {
+            // For a skew-symmetric generator in energy coordinates the exact
+            // transition is orthogonal. One polar refinement removes rounding
+            // drift in Fᵀ F while retaining the small increments in delta.
+            for row in 0..width {
+                for column in row..width {
+                    let mut error = -f64::from(row == column);
+                    for values in flow.chunks_exact(width) {
+                        error = values[row].mul_add(values[column], error);
+                    }
+                    scratch[row * width + column] = -0.5 * error;
+                    scratch[column * width + row] = -0.5 * error;
+                }
+            }
+            product(flow, scratch, term, width);
+            for ((flow, delta), correction) in flow.iter_mut().zip(&mut *delta).zip(&*term) {
+                *flow += *correction;
+                *delta += *correction;
+            }
+        }
+        flow.iter()
+            .chain(&*delta)
+            .all(|x| x.is_finite())
+            .then_some(())
     }
-    flow.iter()
-        .chain(&delta)
-        .all(|x| x.is_finite())
-        .then_some((flow, delta))
 }

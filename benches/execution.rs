@@ -1505,14 +1505,27 @@ fn analog_line_workloads() {
     }
 }
 
-fn analog_transformer_workloads() {
+fn analog_transformer_workloads(saturating: bool) {
     use analog::{Integration, Part, Solver};
 
     print_columns();
     for stages in [1, 48, 192] {
         let mut circuit = Circuit::analog_circuit();
         let make = |part, point| Node::new(Kind::Analog(part), point, "");
-        circuit.nodes.push(make(Part::DcRail, Point(0, 0)));
+        let mut drive = make(
+            if saturating {
+                Part::AcRail
+            } else {
+                Part::DcRail
+            },
+            Point(0, 0),
+        );
+        if saturating {
+            drive.analog.set_value(Part::AcRail, 0.3);
+            drive.analog.set_extra(Part::AcRail, 0, 0.1);
+            drive.analog.set_frequency(19_000.0);
+        }
+        circuit.nodes.push(drive);
         let primary = Point(stages * 80, 0);
         let secondary = primary.add(Point(0, 160));
         let mut transformer = make(Part::Transformer, primary);
@@ -1522,10 +1535,14 @@ fn analog_transformer_workloads() {
         );
         transformer.analog.set_value(Part::Transformer, 2e-6);
         transformer.analog.set_extra(Part::Transformer, 1, 0.5);
+        if saturating {
+            transformer.analog.set_extra(Part::Transformer, 3, 0.2);
+        }
         circuit.nodes.push(transformer);
         let ground = primary.add(Point(0, 80));
         let mut bias = make(Part::DcRail, secondary.add(Point(stages * 80, 0)));
-        bias.analog.set_value(Part::DcRail, 1.0);
+        bias.analog
+            .set_value(Part::DcRail, if saturating { 0.15 } else { 1.0 });
         circuit.nodes.extend([make(Part::Ground, ground), bias]);
         for origin in [Point(0, 0), secondary] {
             for stage in 0..stages {
@@ -1543,24 +1560,40 @@ fn analog_transformer_workloads() {
         ] {
             let mut settings = circuit.analog.unwrap();
             settings.integration = integration;
-            let name = format!("transformer-{}-{suffix}", 2 * stages);
+            let prefix = if saturating {
+                "saturating-transformer"
+            } else {
+                "transformer"
+            };
+            let name = format!("{prefix}-{}-{suffix}", 2 * stages);
             let setup = || Solver::new(black_box(&circuit), settings);
             let mut solver = setup();
             let mut voltage_error = 0.0_f64;
             let mut current_error = 0.0_f64;
-            for _ in 0..64 {
+            let mut reference = [0.0; 2];
+            for index in 0..64 {
                 assert!(
                     solver.advance(),
                     "{name}: {:?}",
                     solver.sample_with_flow(false).error
                 );
                 let sample = solver.sample_with_flow(false);
-                let common = -3.0 * (-sample.time / 3e-6).exp_m1();
-                let differential = -2.0 * (-sample.time / 1e-6).exp_m1();
+                let (expected_voltage, expected_current) = if saturating {
+                    reference = saturating_transformer_reference(
+                        reference,
+                        f64::from(index) * settings.step(),
+                        settings.step(),
+                    );
+                    (0.15 - reference[1], reference[0])
+                } else {
+                    let common = -3.0 * (-sample.time / 3e-6).exp_m1();
+                    let differential = -2.0 * (-sample.time / 1e-6).exp_m1();
+                    (1.0 - common + differential, common + differential)
+                };
                 voltage_error = voltage_error
-                    .max((sample.voltage(secondary).unwrap() - 1.0 + common - differential).abs());
+                    .max((sample.voltage(secondary).unwrap() - expected_voltage).abs());
                 current_error =
-                    current_error.max((sample.currents[1].unwrap() - common - differential).abs());
+                    current_error.max((sample.currents[1].unwrap() - expected_current).abs());
             }
             if integration == Integration::ExactRcRl {
                 assert!(voltage_error <= 1e-10 && current_error <= 1e-10, "{name}");
@@ -1579,6 +1612,34 @@ fn analog_transformer_workloads() {
             });
         }
     }
+}
+
+fn saturating_transformer_reference(mut current: [f64; 2], time: f64, step: f64) -> [f64; 2] {
+    let [primary, secondary] = current.map(|i| 2e-6 / (1.0 + (i / 0.2).powi(2)));
+    let mutual = 0.5 * (primary * secondary).sqrt();
+    let determinant = primary * secondary - mutual * mutual;
+    let rate = |t: f64, [ip, is]: [f64; 2]| {
+        let vp = 0.1 + 0.3 * (std::f64::consts::TAU * 19_000.0 * t).sin() - ip;
+        let vs = 0.15 - is;
+        [
+            (secondary * vp - mutual * vs) / determinant,
+            (primary * vs - mutual * vp) / determinant,
+        ]
+    };
+    let h = step / 1024.0;
+    for index in 0..1024 {
+        let t = time + f64::from(index) * h;
+        let offset =
+            |slope: [f64; 2], span: f64| std::array::from_fn(|i| current[i] + span * slope[i]);
+        let k1 = rate(t, current);
+        let k2 = rate(t + h / 2.0, offset(k1, h / 2.0));
+        let k3 = rate(t + h / 2.0, offset(k2, h / 2.0));
+        let k4 = rate(t + h, offset(k3, h));
+        for i in 0..2 {
+            current[i] += h / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
+        }
+    }
+    current
 }
 
 fn analog_speed() {
@@ -1808,7 +1869,11 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-transformer") {
-        analog_transformer_workloads();
+        analog_transformer_workloads(false);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-saturating-transformer") {
+        analog_transformer_workloads(true);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-crystal") {
