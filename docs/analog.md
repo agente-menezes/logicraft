@@ -253,6 +253,13 @@ the 384-stage Hybrid fixture's setup fell from about 1.32 to 1.15 ms.
 Per-step timings overlapped and the reported waveform errors matched
 at all three sizes.
 
+The linear factorization now takes the sparse block directly and reuses
+its rows for residual checks and portable fallback. Accelerate fills
+its LAPACK buffer directly from those rows. Against `ace6d1c` on Apple
+silicon, the 384-stage Hybrid fixture's setup fell from about 1.15 to
+1.09 ms. Its update time stayed near 53 µs and reported waveform errors
+matched at all three sizes.
+
 Hybrid reuses the reduced factorization when the next Newton stamp has the
 same coefficients. A change in the right-hand side alone can reuse the
 factorization. Sparse recovery maps store just the nonzero responses, and

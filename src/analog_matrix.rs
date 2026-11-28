@@ -138,40 +138,11 @@ impl Matrix {
             });
         }
 
-        let residual = SparseRows::from_matrix(self, |_, _| true);
-        let scales = residual.maxima()?;
-        #[cfg(target_os = "macos")]
-        if let Some(factor) = accelerate::Factor::new(&residual, &scales) {
-            return Some(Lu {
-                kernel: LuKernel::Accelerate(factor),
-                residual: Some(residual),
-            });
-        }
-        let kernel = self.factor_portable(scales)?;
-        Some(Lu {
-            kernel,
-            residual: Some(residual),
-        })
+        Lu::from_sparse_rows(SparseRows::from_matrix(self, |_, _| true), Some(self))
     }
 
     pub(super) fn factor_cached(&self) -> Option<Lu> {
-        let mut factor = self.factor()?;
-        if self.size >= DENSE_KERNEL_MIN_SIZE {
-            let sparse = match &factor.kernel {
-                LuKernel::Portable { matrix, swaps } => {
-                    sparse_lu::Factor::new(swaps, &[], |row, column| {
-                        matrix.cells[row * matrix.size + column]
-                    })
-                }
-                #[cfg(target_os = "macos")]
-                LuKernel::Accelerate(kernel) => kernel.sparse(),
-                LuKernel::Sparse(_) => unreachable!(),
-            };
-            if let Some(sparse) = sparse {
-                factor.kernel = LuKernel::Sparse(sparse);
-            }
-        }
-        Some(factor)
+        Some(self.factor()?.into_cached(self.size))
     }
 
     fn row_maxima(&self) -> Option<Vec<f64>> {
@@ -195,16 +166,19 @@ impl Matrix {
         accurate
     }
 
-    fn factor_portable(&self, mut scales: Vec<f64>) -> Option<LuKernel> {
+    fn factor_portable(&self, scales: Vec<f64>) -> Option<LuKernel> {
+        self.clone().into_portable_factor(scales)
+    }
+
+    fn into_portable_factor(mut self, mut scales: Vec<f64>) -> Option<LuKernel> {
         let n = self.size;
-        let mut matrix = self.clone();
         let mut swaps = Vec::with_capacity(n);
         for k in 0..n {
             let pivot = (k..n).max_by(|&a, &b| {
-                let score = |row: usize| matrix.cells[row * n + k].abs() / scales[row];
+                let score = |row: usize| self.cells[row * n + k].abs() / scales[row];
                 score(a).total_cmp(&score(b))
             })?;
-            let diagonal = matrix.cells[pivot * n + k];
+            let diagonal = self.cells[pivot * n + k];
             if !diagonal.is_finite() || diagonal.abs() / scales[pivot] <= f64::EPSILON {
                 return None;
             }
@@ -212,23 +186,26 @@ impl Matrix {
             if pivot != k {
                 scales.swap(k, pivot);
                 for j in 0..n {
-                    matrix.cells.swap(k * n + j, pivot * n + j);
+                    self.cells.swap(k * n + j, pivot * n + j);
                 }
             }
             for i in k + 1..n {
                 let index = i * n + k;
-                if matrix.cells[index] == 0.0 {
+                if self.cells[index] == 0.0 {
                     continue;
                 }
-                matrix.cells[index] /= diagonal;
-                let scale = matrix.cells[index];
+                self.cells[index] /= diagonal;
+                let scale = self.cells[index];
                 for j in k + 1..n {
-                    matrix.cells[i * n + j] =
-                        (-scale).mul_add(matrix.cells[k * n + j], matrix.cells[i * n + j]);
+                    self.cells[i * n + j] =
+                        (-scale).mul_add(self.cells[k * n + j], self.cells[i * n + j]);
                 }
             }
         }
-        Some(LuKernel::Portable { matrix, swaps })
+        Some(LuKernel::Portable {
+            matrix: self,
+            swaps,
+        })
     }
 }
 
@@ -247,20 +224,47 @@ impl SparseRows {
         entry_capacity: usize,
         keep: impl Fn(usize, usize) -> bool,
     ) -> Self {
-        let mut offsets = Vec::with_capacity(rows.len() + 1);
-        let mut entries = Vec::with_capacity(entry_capacity);
-        for (row, coefficients) in rows.enumerate() {
-            offsets.push(entries.len());
-            entries.extend(
+        let keep = &keep;
+        Self::from_entries(
+            rows.enumerate().map(move |(row, coefficients)| {
                 coefficients
                     .iter()
                     .copied()
                     .enumerate()
-                    .filter(|&(column, value)| value != 0.0 && keep(row, column)),
-            );
+                    .filter(move |&(column, value)| value != 0.0 && keep(row, column))
+            }),
+            entry_capacity,
+        )
+    }
+
+    pub(super) fn from_entries<I: Iterator<Item = (usize, f64)>>(
+        rows: impl ExactSizeIterator<Item = I>,
+        entry_capacity: usize,
+    ) -> Self {
+        let mut offsets = Vec::with_capacity(rows.len() + 1);
+        let mut entries = Vec::with_capacity(entry_capacity);
+        for row in rows {
+            offsets.push(entries.len());
+            entries.extend(row);
         }
         offsets.push(entries.len());
         Self { offsets, entries }
+    }
+
+    pub(super) fn factor_cached(self) -> Option<Lu> {
+        let size = self.offsets.len() - 1;
+        Some(Lu::from_sparse_rows(self, None)?.into_cached(size))
+    }
+
+    fn factor_portable(&self, scales: Vec<f64>) -> Option<LuKernel> {
+        let size = self.offsets.len() - 1;
+        let mut matrix = Matrix::zero(size);
+        for (row, entries) in self.rows().enumerate() {
+            for &(column, value) in entries {
+                matrix.cells[row * size + column] = value;
+            }
+        }
+        matrix.into_portable_factor(scales)
     }
 
     pub(super) fn row(&self, index: usize) -> &[(usize, f64)] {
@@ -392,6 +396,46 @@ enum LuKernel {
 }
 
 impl Lu {
+    fn from_sparse_rows(residual: SparseRows, dense: Option<&Matrix>) -> Option<Self> {
+        let scales = residual.maxima()?;
+        #[cfg(target_os = "macos")]
+        if scales.len() >= DENSE_KERNEL_MIN_SIZE
+            && let Some(factor) = accelerate::Factor::new(&residual, &scales)
+        {
+            return Some(Self {
+                kernel: LuKernel::Accelerate(factor),
+                residual: Some(residual),
+            });
+        }
+        let kernel = match dense {
+            Some(matrix) => matrix.factor_portable(scales)?,
+            None => residual.factor_portable(scales)?,
+        };
+        Some(Self {
+            kernel,
+            residual: Some(residual),
+        })
+    }
+
+    fn into_cached(mut self, size: usize) -> Self {
+        if size >= DENSE_KERNEL_MIN_SIZE {
+            let sparse = match &self.kernel {
+                LuKernel::Portable { matrix, swaps } => {
+                    sparse_lu::Factor::new(swaps, &[], |row, column| {
+                        matrix.cells[row * matrix.size + column]
+                    })
+                }
+                #[cfg(target_os = "macos")]
+                LuKernel::Accelerate(kernel) => kernel.sparse(),
+                LuKernel::Sparse(_) => unreachable!(),
+            };
+            if let Some(sparse) = sparse {
+                self.kernel = LuKernel::Sparse(sparse);
+            }
+        }
+        self
+    }
+
     // The caller certifies the final solution after using the factored system.
     pub(super) fn solve_in_place(&self, x: &mut [f64]) -> bool {
         self.kernel.solve(x)
@@ -404,15 +448,44 @@ impl Lu {
         x: &[f64],
         out: &mut [f64],
     ) -> bool {
+        self.check_residual_with(Some(matrix), rhs, x, out)
+    }
+
+    fn check_residual_with(
+        &self,
+        matrix: Option<&Matrix>,
+        rhs: &[f64],
+        x: &[f64],
+        out: &mut [f64],
+    ) -> bool {
         match &self.residual {
             Some(rows) => rows.check(rhs, x, out),
-            None => matrix.check_residual(rhs, x, out),
+            None => matrix.unwrap().check_residual(rhs, x, out),
         }
     }
 
     pub(super) fn solve_checked(
         &mut self,
         matrix: &Matrix,
+        rhs: &[f64],
+        x: &mut [f64],
+        correction: &mut [f64],
+    ) -> bool {
+        self.solve_checked_with(Some(matrix), rhs, x, correction)
+    }
+
+    pub(super) fn solve_sparse_checked(
+        &mut self,
+        rhs: &[f64],
+        x: &mut [f64],
+        correction: &mut [f64],
+    ) -> bool {
+        self.solve_checked_with(None, rhs, x, correction)
+    }
+
+    fn solve_checked_with(
+        &mut self,
+        matrix: Option<&Matrix>,
         rhs: &[f64],
         x: &mut [f64],
         correction: &mut [f64],
@@ -427,9 +500,10 @@ impl Lu {
             LuKernel::Sparse(_) => true,
         };
         if use_portable
-            && let Some(kernel) = matrix
-                .row_maxima()
-                .and_then(|scales| matrix.factor_portable(scales))
+            && let Some(rows) = &self.residual
+            && let Some(kernel) = rows
+                .maxima()
+                .and_then(|scales| rows.factor_portable(scales))
         {
             self.kernel = kernel;
             return self.refine(matrix, rhs, x, correction);
@@ -439,7 +513,7 @@ impl Lu {
 
     fn refine(
         &mut self,
-        matrix: &Matrix,
+        matrix: Option<&Matrix>,
         rhs: &[f64],
         x: &mut [f64],
         correction: &mut [f64],
@@ -455,7 +529,7 @@ impl Lu {
             |factor, x, residual| {
                 x.iter()
                     .all(|value| value.is_finite())
-                    .then(|| factor.check_residual(matrix, rhs, x, residual))
+                    .then(|| factor.check_residual_with(matrix, rhs, x, residual))
             },
             |factor, residual| factor.kernel.solve(residual),
         )
@@ -511,6 +585,35 @@ mod tests {
             (actual - expected).abs() <= tolerance,
             "{actual} != {expected}"
         );
+    }
+
+    #[test]
+    fn sparse_rows_certify_solutions_with_both_factor_sizes() {
+        for size in [6, DENSE_KERNEL_MIN_SIZE + 2] {
+            let matrix = Matrix::from_fn(size, |row, column| {
+                if row == column {
+                    4.0
+                } else if row.abs_diff(column) == 1 {
+                    -1.0
+                } else {
+                    0.0
+                }
+            });
+            let expected: Vec<_> = (0..size).map(|index| (index + 1) as f64).collect();
+            let rhs: Vec<_> = matrix
+                .rows()
+                .map(|row| row.iter().zip(&expected).map(|(a, b)| a * b).sum())
+                .collect();
+            let mut factor = SparseRows::from_matrix(&matrix, |_, _| true)
+                .factor_cached()
+                .unwrap();
+            let mut output = vec![0.0; size];
+            let mut correction = vec![0.0; size];
+            assert!(factor.solve_sparse_checked(&rhs, &mut output, &mut correction));
+            for (&actual, &expected) in output.iter().zip(&expected) {
+                approx(actual, expected, 1e-13);
+            }
+        }
     }
 
     #[test]

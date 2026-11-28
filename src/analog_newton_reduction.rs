@@ -139,14 +139,21 @@ impl Reduction {
             linear_lookup[node] = index;
         }
         static_rows.retain(|row, column| !(retained[row] && retained[column]));
-        let mut linear_block = Matrix::zero(linear.len());
+        let linear_block = SparseRows::from_entries(
+            linear.iter().map(|&node| {
+                static_rows
+                    .row(node)
+                    .iter()
+                    .filter(|&&(column, _)| lookup[column].is_none())
+                    .map(|&(column, value)| (linear_lookup[column], value))
+            }),
+            linear.len() * 4,
+        );
         let mut port_columns = vec![Vec::new(); count];
         for (index, &node) in linear.iter().enumerate() {
             for &(column, coefficient) in static_rows.row(node) {
                 if let Some(port) = lookup[column] {
                     port_columns[port].push((index, -coefficient));
-                } else {
-                    linear_block.add(Some(index), Some(linear_lookup[column]), coefficient);
                 }
             }
         }
@@ -167,12 +174,7 @@ impl Reduction {
             for (row, coefficient) in column {
                 linear_rhs[row] = coefficient;
             }
-            if !linear_factor.solve_checked(
-                &linear_block,
-                &linear_rhs,
-                &mut linear_bias,
-                &mut correction,
-            ) {
+            if !linear_factor.solve_sparse_checked(&linear_rhs, &mut linear_bias, &mut correction) {
                 return None;
             }
             for (row, &value) in response.chunks_exact_mut(count).zip(&linear_bias) {
