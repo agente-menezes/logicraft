@@ -6,6 +6,47 @@ The current baseline is the `release` branch at `482bca089a7e`
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
 
+## Seventh profile-guided checkpoint
+
+A macOS stack sample at 1 ms intervals on `571ad2e` showed canvas rebuild
+time concentrated in wire endpoint hashing and table growth. The profile
+also showed per-part pin allocation. Revision `593b169d9e90` groups sorted
+wire endpoints and stores positioned pins in one canvas buffer. A new
+junction-heavy fixture checks that all 256 shared endpoints have degree two.
+The three revisions ran the same application harness four times each.
+
+| Application fixture | Alpha 2 | Before | Optimized | Change from Alpha 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Canvas scene construction | 305.80 µs | 174.60 µs | 101.26 µs | −66.9% |
+| Canvas scene with junctions | 302.19 µs | 165.77 µs | 109.31 µs | −63.8% |
+| Canvas candidate query | 295.40 ns | 301.65 ns | 295.25 ns | −0.1% |
+| Nested edit rebuild | 681.72 µs | 569.96 µs | 570.08 µs | −16.4% |
+| CircuitJS ladder import | 784.21 µs | 291.50 µs | 291.14 µs | −62.9% |
+| Patch 16,384 RAM words | 182.46 µs | 22.67 µs | 25.50 µs | −86.0% |
+
+The two scene construction medians fell 42.0% and 34.1% from `571ad2e`,
+with no sample range overlap. The RAM patch median rose 12.5% from the same
+revision, also with no overlap in the four application rounds. An isolated
+eight-round run of the same RAM patch measured 183.24 µs on Alpha 2, 22.73 µs
+on `571ad2e`, and 22.83 µs on `593b169`. The two newer revisions' sample
+ranges overlapped in all eight rounds.
+
+The 30-fixture digital suite ran in two alternating pairs. Combinational
+Plan's deep dense workload fell from 2.225 µs to 1.428 µs per update (−35.8%).
+The largest increase was its traced 6502 workload, from 200.50 ns to
+213.20 ns per update (+6.3%), with overlapping sample ranges in both pairs.
+The shared ROM bus was 2.8% slower under Changed Signals and 1.6% slower
+under Combinational Plan, with overlapping ranges in both pairs for both
+kernels. A focused eight-round ROM probe measured 103.80 ns under Changed
+Signals and 109.65 ns under Combinational Plan. These were 3.2% and 6.4%
+slower than Alpha 2 and 0.2% and 9.8% faster than `571ad2e`, respectively.
+
+Analog speed ran in three alternating pairs and Newton ran in two. The
+largest slower analog speed median was the DC source solver at +1.8%, with
+overlapping ranges in each pair. All six Newton medians were within 1.1% of
+Alpha 2. Both paced workers stayed above 198,000 steps/s in every round at a
+200,000 steps/s target.
+
 ## CircuitJS import and signal browser follow-up
 
 The application harness now imports a CircuitJS text fixture with 512
