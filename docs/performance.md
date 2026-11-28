@@ -1,8 +1,130 @@
-# Solver performance
+# Logicraft performance
 
-The **Analog** and **Digital** sections record measurements from the public `v0.1.0-alpha.1` source on an Apple M1 Pro, macOS 27.2.1, and Rust 1.99.0. Each Logicraft timing is the median of nine optimized runs. The headless benchmarks time steady simulation separately from setup and omit UI drawing and wall-clock pacing.
+The head-to-head comparisons below were rerun from committed Logicraft
+revision `526fda6dc9d0` on Apple silicon, macOS 27.2.1, and Rust 1.99.0.
+The CPU replay, gate workloads and analog fixtures each have their own
+measurement conditions. Waveform accuracy is measured separately against
+analytical responses. [CircuitJS1 waveform fidelity](circuitjs-fidelity.md)
 
-## Analog
+## Head-to-head development measurements
+
+### Digital vs. Logicraft
+
+| Crazy Small CPU | Median time per settled edge |
+| --- | ---: |
+| Digital v0.31 | 1.164 µs |
+| Logicraft Changed signals | 1.077 µs |
+| Logicraft Combinational plan | 1.112 µs |
+| Logicraft Full scan | 23.302 µs |
+
+Both engines replayed the Crazy Small CPU example distributed with Digital
+v0.31 and checked that the terminal printed `6765` after 729 clock cycles.
+Digital ran on OpenJDK 27.0.1.1. Each result is the median of three run
+medians, with nine timed replays per run. Changed signals had a 7.5% lower
+median per edge on this circuit. The observed nine-sample ranges overlapped
+in all three pairs. In the separate maximum-speed worker run, Changed
+signals reached a median of 409 kHz with snapshot sampling.
+[Digital v0.31](https://github.com/hneemann/Digital/releases/tag/v0.31) · [Benchmark harness](../benches/execution.rs)
+
+The gate fixtures use 4,096 updates per timed replay and verify all outputs.
+Digital reads prebound output values. Logicraft reads each output by
+schematic coordinate, so the timings include its lookup cost. These are
+medians of nine samples from one run per engine.
+
+| Inverter workload | Digital v0.31 | Logicraft Combinational plan |
+| --- | ---: | ---: |
+| 16 chains of 31, all inputs toggle | 8.941 µs | 3.084 µs |
+| 16 chains of 31, one input toggles | 0.723 µs | 0.679 µs |
+| 176 independent inverters, all inputs toggle | 2.696 µs | 16.351 µs |
+
+The ranges overlap for the single-input case. The all-input cases retain
+their ordering across the observed samples, with Logicraft ahead on the
+chains and Digital ahead on the independent inverters.
+[Digital runner](../benches/DigitalGateBench.java) · [Kernel selection](user-guide.md#configure-simulation)
+
+```sh
+digital_root=/path/to/Digital-v0.31
+DIGITAL_EXAMPLES="$digital_root/examples" cargo bench --locked --bench execution -- --crazy-small-cpu
+cargo bench --locked --bench execution
+
+bench_classes=$(mktemp -d)
+digital_jar="$digital_root/Digital.jar"
+javac -cp "$digital_jar" -d "$bench_classes" benches/DigitalCpuBench.java benches/DigitalGateBench.java
+java -Djava.awt.headless=true -cp "$digital_jar:$bench_classes" DigitalCpuBench "$digital_root/examples/74xx/CrazySmallCPU.dig"
+java -Djava.awt.headless=true -cp "$digital_jar:$bench_classes" DigitalGateBench
+```
+
+### CircuitJS1 vs. Logicraft
+
+The [waveform accuracy comparison](circuitjs-fidelity.md) shows where the same 5 µs timestep produces numerical ringing in CircuitJS1 and remains accurate with Logicraft Hybrid.
+
+Each fixture uses an original CircuitJS1 example and its shipped Logicraft port. Both engines advance the fixture’s own fixed timestep for 131,072 accepted steps per sample. CircuitJS1 runs through its upstream headless harness with adaptive stepping disabled, using 2,048-step batches and computing wire currents once per batch. Logicraft advances its solver without recording scope traces or computing wire-current overlays. The median of nine timed samples excludes setup, loading, and terminal output. The comparison uses the pinned TypeScript engine under Node 26.13.1. [Upstream headless harness](https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/cxx/tools/simtrace.ts) · [CircuitJS1 waveform verification](analog.md#component-library-and-example-verification)
+
+| Matched circuit | CircuitJS1 | Logicraft Trapezoidal | Logicraft Hybrid | CircuitJS1 time / Hybrid time |
+| --- | ---: | ---: | ---: | ---: |
+| Inverting amplifier | 2,847 ns/step | 584 ns/step | 583 ns/step | 4.9× |
+| Half-wave rectifier | 969 ns/step | 515 ns/step | 321 ns/step | 3.0× |
+| Bridge rectifier with filter | 3,322 ns/step | 991 ns/step | 992 ns/step | 3.3× |
+| RLC band-pass filter | 1,239 ns/step | 156 ns/step | 110 ns/step | 11.3× |
+
+The CircuitJS1 amplifier samples ranged from 2,011 to 3,384 ns/step in
+this run. The prior checkpoint below recorded a lower median.
+
+Use a writable CircuitJS1 checkout at `602b43ac2c3b17ca7afcd6a2649ead84bec6054f`.
+
+```sh
+circuitjs_checkout=/path/to/circuitjs1
+(cd "$circuitjs_checkout" && npm install --no-save --ignore-scripts tsx@4.22.3 @xmldom/xmldom lz-string)
+python3 benches/circuitjs-throughput.py "$circuitjs_checkout"
+cargo bench --locked --bench execution -- --circuitjs-throughput
+```
+
+## Changes since public Alpha 2
+
+The release baseline is `v0.1.0-alpha.2` (`482bca089a7e`). These are selected
+medians from separate probes and the full release suite. The revisions and
+ranges are recorded with each checkpoint. [Release measurements and commands](../benches/release-performance.md#reproduce-the-release-comparisons)
+
+| Workload | Measured change from Alpha 2 | Evidence |
+| --- | --- | --- |
+| Digital scope snapshot, four channels | 43.04 µs → 3.76 µs | [Live trace history](../benches/release-performance.md#live-digital-trace-history) |
+| Dense VCD export, 2,048 rows and 64 channels | 6.708 ms → 2.532 ms | [Buffered exports](../benches/release-performance.md#buffered-analysis-exports) |
+| Truth-table panel frame, 1,024 rows and 17 columns | 8.567 ms → 0.170 ms | [Truth-table rendering](../benches/release-performance.md#truth-table-rendering) |
+| Canvas scene construction | 66.5% less time | [Full release suite](../benches/release-performance.md#live-digital-trace-history) |
+
+The same full release run found a 9.2% higher median for the untraced 6502
+fixture under Combinational plan. Eight focused reruns put it at 223.90 ns
+per update, versus 214.05 ns on Alpha 2 and 224.20 ns on the immediately prior
+checkpoint. Analog worker runs stayed above 198,000 steps/s against a
+200,000 steps/s target. [Full release suite and focused reruns](../benches/release-performance.md#live-digital-trace-history)
+
+## Hybrid solver benchmarks
+
+Both modes ran the same 384-feed-resistor fixtures at the same timestep.
+The timings are medians of nine optimized runs of revision `526fda6dc9d0`.
+Error is the maximum voltage difference from each fixture's analytical
+or independently solved reference. [Reference equations and fixtures](#analog)
+
+| Circuit | Trapezoidal | Hybrid | Speedup | Peak voltage error, Trapezoidal → Hybrid |
+| --- | ---: | ---: | ---: | ---: |
+| Spark-gap switching | 766.69 µs/step | 4.30 µs/step | 178.5× | 3.261 V → 0.879 pV |
+| Varactor under AC drive | 1,965.40 µs/step | 11.06 µs/step | 177.6× | 1.349 nV → 0.801 pV |
+| First-order RC response | 10.55 µs/step | 2.53 µs/step | 4.18× | 1.395 V → 2.363 pV |
+
+```sh
+cargo bench --locked --bench execution -- --analog-protection
+cargo bench --locked --bench execution -- --analog-varactor
+cargo bench --locked --bench execution -- --analog-one-pole
+```
+
+## Alpha 1 reference measurements
+
+The following internal baseline used the public `v0.1.0-alpha.1` source on
+an Apple M1 Pro, macOS 27.2.1, and Rust 1.99.0. Each Logicraft timing is the
+median of nine optimized runs. The headless benchmarks time steady simulation
+separately from setup and omit UI drawing and wall-clock pacing.
+
+### Analog
 
 On supported topologies, **Hybrid** integrates the modeled response analytically, reduces nonlinear junctions to small load-line problems, and reuses factorizations across steps. The solver checks candidate solutions and falls back to numerical integration when the circuit or result requires it. [Solver design and supported cases](analog.md#hybrid-nonlinear-solving)
 
@@ -33,25 +155,23 @@ cargo bench --locked --bench execution -- --analog-one-pole
 cargo bench --locked --bench execution -- --analog-speed
 ```
 
-## Digital
+### Digital
 
 Dirty scheduling propagates changes through affected components and nets. The optional combinational plan evaluates eligible logic regions in dependency order. In the Alpha 1 measurement on the imported **Crazy Small CPU** example, the Dirty kernel replayed a settled clock edge in 1.32 µs versus 23.41 µs with Full Scan, an approximately 18× speedup. The Dirty worker reached 338 kHz in the separate unpaced run with snapshot sampling. [Digital kernels and benchmark](simulation-kernels.md#crazy-small-cpu)
 
-A headless run in Digital itself on the same host took 1.18 µs per settled edge. It used the installed Digital build `5e3e6e4` on OpenJDK 27.0.1.1. For each replay a fresh model was initialized, the clock output was set high and low for 729 cycles with one `Model.doStep()` call per edge, and an in-memory terminal checked that the result contained `6765`. The median uses nine runs after 30 JVM warm-up replays. The nine-run ranges were 1.16–1.99 µs for Digital and 1.31–1.42 µs for Logicraft Dirty. [Digital upstream](https://github.com/hneemann/Digital)
+The comparison at that checkpoint measured 1.18 µs per settled edge in Digital. It used the installed Digital build `5e3e6e4` on OpenJDK 27.0.1.1. For each replay a fresh model was initialized, the clock output was set high and low for 729 cycles with one `Model.doStep()` call per edge, and an in-memory terminal checked that the result contained `6765`. The median uses nine runs after 30 JVM warm-up replays. The nine-run ranges were 1.16–1.99 µs for Digital and 1.31–1.42 µs for Logicraft Dirty. [Digital upstream](https://github.com/hneemann/Digital)
 
 ```sh
 DIGITAL_EXAMPLES=/Applications/Digital/examples cargo bench --locked --bench execution -- --crazy-small-cpu
 ```
 
-The analog ratios compare Logicraft’s own solver modes. The same-circuit comparison with Digital covers the CPU replay above.
+## Earlier head-to-head checkpoints
 
-## Head-to-head development measurements
-
-The following runs used Apple M1 Pro, macOS 27.2.1, and Rust 1.99.0. The Logicraft development baseline is `fc58d35`. Comparisons time engine work without drawing or wall-clock pacing.
-
-### Digital vs. Logicraft
-
-The Dirty scheduler now resolves ordinary single-driver nets directly. Matching-width nets without pulls can take the sole driver's value as-is, and unchanged values skip scheduling a resolution. Publication still occurs after all evaluations for the delta. Shared buses, pulls, and width conflicts retain their general resolution rules.
+At development baseline `fc58d35` and the later direct-net optimization,
+these were the medians against Digital build `5e3e6e4` on OpenJDK 27.0.1.1.
+The CPU values are the median of three run medians. A subsequent comparison
+against Digital v0.31 measured 1.231 µs per edge for Digital and 1.103 µs for
+Logicraft Dirty.
 
 | Circuit and measured work | Digital | Logicraft baseline | Logicraft with direct net resolution |
 | --- | ---: | ---: | ---: |
@@ -60,26 +180,8 @@ The Dirty scheduler now resolves ordinary single-driver nets directly. Matching-
 | 16 chains of 31 inverters, one input toggles | 0.697 µs | — | 0.648 µs (Planned) |
 | 176 independent inverters, all inputs toggle | 2.970 µs | — | 10.384 µs (Planned) |
 
-Crazy Small CPU times are the median of three run medians, each based on nine replays. The Java runner uses Digital `5e3e6e4` and OpenJDK 27.0.1.1. Both replay the original example’s 729 clock cycles and check the terminal result `6765`. A separate set of three paired runs against Digital v0.31 used the byte-identical example and measured 1.231 µs per edge for Digital and 1.103 µs for Logicraft Dirty. [Digital v0.31](https://github.com/hneemann/Digital/releases/tag/v0.31)
-
-The chain tests check every output against the expected Boolean result before timing. Both engines change the same inputs, settle, and read every output for 4,096 updates per run. Digital uses prebound output values. Logicraft’s existing benchmark looks up each output by schematic coordinate, so this test includes that lookup cost. The headless harness runs each kernel directly. The equivalent app label for `Planned` is **Combinational plan**. [Simulation settings](user-guide.md#configure-simulation) · [Benchmark harness](../benches/execution.rs)
-
-```sh
-DIGITAL_EXAMPLES=/Applications/Digital/examples cargo bench --locked --bench execution -- --crazy-small-cpu
-cargo bench --locked --bench execution
-
-bench_classes=$(mktemp -d)
-digital_jar=/Applications/Digital/Digital.jar
-javac -cp "$digital_jar" -d "$bench_classes" benches/DigitalCpuBench.java benches/DigitalGateBench.java
-java -Djava.awt.headless=true -cp "$digital_jar:$bench_classes" DigitalCpuBench /Applications/Digital/examples/74xx/CrazySmallCPU.dig
-java -Djava.awt.headless=true -cp "$digital_jar:$bench_classes" DigitalGateBench
-```
-
-### CircuitJS1 vs. Logicraft
-
-The [waveform accuracy comparison](circuitjs-fidelity.md) shows where the same 5 µs timestep produces numerical ringing in CircuitJS1 and remains accurate with Logicraft Hybrid.
-
-These fixtures use the original CircuitJS1 example and its shipped Logicraft port. Both engines advance the fixture’s own fixed timestep for 131,072 accepted steps per sample. CircuitJS1 runs through its upstream headless harness with adaptive stepping disabled, using 2,048-step batches and computing wire currents once per batch. Logicraft advances its solver without recording scope traces or computing wire-current overlays. The median of nine timed samples excludes setup, loading, and terminal output. The comparison uses the pinned TypeScript engine under Node 26.13.1. [Upstream headless harness](https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/cxx/tools/simtrace.ts) · [CircuitJS1 waveform verification](analog.md#component-library-and-example-verification)
+The earlier CircuitJS1 throughput run used the same pinned engine and
+measurement protocol as the refreshed comparison.
 
 | Matched circuit | CircuitJS1 | Logicraft Trapezoidal | Logicraft Hybrid | CircuitJS1 time / Hybrid time |
 | --- | ---: | ---: | ---: | ---: |
@@ -87,12 +189,3 @@ These fixtures use the original CircuitJS1 example and its shipped Logicraft por
 | Half-wave rectifier | 967 ns/step | 514 ns/step | 328 ns/step | 2.9× |
 | Bridge rectifier with filter | 3,425 ns/step | 994 ns/step | 999 ns/step | 3.4× |
 | RLC band-pass filter | 1,264 ns/step | 158 ns/step | 115 ns/step | 11.0× |
-
-Use a writable CircuitJS1 checkout at `602b43ac2c3b17ca7afcd6a2649ead84bec6054f`.
-
-```sh
-circuitjs_checkout=/path/to/circuitjs1
-(cd "$circuitjs_checkout" && npm install --no-save --ignore-scripts tsx@4.22.3 @xmldom/xmldom lz-string)
-python3 benches/circuitjs-throughput.py "$circuitjs_checkout"
-cargo bench --locked --bench execution -- --circuitjs-throughput
-```

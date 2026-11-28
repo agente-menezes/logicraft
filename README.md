@@ -2,7 +2,7 @@
 
 Logicraft is a desktop schematic editor and simulator for learning, prototyping, and debugging circuits. Draw gates and buses, build a small computer around a MOS 6502, or study how a filter or amplifier responds to an input. Digital and analog projects share the editor and instrumentation, with a separate simulator for each circuit type.
 
-Logicraft is built for fast simulation and faithful waveforms. Its Hybrid analog solver uses closed-form updates on supported circuits to avoid numerical artifacts such as false ringing. On two benchmark circuits it ran **179–183× faster** than Logicraft’s Trapezoidal mode. The digital engine skips unchanged logic so you can run and inspect larger circuits without repeatedly evaluating the entire design.
+Logicraft is built for fast simulation and faithful waveforms. Its Hybrid analog solver uses closed-form updates on supported circuits to avoid numerical artifacts such as false ringing. On two benchmark circuits it ran **about 178× faster** than Logicraft’s Trapezoidal mode. The digital engine skips unchanged logic so you can run and inspect larger circuits without repeatedly evaluating the entire design.
 
 > **Public alpha.** Expect bugs, gaps in the component library, and changes to the UI and file format. Keep copies of original designs and verify imported circuits before relying on their results. Each circuit is digital or analog. Mixed-signal co-simulation is outside the alpha's scope.
 
@@ -29,11 +29,11 @@ For analog projects, open the toolbar’s **Solver** panel and select **Hybrid**
 
 | Analog benchmark | Trapezoidal | Hybrid | Speedup | Peak voltage error, Trapezoidal → Hybrid |
 | --- | ---: | ---: | ---: | ---: |
-| Spark-gap switching circuit | 767 µs/step | 4.20 µs/step | **183×** | 3.26 V → 0.88 pV |
-| Varactor under AC drive | 1,971 µs/step | 11.0 µs/step | **179×** | 1.35 nV → 0.80 pV |
-| First-order RC response | 10.5 µs/step | 2.43 µs/step | **4.3×** | 1.40 V → 2.36 pV |
+| Spark-gap switching circuit | 767 µs/step | 4.30 µs/step | **178.5×** | 3.26 V → 0.88 pV |
+| Varactor under AC drive | 1,965 µs/step | 11.06 µs/step | **177.6×** | 1.35 nV → 0.80 pV |
+| First-order RC response | 10.55 µs/step | 2.53 µs/step | **4.18×** | 1.40 V → 2.36 pV |
 
-These are headless comparisons of Logicraft solver modes on the same fixtures on Apple M1 Pro. The fixture references quantify solver error for the modeled circuit under the tested conditions. In a separate digital benchmark, Logicraft’s unpaced worker reached **338 kHz** on the imported Crazy Small CPU example. [Reproduction commands and head-to-head Digital result](docs/performance.md)
+These are headless comparisons of Logicraft solver modes on the same fixtures. In the Crazy Small CPU replay, Logicraft’s Changed signals kernel took **1.077 µs per settled edge** versus **1.164 µs** for Digital v0.31. The sample ranges overlapped. The separate Logicraft worker run reached a median of **409 kHz** with snapshot sampling. [Benchmark methodology and reproduction commands](docs/performance.md)
 
 ## Configurable device models
 
