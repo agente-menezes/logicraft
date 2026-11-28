@@ -268,7 +268,7 @@ impl Workbench {
                             },
                         );
                         if source != self.circuit.nodes[index] {
-                            self.edit(|circuit| circuit.set_node(index, source));
+                            self.edit_node(index, source);
                         }
                         if pulse {
                             self.pulse_clock(index);

@@ -1143,7 +1143,7 @@ impl Workbench {
             if draft.kind == Kind::Rectangle {
                 self.edit_rectangle(index, draft);
             } else {
-                self.edit(|circuit| circuit.set_node(index, draft));
+                self.edit_node(index, draft);
             }
             ui.ctx().request_repaint();
         }
@@ -1361,7 +1361,7 @@ impl Workbench {
                         .patched(start, &image)
                         .expect("validated memory range");
                     *stored = Some(Arc::new(patched));
-                    self.edit(|circuit| circuit.set_node(viewer.index, draft));
+                    self.edit_node(viewer.index, draft);
                     self.property = None;
                     viewer.revision = self.runtime.revision();
                 } else if let Some(scope) = self.view_scope() {

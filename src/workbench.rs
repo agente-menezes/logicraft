@@ -433,10 +433,22 @@ impl Workbench {
         let previous = self.circuit.clone();
         action(&mut self.circuit);
         if let Some(edit) = CircuitEdit::between(previous, &self.circuit) {
-            self.reconcile_module_tabs(&edit);
-            self.rebuild(true, preview);
-            self.record_edit(edit);
+            self.finish_edit(edit, preview);
         }
+    }
+
+    fn edit_node(&mut self, index: usize, replacement: Node) {
+        self.release_keyboard();
+        self.release_control();
+        if let Some(edit) = self.circuit.set_node_recorded(index, replacement) {
+            self.finish_edit(edit, None);
+        }
+    }
+
+    fn finish_edit(&mut self, edit: CircuitEdit, preview: Option<Arc<SimulationFrame>>) {
+        self.reconcile_module_tabs(&edit);
+        self.rebuild(true, preview);
+        self.record_edit(edit);
     }
 
     fn edit_rectangle(&mut self, index: usize, draft: Node) {

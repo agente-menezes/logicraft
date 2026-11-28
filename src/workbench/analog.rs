@@ -352,7 +352,7 @@ impl Workbench {
                         section(ui, "LIVE MEASUREMENTS");
                         inspector_card(ui, |ui| self.node_measurements(ui, index, &draft, part));
                         if draft != self.circuit.nodes[index] {
-                            self.edit(|circuit| circuit.set_node(index, draft));
+                            self.edit_node(index, draft);
                         }
                     }
                     Some(Selected::Wire(index)) => {

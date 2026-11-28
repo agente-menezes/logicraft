@@ -2534,7 +2534,7 @@ impl Circuit {
         }
     }
 
-    pub fn set_node(&mut self, index: usize, replacement: Node) {
+    fn node_wire_remap(&self, index: usize, replacement: &Node) -> HashMap<Point, Point> {
         let old = &self.nodes[index];
         let new_pins = replacement.pins();
         let mut remap = HashMap::new();
@@ -2562,6 +2562,15 @@ impl Circuit {
                 remap.insert(old_point, old.transform(pin.offset + Point(-GRID, 0)));
             }
         }
+        remap
+    }
+
+    fn replace_node(
+        &mut self,
+        index: usize,
+        replacement: Node,
+        remap: &HashMap<Point, Point>,
+    ) -> Node {
         if !remap.is_empty() {
             for Wire(a, b) in &mut self.wires {
                 *a = remap.get(a).copied().unwrap_or(*a);
@@ -2569,7 +2578,29 @@ impl Circuit {
             }
             self.wires.retain(|w| w.0 != w.1);
         }
-        self.nodes[index] = replacement;
+        std::mem::replace(&mut self.nodes[index], replacement)
+    }
+
+    pub fn set_node(&mut self, index: usize, replacement: Node) {
+        let remap = self.node_wire_remap(index, &replacement);
+        self.replace_node(index, replacement, &remap);
+    }
+
+    pub(crate) fn set_node_recorded(
+        &mut self,
+        index: usize,
+        replacement: Node,
+    ) -> Option<CircuitEdit> {
+        if self.nodes[index] == replacement {
+            return None;
+        }
+        let remap = self.node_wire_remap(index, &replacement);
+        let wires = (!remap.is_empty()).then(|| self.wires.clone());
+        let previous = self.replace_node(index, replacement, &remap);
+        Some(CircuitEdit {
+            wires: wires.and_then(|wires| Splice::between(wires, &self.wires)),
+            ..CircuitEdit::node(index, previous)
+        })
     }
 
     pub fn move_node(&mut self, index: usize, pos: Point, rotation: u8) {
