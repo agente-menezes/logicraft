@@ -1,5 +1,5 @@
 //! Shared editor widgets and layouts.
-use crate::analog::format_quantity;
+use crate::analog::{SI_PREFIXES, format_quantity};
 use crate::paint::{
     BG, BORDER, DIM, Icon, MINT, MINT_BG, MUTED, PANEL, SURFACE, TEXT, icon, label,
 };
@@ -214,6 +214,25 @@ pub(crate) fn bar_button_sized(
     response.on_hover_text(tip)
 }
 
+fn si_unit(unit: &str) -> Option<(f64, &str)> {
+    Some(match unit {
+        "mA" => (1e-3, "A"),
+        "µF" => (1e-6, "F"),
+        "pF" => (1e-12, "F"),
+        "mH" => (1e-3, "H"),
+        "ms" => (1e-3, "s"),
+        "µs" => (1e-6, "s"),
+        "nm" => (1e-9, "m"),
+        "V/µs" => (1e6, "V/s"),
+        "V/ns" => (1e9, "V/s"),
+        "lux" => (1.0, "lx"),
+        "A" | "V" | "Ω" | "F" | "H" | "Hz" | "W" | "s" | "Ah" | "A/V" | "A/V²" | "V/V" => {
+            (1.0, unit)
+        }
+        _ => return None,
+    })
+}
+
 fn property_value(value: f64, unit: &str, editing: bool) -> String {
     if editing {
         // Editing uses the field's original unit and round-trippable precision.
@@ -228,46 +247,38 @@ fn property_value(value: f64, unit: &str, editing: bool) -> String {
             format!("{number} {unit}")
         };
     }
-    let (scale, base) = match unit {
-        "mA" => (1e-3, "A"),
-        "µF" => (1e-6, "F"),
-        "pF" => (1e-12, "F"),
-        "mH" => (1e-3, "H"),
-        "ms" => (1e-3, "s"),
-        "µs" => (1e-6, "s"),
-        "nm" => (1e-9, "m"),
-        "V/µs" => (1e6, "V/s"),
-        "V/ns" => (1e9, "V/s"),
-        "lux" => (1.0, "lx"),
-        "A" | "V" | "Ω" | "F" | "H" | "Hz" | "W" | "s" | "Ah" | "A/V" | "A/V²" => (1.0, unit),
-        _ => {
-            let value = if value == 0.0 { 0.0 } else { value };
-            let formatted = if value != 0.0 && value.abs() < 0.005 {
-                format!("{value:.2e}")
-            } else {
-                format!("{value:.2}")
-            };
-            return if unit.is_empty() {
-                formatted
-            } else {
-                format!("{formatted} {unit}")
-            };
-        }
+    if let Some((scale, base)) = si_unit(unit) {
+        return format_quantity(value * scale, base);
+    }
+    let value = if value == 0.0 { 0.0 } else { value };
+    let formatted = if value != 0.0 && value.abs() < 0.005 {
+        format!("{value:.2e}")
+    } else {
+        format!("{value:.2}")
     };
-    format_quantity(value * scale, base)
+    if unit.is_empty() {
+        formatted
+    } else {
+        format!("{formatted} {unit}")
+    }
 }
 
 fn parse_property_value(text: &str, unit: &str) -> Option<f64> {
-    let text = text.trim();
-    text.strip_suffix(unit)
-        .unwrap_or(text)
+    let text: String = text
         .chars()
         .filter(|c| !c.is_whitespace())
         .map(|c| if c == '−' { '-' } else { c })
-        .collect::<String>()
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
+        .collect();
+    let parse = |number: &str| number.parse::<f64>().ok().filter(|value| value.is_finite());
+    if let Some(value) = parse(text.strip_suffix(unit).unwrap_or(&text)) {
+        return Some(value);
+    }
+    let (scale, base) = si_unit(unit)?;
+    let number = text.strip_suffix(base)?;
+    SI_PREFIXES.into_iter().find_map(|(factor, prefix)| {
+        let value = parse(number.strip_suffix(prefix)?)? * (factor / scale);
+        value.is_finite().then_some(value)
+    })
 }
 
 pub(crate) fn quantity_drag<'a>(
@@ -290,7 +301,7 @@ pub(crate) fn quantity_drag<'a>(
     let hint = if unit.is_empty() {
         "Drag to adjust or click to type a value.".into()
     } else {
-        format!("Drag to adjust or click to type a value in {unit}.")
+        format!("Drag to adjust or click to type a value. With no unit, uses {unit}.")
     };
     response.on_hover_text(format!("{caption}\n{hint}"))
 }
@@ -541,6 +552,11 @@ mod tests {
     fn quantity_fields_keep_si_display_and_exact_edit_values() {
         assert_eq!(property_value(0.0, "mA", false), "0.00 A");
         assert_eq!(property_value(0.35, "mA", false), "350.00 µA");
+        assert_eq!(property_value(200_000.0, "V/V", false), "200.00 kV/V");
+        assert_eq!(parse_property_value("200.00 kV/V", "V/V"), Some(200_000.0));
+        assert_eq!(parse_property_value("500.00 kV/s", "V/µs"), Some(0.5));
+        assert_eq!(parse_property_value("0.50 V/µs", "V/µs"), Some(0.5));
+        assert_eq!(parse_property_value("500.00 kW", "V/µs"), None);
         let saturation = 1.7143528192808883e-7;
         assert_eq!(property_value(saturation, "A", false), "171.44 nA");
         assert_eq!(

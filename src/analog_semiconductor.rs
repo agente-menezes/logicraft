@@ -1,0 +1,1111 @@
+//! Configurable semiconductor settings and terminal equations.
+use std::ops::RangeInclusive;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Family {
+    Diode,
+    Bjt,
+    Mosfet,
+}
+
+impl Family {
+    pub fn presets(self) -> &'static [Preset] {
+        use Preset::*;
+        match self {
+            Self::Diode => &[Generic, N4148, Zener5V6],
+            Self::Bjt => &[Generic, N3904],
+            Self::Mosfet => &[Generic, Irlz44n],
+        }
+    }
+
+    pub fn base_parameters(self) -> &'static [Parameter] {
+        use Parameter::*;
+        match self {
+            Self::Diode => &[SaturationCurrent, Ideality],
+            Self::Bjt => &[SaturationCurrent, ForwardGain, ReverseGain],
+            Self::Mosfet => &[ChannelCoefficient, Threshold, ChannelLengthModulation],
+        }
+    }
+
+    pub fn effects(self) -> &'static [Effect] {
+        use Effect::*;
+        match self {
+            Self::Diode => &[
+                SeriesResistance,
+                Breakdown,
+                Capacitance,
+                Storage,
+                Temperature,
+                ReverseLeakage,
+            ],
+            Self::Bjt => &[GainRollOff, Capacitance, Storage, Temperature],
+            Self::Mosfet => &[
+                FittedChannel,
+                Capacitance,
+                BodyDiode,
+                BodyRecovery,
+                Temperature,
+            ],
+        }
+    }
+
+    fn all_parameters(self) -> impl Iterator<Item = Parameter> {
+        self.base_parameters()
+            .iter()
+            .copied()
+            .chain(
+                self.effects()
+                    .iter()
+                    .flat_map(move |effect| effect.parameters(self).iter().copied())
+                    .filter(|parameter| {
+                        !matches!(
+                            parameter,
+                            Parameter::GateSourceOffCapacitance | Parameter::BodyResistance
+                        )
+                    }),
+            )
+            .chain(
+                if self == Self::Mosfet {
+                    &[
+                        Parameter::GateSourceOffCapacitance,
+                        Parameter::BodyResistance,
+                    ][..]
+                } else {
+                    &[]
+                }
+                .iter()
+                .copied(),
+            )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Preset {
+    Generic,
+    N4148,
+    Zener5V6,
+    N3904,
+    Irlz44n,
+}
+
+impl Preset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Generic => "Generic",
+            Self::N4148 => "1N4148",
+            Self::Zener5V6 => "5.6 V Zener",
+            Self::N3904 => "2N3904",
+            Self::Irlz44n => "IRLZ44N",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Effect {
+    SeriesResistance,
+    Breakdown,
+    GainRollOff,
+    FittedChannel,
+    Capacitance,
+    Storage,
+    BodyDiode,
+    BodyRecovery,
+    Temperature,
+    ReverseLeakage,
+}
+
+impl Effect {
+    fn mask(self) -> u16 {
+        1 << self as u8
+    }
+
+    pub fn label(self, family: Family) -> &'static str {
+        match self {
+            Self::SeriesResistance => "Series resistance",
+            Self::Breakdown => "Reverse breakdown",
+            Self::GainRollOff => "Current-dependent gain",
+            Self::FittedChannel => "Fitted channel response",
+            Self::Capacitance => match family {
+                Family::Diode => "Junction capacitance",
+                Family::Bjt => "Terminal capacitances",
+                Family::Mosfet => "Voltage-dependent charge",
+            },
+            Self::Storage => "Stored charge",
+            Self::BodyDiode => "Body diode",
+            Self::BodyRecovery => "Body-diode recovery",
+            Self::Temperature => "Temperature dependence",
+            Self::ReverseLeakage => "Voltage-dependent leakage",
+        }
+    }
+
+    pub fn parameters(self, family: Family) -> &'static [Parameter] {
+        use Parameter::*;
+        match (self, family) {
+            (Self::SeriesResistance, Family::Diode) => &[Resistance],
+            (Self::Breakdown, Family::Diode) => &[BreakdownVoltage, BreakdownCurrent],
+            (Self::GainRollOff, Family::Bjt) => &[LowGainKnee, HighGainKnee],
+            (Self::FittedChannel, Family::Mosfet) => &[VelocityFactor, DrainResistance],
+            (Self::Capacitance, Family::Diode) => {
+                &[JunctionCapacitance, JunctionPotential, Grading]
+            }
+            (Self::Capacitance, Family::Bjt) => &[BaseEmitterCapacitance, BaseCollectorCapacitance],
+            (Self::Capacitance, Family::Mosfet) => &[
+                GateSourceCapacitance,
+                GateSourceOffCapacitance,
+                GateDrainCapacitance,
+                DrainSourceCapacitance,
+                MillerVoltage,
+            ],
+            (Self::Storage, Family::Diode) | (Self::BodyRecovery, Family::Mosfet) => &[TransitTime],
+            (Self::Storage, Family::Bjt) => &[TransitTime, ReverseTransitTime],
+            (Self::BodyDiode, Family::Mosfet) => &[SaturationCurrent, Ideality, BodyResistance],
+            (Self::Temperature, Family::Mosfet) => {
+                &[JunctionTemperature, ThresholdTempco, ResistanceTempco]
+            }
+            (Self::Temperature, Family::Diode) => &[JunctionTemperature, TemperatureActivation],
+            (Self::Temperature, Family::Bjt) => &[JunctionTemperature, GainTempco],
+            (Self::ReverseLeakage, Family::Diode) => &[ReverseLeakageAt20, LeakagePower],
+            _ => &[],
+        }
+    }
+}
+
+macro_rules! parameters {
+    ($( $name:ident => ($label:literal, $unit:literal, $default:expr, $min:expr, $max:expr) ),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum Parameter { $( $name ),+ }
+        impl Parameter {
+            pub fn label(self) -> &'static str { match self { $( Self::$name => $label ),+ } }
+            pub fn unit(self) -> &'static str { match self { $( Self::$name => $unit ),+ } }
+            pub fn range(self) -> RangeInclusive<f64> { match self { $( Self::$name => $min..=$max ),+ } }
+            fn default_value(self) -> f64 { match self { $( Self::$name => $default ),+ } }
+        }
+    };
+}
+
+parameters! {
+    SaturationCurrent => ("Saturation current", "A", 1.7143528192808883e-7, 1e-24, 1e-2),
+    Ideality => ("Ideality factor", "", 2.0, 0.5, 12.0),
+    Resistance => ("Series resistance", "Ω", 0.0, 0.0, 1e6),
+    BreakdownVoltage => ("Breakdown voltage", "V", 5.6, 0.1, 1e4),
+    BreakdownCurrent => ("Breakdown test current", "A", 0.005, 1e-12, 100.0),
+    JunctionCapacitance => ("Zero-bias capacitance", "F", 4e-12, 0.0, 1e-2),
+    JunctionPotential => ("Junction potential", "V", 0.7, 0.05, 10.0),
+    Grading => ("Junction grading", "", 0.5, 0.0, 0.95),
+    TransitTime => ("Forward transit time", "s", 4e-9, 0.0, 1.0),
+    ReverseTransitTime => ("Reverse transit time", "s", 100e-9, 0.0, 1.0),
+    JunctionTemperature => ("Junction temperature", "°C", 25.0, -100.0, 250.0),
+    TemperatureActivation => ("Saturation activation energy", "eV", 1.11, 0.0, 3.0),
+    GainTempco => ("Gain temperature coefficient", "1/°C", 0.0, -0.03, 0.03),
+    ReverseLeakageAt20 => ("Additional leakage at 20 V", "A", 0.0, 0.0, 0.1),
+    LeakagePower => ("Leakage voltage exponent", "", 0.5, 0.05, 2.0),
+    ForwardGain => ("Forward current gain", "", 100.0, 1.0, 1e4),
+    ReverseGain => ("Reverse current gain", "", 1.0, 0.1, 1e4),
+    LowGainKnee => ("Low-current gain knee", "A", 50e-6, 0.0, 100.0),
+    HighGainKnee => ("High-current gain knee", "A", 0.08, 1e-9, 1e4),
+    BaseEmitterCapacitance => ("Base-emitter capacitance", "F", 8e-12, 0.0, 1e-2),
+    BaseCollectorCapacitance => ("Base-collector capacitance", "F", 4e-12, 0.0, 1e-2),
+    ChannelCoefficient => ("Channel coefficient", "A/V²", 0.02, 1e-9, 1e4),
+    Threshold => ("Threshold magnitude", "V", 1.5, 0.05, 100.0),
+    ChannelLengthModulation => ("Channel-length modulation", "1/V", 0.0, 0.0, 10.0),
+    VelocityFactor => ("Channel compression", "1/V", 0.0, 0.0, 100.0),
+    DrainResistance => ("Drain resistance", "Ω", 0.0, 0.0, 1e6),
+    GateSourceCapacitance => ("On-state gate-source capacitance", "F", 1.2e-9, 0.0, 1e-2),
+    GateSourceOffCapacitance => ("Off-state gate-source capacitance", "F", 1.2e-9, 0.0, 1e-2),
+    GateDrainCapacitance => ("Miller capacitance scale", "F", 1.0e-9, 0.0, 1e-2),
+    DrainSourceCapacitance => ("Drain-source capacitance", "F", 450e-12, 0.0, 1e-2),
+    MillerVoltage => ("Capacitance voltage scale", "V", 1.0, 0.01, 1000.0),
+    BodyResistance => ("Body-diode series resistance", "Ω", 0.0, 0.0, 1e6),
+    ThresholdTempco => ("Threshold coefficient", "V/°C", -0.002, -0.1, 0.1),
+    ResistanceTempco => ("Resistance coefficient", "1/°C", 0.007, 0.0, 0.1),
+}
+
+const PARAMETER_CAPACITY: usize = 18;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Settings {
+    family: Family,
+    values: [u64; PARAMETER_CAPACITY],
+    effects: u16,
+    source: u8,
+    revision: u16,
+    custom: bool,
+    negative: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Encoding {
+    pub source: u8,
+    pub revision: u16,
+    pub effects: u16,
+    pub custom: bool,
+    pub negative: bool,
+    pub values: Vec<f64>,
+}
+
+impl Settings {
+    pub fn new(family: Family) -> Self {
+        Self::from_preset(family, Preset::Generic).unwrap()
+    }
+
+    pub fn from_preset(family: Family, preset: Preset) -> Option<Self> {
+        if !family.presets().contains(&preset) {
+            return None;
+        }
+        let mut settings = Self {
+            family,
+            values: [0; PARAMETER_CAPACITY],
+            effects: 0,
+            source: preset as u8,
+            revision: 1,
+            custom: false,
+            negative: false,
+        };
+        for (slot, parameter) in settings.values.iter_mut().zip(family.all_parameters()) {
+            *slot = parameter.default_value().to_bits();
+        }
+        use Effect::*;
+        use Parameter::*;
+        if family == Family::Bjt {
+            settings.set_value(SaturationCurrent, 1e-13).unwrap();
+        }
+        if family == Family::Mosfet {
+            settings.set_enabled(BodyDiode, true);
+        }
+        let (effects, edits): (&[Effect], &[(Parameter, f64)]) = match preset {
+            Preset::Generic => (&[], &[]),
+            Preset::N4148 => (
+                &[
+                    SeriesResistance,
+                    Breakdown,
+                    Capacitance,
+                    Storage,
+                    Temperature,
+                    ReverseLeakage,
+                ],
+                &[
+                    (SaturationCurrent, 5.35e-9),
+                    (Ideality, 1.936),
+                    (Resistance, 0.345),
+                    (BreakdownVoltage, 100.0),
+                    (BreakdownCurrent, 100e-6),
+                    (TemperatureActivation, 1.0),
+                    (ReverseLeakageAt20, 4.15e-9),
+                    (TransitTime, 4e-9),
+                ],
+            ),
+            Preset::Zener5V6 => (&[Breakdown], &[]),
+            Preset::N3904 => (
+                &[GainRollOff, Capacitance, Storage, Temperature],
+                &[
+                    (SaturationCurrent, 6.7e-15),
+                    (ForwardGain, 232.0),
+                    (ReverseGain, 4.0),
+                    (LowGainKnee, 0.3e-6),
+                    (HighGainKnee, 0.205),
+                    (GainTempco, 0.0063),
+                    (BaseEmitterCapacitance, 4.7e-12),
+                    (BaseCollectorCapacitance, 3.5e-12),
+                    (TransitTime, 350e-12),
+                    (ReverseTransitTime, 55e-9),
+                ],
+            ),
+            Preset::Irlz44n => (
+                &[FittedChannel, Capacitance, BodyRecovery, Temperature],
+                &[
+                    (ChannelCoefficient, 48.12),
+                    (Threshold, 2.0),
+                    (VelocityFactor, 0.4115),
+                    (DrainResistance, 0.0173),
+                    (GateSourceCapacitance, 4.98e-9),
+                    (GateSourceOffCapacitance, 1.39e-9),
+                    (GateDrainCapacitance, 0.973e-9),
+                    (MillerVoltage, 2.82),
+                    (SaturationCurrent, 10.7e-6),
+                    (Ideality, 2.22),
+                    (BodyResistance, 0.00661),
+                    (ResistanceTempco, 0.008),
+                    (TransitTime, 65e-9),
+                ],
+            ),
+        };
+        for &(parameter, value) in edits {
+            settings.set_value(parameter, value).unwrap();
+        }
+        for &effect in effects {
+            settings.set_enabled(effect, true);
+        }
+        settings.custom = false;
+        Some(settings)
+    }
+
+    pub fn family(self) -> Family {
+        self.family
+    }
+
+    pub fn source_preset(self) -> Option<Preset> {
+        self.family
+            .presets()
+            .iter()
+            .copied()
+            .find(|preset| *preset as u8 == self.source)
+    }
+
+    pub fn preset(self) -> Option<Preset> {
+        self.source_preset()
+            .filter(|&preset| !self.custom && Self::from_preset(self.family, preset) == Some(self))
+    }
+
+    pub fn reset_preset(&mut self) -> bool {
+        if let Some(settings) = self
+            .source_preset()
+            .and_then(|preset| Self::from_preset(self.family, preset))
+        {
+            *self = settings;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn negative(self) -> bool {
+        self.negative
+    }
+
+    pub fn set_negative(&mut self, negative: bool) {
+        if self.family != Family::Diode && self.negative != negative {
+            self.negative = negative;
+            self.custom = true;
+        }
+    }
+
+    pub fn enabled(self, effect: Effect) -> bool {
+        self.effects & effect.mask() != 0
+    }
+
+    pub fn set_enabled(&mut self, effect: Effect, enabled: bool) {
+        if !self.family.effects().contains(&effect) || self.enabled(effect) == enabled {
+            return;
+        }
+        self.effects ^= effect.mask();
+        if effect == Effect::BodyDiode && !enabled {
+            self.effects &= !Effect::BodyRecovery.mask();
+        }
+        if effect == Effect::BodyRecovery && enabled {
+            self.effects |= Effect::BodyDiode.mask();
+        }
+        self.custom = true;
+    }
+
+    pub fn disable_all(&mut self) {
+        if self.effects != 0 {
+            self.effects = 0;
+            self.custom = true;
+        }
+    }
+
+    pub fn value(self, parameter: Parameter) -> f64 {
+        self.family
+            .all_parameters()
+            .position(|field| field == parameter)
+            .map_or_else(
+                || parameter.default_value(),
+                |index| f64::from_bits(self.values[index]),
+            )
+    }
+
+    pub fn set_value(&mut self, parameter: Parameter, value: f64) -> Result<(), &'static str> {
+        let Some(index) = self
+            .family
+            .all_parameters()
+            .position(|field| field == parameter)
+        else {
+            return Err("The parameter does not apply to this device.");
+        };
+        if !parameter.range().contains(&value) {
+            return Err("The value is outside the model parameter range.");
+        }
+        let value = value.to_bits();
+        if self.values[index] != value {
+            self.values[index] = value;
+            self.custom = true;
+        }
+        Ok(())
+    }
+
+    pub fn encoding(self) -> Encoding {
+        Encoding {
+            source: self.source,
+            revision: self.revision,
+            effects: self.effects,
+            custom: self.custom,
+            negative: self.negative,
+            values: self
+                .family
+                .all_parameters()
+                .enumerate()
+                .map(|(index, _)| f64::from_bits(self.values[index]))
+                .collect(),
+        }
+    }
+
+    pub fn from_encoding(family: Family, encoding: Encoding) -> Option<Self> {
+        let mask = family
+            .effects()
+            .iter()
+            .fold(0, |mask, effect| mask | effect.mask());
+        let count = family.all_parameters().count();
+        let legacy_count = match family {
+            Family::Diode => count - 3,
+            Family::Bjt => count - 1,
+            Family::Mosfet => count - 2,
+        };
+        if encoding.revision == 0
+            || encoding.effects & !mask != 0
+            || (family == Family::Diode && encoding.negative)
+            || (encoding.effects & Effect::BodyRecovery.mask() != 0
+                && encoding.effects & Effect::BodyDiode.mask() == 0)
+            || ![count, legacy_count].contains(&encoding.values.len())
+            || (encoding.values.len() != count
+                && encoding.effects & Effect::ReverseLeakage.mask() != 0)
+        {
+            return None;
+        }
+        let mut settings = Self::new(family);
+        let previous_mosfet = family == Family::Mosfet && encoding.values.len() == legacy_count;
+        for (parameter, value) in family.all_parameters().zip(encoding.values) {
+            settings.set_value(parameter, value).ok()?;
+        }
+        if previous_mosfet {
+            settings
+                .set_value(
+                    Parameter::GateSourceOffCapacitance,
+                    settings.value(Parameter::GateSourceCapacitance),
+                )
+                .ok()?;
+        }
+        settings.effects = encoding.effects;
+        settings.source = encoding.source;
+        settings.revision = encoding.revision;
+        settings.custom = encoding.custom;
+        settings.negative = encoding.negative;
+        Some(settings)
+    }
+}
+
+use super::{THERMAL_VOLTAGE, exponential};
+
+const JUNCTION_LEAKAGE: f64 = 1e-12;
+const CHANNEL_LEAKAGE: f64 = 1e-8;
+
+/// Signed current or charge into each terminal and its derivatives with respect to terminal voltage.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Evaluation {
+    pub values: [f64; 3],
+    pub jacobian: [[f64; 3]; 3],
+}
+
+impl Evaluation {
+    fn transfer(&mut self, from: usize, to: usize, amount: f64, derivatives: [f64; 3]) {
+        self.values[from] += amount;
+        self.values[to] -= amount;
+        for (index, derivative) in derivatives.into_iter().enumerate() {
+            self.jacobian[from][index] += derivative;
+            self.jacobian[to][index] -= derivative;
+        }
+    }
+
+    fn junction(&mut self, from: usize, to: usize, (amount, derivative): (f64, f64)) {
+        let mut derivatives = [0.0; 3];
+        derivatives[from] = derivative;
+        derivatives[to] = -derivative;
+        self.transfer(from, to, amount, derivatives);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Model {
+    inner: Device,
+}
+
+#[derive(Clone, Debug)]
+enum Device {
+    Diode(Diode),
+    Bjt(Bjt),
+    Mosfet(Mosfet),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Junction {
+    saturation: f64,
+    scale: f64,
+}
+
+impl Junction {
+    fn current(self, voltage: f64) -> (f64, f64) {
+        exponential(voltage, self.saturation, self.scale)
+    }
+
+    fn diffusion_charge(self, voltage: f64, transit_time: f64) -> (f64, f64) {
+        if voltage <= 0.0 || transit_time == 0.0 {
+            return (0.0, 0.0);
+        }
+        let (current, slope) = self.current(voltage);
+        (current * transit_time, slope * transit_time)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Diode {
+    junction: Junction,
+    thermal: f64,
+    resistance: f64,
+    breakdown: Option<(f64, f64)>,
+    reverse_leakage: Option<(f64, f64)>,
+    depletion: Option<(f64, f64, f64)>,
+    transit_time: f64,
+}
+
+#[derive(Clone, Debug)]
+struct Bjt {
+    polarity: f64,
+    junction: Junction,
+    forward_gain: f64,
+    reverse_gain: f64,
+    gain_knees: Option<(f64, f64)>,
+    capacitances: [f64; 2],
+    transit_times: [f64; 2],
+}
+
+#[derive(Clone, Debug)]
+struct Mosfet {
+    polarity: f64,
+    coefficient: f64,
+    threshold: f64,
+    modulation: f64,
+    compression: f64,
+    drain_resistance: f64,
+    capacitances: [f64; 3],
+    gate_source_off: f64,
+    miller_voltage: f64,
+    body: Option<Junction>,
+    body_resistance: f64,
+    transit_time: f64,
+}
+
+impl Model {
+    pub fn new(settings: &Settings) -> Self {
+        use Effect::*;
+        use Parameter::*;
+        let value = |field| settings.value(field);
+        let enabled = |effect| settings.enabled(effect);
+        let active = |effect, field| if enabled(effect) { value(field) } else { 0.0 };
+        let delta = if enabled(Temperature) {
+            value(JunctionTemperature) - 25.0
+        } else {
+            0.0
+        };
+        let ratio = (298.15 + delta) / 298.15;
+        let thermal = THERMAL_VOLTAGE * ratio;
+        let activation = value(TemperatureActivation);
+        let junction = |ideality: f64| Junction {
+            saturation: value(SaturationCurrent)
+                * ratio.powi(3)
+                * (activation * (THERMAL_VOLTAGE.recip() - thermal.recip()) / ideality).exp(),
+            scale: thermal * ideality,
+        };
+        let polarity = if settings.negative() { -1.0 } else { 1.0 };
+        let inner = match settings.family() {
+            Family::Diode => Device::Diode(Diode {
+                junction: junction(value(Ideality)),
+                thermal,
+                resistance: active(SeriesResistance, Resistance),
+                breakdown: enabled(Breakdown)
+                    .then(|| (value(BreakdownVoltage), value(BreakdownCurrent))),
+                reverse_leakage: enabled(ReverseLeakage).then(|| {
+                    let power = value(LeakagePower);
+                    let temperature_scale =
+                        (0.60 * (THERMAL_VOLTAGE.recip() - thermal.recip())).exp();
+                    (
+                        temperature_scale * value(ReverseLeakageAt20)
+                            / (21.0_f64.powf(power) - 1.0),
+                        power,
+                    )
+                }),
+                depletion: enabled(Capacitance).then(|| {
+                    (
+                        value(JunctionCapacitance),
+                        value(JunctionPotential),
+                        value(Grading),
+                    )
+                }),
+                transit_time: active(Storage, TransitTime),
+            }),
+            Family::Bjt => Device::Bjt(Bjt {
+                polarity,
+                junction: junction(1.0),
+                forward_gain: value(ForwardGain) * delta.mul_add(value(GainTempco), 1.0).max(0.05),
+                reverse_gain: value(ReverseGain),
+                gain_knees: enabled(GainRollOff).then(|| (value(LowGainKnee), value(HighGainKnee))),
+                capacitances: [BaseEmitterCapacitance, BaseCollectorCapacitance]
+                    .map(|field| active(Capacitance, field)),
+                transit_times: [TransitTime, ReverseTransitTime]
+                    .map(|field| active(Storage, field)),
+            }),
+            Family::Mosfet => {
+                let resistance_scale = delta.mul_add(value(ResistanceTempco), 1.0).max(0.05);
+                Device::Mosfet(Mosfet {
+                    polarity,
+                    coefficient: value(ChannelCoefficient) / resistance_scale,
+                    threshold: delta
+                        .mul_add(value(ThresholdTempco), value(Threshold))
+                        .max(0.01),
+                    modulation: value(ChannelLengthModulation),
+                    compression: active(FittedChannel, VelocityFactor),
+                    drain_resistance: active(FittedChannel, DrainResistance) * resistance_scale,
+                    capacitances: [
+                        GateSourceCapacitance,
+                        GateDrainCapacitance,
+                        DrainSourceCapacitance,
+                    ]
+                    .map(|field| active(Capacitance, field)),
+                    gate_source_off: active(Capacitance, GateSourceOffCapacitance),
+                    miller_voltage: value(MillerVoltage),
+                    body: enabled(BodyDiode).then(|| junction(value(Ideality))),
+                    body_resistance: value(BodyResistance),
+                    transit_time: active(BodyRecovery, TransitTime),
+                })
+            }
+        };
+        Self { inner }
+    }
+
+    pub fn dc(&self, voltages: [f64; 3]) -> Evaluation {
+        match &self.inner {
+            Device::Diode(diode) => diode.dc(voltages[0] - voltages[1]),
+            Device::Bjt(bjt) => bjt.dc(voltages),
+            Device::Mosfet(mosfet) => mosfet.dc(voltages),
+        }
+    }
+
+    pub fn charge(&self, voltages: [f64; 3]) -> Evaluation {
+        match &self.inner {
+            Device::Diode(diode) => diode.charge(voltages[0] - voltages[1]),
+            Device::Bjt(bjt) => bjt.charge(voltages),
+            Device::Mosfet(mosfet) => mosfet.charge(voltages),
+        }
+    }
+
+    pub fn has_charge(&self) -> bool {
+        match &self.inner {
+            Device::Diode(diode) => {
+                diode.depletion.is_some_and(|(c, _, _)| c > 0.0) || diode.transit_time > 0.0
+            }
+            Device::Bjt(bjt) => bjt.capacitances != [0.0; 2] || bjt.transit_times != [0.0; 2],
+            Device::Mosfet(mosfet) => {
+                mosfet.capacitances != [0.0; 3]
+                    || mosfet.gate_source_off > 0.0
+                    || mosfet.transit_time > 0.0
+            }
+        }
+    }
+}
+
+// The internal voltage of a monotone current law in series with a resistance.
+// Bracketing preserves a valid iterate across a junction or channel knee.
+fn series_voltage(voltage: f64, resistance: f64, law: impl Fn(f64) -> (f64, f64)) -> f64 {
+    if resistance == 0.0 || voltage == 0.0 {
+        return voltage;
+    }
+    let mut low = voltage.min(0.0);
+    let mut high = voltage.max(0.0);
+    let mut inner = voltage.clamp(-1.0, 1.0);
+    for _ in 0..80 {
+        let (current, slope) = law(inner);
+        let residual = resistance.mul_add(current, inner - voltage);
+        if residual.abs() <= 8.0 * f64::EPSILON * voltage.abs().max(1.0) {
+            break;
+        }
+        if residual > 0.0 {
+            high = inner;
+        } else {
+            low = inner;
+        }
+        let next = inner - residual / resistance.mul_add(slope, 1.0);
+        let midpoint = low.midpoint(high);
+        let guarded = next > low && next < high && (next - inner).abs() < 0.75 * (high - low);
+        let next = if guarded { next } else { midpoint };
+        if next == inner {
+            break;
+        }
+        inner = next;
+    }
+    inner
+}
+
+impl Diode {
+    fn law(&self, voltage: f64) -> (f64, f64) {
+        let (mut current, mut slope) = self.junction.current(voltage);
+        if let Some((amplitude, power)) = self.reverse_leakage.filter(|_| voltage < 0.0) {
+            current -= amplitude * ((1.0 - voltage).powf(power) - 1.0);
+            slope += amplitude * power * (1.0 - voltage).powf(power - 1.0);
+        }
+        if let Some((breakdown, at_knee)) = self.breakdown.filter(|_| voltage < 0.0) {
+            let amplitude = (at_knee + self.junction.current(-breakdown).0).max(0.0);
+            let idle = (-breakdown / self.thermal).exp();
+            let avalanche = ((-voltage - breakdown) / self.thermal).min(80.0).exp();
+            current -= amplitude * (avalanche - idle);
+            slope += amplitude * avalanche / self.thermal;
+        }
+        (current, slope)
+    }
+
+    fn junction_voltage(&self, terminal_voltage: f64) -> (f64, f64, f64) {
+        let voltage = series_voltage(terminal_voltage, self.resistance, |v| self.law(v));
+        let (current, slope) = self.law(voltage);
+        (voltage, current, slope)
+    }
+
+    fn dc(&self, terminal_voltage: f64) -> Evaluation {
+        let (_, current, slope) = self.junction_voltage(terminal_voltage);
+        let mut eval = Evaluation::default();
+        eval.junction(0, 1, (current, slope / self.resistance.mul_add(slope, 1.0)));
+        eval
+    }
+
+    fn charge(&self, terminal_voltage: f64) -> Evaluation {
+        let mut eval = Evaluation::default();
+        if self.depletion.is_none() && self.transit_time == 0.0 {
+            return eval;
+        }
+        let (voltage, _, slope) = self.junction_voltage(terminal_voltage);
+        let (diffusion, diffusion_slope) =
+            self.junction.diffusion_charge(voltage, self.transit_time);
+        let (depletion, depletion_slope) =
+            self.depletion.map_or((0.0, 0.0), |(c, potential, m)| {
+                depletion_charge(voltage, c, potential, m)
+            });
+        eval.junction(
+            0,
+            1,
+            (
+                diffusion + depletion,
+                (diffusion_slope + depletion_slope) / self.resistance.mul_add(slope, 1.0),
+            ),
+        );
+        eval
+    }
+}
+
+fn depletion_charge(voltage: f64, capacitance: f64, potential: f64, grading: f64) -> (f64, f64) {
+    let junction_voltage = voltage.min(0.5 * potential);
+    let exponent = (-junction_voltage / potential).ln_1p();
+    let slope = capacitance * (-grading * exponent).exp();
+    let charge = -capacitance * potential * ((1.0 - grading) * exponent).exp_m1() / (1.0 - grading);
+    (slope.mul_add(voltage - junction_voltage, charge), slope)
+}
+
+impl Bjt {
+    fn dc(&self, voltages: [f64; 3]) -> Evaluation {
+        let p = self.polarity;
+        let junction = |terminal| {
+            let v = p * (voltages[0] - voltages[terminal]);
+            let (current, slope) = if v > -5.0 * self.junction.scale {
+                self.junction.current(v)
+            } else {
+                (-self.junction.saturation, -self.junction.saturation / v)
+            };
+            (
+                v.mul_add(JUNCTION_LEAKAGE, current),
+                slope + JUNCTION_LEAKAGE,
+            )
+        };
+        let (forward, gf) = junction(2);
+        let (reverse, gr) = junction(1);
+        let (base_forward, base_slope) =
+            if let Some((low, high)) = self.gain_knees.filter(|_| forward > 0.0) {
+                let soft_floor = (0.1 * low).max(1e-24);
+                let ratio = low / (forward + soft_floor);
+                (
+                    forward * (1.0 + forward / high + ratio) / self.forward_gain,
+                    gf * (1.0 + 2.0 * forward / high + ratio * soft_floor / (forward + soft_floor))
+                        / self.forward_gain,
+                )
+            } else {
+                (forward / self.forward_gain, gf / self.forward_gain)
+            };
+        let mut eval = Evaluation::default();
+        eval.junction(0, 2, (p * base_forward, base_slope));
+        eval.junction(
+            0,
+            1,
+            (p * reverse / self.reverse_gain, gr / self.reverse_gain),
+        );
+        eval.transfer(1, 2, p * (forward - reverse), [gf - gr, gr, -gf]);
+        eval
+    }
+
+    fn charge(&self, voltages: [f64; 3]) -> Evaluation {
+        let mut eval = Evaluation::default();
+        for (index, terminal) in [2, 1].into_iter().enumerate() {
+            let voltage = self.polarity * (voltages[0] - voltages[terminal]);
+            let (depletion, c) = depletion_charge(voltage, self.capacitances[index], 0.75, 0.4);
+            let (diffusion, cd) = self
+                .junction
+                .diffusion_charge(voltage, self.transit_times[index]);
+            eval.junction(
+                0,
+                terminal,
+                (self.polarity * (depletion + diffusion), c + cd),
+            );
+        }
+        eval
+    }
+}
+
+impl Mosfet {
+    fn channel(&self, gate: f64, drain: f64) -> (f64, f64, f64) {
+        if gate <= 0.0 {
+            return (drain * CHANNEL_LEAKAGE, 0.0, CHANNEL_LEAKAGE);
+        }
+        let denominator = self.compression.mul_add(gate, 1.0);
+        let saturation = gate / denominator;
+        let modulation = self.modulation.mul_add(drain, 1.0);
+        let coefficient = self.coefficient;
+        if drain < saturation {
+            let intrinsic = coefficient * drain * (gate - 0.5 * drain * denominator);
+            let gate_slope = coefficient * drain * (1.0 - 0.5 * drain * self.compression);
+            let drain_slope = coefficient * (gate - drain * denominator);
+            (
+                intrinsic * modulation,
+                gate_slope * modulation,
+                drain_slope * modulation + intrinsic * self.modulation,
+            )
+        } else {
+            let intrinsic = 0.5 * coefficient * gate * saturation;
+            let saturation_slope = denominator.recip().powi(2);
+            let gate_slope = 0.5 * coefficient * (saturation + gate * saturation_slope);
+            let channel = intrinsic * self.modulation;
+            let floor = (CHANNEL_LEAKAGE - channel).max(0.0);
+            let floor_derivative = if floor > 0.0 {
+                -gate_slope * self.modulation
+            } else {
+                0.0
+            };
+            (
+                intrinsic * modulation + (drain - saturation) * floor,
+                gate_slope * modulation + (drain - saturation) * floor_derivative
+                    - saturation_slope * floor,
+                channel + floor,
+            )
+        }
+    }
+
+    fn body_pins(&self) -> [usize; 2] {
+        if self.polarity > 0.0 { [2, 1] } else { [1, 2] }
+    }
+
+    fn body_junction(&self, diode: Junction, terminal_voltage: f64) -> (f64, f64) {
+        let voltage = series_voltage(terminal_voltage, self.body_resistance, |v| diode.current(v));
+        (voltage, diode.current(voltage).1)
+    }
+
+    fn dc(&self, voltages: [f64; 3]) -> Evaluation {
+        let p = self.polarity;
+        let (source, drain) = if p * (voltages[2] - voltages[1]) > 0.0 {
+            (1, 2)
+        } else {
+            (2, 1)
+        };
+        let gate = p * (voltages[0] - voltages[source]) - self.threshold;
+        let drain_voltage = p * (voltages[drain] - voltages[source]);
+        let internal = series_voltage(drain_voltage, self.drain_resistance, |voltage| {
+            let (current, _, slope) = self.channel(gate, voltage);
+            (current, slope)
+        });
+        let (current, gm, gd) = self.channel(gate, internal);
+        let divisor = self.drain_resistance.mul_add(gd, 1.0);
+        let mut jacobian = [gm / divisor, 0.0, 0.0];
+        jacobian[drain] = gd / divisor;
+        jacobian[source] = -jacobian[0] - jacobian[drain];
+        let mut eval = Evaluation::default();
+        eval.transfer(drain, source, p * current, jacobian);
+        if let Some(body) = self.body {
+            let [anode, cathode] = self.body_pins();
+            let (voltage, slope) = self.body_junction(body, voltages[anode] - voltages[cathode]);
+            eval.junction(
+                anode,
+                cathode,
+                (
+                    body.current(voltage).0,
+                    slope / self.body_resistance.mul_add(slope, 1.0),
+                ),
+            );
+        }
+        eval
+    }
+
+    fn charge(&self, voltages: [f64; 3]) -> Evaluation {
+        let [cgs, cgd, cds] = self.capacitances;
+        let mut eval = Evaluation::default();
+        let gate = voltages[0] - voltages[2];
+        let gate_voltage = gate.abs();
+        let knee = self.threshold + 1.0;
+        let ramp = |v: f64| 0.5 * (v + v.hypot(0.25));
+        let offset = gate_voltage - knee;
+        let delta = cgs - self.gate_source_off;
+        let charge = self.gate_source_off * gate_voltage + delta * (ramp(offset) - ramp(-knee));
+        let slope = self.gate_source_off + 0.5 * delta * (1.0 + offset / offset.hypot(0.25));
+        eval.junction(0, 2, (charge.copysign(gate), slope));
+        for ([from, to], capacitance) in [([0, 1], cgd), ([1, 2], cds)] {
+            let voltage = voltages[from] - voltages[to];
+            let scale = (1.0 + voltage.abs() / self.miller_voltage).sqrt();
+            eval.junction(
+                from,
+                to,
+                (
+                    2.0 * capacitance * voltage / (1.0 + scale),
+                    capacitance / scale,
+                ),
+            );
+        }
+        if let Some(body) = self.body.filter(|_| self.transit_time > 0.0) {
+            let [anode, cathode] = self.body_pins();
+            let (voltage, slope) = self.body_junction(body, voltages[anode] - voltages[cathode]);
+            let (charge, derivative) = body.diffusion_charge(voltage, self.transit_time);
+            eval.junction(
+                anode,
+                cathode,
+                (
+                    charge,
+                    derivative / self.body_resistance.mul_add(slope, 1.0),
+                ),
+            );
+        }
+        eval
+    }
+}
+
+#[path = "analog_semiconductor_preview.rs"]
+pub(crate) mod preview;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_settings_round_trip_and_disabled_controls_keep_values() {
+        for family in [Family::Diode, Family::Bjt, Family::Mosfet] {
+            for &preset in family.presets() {
+                let original = Settings::from_preset(family, preset).unwrap();
+                let mut settings = original;
+                assert_eq!(settings.preset(), Some(preset));
+                assert_eq!(
+                    Settings::from_encoding(family, settings.encoding()),
+                    Some(settings)
+                );
+                settings.disable_all();
+                assert!(
+                    family
+                        .effects()
+                        .iter()
+                        .all(|&effect| !settings.enabled(effect))
+                );
+                assert_eq!(original.encoding().values, settings.encoding().values);
+                assert_eq!(settings.source_preset(), Some(preset));
+                assert!(settings.reset_preset());
+                assert_eq!(settings, original);
+            }
+        }
+        let mut mosfet = Settings::new(Family::Mosfet);
+        mosfet.set_enabled(Effect::BodyRecovery, true);
+        assert!(mosfet.enabled(Effect::BodyDiode));
+        mosfet.set_enabled(Effect::BodyDiode, false);
+        assert!(!mosfet.enabled(Effect::BodyRecovery));
+    }
+
+    #[test]
+    fn terminal_models_conserve_charge_and_match_their_local_derivatives() {
+        for (family, preset, bias) in [
+            (Family::Diode, Preset::N4148, [0.64, 0.0, 0.0]),
+            (Family::Diode, Preset::Zener5V6, [-5.61, 0.0, 0.0]),
+            (Family::Bjt, Preset::N3904, [0.65, 2.0, 0.0]),
+            (Family::Bjt, Preset::N3904, [0.78, 0.08, 0.0]),
+            (Family::Mosfet, Preset::Irlz44n, [4.3, 0.5, 0.0]),
+            (Family::Mosfet, Preset::Irlz44n, [4.3, 8.0, 0.0]),
+            (Family::Mosfet, Preset::Irlz44n, [0.2, -0.5, 0.0]),
+        ] {
+            for negative in [false, true] {
+                let mut settings = Settings::from_preset(family, preset).unwrap();
+                settings.set_negative(negative);
+                let model = Model::new(&settings);
+                let bias = bias.map(|voltage| {
+                    if settings.negative() {
+                        -voltage
+                    } else {
+                        voltage
+                    }
+                });
+                for (evaluate, tolerance) in [
+                    (Model::dc as fn(&Model, [f64; 3]) -> Evaluation, 1e-9),
+                    (Model::charge, 1e-18),
+                ] {
+                    let eval = evaluate(&model, bias);
+                    let total_magnitude = eval.values.iter().map(|value| value.abs()).sum::<f64>();
+                    assert!(eval.values.iter().sum::<f64>().abs() <= total_magnitude * 1e-14);
+                    let shifted = evaluate(&model, bias.map(|v| v + 3.0));
+                    for terminal in 0..3 {
+                        assert!(
+                            (eval.values[terminal] - shifted.values[terminal]).abs()
+                                <= tolerance + eval.values[terminal].abs() * 1e-12
+                        );
+                        for column in 0..3 {
+                            let step = 1e-5;
+                            let eval_at = |delta: f64| {
+                                let mut volts = bias;
+                                volts[column] += delta;
+                                evaluate(&model, volts).values[terminal]
+                            };
+                            let numeric = (eval_at(step) - eval_at(-step)) / (2.0 * step);
+                            let analytic = eval.jacobian[terminal][column];
+                            assert!(
+                                (analytic - numeric).abs()
+                                    <= tolerance + analytic.abs().max(numeric.abs()) * 1e-5,
+                                "{family:?} {bias:?} {terminal}/{column}: {analytic} vs {numeric}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn named_fixtures_produce_finite_data_for_every_plot() {
+        for (family, preset) in [
+            (Family::Diode, Preset::N4148),
+            (Family::Bjt, Preset::N3904),
+            (Family::Mosfet, Preset::Irlz44n),
+        ] {
+            let settings = Settings::from_preset(family, preset).unwrap();
+            for &plot in preview::Plot::for_family(family) {
+                let curve = plot.evaluate(settings, plot.defaults());
+                assert_eq!(curve.status, None, "{preset:?} {plot:?}");
+                assert!(!curve.series.is_empty());
+                for series in curve.series {
+                    assert!(series.points.len() > 20, "{preset:?} {plot:?}");
+                    assert!(
+                        series
+                            .points
+                            .iter()
+                            .flatten()
+                            .all(|value| value.is_finite()),
+                        "{preset:?} {plot:?}"
+                    );
+                }
+            }
+        }
+    }
+}

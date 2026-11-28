@@ -1,5 +1,5 @@
 //! Additional CircuitJS component models built on the shared MNA stamps.
-use super::{Branch, Matrix, Part, Settings, current_agrees, difference, stamp_current};
+use super::{Branch, Matrix, Part, Settings, Stamp, current_agrees, difference, stamp_current};
 use std::f64::consts::TAU;
 
 pub(super) struct Line {
@@ -31,9 +31,17 @@ impl Line {
     }
 
     pub(super) fn stamp(&self, branch: &Branch, rhs: &mut [f64]) {
-        let [left, right] = self.waves[self.cursor];
-        stamp_current(rhs, branch.terminals, -right / branch.value);
-        stamp_current(rhs, branch.controls, -left / branch.value);
+        Self::stamp_incident(branch, rhs, self.incident());
+    }
+
+    pub(super) fn incident(&self) -> [f64; 2] {
+        let [from_left, from_right] = self.waves[self.cursor];
+        [from_right, from_left]
+    }
+
+    pub(super) fn stamp_incident(branch: &Branch, rhs: &mut [f64], [left, right]: [f64; 2]) {
+        stamp_current(rhs, branch.terminals, -left / branch.value);
+        stamp_current(rhs, branch.controls, -right / branch.value);
     }
 
     pub(super) fn finish(
@@ -89,19 +97,36 @@ struct Crystal {
     trapezoidal: bool,
 }
 
+pub(super) struct CrystalStorage {
+    pub parallel: f64,
+    pub series: f64,
+    pub inductance: f64,
+}
+
+pub(super) fn crystal_storage(
+    [parallel, series, inductance, ..]: [f64; super::parts::EXTRA_FIELDS],
+) -> CrystalStorage {
+    CrystalStorage {
+        parallel: parallel * 1e-12,
+        series: series * 1e-12,
+        inductance: inductance * 1e-3,
+    }
+}
+
 impl Crystal {
     fn new(
         resistor: f64,
-        [parallel, series, inductance, ..]: [f64; super::parts::EXTRA_FIELDS],
+        extra: [f64; super::parts::EXTRA_FIELDS],
         dt: f64,
         trapezoidal: bool,
     ) -> Self {
         let step = dt / if trapezoidal { 2.0 } else { 1.0 };
+        let storage = crystal_storage(extra);
         Self {
             resistor,
-            capacitor: step / (series * 1e-12),
-            inductor: inductance * 1e-3 / step,
-            shunt: parallel * 1e-12 / step,
+            capacitor: step / storage.series,
+            inductor: storage.inductance / step,
+            shunt: storage.parallel / step,
             trapezoidal,
         }
     }
@@ -236,6 +261,7 @@ impl Branch {
         matrix: &mut Matrix,
         connect: &mut impl FnMut([Option<usize>; 2]),
         settings: Settings,
+        clamp: bool,
     ) {
         match self.kind {
             Part::Cccs | Part::Ccvs => {
@@ -261,7 +287,7 @@ impl Branch {
                 connect(self.controls);
             }
             Part::Transformer => {
-                if self.extra[3] == 0.0 {
+                if !clamp && self.extra[3] == 0.0 {
                     self.stamp_transformer(matrix, settings);
                 }
                 connect(self.terminals);
@@ -271,8 +297,10 @@ impl Branch {
                 let windings = self.tapped_windings();
                 for (port, row) in windings.into_iter().zip(self.tapped_admittance(settings)) {
                     connect(port);
-                    for (control, g) in windings.into_iter().zip(row) {
-                        matrix.vccs(port, control, g);
+                    if !clamp {
+                        for (control, g) in windings.into_iter().zip(row) {
+                            matrix.vccs(port, control, g);
+                        }
                     }
                 }
             }
@@ -293,9 +321,9 @@ impl Branch {
                 }
                 connect(self.terminals);
             }
-            Part::Battery => {
+            Part::Battery if !clamp => {
                 let (resistance, _, _) = self.battery_companion(settings);
-                matrix.add(self.source, self.source, -(self.extra[0] + resistance));
+                matrix.add(self.source, self.source, -resistance);
             }
             Part::Lamp | Part::Fuse | Part::SparkGap | Part::Memristor | Part::Comparator => {
                 connect(self.terminals);
@@ -451,7 +479,7 @@ impl Branch {
 
     pub(super) fn stamp_changing_model(
         &self,
-        matrix: &mut Matrix,
+        matrix: &mut impl Stamp,
         rhs: &mut [f64],
         solution: &[f64],
         settings: Settings,
@@ -467,11 +495,7 @@ impl Branch {
                 matrix.conductance(self.terminals, self.conductance);
             }
             Part::Transformer if self.extra[3] > 0.0 => self.stamp_transformer(matrix, settings),
-            Part::Relay => {
-                for (port, g) in self.relay_pairs().into_iter().zip(self.relay_conductance()) {
-                    matrix.conductance(port, g);
-                }
-            }
+            Part::Relay => self.stamp_relay_contacts(matrix),
             Part::Comparator => {
                 matrix.conductance(self.terminals, self.comparator_conductance(solution))
             }
@@ -557,9 +581,7 @@ impl Branch {
                         0.0
                     };
                 self.state[1] = polar;
-                if self.value > 0.0 {
-                    self.state[0] = (self.state[0] + current * dt / (3600.0 * self.value)).min(1.0);
-                }
+                self.advance_battery_charge(current, dt);
                 current
             }
             Part::Transformer => {
@@ -692,6 +714,12 @@ impl Branch {
         )
     }
 
+    pub(super) fn advance_battery_charge(&mut self, current: f64, dt: f64) {
+        if self.value > 0.0 {
+            self.state[0] = (self.state[0] + current * dt / (3600.0 * self.value)).min(1.0);
+        }
+    }
+
     fn battery_companion(&self, settings: Settings) -> (f64, f64, f64) {
         let capacitor_g =
             (if settings.trapezoidal() { 2.0 } else { 1.0 }) * self.extra[2] / settings.step();
@@ -707,7 +735,7 @@ impl Branch {
         (resistance, history, capacitor_g)
     }
 
-    fn transformer_admittance(&self, settings: Settings) -> [f64; 3] {
+    pub(super) fn transformer_admittance(&self, settings: Settings) -> [f64; 3] {
         let [ratio, coupling, reversed, saturation, ..] = self.extra;
         let mut primary = self.value;
         let mut secondary = primary * ratio * ratio;
@@ -726,7 +754,7 @@ impl Branch {
         ]
     }
 
-    fn stamp_transformer(&self, matrix: &mut Matrix, settings: Settings) {
+    fn stamp_transformer(&self, matrix: &mut impl Stamp, settings: Settings) {
         let [a, b, d] = self.transformer_admittance(settings);
         matrix.conductance(self.terminals, a);
         matrix.vccs(self.terminals, self.controls, b);
@@ -734,11 +762,11 @@ impl Branch {
         matrix.conductance(self.controls, d);
     }
 
-    fn tapped_windings(&self) -> [[Option<usize>; 2]; 3] {
+    pub(super) fn tapped_windings(&self) -> [[Option<usize>; 2]; 3] {
         [self.terminals, self.controls, self.secondary.unwrap().0]
     }
 
-    fn tapped_admittance(&self, settings: Settings) -> [[f64; 3]; 3] {
+    pub(super) fn tapped_admittance(&self, settings: Settings) -> [[f64; 3]; 3] {
         let primary = self.value;
         let secondary = primary * (self.extra[0] / 2.0).powi(2);
         let k = self.extra[1];
@@ -783,6 +811,12 @@ impl Branch {
             0 => [on, 0.0],
             1 => [0.0, on],
             _ => [1e-6; 2],
+        }
+    }
+
+    pub(super) fn stamp_relay_contacts(&self, matrix: &mut impl Stamp) {
+        for (port, conductance) in self.relay_pairs().into_iter().zip(self.relay_conductance()) {
+            matrix.conductance(port, conductance);
         }
     }
 

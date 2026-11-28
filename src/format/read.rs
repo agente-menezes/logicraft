@@ -116,6 +116,56 @@ fn coordinate(value: &Value) -> Option<i32> {
         .map(|value| value as i32)
 }
 
+fn read_semiconductor(
+    map: Map<String, Value>,
+    owner: &str,
+    family: crate::analog::semiconductor::Family,
+) -> Result<crate::analog::semiconductor::Settings, String> {
+    use crate::analog::semiconductor::{Encoding, Settings};
+    let mut model = Members { map, owner };
+    if model.unsigned("version")? != Some(1) {
+        return model.fail("version", "1 for a semiconductor model");
+    }
+    let source = model
+        .unsigned("source")?
+        .and_then(|value| u8::try_from(value).ok());
+    let revision = model
+        .unsigned("revision")?
+        .and_then(|value| u16::try_from(value).ok());
+    let effects = model
+        .unsigned("effects")?
+        .and_then(|value| u16::try_from(value).ok());
+    let custom = model.boolean("custom")?;
+    let negative = model.boolean("negative")?;
+    let values = model.take("values").and_then(|value| {
+        value
+            .as_array()?
+            .iter()
+            .map(Value::as_f64)
+            .collect::<Option<Vec<_>>>()
+    });
+    let (Some(source), Some(revision), Some(effects), Some(custom), Some(negative), Some(values)) =
+        (source, revision, effects, custom, negative, values)
+    else {
+        return model.fail("semiconductor", "a complete semiconductor model");
+    };
+    let Some(settings) = Settings::from_encoding(
+        family,
+        Encoding {
+            source,
+            revision,
+            effects,
+            custom,
+            negative,
+            values,
+        },
+    ) else {
+        return model.fail("semiconductor", "a supported semiconductor model");
+    };
+    model.finish()?;
+    Ok(settings)
+}
+
 fn read_point(value: &Value) -> Option<Point> {
     match value.as_array()?.as_slice() {
         [x, y] => Some(Point(coordinate(x)?, coordinate(y)?)),
@@ -308,6 +358,13 @@ impl Scope<'_> {
         }
         flag!("mirrored", node.mirrored);
         if let Kind::Analog(part) = kind {
+            if let Some(family) = part.semiconductor_family()
+                && let Some(model) = members.object("semiconductor")?
+            {
+                let settings = read_semiconductor(model, &owner, family)?;
+                node.set_semiconductor_settings(settings)
+                    .map_err(str::to_owned)?;
+            }
             if let Some(value) = members.real("value")? {
                 node.analog.set_value(part, value);
             }
@@ -335,6 +392,83 @@ impl Scope<'_> {
                         node.analog.set_extra(part, slot, value);
                     }
                 }
+            }
+            if part == AnalogPart::ConfigurableOpAmp
+                && let Some(map) = members.object("opAmp")?
+            {
+                let mut model = Members { map, owner: &owner };
+                let read_u16 = |model: &mut Members<'_>, key| {
+                    Ok::<_, String>(
+                        model
+                            .unsigned(key)?
+                            .and_then(|value| u16::try_from(value).ok()),
+                    )
+                };
+                if read_u16(&mut model, "version")? != Some(1) {
+                    return model.fail("version", "1 for a configurable op-amp model");
+                }
+                let source = read_u16(&mut model, "source")?;
+                let revision = read_u16(&mut model, "revision")?;
+                let effects =
+                    read_u16(&mut model, "effects")?.and_then(|value| u8::try_from(value).ok());
+                let custom = model.boolean("custom")?;
+                let values = model.take("values").and_then(|value| {
+                    let [a, b, c, d, e] = value.as_array()?.as_slice() else {
+                        return None;
+                    };
+                    Some([
+                        a.as_f64()?,
+                        b.as_f64()?,
+                        c.as_f64()?,
+                        d.as_f64()?,
+                        e.as_f64()?,
+                    ])
+                });
+                let common_mode_headroom = if let Some(value) = model.take("commonModeHeadroom") {
+                    match value.as_array().map(Vec::as_slice) {
+                        Some([high, low]) if high.is_number() && low.is_number() => {
+                            Some([high.as_f64().unwrap(), low.as_f64().unwrap()])
+                        }
+                        _ => return model.fail("commonModeHeadroom", "two numbers"),
+                    }
+                } else {
+                    None
+                };
+                let dynamics = match model.take("dynamics") {
+                    None => None,
+                    Some(value) => {
+                        let fields = value.as_array().and_then(|items| {
+                            let [bandwidth, positive, negative] = items.as_slice() else {
+                                return None;
+                            };
+                            Some([bandwidth.as_f64()?, positive.as_f64()?, negative.as_f64()?])
+                        });
+                        let Some(fields) = fields else {
+                            return model.fail("dynamics", "three numbers");
+                        };
+                        Some(fields)
+                    }
+                };
+                model.finish()?;
+                let (Some(source), Some(revision), Some(effects), Some(custom), Some(values)) =
+                    (source, revision, effects, custom, values)
+                else {
+                    return members.fail("opAmp", "a complete configurable op-amp model");
+                };
+                let encoding = crate::analog::op_amp::Encoding {
+                    source,
+                    revision,
+                    effects,
+                    custom,
+                    values,
+                    common_mode_headroom,
+                    dynamics,
+                };
+                let Some(settings) = crate::analog::op_amp::OpAmpSettings::from_encoding(encoding)
+                else {
+                    return members.fail("opAmp", "a supported configurable op-amp model");
+                };
+                node.analog.set_op_amp(settings);
             }
             if let Some(geometry) = members.take("geometry") {
                 let pins = geometry

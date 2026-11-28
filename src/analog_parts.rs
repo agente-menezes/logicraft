@@ -22,6 +22,7 @@ catalog! {
     AcVoltage => ("AC voltage source", "SIN"),
     Current => ("DC current source", "I"),
     Diode => ("Diode", "D"),
+    ConfigurableDiode => ("Configurable diode", "D"),
     Switch => ("Switch", "SW"),
     Ground => ("Ground", "GND"),
     Probe => ("Voltage probe", "V"),
@@ -46,10 +47,13 @@ catalog! {
     Vcvs => ("Voltage-controlled voltage source", "VCVS"),
     Vccs => ("Voltage-controlled current source", "VCCS"),
     OpAmp => ("Operational amplifier", "OP"),
+    ConfigurableOpAmp => ("Configurable op-amp", "OP"),
     Npn => ("NPN transistor", "NPN"),
     Pnp => ("PNP transistor", "PNP"),
+    ConfigurableBjt => ("Configurable BJT", "BJT"),
     Nmos => ("N-channel MOSFET", "NMOS"),
     Pmos => ("P-channel MOSFET", "PMOS"),
+    ConfigurableMosfet => ("Configurable MOSFET", "MOS"),
     AnalogSwitch => ("Voltage-controlled switch", "ASW"),
     PolarCapacitor => ("Polarized capacitor", "C+"),
     Lamp => ("Incandescent lamp", "LAMP"),
@@ -232,6 +236,7 @@ impl Part {
             "Diodes & light",
             &[
                 Self::Diode,
+                Self::ConfigurableDiode,
                 Self::Zener,
                 Self::TunnelDiode,
                 Self::Varactor,
@@ -245,8 +250,10 @@ impl Part {
             &[
                 Self::Npn,
                 Self::Pnp,
+                Self::ConfigurableBjt,
                 Self::Nmos,
                 Self::Pmos,
+                Self::ConfigurableMosfet,
                 Self::Njfet,
                 Self::Pjfet,
                 Self::Ndarlington,
@@ -258,6 +265,7 @@ impl Part {
             "Amplifiers & timing",
             &[
                 Self::OpAmp,
+                Self::ConfigurableOpAmp,
                 Self::OpAmp741,
                 Self::Norton,
                 Self::Ota,
@@ -307,16 +315,21 @@ impl Part {
             | Self::Fm
             | Self::Noise
             | Self::Antenna => &[(START, "Out")],
-            Self::Npn | Self::Pnp | Self::Ndarlington | Self::Pdarlington => &[
+            Self::Npn
+            | Self::Pnp
+            | Self::Ndarlington
+            | Self::Pdarlington
+            | Self::ConfigurableBjt => &[
                 (START, "B"),
                 (Point(3 * GRID, -GRID), "C"),
                 (Point(3 * GRID, GRID), "E"),
             ],
-            Self::Nmos | Self::Pmos | Self::Njfet | Self::Pjfet => &[
+            Self::Nmos | Self::Pmos | Self::Njfet | Self::Pjfet | Self::ConfigurableMosfet => &[
                 (START, "G"),
                 (Point(3 * GRID, -GRID), "D"),
                 (Point(3 * GRID, GRID), "S"),
             ],
+            Self::ConfigurableDiode => &[(START, "Anode"), (END, "Cathode")],
             Self::Triode => &[
                 (START, "Grid"),
                 (Point(3 * GRID, -GRID), "Plate"),
@@ -336,7 +349,7 @@ impl Part {
                 (Point(3 * GRID, 2 * GRID), "Bias current"),
                 (END, "Out"),
             ],
-            Self::OpAmp741 => &[
+            Self::OpAmp741 | Self::ConfigurableOpAmp => &[
                 (Point(0, -GRID), "−"),
                 (Point(0, GRID), "+"),
                 (END, "Out"),
@@ -441,6 +454,16 @@ impl Part {
 
     pub fn terminals(self) -> usize {
         self.pins().len()
+    }
+
+    pub fn semiconductor_family(self) -> Option<super::semiconductor::Family> {
+        use super::semiconductor::Family;
+        match self {
+            Self::ConfigurableDiode => Some(Family::Diode),
+            Self::ConfigurableBjt => Some(Family::Bjt),
+            Self::ConfigurableMosfet => Some(Family::Mosfet),
+            _ => None,
+        }
     }
 
     pub fn parameter(self) -> Option<(&'static str, f64, std::ops::RangeInclusive<f64>)> {
@@ -858,6 +881,10 @@ impl Part {
 
     pub fn current_direction(self) -> Option<&'static str> {
         match self {
+            Self::ConfigurableOpAmp => Some("Out to load"),
+            Self::ConfigurableDiode => Some("into anode"),
+            Self::ConfigurableBjt => Some("into collector"),
+            Self::ConfigurableMosfet => Some("into drain"),
             Self::Ground | Self::Probe | Self::AnalogOutput => None,
             Self::OpAmp
             | Self::Schmitt

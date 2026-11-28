@@ -526,3 +526,173 @@ fn a_saved_document_has_one_component_per_line() {
     );
     assert!(serde_json::from_str::<Value>(&text).is_ok());
 }
+
+#[test]
+fn configurable_op_amp_native_round_trip_preserves_effective_settings() {
+    use crate::analog::op_amp::{Effect, OpAmpSettings, Parameter, Preset};
+    let kind = Kind::Analog(AnalogPart::ConfigurableOpAmp);
+    assert_eq!(kind_id(kind), "analog.configurableOpAmp");
+    let mut circuit = Circuit::analog_circuit();
+    let mut node = Node::new(kind, Point(0, 0), "Amplifier");
+    let mut settings = OpAmpSettings::from_preset(Preset::Generic);
+    settings.set_value(Parameter::SourceLimit, 0.042).unwrap();
+    settings.set_enabled(Effect::CurrentLimit, false);
+    settings.set_enabled(Effect::CommonMode, true);
+    settings
+        .set_value(Parameter::HighCommonModeHeadroom, 3.25)
+        .unwrap();
+    settings.set_enabled(Effect::CommonMode, false);
+    settings
+        .set_value(Parameter::UnityGainBandwidth, 200_000.0)
+        .unwrap();
+    settings
+        .set_value(Parameter::NegativeSlewRate, 0.75)
+        .unwrap();
+    settings.set_enabled(Effect::Bandwidth, true);
+    node.analog.set_op_amp(settings);
+    circuit.nodes.push(node);
+
+    let loaded = reread(&circuit).nodes[0].analog.op_amp();
+    assert_eq!(loaded, settings);
+    assert_eq!(loaded.source_preset(), Some(Preset::Generic));
+    assert_eq!(loaded.preset(), None);
+    assert!(!loaded.enabled(Effect::CurrentLimit));
+    assert!(!loaded.enabled(Effect::CommonMode));
+    assert_eq!(loaded.value(Parameter::HighCommonModeHeadroom), 3.25);
+    assert!(loaded.enabled(Effect::Bandwidth));
+    assert!(!loaded.enabled(Effect::SlewRate));
+    assert_eq!(loaded.value(Parameter::UnityGainBandwidth), 200_000.0);
+    assert_eq!(loaded.value(Parameter::NegativeSlewRate), 0.75);
+
+    // A future or retired preset reference keeps its effective settings.
+    let mut document: Value = serde_json::from_str(&circuit.to_json()).unwrap();
+    let model = document["components"][0]["opAmp"].as_object_mut().unwrap();
+    model.insert("source".into(), 65535.into());
+    model.insert("revision".into(), 8.into());
+    let retired = Circuit::from_json(&document.to_string()).unwrap();
+    let retired = reread(&retired).nodes[0].analog.op_amp();
+    assert_eq!(retired.source_preset(), None);
+    assert_eq!(retired.value(Parameter::SourceLimit), 0.042);
+    assert_eq!(retired.encoding().revision, 8);
+
+    let mut malformed = document.clone();
+    malformed["components"][0]["opAmp"]["dynamics"][2] = 0.into();
+    let error = Circuit::from_json(&malformed.to_string()).err().unwrap();
+    assert!(error.contains("opAmp"), "{error}");
+
+    document["components"][0]["opAmp"]["values"][3] = (-1).into();
+    let error = Circuit::from_json(&document.to_string()).err().unwrap();
+    assert!(error.contains("opAmp"), "{error}");
+}
+
+#[test]
+fn configurable_semiconductors_round_trip_settings_and_reject_incompatible_payloads() {
+    use crate::analog::semiconductor::{Effect, Family, Settings};
+    let mut circuit = Circuit::analog_circuit();
+    for (kind, family) in [
+        (AnalogPart::ConfigurableDiode, Family::Diode),
+        (AnalogPart::ConfigurableBjt, Family::Bjt),
+        (AnalogPart::ConfigurableMosfet, Family::Mosfet),
+    ] {
+        let mut node = Node::new(Kind::Analog(kind), Point(0, 0), "");
+        assert_eq!(node.semiconductor_settings(), Some(Settings::new(family)));
+        let mut settings = Settings::new(family);
+        settings.set_enabled(Effect::Capacitance, true);
+        settings.set_negative(family != Family::Diode);
+        assert!(node.set_semiconductor_settings(settings).is_ok());
+        circuit.nodes.push(node);
+    }
+    assert!(
+        circuit.nodes[0]
+            .set_semiconductor_settings(Settings::new(Family::Bjt))
+            .is_err()
+    );
+    assert_eq!(reread(&circuit).nodes, circuit.nodes);
+    let mut document: serde_json::Value = serde_json::from_str(&circuit.to_json()).unwrap();
+    document["components"][0]["semiconductor"]["version"] = 2.into();
+    let error = Circuit::from_json(&document.to_string()).err().unwrap();
+    assert!(error.contains("version"), "{error}");
+    document["components"][0]["semiconductor"]["version"] = 1.into();
+    document["components"][0]["semiconductor"]["values"] = serde_json::json!([1.0]);
+    let error = Circuit::from_json(&document.to_string()).err().unwrap();
+    assert!(error.contains("semiconductor"), "{error}");
+}
+
+#[test]
+fn configurable_semiconductors_load_original_diode_and_bjt_payload_lengths() {
+    use crate::analog::semiconductor::{Effect, Family, Parameter, Settings};
+    let legacy_payloads = [
+        (
+            AnalogPart::ConfigurableDiode,
+            Family::Diode,
+            serde_json::json!([
+                1.7143528192808883e-7,
+                2.0,
+                0.0,
+                5.6,
+                0.005,
+                4e-12,
+                0.7,
+                0.5,
+                4e-9,
+                80.0
+            ]),
+            Parameter::TemperatureActivation,
+        ),
+        (
+            AnalogPart::ConfigurableBjt,
+            Family::Bjt,
+            serde_json::json!([
+                1e-13, 100.0, 1.0, 5e-5, 0.08, 8e-12, 4e-12, 4e-9, 1e-7, 80.0
+            ]),
+            Parameter::GainTempco,
+        ),
+    ];
+    for (part, family, values, added) in legacy_payloads {
+        let mut circuit = Circuit::analog_circuit();
+        circuit
+            .nodes
+            .push(Node::new(Kind::Analog(part), Point(0, 0), ""));
+        let mut document: Value = serde_json::from_str(&circuit.to_json()).unwrap();
+        document["components"][0]["semiconductor"] = serde_json::json!({
+            "version": 1, "source": 0, "revision": 1, "effects": 256,
+            "custom": true, "negative": false, "values": values,
+        });
+        let loaded = Circuit::from_json(&document.to_string()).unwrap();
+        let model = loaded.nodes[0].semiconductor_settings().unwrap();
+        assert!(model.enabled(Effect::Temperature));
+        assert_eq!(model.value(Parameter::JunctionTemperature), 80.0);
+        assert_eq!(model.value(added), Settings::new(family).value(added));
+        assert_eq!(
+            reread(&loaded).nodes[0].semiconductor_settings(),
+            Some(model)
+        );
+    }
+}
+
+#[test]
+fn configurable_mosfet_legacy_payload_preserves_constant_gate_capacitance() {
+    use crate::analog::semiconductor::Parameter;
+    let mut circuit = Circuit::analog_circuit();
+    circuit.nodes.push(Node::new(
+        Kind::Analog(AnalogPart::ConfigurableMosfet),
+        Point(0, 0),
+        "",
+    ));
+    let mut document: Value = serde_json::from_str(&circuit.to_json()).unwrap();
+    document["components"][0]["semiconductor"] = serde_json::json!({
+        "version": 1, "source": 0, "revision": 1, "effects": 80,
+        "custom": true, "negative": false,
+        "values": [0.02, 1.5, 0.0, 0.0, 0.0, 2.5e-9, 1e-9, 4.5e-10, 1.0,
+                   1.7143528192808883e-7, 2.0, 4e-9, 25.0, -0.002, 0.007],
+    });
+    let circuit = Circuit::from_json(&document.to_string()).unwrap();
+    let model = circuit.nodes[0].semiconductor_settings().unwrap();
+    assert_eq!(model.value(Parameter::GateSourceCapacitance), 2.5e-9);
+    assert_eq!(model.value(Parameter::GateSourceOffCapacitance), 2.5e-9);
+    assert_eq!(model.value(Parameter::BodyResistance), 0.0);
+    assert_eq!(
+        reread(&circuit).nodes[0].semiconductor_settings(),
+        Some(model)
+    );
+}

@@ -1,5 +1,5 @@
 //! Three-terminal DC device models for the analog kernel.
-use super::{Branch, Matrix, Part, THERMAL_VOLTAGE, current_agrees, exponential, limit_forward};
+use super::{Branch, Part, Stamp, THERMAL_VOLTAGE, current_agrees, exponential, limit_forward};
 
 const BODY_SATURATION: f64 = 1.7143528192808883e-7;
 const JUNCTION_LEAKAGE: f64 = 1e-12;
@@ -12,6 +12,9 @@ pub(super) struct Linearization {
 }
 
 impl Linearization {
+    pub(super) fn new(current: [f64; 3], slopes: [[f64; 3]; 3]) -> Self {
+        Self { current, slopes }
+    }
     fn add(&mut self, from: usize, to: usize, current: f64, slopes: [f64; 3]) {
         self.current[from] += current;
         self.current[to] -= current;
@@ -29,10 +32,10 @@ impl Linearization {
     }
 
     pub(super) fn stamp(
-        self,
+        &self,
         pins: [Option<usize>; 3],
         voltages: [f64; 3],
-        matrix: &mut Matrix,
+        matrix: &mut impl Stamp,
         rhs: &mut [f64],
     ) {
         for (i, row) in pins.iter().copied().enumerate() {
@@ -57,7 +60,7 @@ impl Linearization {
         self.current[1]
     }
 
-    fn predicts(&self, other: &Self, delta: [f64; 3]) -> bool {
+    pub(super) fn predicts(&self, other: &Self, delta: [f64; 3]) -> bool {
         self.current.iter().zip(self.slopes).zip(other.current).all(
             |((&current, slopes), actual)| {
                 let predicted = slopes

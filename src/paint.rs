@@ -535,7 +535,10 @@ fn analog_body_bounds(node: &Node, part: AnalogPart) -> (Point, Point) {
         .collect::<Vec<_>>();
     let [a, b] = [pins[0], pins[1]];
     let midpoint = (a + b) * 0.5;
-    if matches!(part, AnalogPart::OpAmp | AnalogPart::Comparator) {
+    if matches!(
+        part,
+        AnalogPart::OpAmp | AnalogPart::ConfigurableOpAmp | AnalogPart::Comparator
+    ) {
         let symbol = AmplifierSymbol::new([a.to_pos2(), b.to_pos2(), pins[2].to_pos2()], 1.0);
         let bounds = Rect::from_points(&symbol.triangle).expand(2.0);
         return (
@@ -576,7 +579,11 @@ fn analog_body_bounds(node: &Node, part: AnalogPart) -> (Point, Point) {
         let margin = vec2(4.0, 4.0);
         (min.to_vec2() - margin, max.to_vec2() + margin)
     } else {
-        let center = if part.transistor() {
+        let center = if part.transistor()
+            || matches!(
+                part,
+                AnalogPart::ConfigurableBjt | AnalogPart::ConfigurableMosfet
+            ) {
             a + ((b + pins[2]) * 0.5 - a) * 0.52
         } else {
             pins.iter().fold(Vec2::ZERO, |sum, pin| sum + *pin) / pins.len() as f32
@@ -3641,6 +3648,28 @@ pub fn analog_node(
     let Kind::Analog(part) = node.kind else {
         return;
     };
+    let symbol = match part {
+        AnalogPart::ConfigurableDiode => {
+            use crate::analog::semiconductor::{Effect, Preset};
+            let settings = node.semiconductor_settings().unwrap();
+            if settings.enabled(Effect::Breakdown)
+                && settings.source_preset() == Some(Preset::Zener5V6)
+            {
+                AnalogPart::Zener
+            } else {
+                AnalogPart::Diode
+            }
+        }
+        AnalogPart::ConfigurableBjt if node.semiconductor_settings().unwrap().negative() => {
+            AnalogPart::Pnp
+        }
+        AnalogPart::ConfigurableBjt => AnalogPart::Npn,
+        AnalogPart::ConfigurableMosfet if node.semiconductor_settings().unwrap().negative() => {
+            AnalogPart::Pmos
+        }
+        AnalogPart::ConfigurableMosfet => AnalogPart::Nmos,
+        _ => part,
+    };
     let bounds = node_rect(view, node);
     let color = if selected { MINT } else { TEXT };
     if selected {
@@ -3695,13 +3724,13 @@ pub fn analog_node(
             view.zoom,
             stroke,
             [leads[0], leads[1]],
-            part,
+            symbol,
             position != 0,
         );
     } else if part.terminals() == 1 {
         analog_symbol(painter, at, view.zoom, stroke, [leads[0]; 2], part, false);
     } else {
-        analog_multiport(painter, &pins, view.zoom, stroke, &leads, part, position);
+        analog_multiport(painter, &pins, view.zoom, stroke, &leads, symbol, position);
     }
     for (&pin, lead) in pins.iter().zip(&leads) {
         painter.circle_filled(pin, (2.3 * view.zoom).clamp(1.5, 4.0), lead.stroke.color);
@@ -3871,6 +3900,22 @@ impl AmplifierSymbol {
         {
             leads[i].draw_route(painter, self.route(pins[i], contact));
         }
+        if pins.len() == 5 {
+            let base = self.triangle[0].lerp(self.triangle[1], 0.5);
+            let normal = self.axis.rot90();
+            let length = (tip - base).dot(self.axis);
+            for index in 3..5 {
+                let pin = pins[index];
+                let distance = ((pin - base).dot(self.axis)).clamp(0.0, length);
+                let edge = if (pin - base).dot(normal) < 0.0 {
+                    self.triangle[0]
+                } else {
+                    self.triangle[1]
+                };
+                let contact = edge.lerp(tip, distance / length);
+                leads[index].draw_route(painter, self.route(pin, contact));
+            }
+        }
         painter.add(Shape::convex_polygon(
             self.triangle.to_vec(),
             SURFACE,
@@ -3972,7 +4017,10 @@ fn analog_multiport(
         }
         return;
     }
-    if matches!(part, AnalogPart::OpAmp | AnalogPart::Comparator) {
+    if matches!(
+        part,
+        AnalogPart::OpAmp | AnalogPart::ConfigurableOpAmp | AnalogPart::Comparator
+    ) {
         AmplifierSymbol::new([pins[0], pins[1], pins[2]], zoom).draw(painter, pins, stroke, leads);
         return;
     }

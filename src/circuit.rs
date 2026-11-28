@@ -964,6 +964,7 @@ impl PinLayout {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
     pub analog: AnalogParameters,
+    pub(crate) semiconductor: Option<Arc<crate::analog::semiconductor::Settings>>,
     pub kind: Kind,
     /// The file or definition a subcircuit refers to, or the foreign name of
     /// an unsupported part. Other kinds keep their kind name here.
@@ -1076,11 +1077,41 @@ pub struct Pin {
 }
 
 impl Node {
+    pub fn semiconductor_settings(&self) -> Option<crate::analog::semiconductor::Settings> {
+        let Kind::Analog(part) = self.kind else {
+            return None;
+        };
+        let family = part.semiconductor_family()?;
+        Some(
+            self.semiconductor
+                .as_deref()
+                .copied()
+                .unwrap_or_else(|| crate::analog::semiconductor::Settings::new(family)),
+        )
+    }
+
+    pub fn set_semiconductor_settings(
+        &mut self,
+        settings: crate::analog::semiconductor::Settings,
+    ) -> Result<(), &'static str> {
+        use crate::analog::semiconductor::Settings;
+        let Kind::Analog(part) = self.kind else {
+            return Err("This component does not support a semiconductor model.");
+        };
+        if part.semiconductor_family() != Some(settings.family()) {
+            return Err("The semiconductor model must match the component family.");
+        }
+        self.semiconductor =
+            (settings != Settings::new(settings.family())).then(|| Arc::new(settings));
+        Ok(())
+    }
+
     pub fn new(kind: Kind, pos: Point, label: impl Into<String>) -> Self {
         Self {
             kind,
             original_id: kind.id().into(),
             analog: AnalogParameters::new(kind),
+            semiconductor: None,
             label: label.into(),
             pos,
             rotation: 0,

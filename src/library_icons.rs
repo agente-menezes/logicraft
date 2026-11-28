@@ -374,7 +374,7 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
                 }
             }
         },
-        Diode | Zener | TunnelDiode | Varactor | Led => {
+        Diode | ConfigurableDiode | Zener | TunnelDiode | Varactor | Led => {
             g.diode();
             match part {
                 Zener => {
@@ -391,6 +391,7 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
                     g.arrow((-2., -3.5), (1., -7.5));
                     g.arrow((3.2, -3.5), (6.2, -7.5));
                 }
+                ConfigurableDiode => g.dot(8.0, -7.5),
                 _ => {}
             }
         }
@@ -408,7 +409,7 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
             g.line((5., -4.), (5., 4.));
             g.path(&[(8., -4.), (5., 0.), (8., 4.)]);
         }
-        Npn | Pnp | Ndarlington | Pdarlington => {
+        Npn | Pnp | ConfigurableBjt | Ndarlington | Pdarlington => {
             let pnp = matches!(part, Pnp | Pdarlington);
             let pair = matches!(part, Ndarlington | Pdarlington);
             g.line((-10., 0.), (-4., 0.));
@@ -423,10 +424,13 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
             if pair {
                 g.line((-7., -4.5), (-7., 4.5));
             }
+            if part == ConfigurableBjt {
+                g.dot(8.0, -9.0);
+            }
         }
-        Nmos | Pmos | Njfet | Pjfet => {
+        Nmos | Pmos | ConfigurableMosfet | Njfet | Pjfet => {
             let p_channel = matches!(part, Pmos | Pjfet);
-            let mos = matches!(part, Nmos | Pmos);
+            let mos = matches!(part, Nmos | Pmos | ConfigurableMosfet);
             g.path(&[(9., -6.), (2.5, -6.), (2.5, 6.), (9., 6.)]);
             if mos {
                 g.line((-3., -5.), (-3., 5.));
@@ -441,6 +445,9 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
             } else {
                 g.arrow((-10., 0.), (2.5, 0.));
             }
+            if part == ConfigurableMosfet {
+                g.dot(8.0, -9.0);
+            }
         }
         Triode => {
             g.circle(0., 0., 6.8);
@@ -451,11 +458,16 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
             g.path(&[(-3., -3.2), (3., -3.2), (3., -7.5)]);
             g.path(&[(-2.8, 4.5), (-0.4, 2.4), (2.4, 4.5), (2.4, 7.5)]);
         }
-        OpAmp | OpAmp741 | Norton | Ota | Comparator | Schmitt | InvertingSchmitt | DelayBuffer
-        | TriStateBuffer => {
+        OpAmp | ConfigurableOpAmp | OpAmp741 | Norton | Ota | Comparator | Schmitt
+        | InvertingSchmitt | DelayBuffer | TriStateBuffer => {
             g.triangle();
             match part {
                 OpAmp => g.text(-3., 0., "±", 8.),
+                ConfigurableOpAmp => {
+                    g.text(-3., 0., "±", 8.);
+                    g.line((0., -8.), (0., -4.));
+                    g.line((0., 4.), (0., 8.));
+                }
                 OpAmp741 => g.text(-2.6, 0., "741", 6.5),
                 Norton => g.text(-2.5, 0., "I", 8.),
                 Ota => g.text(-2.6, 0., "gm", 7.5),

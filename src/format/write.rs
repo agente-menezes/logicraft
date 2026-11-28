@@ -62,6 +62,7 @@ impl Writer<'_> {
         // Naming every field makes a new one a compile error until it is stored.
         let Node {
             analog,
+            semiconductor: _,
             kind,
             original_id,
             label,
@@ -185,6 +186,43 @@ impl Writer<'_> {
             if (0..extras).any(|index| differs(analog.extra(index), fresh.extra(index))) {
                 let values: Vec<f64> = (0..extras).map(|index| analog.extra(index)).collect();
                 object.push(("extra", values.into()));
+            }
+            if part == AnalogPart::ConfigurableOpAmp
+                && (explicit || analog.op_amp() != fresh.op_amp())
+            {
+                let encoding = analog.op_amp().encoding();
+                let mut model = serde_json::json!({
+                    "version": 1,
+                    "source": encoding.source,
+                    "revision": encoding.revision,
+                    "effects": encoding.effects,
+                    "custom": encoding.custom,
+                    "values": encoding.values,
+                });
+                if let Some(headroom) = encoding.common_mode_headroom {
+                    model["commonModeHeadroom"] = serde_json::json!(headroom);
+                }
+                if let Some(dynamics) = encoding.dynamics {
+                    model["dynamics"] = serde_json::json!(dynamics);
+                }
+                object.push(("opAmp", model));
+            }
+            if let Some(settings) = node.semiconductor_settings()
+                && (explicit || node.semiconductor.is_some())
+            {
+                let encoding = settings.encoding();
+                object.push((
+                    "semiconductor",
+                    serde_json::json!({
+                        "version": 1,
+                        "source": encoding.source,
+                        "revision": encoding.revision,
+                        "effects": encoding.effects,
+                        "custom": encoding.custom,
+                        "negative": encoding.negative,
+                        "values": encoding.values,
+                    }),
+                ));
             }
             if explicit && part == AnalogPart::Spdt || analog.throw_count() != fresh.throw_count() {
                 object.push(("throws", analog.throw_count().into()));

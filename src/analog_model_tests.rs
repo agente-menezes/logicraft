@@ -167,6 +167,116 @@ fn coupled_ports_conserve_current_and_set_output_signs() {
 }
 
 #[test]
+fn hybrid_transformer_uses_both_winding_voltages_and_preserves_history() {
+    let mut transformer = valued(Part::Transformer, &[INPUT, GND, OUTPUT, GND], 2e-6);
+    transformer.analog.set_extra(Part::Transformer, 1, 0.5);
+    let load = valued(Part::Resistor, &[OUTPUT, GND], 1.0);
+    let feed = Point(-120, 0);
+    let primary = valued(Part::Resistor, &[feed, INPUT], 1.0);
+    let mut circuit = circuit(vec![rail(feed, 5.0), primary, transformer, load]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    for index in 0..32 {
+        if index == 3 {
+            solver = solver.after_switch(&circuit);
+        }
+        let sample = step(&mut solver);
+        assert!(solver.exact.is_some());
+        let common = -2.5 * (-sample.time / 3e-6).exp_m1();
+        let differential = -2.5 * (-sample.time / 1e-6).exp_m1();
+        near(sample.pin_currents[2][0], common + differential, 1e-13);
+        near(sample.pin_currents[2][2], common - differential, 1e-13);
+        near(
+            sample.voltage(OUTPUT).unwrap(),
+            differential - common,
+            1e-13,
+        );
+        near(sample.currents[0].unwrap(), -(common + differential), 1e-13);
+    }
+}
+
+#[test]
+fn hybrid_center_tapped_transformer_recovers_three_winding_currents() {
+    let low = Point(220, 80);
+    let voltages = [1.5, 0.7, -0.2];
+    let mut transformer = valued(
+        Part::TappedTransformer,
+        &[INPUT, GND, OUTPUT, GND, low],
+        2e-3,
+    );
+    transformer
+        .analog
+        .set_extra(Part::TappedTransformer, 0, 2.0);
+    transformer
+        .analog
+        .set_extra(Part::TappedTransformer, 1, 0.4);
+    let mut circuit = circuit(vec![
+        rail(INPUT, voltages[0]),
+        rail(OUTPUT, voltages[1]),
+        rail(low, -voltages[2]),
+        transformer,
+    ]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    let average = voltages.iter().sum::<f64>() / 3.0;
+    for _ in 0..32 {
+        let sample = step(&mut solver);
+        assert!(solver.exact.is_some());
+        let expected = voltages.map(|voltage| {
+            sample.time * (average / (2e-3 * 1.8) + (voltage - average) / (2e-3 * 0.6))
+        });
+        let pins = sample.pin_currents[3];
+        near(pins[0], expected[0], 1e-14);
+        near(pins[2], expected[1], 1e-14);
+        near(pins[3], expected[2] - expected[1], 1e-14);
+        near(pins[4], -expected[2], 1e-14);
+    }
+}
+
+#[test]
+fn hybrid_gyrator_drives_a_constant_capacitor_current() {
+    let mut circuit = circuit(vec![
+        rail(INPUT, 2.0),
+        valued(Part::Gyrator, &[INPUT, GND, OUTPUT, GND], 1000.0),
+        valued(Part::Capacitor, &[OUTPUT, GND], 1.0),
+    ]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    for _ in 0..32 {
+        let sample = step(&mut solver);
+        assert!(solver.exact.is_some());
+        near(sample.voltage(OUTPUT).unwrap(), sample.time * 2e3, 1e-14);
+        near(sample.currents[2].unwrap(), 0.002, 1e-14);
+    }
+}
+
+#[test]
+fn hybrid_open_transformer_secondary_has_induced_voltage_and_zero_current() {
+    let mut transformer = valued(Part::Transformer, &[INPUT, GND, OUTPUT, GND], 2e-6);
+    transformer.analog.set_extra(Part::Transformer, 0, 2.0);
+    transformer.analog.set_extra(Part::Transformer, 1, 0.5);
+    let switch = valued(Part::Switch, &[OUTPUT, GND], 1.0);
+    let mut circuit = circuit(vec![rail(INPUT, 5.0), transformer, switch]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    let sample = step(&mut solver);
+    assert!(solver.exact.is_some());
+    near(sample.voltage(OUTPUT).unwrap(), 5.0, 1e-14);
+    near(sample.pin_currents[1][0], sample.time * 5.0 / 2e-6, 1e-12);
+    assert_eq!(sample.pin_currents[1][2], 0.0);
+
+    circuit.nodes[2].initial = 1;
+    solver = solver.after_switch(&circuit);
+    assert!(step(&mut solver).pin_currents[1][2].abs() > 0.1);
+    assert!(solver.exact.is_some());
+    circuit.nodes[2].initial = 0;
+    solver = solver.after_switch(&circuit);
+    assert!(solver.exact.is_some());
+    step(&mut solver);
+    assert!(solver.exact.is_none());
+}
+
+#[test]
 fn current_sense_sources_and_conveyors_match_their_gain() {
     let sense = Point(0, 60);
     for (part, expected) in [(Part::Ccvs, 0.01), (Part::Cccs, 10.0)] {
@@ -314,6 +424,174 @@ fn crystal_companion_matches_its_discrete_rlc_network() {
             let a = step(&mut actual);
             let e = step(&mut expected);
             near(a.currents[1].unwrap(), -e.currents[0].unwrap(), 1e-12);
+        }
+    }
+}
+
+#[test]
+fn hybrid_crystal_matches_three_mode_transient_and_preserves_native_history() {
+    let mut quartz = valued(Part::Crystal, &[OUTPUT, GND], 1.0);
+    quartz.analog.set_extra(Part::Crystal, 0, 1e6);
+    quartz.analog.set_extra(Part::Crystal, 1, 1e6);
+    quartz.analog.set_extra(Part::Crystal, 2, 0.001);
+    let mut circuit = circuit(vec![
+        rail(INPUT, 5.0),
+        valued(Part::Resistor, &[INPUT, OUTPUT], 0.5),
+        quartz,
+        component(Part::Switch, &[INPUT, OUTPUT]),
+    ]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    for index in 0..16 {
+        if index == 3 {
+            solver = solver.after_switch(&circuit);
+        }
+        let sample = step(&mut solver);
+        assert!(solver.exact.is_some());
+        let z = sample.time * 1e6;
+        // The transfer denominator is (s+1)((s+1)^2+1) in units of 1/µs.
+        let voltage = 5.0 * (1.0 + (-z).exp() * (-2.0 + z.cos() + z.sin()));
+        let current = 2.0 * (5.0 - voltage);
+        near(sample.voltage(OUTPUT).unwrap(), voltage, 2e-13);
+        near(sample.currents[2].unwrap(), current, 2e-13);
+        near(sample.pin_currents[2][0], current, 2e-13);
+        near(sample.pin_currents[2][1], -current, 2e-13);
+    }
+    let state = solver.branches[2].unwrap().state;
+    circuit.nodes[3].initial = 1;
+    solver = solver.after_switch(&circuit);
+    assert!(solver.exact.is_none());
+    assert_eq!(solver.branches[2].unwrap().state, state);
+    assert_eq!(step(&mut solver).voltage(OUTPUT), Some(5.0));
+}
+
+#[test]
+fn hybrid_crystal_directly_driven_at_resonance_reports_both_currents() {
+    let mut quartz = valued(Part::Crystal, &[INPUT, GND], 1.0);
+    quartz.analog.set_extra(Part::Crystal, 0, 1e6);
+    quartz.analog.set_extra(Part::Crystal, 1, 1e6);
+    quartz.analog.set_extra(Part::Crystal, 2, 0.001);
+    let mut source = valued(Part::AcRail, &[INPUT], 5.0);
+    source.analog.set_frequency(1e6 / TAU);
+    let mut circuit = circuit(vec![source, quartz]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    for index in 0..40 {
+        if index == 7 {
+            solver = solver.after_switch(&circuit);
+        }
+        let sample = step(&mut solver);
+        assert!(solver.exact.is_some() && solver.factor.is_none());
+        let z = sample.time * 1e6;
+        let beta = 3.0_f64.sqrt() * 0.5;
+        let series = 5.0 * (z.sin() - (-0.5 * z).exp() * (beta * z).sin() / beta);
+        let shunt = 5.0 * z.cos();
+        near(sample.currents[1].unwrap(), series + shunt, 8e-13);
+        near(sample.pin_currents[1][0], series + shunt, 8e-13);
+        near(sample.currents[0].unwrap(), -series - shunt, 8e-13);
+    }
+}
+
+#[test]
+fn hybrid_default_crystal_agrees_with_an_independent_fine_step_reference() {
+    for modulated in [false, true] {
+        let mut source = rail(INPUT, 5.0);
+        if modulated {
+            source = valued(Part::Am, &[INPUT], 5.0);
+            source.analog.set_frequency(100_000.0);
+            source.analog.set_extra(Part::Am, 0, 100_000.0);
+        }
+        let source_at = |time: f64| {
+            if modulated {
+                let carrier = (TAU * time * 100_000.0).sin();
+                2.5 * (1.0 + carrier) * carrier
+            } else {
+                5.0
+            }
+        };
+        let mut circuit = circuit(vec![
+            source,
+            valued(Part::Resistor, &[INPUT, OUTPUT], 1000.0),
+            component(Part::Crystal, &[OUTPUT, GND]),
+        ]);
+        let settings = circuit.analog.as_mut().unwrap();
+        settings.integration = Integration::ExactRcRl;
+        settings.step_ns = 500;
+        let mut solver = solve(&circuit);
+        let mut state = [0.0; 3];
+        let derivative = |time, [series_voltage, series_current, terminal_voltage]: [f64; 3]| {
+            [
+                series_current / 0.1e-12,
+                (terminal_voltage - series_voltage - 6.4 * series_current) / 2.5e-3,
+                ((source_at(time) - terminal_voltage) / 1000.0 - series_current) / 28.7e-12,
+            ]
+        };
+        let h = 1e-10;
+        let mut steps = 0;
+        for _ in 0..12 {
+            for _ in 0..5000 {
+                let time = f64::from(steps) * h;
+                let a = derivative(time, state);
+                let b = derivative(
+                    time + h * 0.5,
+                    std::array::from_fn(|i| state[i] + a[i] * h * 0.5),
+                );
+                let c = derivative(
+                    time + h * 0.5,
+                    std::array::from_fn(|i| state[i] + b[i] * h * 0.5),
+                );
+                let d = derivative(time + h, std::array::from_fn(|i| state[i] + c[i] * h));
+                for i in 0..3 {
+                    state[i] += h * (a[i] + 2.0 * b[i] + 2.0 * c[i] + d[i]) / 6.0;
+                }
+                steps += 1;
+            }
+            let sample = step(&mut solver);
+            assert!(solver.exact.is_some());
+            near(
+                sample.voltage(INPUT).unwrap(),
+                source_at(sample.time),
+                1e-13,
+            );
+            near(sample.voltage(OUTPUT).unwrap(), state[2], 2e-9);
+            near(
+                sample.currents[2].unwrap(),
+                (source_at(sample.time) - state[2]) * 1e-3,
+                2e-12,
+            );
+        }
+    }
+}
+
+#[test]
+fn hybrid_am_source_integrates_the_carrier_and_both_sidebands() {
+    let carrier = 4_000.0;
+    for modulation in [1_300.0, carrier, 7_000.0] {
+        let mut source = valued(Part::Am, &[INPUT], 5.0);
+        source.analog.set_frequency(carrier);
+        source.analog.set_extra(Part::Am, 0, modulation);
+        let mut circuit = circuit(vec![
+            source,
+            valued(Part::Resistor, &[INPUT, OUTPUT], 1000.0),
+            valued(Part::Capacitor, &[OUTPUT, GND], 0.01),
+        ]);
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        let mut solver = solve(&circuit);
+        let particular = |time: f64| {
+            let z = TAU * carrier * 1e-5;
+            let low = TAU * (carrier - modulation) * 1e-5;
+            let high = TAU * (carrier + modulation) * 1e-5;
+            let sin =
+                |angle: f64| (angle * time / 1e-5 - angle.atan()).sin() / 1.0_f64.hypot(angle);
+            let cos =
+                |angle: f64| (angle * time / 1e-5 - angle.atan()).cos() / 1.0_f64.hypot(angle);
+            2.5 * sin(z) + 1.25 * (cos(low) - cos(high))
+        };
+        for _ in 0..80 {
+            let sample = step(&mut solver);
+            assert!(solver.exact.is_some());
+            let expected = particular(sample.time) - (-sample.time / 1e-5).exp() * particular(0.0);
+            near(sample.voltage(OUTPUT).unwrap(), expected, 1e-13);
         }
     }
 }
@@ -489,6 +767,92 @@ fn terminated_transmission_line_delays_a_wave_without_reflection() {
 }
 
 #[test]
+fn hybrid_line_preserves_reflections_and_storage_across_a_load_switch() {
+    let left = Point(60, 0);
+    let right = OUTPUT;
+    let impedance = 75.0;
+    let mut line = valued(Part::TransmissionLine, &[left, GND, right, GND], impedance);
+    line.analog.set_extra(Part::TransmissionLine, 0, 20.0);
+    let mut circuit = circuit(vec![
+        rail(INPUT, 5.0),
+        valued(Part::Resistor, &[INPUT, left], 75.0),
+        line,
+        valued(Part::Capacitor, &[left, GND], 0.02),
+        valued(Part::Capacitor, &[right, GND], 0.04),
+        valued(Part::Resistor, &[right, GND], 100.0),
+        valued(Part::Switch, &[right, GND], 100.0),
+    ]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    let mut waves = [[0.0; 2]; 4];
+    let mut voltage = [0.0; 2];
+    let step_seconds = solver.settings.step();
+    for index in 0..28 {
+        if index == 7 {
+            circuit.nodes[6].initial = 1;
+            solver = solver.after_switch(&circuit);
+        }
+        let slot = index % waves.len();
+        let incoming = [waves[slot][1], waves[slot][0]];
+        for (port, (resistance, capacitance, source)) in [
+            (75.0, 0.02e-6, 5.0),
+            (if index < 7 { 100.0 } else { 50.0 }, 0.04e-6, 0.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let conductance = 1.0 / resistance + 1.0 / impedance;
+            let target = (source / resistance + incoming[port] / impedance) / conductance;
+            voltage[port] = target
+                + (voltage[port] - target) * (-step_seconds * conductance / capacitance).exp();
+            waves[slot][port] = 2.0 * voltage[port] - incoming[port];
+        }
+        let sample = step(&mut solver);
+        assert!(solver.exact.is_some() && solver.factor.is_none());
+        for (port, point) in [left, right].into_iter().enumerate() {
+            near(sample.voltage(point).unwrap(), voltage[port], 4e-14);
+            near(
+                sample.pin_currents[2][2 * port],
+                (voltage[port] - incoming[port]) / impedance,
+                1e-15,
+            );
+        }
+    }
+}
+
+#[test]
+fn hybrid_noise_holds_each_sample_during_the_exact_rc_step() {
+    let mut source = valued(Part::Noise, &[INPUT], 3.0);
+    source.analog.set_extra(Part::Noise, 0, 1.0);
+    let mut circuit = circuit(vec![
+        source,
+        valued(Part::Resistor, &[INPUT, OUTPUT], 1000.0),
+        valued(Part::Capacitor, &[OUTPUT, GND], 0.004),
+    ]);
+    let mut numerical = solve(&circuit);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    let gain = -(-solver.settings.step() / 4e-6).exp_m1();
+    let mut expected = 0.0;
+    for index in 0..128 {
+        if index == 35 {
+            solver = solver.after_switch(&circuit);
+        }
+        let held = step(&mut numerical).voltage(INPUT).unwrap();
+        let sample = step(&mut solver);
+        assert!(solver.exact.is_some());
+        expected += gain * (held - expected);
+        near(sample.voltage(INPUT).unwrap(), held, 1e-14);
+        near(sample.voltage(OUTPUT).unwrap(), expected, 4e-14);
+        near(
+            sample.currents[2].unwrap(),
+            (held - expected) / 1000.0,
+            1e-16,
+        );
+    }
+}
+
+#[test]
 fn tapped_transformer_has_two_secondary_voltages_and_one_return() {
     let tap = Point(150, 80);
     let low = Point(220, 80);
@@ -496,14 +860,25 @@ fn tapped_transformer_has_two_secondary_voltages_and_one_return() {
     transformer
         .analog
         .set_extra(Part::TappedTransformer, 0, 2.0);
-    let mut solver = solve(&circuit(vec![
+    let mut circuit = circuit(vec![
         rail(INPUT, 5.0),
         transformer,
         component(Part::Ground, &[tap]),
-    ]));
-    let frame = step(&mut solver);
-    near(frame.voltage(OUTPUT).unwrap(), 4.95, 1e-11);
-    near(frame.voltage(low).unwrap(), -4.95, 1e-11);
+    ]);
+    for integration in [Integration::Trapezoidal, Integration::ExactRcRl] {
+        circuit.analog.as_mut().unwrap().integration = integration;
+        let mut solver = solve(&circuit);
+        let frame = step(&mut solver);
+        assert_eq!(
+            solver.exact.is_some(),
+            integration == Integration::ExactRcRl
+        );
+        near(frame.voltage(OUTPUT).unwrap(), 4.95, 1e-11);
+        near(frame.voltage(low).unwrap(), -4.95, 1e-11);
+        if integration == Integration::ExactRcRl {
+            assert_eq!(&frame.pin_currents[1][2..5], &[0.0; 3]);
+        }
+    }
 }
 
 #[test]
@@ -636,5 +1011,1304 @@ fn analog_catalog_settings_and_pin_positions_survive_save_and_reload() {
             "{:?}",
             actual.kind
         );
+    }
+}
+
+fn configurable_op_amp(
+    settings: super::op_amp::OpAmpSettings,
+    input: f64,
+    load: f64,
+    supplies: bool,
+    feedback: bool,
+) -> Circuit {
+    let positive = Point(180, -80);
+    let negative = Point(180, 80);
+    let inverting = if feedback { OUTPUT } else { GND };
+    let mut amplifier = component(
+        Part::ConfigurableOpAmp,
+        &[inverting, INPUT, OUTPUT, positive, negative],
+    );
+    amplifier.analog.set_op_amp(settings);
+    let mut circuit = circuit(vec![
+        amplifier,
+        rail(INPUT, input),
+        valued(Part::Resistor, &[OUTPUT, GND], load),
+    ]);
+    if supplies {
+        circuit
+            .nodes
+            .extend([rail(positive, 12.0), rail(negative, -12.0)]);
+    }
+    circuit
+}
+
+#[test]
+fn configurable_op_amp_follower_uses_exact_linear_transient() {
+    use super::op_amp::{Effect, OpAmpSettings, Parameter, Preset};
+    for (settings, gain) in [
+        (OpAmpSettings::default(), 1.0),
+        (
+            {
+                let mut model = OpAmpSettings::from_preset(Preset::Generic);
+                model.set_enabled(Effect::OutputSwing, false);
+                model.set_enabled(Effect::CurrentLimit, false);
+                model.set_value(Parameter::Gain, 9.0).unwrap();
+                model
+            },
+            0.9,
+        ),
+    ] {
+        let loaded = Point(220, 0);
+        let mut circuit = configurable_op_amp(settings, 20.0, 1e3, false, true);
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        circuit.nodes.extend([
+            valued(Part::Resistor, &[OUTPUT, loaded], 1e3),
+            valued(Part::Capacitor, &[loaded, GND], 0.01),
+        ]);
+        let mut solver = solve(&circuit);
+        for index in 1..=5 {
+            let sample = step(&mut solver);
+            assert!(solver.exact.is_some() && solver.factor.is_none());
+            let target = 20.0 * gain;
+            let expected = -target * (-f64::from(index) / 2.0).exp_m1();
+            near(sample.voltage(OUTPUT).unwrap(), target, 1e-12);
+            near(sample.voltage(loaded).unwrap(), expected, 1e-12);
+            near(
+                sample.currents[0].unwrap(),
+                (2.0 * target - expected) / 1e3,
+                1e-14,
+            );
+            let pins = sample.pin_currents[0];
+            assert_eq!([pins[0], pins[1], pins[3], pins[4]], [0.0; 4]);
+        }
+    }
+}
+
+#[test]
+fn configurable_op_amp_load_line_agrees_with_preview_in_both_directions() {
+    use super::op_amp::{
+        Effect, OpAmpSettings, Parameter, Preset, Region, SwingConditions, SwingStatus,
+        output_swing,
+    };
+    let mut settings = OpAmpSettings::from_preset(Preset::Generic);
+    settings.set_value(Parameter::SourceLimit, 0.03).unwrap();
+    settings.set_value(Parameter::SinkLimit, 0.02).unwrap();
+    settings.set_value(Parameter::LowHeadroom, 2.0).unwrap();
+    let conditions = SwingConditions {
+        positive_rail_v: 12.0,
+        negative_rail_v: -12.0,
+        temperature_c: 25.0,
+    };
+    let preview = output_swing(&settings, conditions, 0.04, 8);
+    for (rail, current_limit, input, series, region) in [
+        (10.5, 0.03, 20.0, &preview.source, Region::SourceLimit),
+        (-10.0, -0.02, -20.0, &preview.sink, Region::SinkLimit),
+    ] {
+        let knee = series
+            .iter()
+            .find(|sample| sample.region == region && sample.status == SwingStatus::Bounded)
+            .unwrap();
+        near(knee.output_current_a, current_limit, 1e-16);
+        near(knee.output_voltage_v.unwrap(), rail, 1e-14);
+        assert!(
+            series
+                .iter()
+                .any(|sample| sample.status == SwingStatus::Infeasible)
+        );
+        for integration in [Integration::Trapezoidal, Integration::ExactRcRl] {
+            for (swing, current) in [(true, true), (true, false), (false, true), (false, false)] {
+                let mut configured = settings;
+                configured.set_enabled(Effect::OutputSwing, swing);
+                configured.set_enabled(Effect::CurrentLimit, current);
+                for load in [1000.0, 100.0, rail / current_limit] {
+                    let mut circuit = configurable_op_amp(configured, input, load, swing, true);
+                    circuit.analog.as_mut().unwrap().integration = integration;
+                    let mut solver = solve(&circuit);
+                    let sample = step(&mut solver);
+                    let mut expected = input * (100_000.0 / 100_001.0);
+                    if swing {
+                        expected = rail.signum() * expected.abs().min(rail.abs());
+                    }
+                    if current {
+                        expected = rail.signum() * expected.abs().min((load * current_limit).abs());
+                    }
+                    near(sample.voltage(OUTPUT).unwrap(), expected, 1e-11);
+                    near(sample.currents[0].unwrap(), expected / load, 1e-13);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn configurable_op_amp_ideal_open_loop_and_missing_supplies_diagnose() {
+    use super::op_amp::{Effect, OpAmpSettings, Preset};
+    let circuit = configurable_op_amp(OpAmpSettings::default(), 1.0, 1e3, false, false);
+    assert!(
+        solve(&circuit)
+            .sample()
+            .error
+            .unwrap()
+            .contains("Ideal configurable op-amp")
+    );
+    let mut settings = OpAmpSettings::from_preset(Preset::Generic);
+    let circuit = configurable_op_amp(settings, 1.0, 1e3, false, true);
+    assert!(
+        solve(&circuit)
+            .sample()
+            .error
+            .unwrap()
+            .contains("positive supply")
+    );
+    settings.set_enabled(Effect::FiniteGain, false);
+    for sign in [-1.0, 1.0] {
+        let circuit = configurable_op_amp(settings, sign * 0.01, 1e3, true, false);
+        near(
+            step(&mut solve(&circuit)).voltage(OUTPUT).unwrap(),
+            sign * 10.5,
+            1e-12,
+        );
+    }
+}
+
+#[test]
+fn configurable_op_amp_recovers_from_both_limits_when_the_load_changes() {
+    use super::op_amp::{OpAmpSettings, Preset};
+    let input = Point(-80, 0);
+    let switch_terminal = Point(180, 0);
+    let positive = Point(180, -80);
+    let negative = Point(180, 80);
+    let mut source = valued(Part::SquareRail, &[input], 20.0);
+    source.analog.set_frequency(31_250.0);
+    let mut amplifier = component(
+        Part::ConfigurableOpAmp,
+        &[OUTPUT, input, OUTPUT, positive, negative],
+    );
+    amplifier
+        .analog
+        .set_op_amp(OpAmpSettings::from_preset(Preset::Generic));
+    let mut circuit = circuit(vec![
+        source,
+        amplifier,
+        rail(positive, 12.0),
+        rail(negative, -12.0),
+        valued(Part::Resistor, &[OUTPUT, GND], 1000.0),
+        valued(Part::Resistor, &[OUTPUT, switch_terminal], 100.0),
+        component(Part::Switch, &[switch_terminal, GND]),
+    ]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    for closed in [false, true, false] {
+        circuit.nodes[6].initial = u64::from(closed);
+        solver = solver.after_switch(&circuit);
+        let expected = if closed { 0.025 / 0.011 } else { 10.5 };
+        let mut seen = [false; 2];
+        for _ in 0..16 {
+            let sample = step(&mut solver);
+            let drive = sample.voltage(input).unwrap();
+            seen[usize::from(drive > 0.0)] = true;
+            near(
+                sample.voltage(OUTPUT).unwrap(),
+                drive.signum() * expected,
+                1e-12,
+            );
+        }
+        assert_eq!(seen, [true, true]);
+    }
+}
+
+#[test]
+fn configurable_op_amp_ideal_inverter_keeps_its_input_current_zero() {
+    use super::op_amp::OpAmpSettings;
+    let inverting = Point(60, 0);
+    let mut amplifier = component(
+        Part::ConfigurableOpAmp,
+        &[inverting, GND, OUTPUT, Point(180, -80), Point(180, 80)],
+    );
+    amplifier.analog.set_op_amp(OpAmpSettings::default());
+    let circuit = circuit(vec![
+        amplifier,
+        rail(INPUT, 5.0),
+        valued(Part::Resistor, &[INPUT, inverting], 1000.0),
+        valued(Part::Resistor, &[inverting, OUTPUT], 4000.0),
+    ]);
+    let sample = step(&mut solve(&circuit));
+    near(sample.voltage(OUTPUT).unwrap(), -20.0, 1e-12);
+    near(sample.voltage(inverting).unwrap(), 0.0, 1e-14);
+    assert_eq!(&sample.pin_currents[0][..2], &[0.0; 2]);
+}
+
+#[test]
+fn configurable_op_amp_common_mode_checks_rails_and_both_input_edges() {
+    use super::op_amp::{
+        Effect, OpAmpSettings, Parameter, SwingConditions, SwingStatus, output_swing,
+    };
+    let mut settings = OpAmpSettings::default();
+    settings.set_enabled(Effect::CommonMode, true);
+    settings
+        .set_value(Parameter::HighCommonModeHeadroom, 3.0)
+        .unwrap();
+    settings
+        .set_value(Parameter::LowCommonModeHeadroom, 1.0)
+        .unwrap();
+
+    for (supply, label) in [(5, "negative supply"), (4, "positive supply")] {
+        let mut circuit = configurable_op_amp(settings, 1.0, 1e3, true, true);
+        circuit.nodes.remove(supply);
+        let disconnected = Point(180, if supply == 4 { -80 } else { 80 });
+        circuit.wires.push(crate::circuit::Wire(
+            disconnected,
+            disconnected.add(Point(80, 0)),
+        ));
+        assert!(solve(&circuit).sample().error.unwrap().contains(label));
+    }
+
+    let mut wired = configurable_op_amp(settings, 5.0, 1e3, true, true);
+    wired.nodes[4] = rail(Point(260, -80), 12.0);
+    wired
+        .wires
+        .push(crate::circuit::Wire(Point(180, -80), Point(260, -80)));
+    near(
+        step(&mut solve(&wired)).voltage(OUTPUT).unwrap(),
+        5.0,
+        1e-12,
+    );
+
+    let storage = Point(240, 0);
+    for integration in [Integration::Trapezoidal, Integration::ExactRcRl] {
+        for (input, fault) in [
+            (-11.001, Some("below the lower limit")),
+            (-11.0, None),
+            (-2.0, None),
+            (9.0, None),
+            (9.001, Some("above the upper limit")),
+        ] {
+            let mut circuit = configurable_op_amp(settings, input, 1e3, true, true);
+            circuit.analog.as_mut().unwrap().integration = integration;
+            circuit.nodes.extend([
+                valued(Part::Resistor, &[OUTPUT, storage], 1e3),
+                valued(Part::Capacitor, &[storage, GND], 0.01),
+            ]);
+            let mut solver = solve(&circuit);
+            assert_eq!(
+                solver.exact.is_some(),
+                integration == Integration::ExactRcRl
+            );
+            if let Some(fault) = fault {
+                assert!(!solver.advance());
+                let error = solver.sample().error.unwrap();
+                assert!(error.contains(fault), "{error}");
+            } else {
+                near(step(&mut solver).voltage(OUTPUT).unwrap(), input, 1e-12);
+            }
+        }
+    }
+    let conditions = SwingConditions {
+        positive_rail_v: 1.0,
+        negative_rail_v: -1.0,
+        temperature_c: 25.0,
+    };
+    let preview = output_swing(&settings, conditions, 0.1, 4);
+    assert!(
+        preview
+            .source
+            .iter()
+            .all(|sample| sample.status == SwingStatus::Unsupported)
+    );
+    let mut circuit = configurable_op_amp(settings, 0.0, 1e3, true, true);
+    circuit.nodes[4] = rail(Point(180, -80), conditions.positive_rail_v);
+    circuit.nodes[5] = rail(Point(180, 80), conditions.negative_rail_v);
+    let mut solver = solve(&circuit);
+    assert!(!solver.advance());
+    assert!(
+        solver
+            .sample()
+            .error
+            .unwrap()
+            .contains("no valid common-mode")
+    );
+
+    settings.set_enabled(Effect::CommonMode, false);
+    let circuit = configurable_op_amp(settings, 20.0, 1e3, false, true);
+    near(
+        step(&mut solve(&circuit)).voltage(OUTPUT).unwrap(),
+        20.0,
+        1e-12,
+    );
+}
+
+#[test]
+fn configurable_op_amp_hybrid_crosses_slew_boundary_inside_step() {
+    use super::op_amp::{Effect, OpAmpSettings, Parameter};
+    let mut model = OpAmpSettings::default();
+    model.set_enabled(Effect::Bandwidth, true);
+    model.set_enabled(Effect::SlewRate, true);
+    model
+        .set_value(Parameter::UnityGainBandwidth, 1e6 / TAU)
+        .unwrap();
+    model.set_value(Parameter::PositiveSlewRate, 1.5).unwrap();
+    model.set_value(Parameter::NegativeSlewRate, 1.0).unwrap();
+    for (sign, rate) in [(-1.0, 1.0), (1.0, 1.5)] {
+        let mut circuit = configurable_op_amp(model, sign * 3.0, 1e3, false, true);
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        let mut solver = solve(&circuit);
+        assert!(solver.exact_op_amp.is_some());
+        for _ in 0..12 {
+            let sample = step(&mut solver);
+            let t = sample.time * 1e6;
+            let crossing = (3.0 - rate) / rate;
+            let expected = sign * (3.0 - rate * (crossing - t).exp());
+            near(sample.voltage(OUTPUT).unwrap(), expected, 1e-14);
+        }
+        // Change the held input and rebuild the exact plan from its accepted state.
+        let prior = solver.sample().voltage(OUTPUT).unwrap();
+        circuit.nodes[1].analog.set_value(Part::DcRail, -sign * 3.0);
+        solver = solver.after_switch(&circuit);
+        let sample = step(&mut solver);
+        let opposite_rate = if sign < 0.0 { 1.5 } else { 1.0 };
+        let crossing = (prior.abs() + 3.0 - opposite_rate) / opposite_rate;
+        let expected = -sign * (3.0 - opposite_rate * (crossing - 5.0).exp());
+        near(sample.voltage(OUTPUT).unwrap(), expected, 1e-13);
+    }
+}
+
+#[test]
+fn configurable_op_amp_bandwidth_falls_back_with_a_dynamic_nonlinear_load() {
+    use super::op_amp::{Effect, OpAmpSettings, Parameter};
+    let mut model = OpAmpSettings::default();
+    model.set_enabled(Effect::Bandwidth, true);
+    model
+        .set_value(Parameter::UnityGainBandwidth, 1e6 / TAU)
+        .unwrap();
+    let mut circuit = configurable_op_amp(model, 0.65, 1e3, false, true);
+    circuit.nodes.extend([
+        component(Part::Diode, &[OUTPUT, GND]),
+        valued(Part::Capacitor, &[OUTPUT, GND], 0.001),
+    ]);
+    let mut fallback = solve(&circuit);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.exact_op_amp.is_none() && hybrid.exact.is_none());
+    for index in 1..=10 {
+        let left = step(&mut fallback);
+        let right = step(&mut hybrid);
+        let expected = 0.65 * (1.0 - (1.0 / 6.0_f64).powi(index));
+        near(left.voltage(OUTPUT).unwrap(), expected, 1e-13);
+        near(right.voltage(OUTPUT).unwrap(), expected, 1e-13);
+        assert!(super::current_agrees(
+            left.currents[0].unwrap(),
+            right.currents[0].unwrap()
+        ));
+    }
+}
+
+#[test]
+fn configurable_op_amp_slew_only_reaches_target_without_a_pole() {
+    use super::op_amp::{Effect, OpAmpSettings, Parameter};
+    let mut model = OpAmpSettings::default();
+    model.set_enabled(Effect::SlewRate, true);
+    model.set_value(Parameter::PositiveSlewRate, 0.1).unwrap();
+    for integration in [Integration::ExactRcRl, Integration::Trapezoidal] {
+        let mut circuit = configurable_op_amp(model, 0.75, 1000.0, false, true);
+        circuit.analog.as_mut().unwrap().integration = integration;
+        let mut solver = solve(&circuit);
+        for expected in [0.5, 0.75, 0.75] {
+            near(step(&mut solver).voltage(OUTPUT).unwrap(), expected, 1e-12);
+        }
+        // An open-loop ideal slew-only drive has no finite target.
+        let mut circuit = configurable_op_amp(model, 1.0, 1000.0, false, false);
+        circuit.analog.as_mut().unwrap().integration = integration;
+        let mut solver = solve(&circuit);
+        assert!(solver.exact_op_amp.is_none());
+        for expected in [0.5, 1.0, 1.5, 2.0] {
+            near(step(&mut solver).voltage(OUTPUT).unwrap(), expected, 1e-12);
+        }
+    }
+}
+
+#[test]
+fn configurable_op_amp_frequency_envelope_matches_both_dynamic_bounds() {
+    use super::op_amp::{
+        Effect, FrequencyConditions, OpAmpSettings, Parameter, Preset, Region, SwingStatus,
+        maximum_undistorted_swing,
+    };
+    let mut model = OpAmpSettings::from_preset(Preset::Generic);
+    model.set_enabled(Effect::Bandwidth, true);
+    model.set_enabled(Effect::SlewRate, true);
+    model.set_value(Parameter::PositiveSlewRate, 0.8).unwrap();
+    model.set_value(Parameter::NegativeSlewRate, 0.5).unwrap();
+    let mut conditions = FrequencyConditions {
+        positive_rail_v: 12.0,
+        negative_rail_v: -12.0,
+        temperature_c: 25.0,
+        load_ohms: 200.0,
+        closed_loop_gain: 2.0,
+        output_bias_v: 1.0,
+    };
+    let [low, high, invalid] = maximum_undistorted_swing(&model, conditions, &[1e3, 1e5, 0.0])
+        .try_into()
+        .unwrap();
+    assert_eq!(low.region, Region::SourceLimit);
+    near(low.output_peak_to_peak_v.unwrap(), 8.0, 1e-14);
+    assert_eq!(high.region, Region::NegativeSlew);
+    near(
+        high.output_peak_to_peak_v.unwrap(),
+        1e6 / (TAU * 1e5),
+        1e-14,
+    );
+    assert_eq!(invalid.status, SwingStatus::Unsupported);
+    conditions.output_bias_v = 6.0;
+    assert_eq!(
+        maximum_undistorted_swing(&model, conditions, &[1e3])[0].status,
+        SwingStatus::Infeasible
+    );
+    model.disable_all();
+    assert_eq!(
+        maximum_undistorted_swing(&model, conditions, &[1e3])[0].status,
+        SwingStatus::Unbounded
+    );
+}
+
+#[test]
+fn configurable_op_amp_frequency_fixture_predicts_slew_onset_in_simulation() {
+    use super::op_amp::{
+        Effect, FrequencyConditions, OpAmpSettings, Parameter, Region, maximum_undistorted_swing,
+    };
+    let mut model = OpAmpSettings::default();
+    model.set_enabled(Effect::Bandwidth, true);
+    model.set_enabled(Effect::SlewRate, true);
+    model
+        .set_value(Parameter::UnityGainBandwidth, 50_000.0)
+        .unwrap();
+    model.set_value(Parameter::PositiveSlewRate, 0.2).unwrap();
+    model.set_value(Parameter::NegativeSlewRate, 0.1).unwrap();
+    let frequency = 10_000.0;
+    let preview = maximum_undistorted_swing(
+        &model,
+        FrequencyConditions {
+            positive_rail_v: 12.0,
+            negative_rail_v: -12.0,
+            temperature_c: 25.0,
+            load_ohms: 1000.0,
+            closed_loop_gain: 1.0,
+            output_bias_v: 0.0,
+        },
+        &[frequency],
+    )[0];
+    assert_eq!(preview.region, Region::NegativeSlew);
+    let boundary = 0.5 * preview.output_peak_to_peak_v.unwrap();
+    let mut linear = model;
+    linear.set_enabled(Effect::SlewRate, false);
+    let dt = 0.5e-6;
+    for (scale, distorted) in [(0.85, false), (1.15, true)] {
+        // The one-pole small-signal response needs a larger input than output.
+        let amplitude = scale * boundary * 1.0_f64.hypot(frequency / 50_000.0);
+        let make_circuit = |settings| {
+            let mut circuit = configurable_op_amp(settings, 0.0, 1000.0, false, true);
+            let mut rail = valued(Part::AcRail, &[INPUT], amplitude);
+            rail.analog.set_frequency(frequency);
+            circuit.nodes[1] = rail;
+            circuit.analog.as_mut().unwrap().step_ns = 500;
+            circuit
+        };
+        let mut limited_solver = solve(&make_circuit(model));
+        let mut linear_solver = solve(&make_circuit(linear));
+        let mut previous = 0.0;
+        let mut difference = 0.0_f64;
+        for index in 0..1000 {
+            assert!(limited_solver.advance() && linear_solver.advance());
+            let limited = limited_solver
+                .sample_with_flow(false)
+                .voltage(OUTPUT)
+                .unwrap();
+            let linear = linear_solver
+                .sample_with_flow(false)
+                .voltage(OUTPUT)
+                .unwrap();
+            assert!(limited - previous >= -0.1e6 * dt - 1e-12);
+            assert!(limited - previous <= 0.2e6 * dt + 1e-12);
+            previous = limited;
+            if index >= 800 {
+                difference = difference.max((limited - linear).abs());
+            }
+        }
+        if distorted {
+            assert!(difference > 0.01, "{difference} V");
+        } else {
+            assert!(difference < 1e-10, "{difference} V");
+        }
+    }
+}
+
+#[test]
+fn configurable_op_amp_hybrid_resumes_after_output_limit_fallback() {
+    use super::op_amp::{Effect, OpAmpSettings, Parameter, Preset};
+    let mut model = OpAmpSettings::from_preset(Preset::Generic);
+    model.set_enabled(Effect::FiniteGain, false);
+    model.set_enabled(Effect::Bandwidth, true);
+    model.set_enabled(Effect::SlewRate, true);
+    model
+        .set_value(Parameter::UnityGainBandwidth, 1e6 / TAU)
+        .unwrap();
+    model.set_value(Parameter::PositiveSlewRate, 1.0).unwrap();
+    model.set_value(Parameter::NegativeSlewRate, 1.0).unwrap();
+    let mut circuit = configurable_op_amp(model, 20.0, 1000.0, true, true);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    let allows_step = |solver: &Solver| {
+        let mut candidate = vec![0.0; solver.solution.len()];
+        solver.exact_op_amp.as_ref().unwrap().advance(
+            &solver.branches,
+            &mut candidate,
+            solver.settings.step(),
+        )
+    };
+    for expected in [5.0, 10.0] {
+        assert!(allows_step(&solver));
+        near(step(&mut solver).voltage(OUTPUT).unwrap(), expected, 1e-12);
+    }
+    assert!(!allows_step(&solver));
+    near(step(&mut solver).voltage(OUTPUT).unwrap(), 10.5, 1e-12);
+    near(solver.branches[0].as_ref().unwrap().state[0], 15.0, 1e-12);
+    circuit.nodes[1].analog.set_value(Part::DcRail, 0.0);
+    solver = solver.after_switch(&circuit);
+    assert!(!allows_step(&solver));
+    near(step(&mut solver).voltage(OUTPUT).unwrap(), 10.0, 1e-12);
+    assert!(allows_step(&solver));
+    near(step(&mut solver).voltage(OUTPUT).unwrap(), 5.0, 1e-12);
+    near(
+        step(&mut solver).voltage(OUTPUT).unwrap(),
+        (-1.0_f64).exp(),
+        1e-12,
+    );
+}
+
+#[test]
+fn configurable_op_amp_small_signal_settling_uses_gain_and_bandwidth() {
+    use super::op_amp::{Effect, OpAmpSettings, Parameter};
+    let mut model = OpAmpSettings::default();
+    model.set_enabled(Effect::Bandwidth, true);
+    model.set_enabled(Effect::FiniteGain, true);
+    model.set_value(Parameter::Gain, 9.0).unwrap();
+    model
+        .set_value(Parameter::UnityGainBandwidth, 0.9e6 / TAU)
+        .unwrap();
+    let mut circuit = configurable_op_amp(model, 2.0, 1000.0, false, true);
+    let exact = 1.8 * (1.0 - (-5.0_f64).exp());
+    let settings = circuit.analog.as_mut().unwrap();
+    settings.integration = Integration::ExactRcRl;
+    near(
+        step(&mut solve(&circuit)).voltage(OUTPUT).unwrap(),
+        exact,
+        1e-14,
+    );
+
+    let mut previous_error = f64::INFINITY;
+    for dt_nanos in [5000, 1000, 100] {
+        let settings = circuit.analog.as_mut().unwrap();
+        settings.integration = Integration::Trapezoidal;
+        settings.step_ns = dt_nanos;
+        let count = 5000 / dt_nanos;
+        let mut solver = solve(&circuit);
+        for _ in 0..count {
+            assert!(solver.advance());
+        }
+        let value = solver.sample_with_flow(false).voltage(OUTPUT).unwrap();
+        let expected = 1.8 * (1.0 - (1.0 + f64::from(dt_nanos) / 1000.0).powi(-(count as i32)));
+        near(value, expected, 1e-14);
+        let error = (value - exact).abs();
+        assert!(error < previous_error);
+        previous_error = error;
+    }
+}
+
+#[test]
+fn hybrid_controlled_sources_drive_a_two_pole_response() {
+    let sense = Point(40, 80);
+    let driver = Point(60, 0);
+    let buffer = Point(180, 0);
+    let last = Point(240, 0);
+    for (kind, value, equilibrium, voltage_output) in [
+        (Part::Vcvs, 1.5, 3.0, true),
+        (Part::Vccs, 0.0015, -3.0, false),
+        (Part::Ccvs, 1500.0, 3.0, true),
+        (Part::Cccs, 1.5, 3.0, false),
+        (Part::CciiPlus, 0.0, 2.0, false),
+        (Part::CciiMinus, 0.0, -2.0, false),
+    ] {
+        let drive_point = if voltage_output { driver } else { OUTPUT };
+        let device = match kind {
+            Part::Vcvs | Part::Vccs => valued(kind, &[INPUT, GND, drive_point, GND], value),
+            Part::Cccs | Part::Ccvs => valued(kind, &[sense, GND, drive_point, GND], value),
+            _ => component(kind, &[sense, INPUT, drive_point]),
+        };
+        let sense_feed = if matches!(kind, Part::CciiPlus | Part::CciiMinus) {
+            [sense, GND]
+        } else {
+            [INPUT, sense]
+        };
+        let first_resistor = if voltage_output {
+            [driver, OUTPUT]
+        } else {
+            [OUTPUT, GND]
+        };
+        let mut circuit = circuit(vec![
+            rail(INPUT, 2.0),
+            device,
+            valued(Part::Resistor, &sense_feed, 1000.0),
+            valued(Part::Resistor, &first_resistor, 1000.0),
+            valued(Part::Capacitor, &[OUTPUT, GND], 0.004),
+            valued(Part::Vcvs, &[OUTPUT, GND, buffer, GND], 1.0),
+            valued(Part::Resistor, &[buffer, last], 1000.0),
+            valued(Part::Capacitor, &[last, GND], 0.004),
+        ]);
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        let mut solver = solve(&circuit);
+        assert!(solver.exact.is_some(), "{kind:?}");
+        for _ in 0..12 {
+            let sample = step(&mut solver);
+            let z = sample.time / 4e-6;
+            let decay = (-z).exp();
+            near(
+                sample.voltage(OUTPUT).unwrap(),
+                equilibrium * (1.0 - decay),
+                1e-13,
+            );
+            near(
+                sample.voltage(last).unwrap(),
+                equilibrium * (1.0 - (1.0 + z) * decay),
+                1e-13,
+            );
+            near(
+                sample.currents[7].unwrap(),
+                equilibrium * z * decay / 1000.0,
+                1e-15,
+            );
+        }
+    }
+}
+
+#[test]
+fn hybrid_ohmmeter_keeps_its_test_current_in_the_exact_rhs() {
+    let mut circuit = circuit(vec![
+        valued(Part::Ohmmeter, &[OUTPUT, GND], 10.0),
+        valued(Part::Resistor, &[OUTPUT, GND], 1000.0),
+        valued(Part::Capacitor, &[OUTPUT, GND], 0.004),
+    ]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    assert!(solver.exact.is_some());
+    for _ in 0..10 {
+        let sample = step(&mut solver);
+        near(
+            sample.voltage(OUTPUT).unwrap(),
+            10.0 * (-sample.time / 4e-6).exp_m1(),
+            1e-13,
+        );
+        near(sample.currents[0].unwrap(), 0.01, 1e-15);
+    }
+}
+
+#[test]
+fn hybrid_integrates_the_existing_sampled_sweep_fm_and_antenna_signals() {
+    for kind in [Part::Sweep, Part::Fm, Part::Antenna] {
+        let mut source = component(kind, &[INPUT]);
+        source.analog.set_frequency(17_000.0);
+        if kind == Part::Sweep {
+            source.analog.set_extra(kind, 2, 0.0001);
+        }
+        let mut circuit = circuit(vec![
+            source,
+            valued(Part::Resistor, &[INPUT, OUTPUT], 1000.0),
+            valued(Part::Capacitor, &[OUTPUT, GND], 0.004),
+        ]);
+        let mut numerical = solve(&circuit);
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        let mut hybrid = solve(&circuit);
+        assert!(hybrid.exact.is_some(), "{kind:?}");
+        let gain = -(-hybrid.settings.step() / 4e-6).exp_m1();
+        let mut expected = 0.0;
+        for index in 0..200 {
+            if index == 37 {
+                hybrid = hybrid.after_switch(&circuit);
+            }
+            let drive = step(&mut numerical).voltage(INPUT).unwrap();
+            let sample = step(&mut hybrid);
+            expected += gain * (drive - expected);
+            near(sample.voltage(INPUT).unwrap(), drive, 1e-14);
+            near(sample.voltage(OUTPUT).unwrap(), expected, 1e-13);
+            near(
+                sample.currents[2].unwrap(),
+                (drive - expected) / 1000.0,
+                1e-15,
+            );
+        }
+    }
+}
+
+#[test]
+fn hybrid_battery_polarization_and_load_capacitance_settle_in_two_modes() {
+    let mut battery = valued(Part::Battery, &[INPUT, GND], 0.0);
+    for (field, value) in [(0, 1.0), (1, 1.0), (2, 1e-6)] {
+        battery.analog.set_extra(Part::Battery, field, value);
+    }
+    let mut circuit = circuit(vec![battery, valued(Part::Capacitor, &[INPUT, GND], 1.0)]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    assert!(solver.exact.is_some());
+    let open_circuit = 4.2;
+    let slow = (-3.0 + 5.0_f64.sqrt()) / 2.0;
+    let fast = (-3.0 - 5.0_f64.sqrt()) / 2.0;
+    let a = open_circuit * (1.0 + fast) / (slow - fast);
+    let b = -open_circuit - a;
+    for _ in 0..12 {
+        let sample = step(&mut solver);
+        let elapsed = sample.time * 1e6;
+        let slow_response = a * (slow * elapsed).exp();
+        let fast_response = b * (fast * elapsed).exp();
+        let voltage_deviation = slow_response + fast_response;
+        let slope = slow * slow_response + fast * fast_response;
+        let branch = solver.branches[0].as_ref().unwrap();
+        near(
+            sample.voltage(INPUT).unwrap(),
+            open_circuit + voltage_deviation,
+            1e-13,
+        );
+        near(sample.currents[0].unwrap(), -slope, 1e-13);
+        near(sample.currents[1].unwrap(), slope, 1e-13);
+        near(branch.state[1], voltage_deviation + slope, 1e-13);
+        assert_eq!(branch.state[0], 1.0);
+    }
+}
+
+#[test]
+fn hybrid_finite_battery_holds_open_circuit_voltage_and_updates_charge_at_step_end() {
+    let capacity = 2e-7;
+    let mut battery = valued(Part::Battery, &[INPUT, GND], capacity);
+    for (field, value) in [(0, 0.2), (1, 1.0), (2, 4e-6)] {
+        battery.analog.set_extra(Part::Battery, field, value);
+    }
+    let mut circuit = circuit(vec![battery, valued(Part::Resistor, &[INPUT, GND], 1.8)]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    let dt = solver.settings.step();
+    let mut polarization = 0.0;
+    let mut charge = 1.0;
+    let mut load = 1.8;
+    let mut below_knee = false;
+    for index in 0..10 {
+        if index == 6 {
+            load = 4.8;
+            circuit.nodes[1].analog.set_value(Part::Resistor, load);
+            solver = solver.after_switch(&circuit);
+        }
+        assert!((0.9..=1.0).contains(&charge));
+        let open_circuit = if charge >= 0.95 {
+            4.15 + (charge - 0.95)
+        } else {
+            below_knee = true;
+            4.08 + 1.4 * (charge - 0.9)
+        };
+        let combined = 0.2 + load;
+        let target = -open_circuit / (combined + 1.0);
+        let tau = 4e-6 / (1.0 + combined.recip());
+        polarization = target + (polarization - target) * (-dt / tau).exp();
+        let current = -(open_circuit + polarization) / combined;
+        charge += current * dt / (3600.0 * capacity);
+        let sample = step(&mut solver);
+        assert!(solver.exact.is_some() && solver.factor.is_none());
+        let branch = solver.branches[0].as_ref().unwrap();
+        near(sample.voltage(INPUT).unwrap(), -load * current, 1e-13);
+        near(sample.currents[0].unwrap(), current, 1e-13);
+        near(branch.state[1], polarization, 1e-13);
+        near(branch.state[2], current - polarization, 1e-13);
+        near(branch.state[0], charge, 1e-14);
+    }
+    assert!(below_knee);
+}
+
+#[test]
+fn hybrid_battery_restores_the_numerical_companion_when_exact_setup_fails() {
+    let other = Point(80, 80);
+    let mut battery = valued(Part::Battery, &[INPUT, GND], 1e-6);
+    battery.analog.set_extra(Part::Battery, 2, 1e-6);
+    let mut circuit = circuit(vec![
+        battery,
+        valued(Part::Resistor, &[INPUT, GND], 1.0),
+        valued(Part::SquareRail, &[other], 1.0),
+        valued(Part::Capacitor, &[other, GND], 0.01),
+    ]);
+    let mut numerical = solve(&circuit);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.exact.is_none());
+    for _ in 0..10 {
+        let left = step(&mut numerical);
+        let right = step(&mut hybrid);
+        near(
+            left.voltage(INPUT).unwrap(),
+            right.voltage(INPUT).unwrap(),
+            1e-14,
+        );
+        near(left.currents[0].unwrap(), right.currents[0].unwrap(), 1e-14);
+    }
+}
+
+#[test]
+fn hybrid_fuse_latches_and_carries_capacitor_state_into_the_open_region() {
+    let limit = 6e-6;
+    let mut fuse = valued(Part::Fuse, &[INPUT, OUTPUT], 1.0);
+    fuse.analog.set_extra(Part::Fuse, 0, limit);
+    let mut circuit = circuit(vec![
+        rail(INPUT, 2.0),
+        fuse,
+        valued(Part::Resistor, &[OUTPUT, GND], 1.0),
+        valued(Part::Capacitor, &[OUTPUT, GND], 1.0),
+    ]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    assert!(solver.exact_switched.is_some());
+    let dt = solver.settings.step();
+    let mut voltage = 0.0;
+    let mut current: f64 = 0.0;
+    let mut heat = 0.0;
+    let mut opened = false;
+    for _ in 0..16 {
+        heat = (heat + dt * (current * current - limit / 3.0)).max(0.0);
+        opened |= heat > limit;
+        let g = if opened { 1e-9 } else { 1.0 };
+        let target = 2.0 * g / (1.0 + g);
+        voltage = target + (voltage - target) * (-dt * (1.0 + g) / 1e-6).exp();
+        current = g * (2.0 - voltage);
+        let sample = step(&mut solver);
+        near(sample.voltage(OUTPUT).unwrap(), voltage, 1e-13);
+        near(sample.currents[1].unwrap(), current, 1e-13);
+        near(solver.branches[1].as_ref().unwrap().state[0], heat, 1e-15);
+        assert_eq!(sample.switches[1], Some(u64::from(opened)));
+    }
+    assert!(opened);
+}
+
+#[test]
+fn hybrid_spark_gap_reuses_regions_without_reusing_old_periodic_state() {
+    let other = Point(220, 0);
+    for two_states in [false, true] {
+        let mut source = valued(Part::SquareRail, &[INPUT], 0.25);
+        source.analog.set_frequency(50_000.0);
+        source.analog.set_extra(Part::SquareRail, 0, 5.0);
+        let mut gap = valued(Part::SparkGap, &[OUTPUT, GND], 1.0);
+        gap.analog.set_extra(Part::SparkGap, 0, 100.0);
+        gap.analog.set_extra(Part::SparkGap, 2, 0.01);
+        let mut circuit = circuit(vec![
+            source,
+            valued(Part::Resistor, &[INPUT, OUTPUT], 1000.0),
+            gap,
+            valued(Part::Capacitor, &[OUTPUT, GND], 0.005),
+        ]);
+        if two_states {
+            circuit.nodes.extend([
+                valued(Part::Resistor, &[INPUT, other], 1000.0),
+                valued(Part::Capacitor, &[other, GND], 0.005),
+            ]);
+        }
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        let mut solver = solve(&circuit);
+        assert!(solver.exact_switched.is_some());
+        let mut voltage: f64 = 0.0;
+        let mut other_voltage = 0.0;
+        let mut closed = false;
+        let mut current: f64 = 0.0;
+        let dt = solver.settings.step();
+        for index in 0..32 {
+            closed = voltage.abs() > 1.0 || (closed && current.abs() >= 0.01);
+            assert_eq!(closed, index % 2 != 0);
+            let g = if closed { 0.01 } else { 1e-9 };
+            let drive = if index % 4 < 2 { 5.25 } else { 4.75 };
+            let target = drive * 0.001 / (0.001 + g);
+            voltage = target + (voltage - target) * (-dt * (0.001 + g) / 5e-9).exp();
+            other_voltage = drive + (other_voltage - drive) * (-dt / 5e-6).exp();
+            current = g * voltage;
+            let sample = step(&mut solver);
+            assert_eq!(sample.switches[2], Some(u64::from(closed)));
+            near(sample.voltage(OUTPUT).unwrap(), voltage, 1e-13);
+            near(sample.currents[2].unwrap(), current, 1e-15);
+            if two_states {
+                near(sample.voltage(other).unwrap(), other_voltage, 1e-13);
+            }
+        }
+    }
+}
+
+#[test]
+fn hybrid_protection_fallback_updates_fuse_heat_only_once() {
+    let other = Point(80, 80);
+    let mut fuse = valued(Part::Fuse, &[INPUT, GND], 1.0);
+    fuse.analog.set_extra(Part::Fuse, 0, 1e-4);
+    let mut circuit = circuit(vec![
+        rail(INPUT, 2.0),
+        fuse,
+        valued(Part::SquareRail, &[other], 1.0),
+        valued(Part::Capacitor, &[other, GND], 0.01),
+    ]);
+    let mut numerical = solve(&circuit);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.exact_switched.is_some());
+    for _ in 0..12 {
+        let expected = step(&mut numerical);
+        let actual = step(&mut hybrid);
+        assert_eq!(actual.switches[1], expected.switches[1]);
+        assert_eq!(
+            hybrid.branches[1].as_ref().unwrap().state,
+            numerical.branches[1].as_ref().unwrap().state
+        );
+    }
+}
+
+#[test]
+fn hybrid_variable_resistors_follow_their_sampled_state_and_exact_rc_response() {
+    let load = 100.0;
+    for (kind, rating) in [(Part::Lamp, 5.0), (Part::Memristor, 10.0)] {
+        let mut device = valued(kind, &[INPUT, OUTPUT], rating);
+        if kind == Part::Lamp {
+            device.analog.set_extra(kind, 0, 5.0);
+            device.analog.set_extra(kind, 1, 0.001);
+            device.analog.set_extra(kind, 2, 0.2);
+        } else {
+            device.analog.set_extra(kind, 0, 200.0);
+            device.analog.set_extra(kind, 2, 1.0);
+        }
+        let mut circuit = circuit(vec![
+            rail(INPUT, 5.0),
+            device,
+            valued(Part::Resistor, &[OUTPUT, GND], load),
+            valued(Part::Capacitor, &[OUTPUT, GND], 1.0),
+        ]);
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        let mut solver = solve(&circuit);
+        assert!(solver.exact_variable.is_some(), "{kind:?}");
+        let dt = solver.settings.step();
+        let mut state: f64 = if kind == Part::Lamp { 300.0 } else { 0.0 };
+        let first_state = state;
+        let mut capacitor = 0.0;
+        let mut current = 0.0;
+        let mut terminal_voltage = 0.0;
+        for _ in 0..100 {
+            let resistance = if kind == Part::Lamp {
+                let temp = state.clamp(300.0, 5390.0);
+                let resistance = 5.0
+                    * (1.26104
+                        - 4.90662 * (17.1839 / temp - 0.00318794).max(0.0).sqrt()
+                        - 7.8569 / (temp - 187.56));
+                let capacity = 1.57e-4 * rating;
+                let heat = terminal_voltage * current / (capacity * 0.001 / 0.4);
+                let cooling = (state - 300.0) / (0.2 * capacity / 0.4 * (2600.0 / rating));
+                state = (state + dt * (heat - cooling)).max(300.0);
+                resistance
+            } else {
+                let resistance = 200.0 + (rating - 200.0) * state;
+                state = (state + dt * 1e5 * current).clamp(0.0, 1.0);
+                resistance
+            };
+            let target = 5.0 * load / (load + resistance);
+            let rate = (resistance.recip() + load.recip()) / 1e-6;
+            capacitor = target + (capacitor - target) * (-dt * rate).exp();
+            terminal_voltage = 5.0 - capacitor;
+            current = terminal_voltage / resistance;
+            let sample = step(&mut solver);
+            near(sample.voltage(OUTPUT).unwrap(), capacitor, 1e-12);
+            near(sample.currents[1].unwrap(), current, 1e-13);
+            near(solver.branches[1].as_ref().unwrap().state[0], state, 5e-12);
+            assert!(solver.newton_reduction_pending);
+        }
+        assert!(state > first_state);
+    }
+}
+
+#[test]
+fn hybrid_variable_resistor_uses_numerical_fallback_for_large_rank_one_updates() {
+    let mut device = valued(Part::Memristor, &[OUTPUT, GND], 0.001);
+    device.analog.set_extra(Part::Memristor, 0, 0.002);
+    let mut circuit = circuit(vec![
+        rail(INPUT, 5.0),
+        valued(Part::Resistor, &[INPUT, OUTPUT], 1e6),
+        device,
+        valued(Part::Inductor, &[OUTPUT, GND], 1e-3),
+    ]);
+    let mut numerical = solve(&circuit);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.exact_variable.is_some() && hybrid.newton_reduction_pending);
+    for _ in 0..16 {
+        let expected = step(&mut numerical);
+        let actual = step(&mut hybrid);
+        near(
+            actual.voltage(OUTPUT).unwrap(),
+            expected.voltage(OUTPUT).unwrap(),
+            1e-16,
+        );
+        near(
+            actual.currents[3].unwrap(),
+            expected.currents[3].unwrap(),
+            1e-15,
+        );
+        near(
+            hybrid.branches[2].as_ref().unwrap().state[0],
+            numerical.branches[2].as_ref().unwrap().state[0],
+            1e-15,
+        );
+        assert!(!hybrid.newton_reduction_pending);
+    }
+}
+
+#[test]
+fn hybrid_series_memristor_and_inductor_use_a_finite_reference_resistance() {
+    let mut device = valued(Part::Memristor, &[INPUT, OUTPUT], 10.0);
+    device.analog.set_extra(Part::Memristor, 0, 200.0);
+    device.analog.set_extra(Part::Memristor, 2, 0.1);
+    let mut inductor = valued(Part::Inductor, &[OUTPUT, GND], 1e-3);
+    inductor.analog.set_series_resistance(0.0);
+    let mut circuit = circuit(vec![rail(INPUT, 2.0), device, inductor]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    assert!(solver.exact_variable.is_some());
+    let dt = solver.settings.step();
+    let mut fraction: f64 = 0.0;
+    let mut current: f64 = 0.0;
+    for _ in 0..128 {
+        let resistance = 200.0 - 190.0 * fraction;
+        fraction = (fraction + dt * 1e4 * current).clamp(0.0, 1.0);
+        let equilibrium = 2.0 / resistance;
+        current = equilibrium + (current - equilibrium) * (-dt * resistance / 1e-3).exp();
+        let sample = step(&mut solver);
+        near(sample.currents[1].unwrap(), current, 1e-13);
+        near(sample.currents[2].unwrap(), current, 1e-13);
+        near(
+            sample.voltage(OUTPUT).unwrap(),
+            2.0 - resistance * current,
+            1e-12,
+        );
+        near(
+            solver.branches[1].as_ref().unwrap().state[0],
+            fraction,
+            1e-13,
+        );
+        assert!(solver.newton_reduction_pending);
+    }
+    assert!(fraction > 0.01);
+}
+
+#[test]
+fn configurable_semiconductor_generic_dc_matches_legacy_terminal_currents() {
+    use super::semiconductor::Settings;
+    let drain = Point(80, 40);
+    for (part, legacy, negative, voltage) in [
+        (Part::ConfigurableDiode, Part::Diode, false, 0.50),
+        (Part::ConfigurableBjt, Part::Npn, false, 0.62),
+        (Part::ConfigurableBjt, Part::Pnp, true, -0.62),
+        (Part::ConfigurableMosfet, Part::Nmos, false, 3.5),
+        (Part::ConfigurableMosfet, Part::Pmos, true, -3.5),
+    ] {
+        let two_terminal = part == Part::ConfigurableDiode;
+        let pins = if two_terminal {
+            vec![INPUT, GND]
+        } else {
+            vec![INPUT, drain, GND]
+        };
+        let mut device = component(part, &pins);
+        let mut settings = Settings::new(part.semiconductor_family().unwrap());
+        settings.set_negative(negative);
+        device.set_semiconductor_settings(settings).unwrap();
+        let supply = if voltage > 0.0 { 2.0 } else { -2.0 };
+        let mut candidate = circuit(vec![device, rail(INPUT, voltage), rail(drain, supply)]);
+        let mut expected = candidate.clone();
+        expected.nodes[0] = component(legacy, &pins);
+        let reference = step(&mut solve(&expected));
+        for integration in [Integration::Trapezoidal, Integration::ExactRcRl] {
+            candidate.analog.as_mut().unwrap().integration = integration;
+            let measured = step(&mut solve(&candidate));
+            for (&actual, &expected) in measured.pin_currents[0]
+                .iter()
+                .zip(&reference.pin_currents[0])
+            {
+                near(actual, expected, 2e-11);
+            }
+            let main = if two_terminal { 0 } else { 1 };
+            near(
+                measured.currents[0].unwrap(),
+                measured.pin_currents[0][main],
+                1e-15,
+            );
+            near(measured.pin_currents[0].iter().sum(), 0.0, 1e-15);
+        }
+    }
+}
+
+#[test]
+fn configurable_semiconductor_charge_is_conservative_across_solver_rebuilds() {
+    use super::semiconductor::{Effect, Model, Settings};
+    let drain = Point(80, 40);
+    for (part, drive, next_drive) in [
+        (Part::ConfigurableDiode, 0.4, 0.25),
+        (Part::ConfigurableBjt, 0.58, 0.48),
+        (Part::ConfigurableMosfet, 2.9, 1.6),
+    ] {
+        let two_terminal = part == Part::ConfigurableDiode;
+        let pins = if two_terminal {
+            vec![INPUT, GND]
+        } else {
+            vec![INPUT, drain, GND]
+        };
+        let mut device = component(part, &pins);
+        let mut settings = Settings::new(part.semiconductor_family().unwrap());
+        settings.set_enabled(Effect::Capacitance, true);
+        device.set_semiconductor_settings(settings).unwrap();
+        let model = Model::new(&settings);
+        assert!(model.has_charge());
+        let mut circuit = circuit(vec![device, rail(INPUT, drive), rail(drain, 2.0)]);
+        for integration in [Integration::BackwardEuler, Integration::ExactRcRl] {
+            circuit.nodes[1] = rail(INPUT, drive);
+            circuit.analog.as_mut().unwrap().integration = integration;
+            let mut solver = solve(&circuit);
+            assert!(solver.active());
+            let trapezoidal = integration == Integration::ExactRcRl;
+            let coefficient = if trapezoidal { 2.0 } else { 1.0 } / solver.settings.step();
+            let mut prior = model.charge([0.0; 3]).values;
+            let mut previous_current = [0.0; 3];
+            for voltage in [drive, next_drive, next_drive] {
+                circuit.nodes[1] = rail(INPUT, voltage);
+                solver = solver.after_switch(&circuit);
+                let sample = step(&mut solver);
+                let terminal_voltages = [voltage, if two_terminal { 0.0 } else { 2.0 }, 0.0];
+                let dc = model.dc(terminal_voltages).values;
+                let charge = model.charge(terminal_voltages).values;
+                let mut expected = [0.0; 3];
+                for i in 0..3 {
+                    let history = if trapezoidal {
+                        previous_current[i]
+                    } else {
+                        0.0
+                    };
+                    previous_current[i] = coefficient * (charge[i] - prior[i]) - history;
+                    expected[i] = dc[i] + previous_current[i];
+                    near(sample.pin_currents[0][i], expected[i], 1e-11);
+                }
+                prior = charge;
+                near(sample.pin_currents[0].iter().sum(), 0.0, 1e-14);
+            }
+        }
+    }
+}
+
+#[test]
+fn configurable_mosfet_gate_charge_converges_at_nanosecond_steps() {
+    use super::semiconductor::{Effect, Family, Parameter, Settings};
+    let mut model = Settings::new(Family::Mosfet);
+    model.set_enabled(Effect::Capacitance, true);
+    model
+        .set_value(Parameter::GateSourceCapacitance, 1e-9)
+        .unwrap();
+    model
+        .set_value(Parameter::GateSourceOffCapacitance, 1e-9)
+        .unwrap();
+    model
+        .set_value(Parameter::GateDrainCapacitance, 0.0)
+        .unwrap();
+    model
+        .set_value(Parameter::DrainSourceCapacitance, 0.0)
+        .unwrap();
+    let mut mosfet = component(Part::ConfigurableMosfet, &[OUTPUT, GND, GND]);
+    mosfet.set_semiconductor_settings(model).unwrap();
+    let mut circuit = circuit(vec![
+        rail(INPUT, 1.0),
+        valued(Part::Resistor, &[INPUT, OUTPUT], 10.0),
+        mosfet,
+    ]);
+    let expected = 1.0 - (-2.0_f64).exp();
+    let mut previous_error = f64::INFINITY;
+    for step_ns in [4, 2, 1] {
+        let settings = circuit.analog.as_mut().unwrap();
+        settings.step_ns = step_ns;
+        settings.integration = Integration::BackwardEuler;
+        let circuit = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(circuit.analog.unwrap().step_ns, step_ns);
+        let mut solver = solve(&circuit);
+        let count = 20 / step_ns;
+        for _ in 0..count {
+            assert!(solver.advance());
+        }
+        let voltage = solver.sample().voltage(OUTPUT).unwrap();
+        let discrete = 1.0 - (1.0 + f64::from(step_ns) / 10.0).powi(-(count as i32));
+        near(voltage, discrete, 1e-13);
+        let error = (voltage - expected).abs();
+        assert!(error < previous_error);
+        previous_error = error;
+    }
+}
+
+#[test]
+fn hybrid_relay_integrates_coil_and_both_contact_loads_across_pull_in_and_release() {
+    let coil = Point(60, -80);
+    let nc = Point(220, 0);
+    let no = Point(220, 80);
+    for (delay, make, release) in [
+        (0.0, [0, 1, 1, 1, 1, 1, 1, 1], [1, 0, 0, 0, 0, 0, 0, 0]),
+        (0.018, [0, 2, 2, 2, 2, 1, 1, 1], [1, 1, 2, 2, 2, 2, 0, 0]),
+    ] {
+        let mut relay = valued(Part::Relay, &[coil, GND, INPUT, nc, no], 100e-6);
+        for (field, value) in [(1, 0.03), (2, 0.015), (3, delay), (4, 100.0)] {
+            relay.analog.set_extra(Part::Relay, field, value);
+        }
+        let mut circuit = circuit(vec![
+            rail(INPUT, 5.0),
+            rail(coil, 1.0),
+            relay,
+            valued(Part::Resistor, &[nc, GND], 1000.0),
+            valued(Part::Resistor, &[no, GND], 1000.0),
+            valued(Part::Capacitor, &[nc, GND], 0.04),
+            valued(Part::Capacitor, &[no, GND], 0.04),
+        ]);
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        let mut solver = solve(&circuit);
+        let dt = solver.settings.step();
+        let coil_decay = (-dt / 5e-6).exp();
+        let mut expected_coil = 0.0;
+        let mut voltage = [0.0; 2];
+        for (drive, positions) in [(1.0, make), (0.0, release)] {
+            if drive == 0.0 {
+                circuit.nodes[1] = rail(coil, drive);
+                solver = solver.after_switch(&circuit);
+            }
+            assert!(solver.exact_switched.is_some());
+            for position in positions {
+                expected_coil = drive / 20.0 + (expected_coil - drive / 20.0) * coil_decay;
+                let sample = step(&mut solver);
+                assert!(solver.newton_reduction_pending);
+                assert_eq!(sample.switches[2], Some(position));
+                near(sample.currents[2].unwrap(), expected_coil, 1e-14);
+                near(
+                    solver.branches[2].as_ref().unwrap().last_voltage,
+                    drive,
+                    1e-13,
+                );
+                let mut common_current = 0.0;
+                for (index, point) in [nc, no].into_iter().enumerate() {
+                    let contact = if position == 2 {
+                        1e-6
+                    } else if position as usize == index {
+                        0.01
+                    } else {
+                        0.0
+                    };
+                    let conductance = contact + 0.001001;
+                    let target = 5.0 * contact / conductance;
+                    voltage[index] =
+                        target + (voltage[index] - target) * (-dt * conductance / 40e-9).exp();
+                    common_current += contact * (5.0 - voltage[index]);
+                    near(sample.voltage(point).unwrap(), voltage[index], 2e-13);
+                }
+                near(sample.pin_currents[2][2], common_current, 1e-14);
+            }
+        }
     }
 }

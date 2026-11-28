@@ -453,6 +453,31 @@ fn mos6502_replay(kernel: Kernel, capture: bool) {
     );
 }
 
+fn analog_ladder(stages: i32) -> Circuit {
+    use analog::Part;
+
+    let mut circuit = Circuit::analog_circuit();
+    let point = |stage| Point(stage * 80, 0);
+    let mut source = Node::new(Kind::Analog(Part::AcRail), point(0), "");
+    source.analog.set_frequency(2000.0);
+    circuit.nodes.push(source);
+    for i in 0..stages {
+        let mut resistor = Node::new(Kind::Analog(Part::Resistor), point(i), "");
+        resistor.analog.set_value(Part::Resistor, 100.0);
+        circuit.nodes.push(resistor);
+        let mut capacitor = Node::new(Kind::Analog(Part::Capacitor), point(i + 1), "");
+        capacitor.rotation = 3;
+        capacitor.analog.set_value(Part::Capacitor, 0.01);
+        circuit.nodes.push(capacitor);
+        circuit.nodes.push(Node::new(
+            Kind::Analog(Part::Ground),
+            point(i + 1).add(Point(0, 80)),
+            "",
+        ));
+    }
+    circuit
+}
+
 fn analog_workloads(compare_diode_reduction: bool) {
     use analog::{Part, Solver};
 
@@ -478,25 +503,8 @@ fn analog_workloads(compare_diode_reduction: bool) {
         if compare_diode_reduction && !nonlinear {
             continue;
         }
-        let mut circuit = Circuit::analog_circuit();
+        let mut circuit = analog_ladder(stages);
         let point = |stage| Point(stage * 80, 0);
-        let mut source = Node::new(Kind::Analog(Part::AcRail), point(0), "");
-        source.analog.set_frequency(2000.0);
-        circuit.nodes.push(source);
-        for i in 0..stages {
-            let mut resistor = Node::new(Kind::Analog(Part::Resistor), point(i), "");
-            resistor.analog.set_value(Part::Resistor, 100.0);
-            circuit.nodes.push(resistor);
-            let mut capacitor = Node::new(Kind::Analog(Part::Capacitor), point(i + 1), "");
-            capacitor.rotation = 3;
-            capacitor.analog.set_value(Part::Capacitor, 0.01);
-            circuit.nodes.push(capacitor);
-            circuit.nodes.push(Node::new(
-                Kind::Analog(Part::Ground),
-                point(i + 1).add(Point(0, 80)),
-                "",
-            ));
-        }
         if nonlinear {
             let mut diode = Node::new(Kind::Analog(Part::Diode), point(1), "");
             diode.rotation = 3;
@@ -523,7 +531,7 @@ fn analog_workloads(compare_diode_reduction: bool) {
             steps
         };
         if compare_diode_reduction {
-            check_diode_reduction(name, &circuit, steps, newton(), reduced());
+            compare_analog_waveforms(name, &circuit, steps, newton(), reduced());
         }
         measure(name, circuit.nodes.len(), newton, replay);
         if compare_diode_reduction {
@@ -537,7 +545,99 @@ fn analog_workloads(compare_diode_reduction: bool) {
     }
 }
 
-fn check_diode_reduction(
+fn analog_newton_workloads(configurable: bool) {
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    for (stages, steps) in [(24, 1024), (96, 512), (384, 96)] {
+        let mut circuit = analog_ladder(stages);
+        let gate = Point(0, -80);
+        let ground = Point(160, 80);
+        let mut drive = Node::new(Kind::Analog(Part::AcRail), gate, "");
+        drive.analog.set_frequency(4_300.0);
+        drive.analog.set_value(Part::AcRail, 2.0);
+        drive.analog.set_extra(Part::AcRail, 0, 2.5);
+        let mos_part = if configurable {
+            Part::ConfigurableMosfet
+        } else {
+            Part::Nmos
+        };
+        let diode_part = if configurable {
+            Part::ConfigurableDiode
+        } else {
+            Part::Zener
+        };
+        let mut mos = Node::new(Kind::Analog(mos_part), Point(0, 0), "");
+        mos.analog
+            .set_geometry(mos_part, &[gate, Point(160, 0), ground]);
+        let mut zener = Node::new(Kind::Analog(diode_part), Point(80, 0), "");
+        zener.rotation = 3;
+        if configurable {
+            use analog::semiconductor::{Effect, Parameter};
+            let mut mos_settings = mos.semiconductor_settings().unwrap();
+            mos_settings.set_enabled(Effect::Capacitance, true);
+            mos.set_semiconductor_settings(mos_settings).unwrap();
+            let mut diode_settings = zener.semiconductor_settings().unwrap();
+            diode_settings.set_enabled(Effect::Capacitance, true);
+            diode_settings.set_enabled(Effect::Breakdown, true);
+            diode_settings
+                .set_value(Parameter::BreakdownVoltage, 2.0)
+                .unwrap();
+            zener.set_semiconductor_settings(diode_settings).unwrap();
+            let base = Point(240, -80);
+            let mut bias = Node::new(Kind::Analog(Part::DcRail), base, "");
+            bias.analog.set_value(Part::DcRail, 0.62);
+            let mut bjt = Node::new(Kind::Analog(Part::ConfigurableBjt), Point(0, 0), "");
+            bjt.analog
+                .set_geometry(Part::ConfigurableBjt, &[base, Point(240, 0), ground]);
+            let mut bjt_settings = bjt.semiconductor_settings().unwrap();
+            bjt_settings.set_enabled(Effect::Capacitance, true);
+            bjt.set_semiconductor_settings(bjt_settings).unwrap();
+            circuit.nodes.extend([bias, bjt]);
+        } else {
+            zener.analog.set_value(Part::Zener, 2.0);
+        }
+        circuit.nodes.extend([drive, mos, zener]);
+        let settings = circuit.analog.unwrap();
+        let newton = || Solver::new(black_box(&circuit), settings);
+        let reduced = || {
+            Solver::new(
+                black_box(&circuit),
+                analog::Settings {
+                    integration: Integration::ExactRcRl,
+                    ..settings
+                },
+            )
+        };
+        let family = if configurable {
+            "configurable-semiconductors"
+        } else {
+            "mos-zener"
+        };
+        let name = format!("{family}-{stages}");
+        compare_analog_waveforms(&name, &circuit, steps, newton(), reduced());
+        let replay = |solver: &mut Solver| {
+            for _ in 0..steps {
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+            }
+            black_box(solver.sample_with_flow(false));
+            steps
+        };
+        measure(&name, circuit.nodes.len(), newton, replay);
+        measure(
+            &format!("{name}-reduced"),
+            circuit.nodes.len(),
+            reduced,
+            replay,
+        );
+    }
+}
+
+fn compare_analog_waveforms(
     name: &str,
     circuit: &Circuit,
     steps: usize,
@@ -583,17 +683,51 @@ fn check_diode_reduction(
     );
 }
 
-fn analog_one_pole_workloads() {
+fn analog_one_pole_workloads(drive: analog::Part, parallel: u32, op_amp_gain: Option<f64>) {
     use analog::{Integration, Part, Solver};
 
     print_columns();
     for part in [Part::Capacitor, Part::Inductor] {
         let capacitor = part == Part::Capacitor;
+        if parallel > 1 && !capacitor {
+            continue;
+        }
         for stages in [1, 96, 384] {
             let mut circuit = Circuit::analog_circuit();
             let point = |stage| Point(stage * 80, 0);
             let make = |part, stage| Node::new(Kind::Analog(part), point(stage), "");
-            circuit.nodes.push(make(Part::DcRail, 0));
+            let mut source = make(drive, if op_amp_gain.is_some() { -2 } else { 0 });
+            let frequency = if drive == Part::PulseVoltage {
+                200_000.0
+            } else {
+                40_000.0
+            };
+            source.analog.set_frequency(frequency);
+            if drive == Part::PulseVoltage {
+                source.analog.set_extra(drive, 1, 7.2);
+                source.analog.set_extra(drive, 2, 16.0);
+                source.analog.set_geometry(drive, &[point(0), Point(0, 80)]);
+            }
+            circuit.nodes.push(source);
+            if let Some(gain) = op_amp_gain {
+                use analog::op_amp::{Effect, OpAmpSettings, Parameter};
+                let mut amplifier = make(Part::ConfigurableOpAmp, -1);
+                amplifier.analog.set_geometry(
+                    Part::ConfigurableOpAmp,
+                    &[
+                        Point(80, 0),
+                        Point(-80, 0),
+                        Point(80, 0),
+                        Point(40, -40),
+                        Point(40, 40),
+                    ],
+                );
+                let mut model = OpAmpSettings::default();
+                model.set_enabled(Effect::FiniteGain, true);
+                model.set_value(Parameter::Gain, gain).unwrap();
+                amplifier.analog.set_op_amp(model);
+                circuit.nodes.push(amplifier);
+            }
             for stage in 0..stages {
                 let mut resistor = make(Part::Resistor, stage);
                 resistor.analog.set_value(Part::Resistor, 100.0);
@@ -606,11 +740,22 @@ fn analog_one_pole_workloads() {
             } else {
                 resistance * 1e-6
             };
-            storage.analog.set_value(part, value);
+            storage.analog.set_value(part, value / f64::from(parallel));
             storage.analog.set_series_resistance(0.0);
-            circuit.nodes.push(storage);
+            circuit.nodes.extend((0..parallel).map(|_| storage.clone()));
             circuit.nodes.push(make(Part::Ground, stages + 1));
-            let label = if capacitor { "rc" } else { "rl" };
+            if drive == Part::PulseVoltage {
+                circuit
+                    .nodes
+                    .push(Node::new(Kind::Analog(Part::Ground), Point(0, 80), ""));
+            }
+            let label = if parallel > 1 {
+                "parallel-rc"
+            } else if capacitor {
+                "rc"
+            } else {
+                "rl"
+            };
             for (method, suffix) in [
                 (Integration::Trapezoidal, "trap"),
                 (Integration::BackwardEuler, "be"),
@@ -618,11 +763,25 @@ fn analog_one_pole_workloads() {
             ] {
                 let mut settings = circuit.analog.unwrap();
                 settings.integration = method;
-                let name = format!("{label}-{stages}-{suffix}");
+                let prefix = if op_amp_gain.is_some() {
+                    "opamp-"
+                } else if drive == Part::Fm {
+                    "fm-"
+                } else {
+                    ""
+                };
+                let name = format!("{prefix}{label}-{stages}-{suffix}");
                 let setup = || Solver::new(black_box(&circuit), settings);
                 let mut solver = setup();
                 let mut max_error = 0.0_f64;
-                let equilibrium = if capacitor { 5.0 } else { 5.0 / resistance };
+                let buffered = op_amp_gain.map_or(5.0, |gain| 5.0 * gain / (1.0 + gain));
+                let equilibrium = if capacitor {
+                    buffered
+                } else {
+                    buffered / resistance
+                };
+                let mut held_state = 0.0;
+                let held_gain = -(-settings.step() / 1e-6).exp_m1();
                 for step in 1..=64 {
                     assert!(
                         solver.advance(),
@@ -633,10 +792,37 @@ fn analog_one_pole_workloads() {
                     let actual = if capacitor {
                         sample.voltage(point(stages)).unwrap()
                     } else {
-                        sample.currents[stages as usize + 1].unwrap()
+                        let storage_index =
+                            stages as usize + 1 + usize::from(op_amp_gain.is_some());
+                        sample.currents[storage_index].unwrap()
                     };
-                    let expected =
-                        -equilibrium * (-f64::from(step) * settings.step() / 1e-6).exp_m1();
+                    let time = f64::from(step) * settings.step();
+                    let expected = match drive {
+                        Part::AcRail => {
+                            let omega = std::f64::consts::TAU * frequency;
+                            let lag = (omega * 1e-6).atan();
+                            equilibrium / 1.0_f64.hypot(omega * 1e-6)
+                                * ((omega * time - lag).sin() + lag.sin() * (-time / 1e-6).exp())
+                        }
+                        Part::PulseVoltage => {
+                            // From sample to sample the pulse is high for 0.7 µs,
+                            // low for 4.2 µs, then high for the final 0.1 µs.
+                            let cycle = (1.0 - (-0.7_f64).exp()) * (-4.3_f64).exp()
+                                + (1.0 - (-0.1_f64).exp());
+                            equilibrium * cycle * (-time / 1e-6).exp_m1() / (-5.0_f64).exp_m1()
+                        }
+                        Part::Fm => {
+                            let voltage = sample.voltage(point(0)).unwrap();
+                            let target = if capacitor {
+                                voltage
+                            } else {
+                                voltage / resistance
+                            };
+                            held_state += held_gain * (target - held_state);
+                            held_state
+                        }
+                        _ => -equilibrium * (-time / 1e-6).exp_m1(),
+                    };
                     max_error = max_error.max((actual - expected).abs());
                 }
                 if method == Integration::ExactRcRl {
@@ -646,12 +832,751 @@ fn analog_one_pole_workloads() {
                 println!("{name} validation: max error {max_error:.3e} {unit}");
                 measure(&name, circuit.nodes.len(), setup, |solver| {
                     for _ in 0..1024 {
-                        assert!(solver.advance());
+                        assert!(
+                            solver.advance(),
+                            "{name}: {:?}",
+                            solver.sample_with_flow(false).error
+                        );
                     }
                     black_box(solver.sample_with_flow(false));
                     1024
                 });
             }
+        }
+    }
+}
+
+fn analog_rlc_workloads(pulse_frequency: Option<f64>) {
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    for stages in [1, 96, 384] {
+        let mut circuit = Circuit::analog_circuit();
+        let make = |part, stage| Node::new(Kind::Analog(part), Point(stage * 80, 0), "");
+        if let Some(frequency) = pulse_frequency {
+            let mut source = make(Part::PulseVoltage, 0);
+            source
+                .analog
+                .set_geometry(Part::PulseVoltage, &[Point(0, 0), Point(0, 80)]);
+            source.analog.set_frequency(frequency);
+            source.analog.set_extra(Part::PulseVoltage, 1, 7.2);
+            source.analog.set_extra(Part::PulseVoltage, 2, 16.0);
+            circuit.nodes.push(source);
+        } else {
+            circuit.nodes.push(make(Part::DcRail, 0));
+        }
+        for stage in 0..stages {
+            let mut resistor = make(Part::Resistor, stage);
+            resistor
+                .analog
+                .set_value(Part::Resistor, 2.0 / f64::from(stages));
+            circuit.nodes.push(resistor);
+        }
+        let mut inductor = make(Part::Inductor, stages);
+        inductor.analog.set_value(Part::Inductor, 1e-6);
+        inductor.analog.set_series_resistance(0.0);
+        circuit.nodes.push(inductor);
+        let mut capacitor = make(Part::Capacitor, stages + 1);
+        capacitor.analog.set_value(Part::Capacitor, 1.0);
+        circuit.nodes.push(capacitor);
+        circuit.nodes.push(make(Part::Ground, stages + 2));
+        if pulse_frequency.is_some() {
+            circuit
+                .nodes
+                .push(Node::new(Kind::Analog(Part::Ground), Point(0, 80), ""));
+        }
+
+        for (integration, suffix) in [
+            (Integration::Trapezoidal, "trap"),
+            (Integration::BackwardEuler, "be"),
+            (Integration::ExactRcRl, "exact"),
+        ] {
+            let mut settings = circuit.analog.unwrap();
+            settings.integration = integration;
+            let name = format!("rlc-{stages}-{suffix}");
+            let setup = || Solver::new(black_box(&circuit), settings);
+            let mut solver = setup();
+            let mut voltage_error = 0.0_f64;
+            let mut current_error = 0.0_f64;
+            for _ in 0..64 {
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+                let sample = solver.sample_with_flow(false);
+                let response = |edge: f64| {
+                    let elapsed = (sample.time - edge).max(0.0) * 1e6;
+                    let decay = (-elapsed).exp();
+                    (5.0 * (1.0 - (1.0 + elapsed) * decay), 5.0 * elapsed * decay)
+                };
+                let (mut voltage, mut current) = response(0.0);
+                if let Some(frequency) = pulse_frequency {
+                    let period = frequency.recip();
+                    for cycle in 0..=(sample.time * frequency) as u32 {
+                        let start = f64::from(cycle) * period;
+                        let (fall_v, fall_i) = response(0.14_f64.mul_add(period, start));
+                        let (rise_v, rise_i) = response(0.98_f64.mul_add(period, start));
+                        voltage += rise_v - fall_v;
+                        current += rise_i - fall_i;
+                    }
+                }
+                voltage_error = voltage_error
+                    .max((sample.voltage(Point((stages + 1) * 80, 0)).unwrap() - voltage).abs());
+                current_error = current_error
+                    .max((sample.currents[stages as usize + 1].unwrap() - current).abs());
+            }
+            if integration == Integration::ExactRcRl {
+                assert!(
+                    voltage_error <= 1e-10 && current_error <= 1e-10,
+                    "{name}: {voltage_error} V, {current_error} A"
+                );
+            }
+            println!("{name} validation: max error {voltage_error:.3e} V, {current_error:.3e} A");
+            measure(&name, circuit.nodes.len(), setup, |solver| {
+                for _ in 0..1024 {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                black_box(solver.sample_with_flow(false));
+                1024
+            });
+        }
+    }
+}
+
+fn analog_crystal_workloads() {
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    for stages in [1, 96, 384] {
+        let mut circuit = Circuit::analog_circuit();
+        let make = |part, stage| Node::new(Kind::Analog(part), Point(stage * 80, 0), "");
+        circuit.nodes.push(make(Part::DcRail, 0));
+        for stage in 0..stages {
+            let mut resistor = make(Part::Resistor, stage);
+            resistor
+                .analog
+                .set_value(Part::Resistor, 0.5 / f64::from(stages));
+            circuit.nodes.push(resistor);
+        }
+        let terminal = Point(stages * 80, 0);
+        let mut crystal = make(Part::Crystal, stages);
+        crystal.analog.set_value(Part::Crystal, 1.0);
+        crystal.analog.set_extra(Part::Crystal, 0, 1e6);
+        crystal.analog.set_extra(Part::Crystal, 1, 1e6);
+        crystal.analog.set_extra(Part::Crystal, 2, 0.001);
+        circuit
+            .nodes
+            .extend([crystal, make(Part::Ground, stages + 1)]);
+        for (integration, suffix) in [
+            (Integration::Trapezoidal, "trap"),
+            (Integration::BackwardEuler, "be"),
+            (Integration::ExactRcRl, "exact"),
+        ] {
+            let mut settings = circuit.analog.unwrap();
+            settings.integration = integration;
+            let name = format!("crystal-{stages}-{suffix}");
+            let setup = || Solver::new(black_box(&circuit), settings);
+            let mut solver = setup();
+            let mut voltage_error = 0.0_f64;
+            let mut current_error = 0.0_f64;
+            for _ in 0..64 {
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+                let sample = solver.sample_with_flow(false);
+                let z = sample.time * 1e6;
+                let voltage = 5.0 * (1.0 + (-z).exp() * (-2.0 + z.cos() + z.sin()));
+                let current = 2.0 * (5.0 - voltage);
+                voltage_error =
+                    voltage_error.max((sample.voltage(terminal).unwrap() - voltage).abs());
+                current_error = current_error
+                    .max((sample.currents[stages as usize + 1].unwrap() - current).abs());
+            }
+            if integration == Integration::ExactRcRl {
+                assert!(
+                    voltage_error <= 1e-10 && current_error <= 1e-10,
+                    "{name}: {voltage_error} V, {current_error} A"
+                );
+            }
+            println!("{name} validation: max error {voltage_error:.3e} V, {current_error:.3e} A");
+            measure(&name, circuit.nodes.len(), setup, |solver| {
+                for _ in 0..1024 {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                black_box(solver.sample_with_flow(false));
+                1024
+            });
+        }
+    }
+}
+
+fn analog_op_amp_dynamic_workloads() {
+    use analog::op_amp::{Effect, OpAmpSettings, Parameter};
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    for stages in [1, 96, 384] {
+        let mut circuit = Circuit::analog_circuit();
+        let make = |part, point| Node::new(Kind::Analog(part), point, "");
+        let mut source = make(Part::DcRail, Point(-160, 0));
+        source.analog.set_value(Part::DcRail, 3.0);
+        let mut amplifier = make(Part::ConfigurableOpAmp, Point(-80, 0));
+        amplifier.analog.set_geometry(
+            Part::ConfigurableOpAmp,
+            &[
+                Point(80, 0),
+                Point(-80, 0),
+                Point(80, 0),
+                Point(40, -40),
+                Point(40, 40),
+            ],
+        );
+        let mut model = OpAmpSettings::default();
+        model.set_enabled(Effect::Bandwidth, true);
+        model.set_enabled(Effect::SlewRate, true);
+        model
+            .set_value(Parameter::UnityGainBandwidth, 1e6 / std::f64::consts::TAU)
+            .unwrap();
+        model.set_value(Parameter::PositiveSlewRate, 1.0).unwrap();
+        amplifier.analog.set_op_amp(model);
+        circuit.nodes.extend([source, amplifier]);
+        for stage in 0..stages {
+            let mut resistor = make(Part::Resistor, Point(stage * 80, 0));
+            resistor
+                .analog
+                .set_value(Part::Resistor, 1000.0 / f64::from(stages));
+            circuit.nodes.push(resistor);
+        }
+        circuit
+            .nodes
+            .push(make(Part::Ground, Point(stages * 80, 0)));
+        for (integration, suffix) in [
+            (Integration::Trapezoidal, "numeric"),
+            (Integration::ExactRcRl, "hybrid"),
+        ] {
+            let mut settings = circuit.analog.unwrap();
+            settings.integration = integration;
+            let setup = || Solver::new(black_box(&circuit), settings);
+            let name = format!("opamp-dynamic-{stages}-{suffix}");
+            let mut solver = setup();
+            let mut error = 0.0_f64;
+            for index in 1..=64 {
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+                let sample = solver.sample_with_flow(false);
+                // The 1 V/µs ramp lasts 2 µs, then the 1 µs pole settles to 3 V.
+                let expected = 3.0 - (2.0 - 5.0 * f64::from(index)).exp();
+                error = error.max((sample.voltage(Point(0, 0)).unwrap() - expected).abs());
+            }
+            if integration == Integration::ExactRcRl {
+                assert!(error <= 1e-12, "{name}: {error} V");
+            }
+            println!("{name} validation: max error {error:.3e} V");
+            measure(&name, circuit.nodes.len(), setup, |solver| {
+                for _ in 0..1024 {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                black_box(solver.sample_with_flow(false));
+                1024
+            });
+        }
+    }
+}
+
+fn analog_memristor_workloads() {
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    for stages in [1, 96, 384] {
+        let mut circuit = Circuit::analog_circuit();
+        let make = |part, stage| Node::new(Kind::Analog(part), Point(stage * 80, 0), "");
+        circuit.nodes.push(make(Part::DcRail, 0));
+        for stage in 0..stages {
+            let mut resistor = make(Part::Resistor, stage);
+            resistor
+                .analog
+                .set_value(Part::Resistor, 100.0 / f64::from(stages));
+            circuit.nodes.push(resistor);
+        }
+        let mut device = make(Part::Memristor, stages);
+        device.analog.set_value(Part::Memristor, 10.0);
+        device.analog.set_extra(Part::Memristor, 0, 200.0);
+        device.analog.set_extra(Part::Memristor, 2, 0.01);
+        let mut capacitor = make(Part::Capacitor, stages + 1);
+        capacitor.analog.set_value(Part::Capacitor, 0.03);
+        let mut load = make(Part::Resistor, stages + 1);
+        load.analog.set_value(Part::Resistor, 100.0);
+        circuit
+            .nodes
+            .extend([device, capacitor, load, make(Part::Ground, stages + 2)]);
+        for (integration, suffix) in [
+            (Integration::Trapezoidal, "trap"),
+            (Integration::BackwardEuler, "be"),
+            (Integration::ExactRcRl, "exact"),
+        ] {
+            let mut settings = circuit.analog.unwrap();
+            settings.integration = integration;
+            let setup = || Solver::new(black_box(&circuit), settings);
+            let name = format!("memristor-{stages}-{suffix}");
+            let mut solver = setup();
+            let mut voltage_error = 0.0_f64;
+            let mut current_error = 0.0_f64;
+            let mut reference = 0.0;
+            let mut current = 0.0;
+            let mut fraction: f64 = 0.0;
+            for _ in 0..64 {
+                let resistance = 300.0 - 190.0 * fraction;
+                fraction = (fraction + 1000.0 * settings.step() * current).clamp(0.0, 1.0);
+                let target = 500.0 / (100.0 + resistance);
+                reference = target
+                    + (reference - target)
+                        * (-settings.step() * (0.01 + resistance.recip()) / 30e-9).exp();
+                current = (5.0 - reference) / resistance;
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+                let sample = solver.sample_with_flow(false);
+                let terminal = sample.voltage(Point((stages + 1) * 80, 0)).unwrap();
+                voltage_error = voltage_error.max((terminal - reference).abs());
+                current_error = current_error
+                    .max((sample.currents[stages as usize + 1].unwrap() - current).abs());
+            }
+            if integration == Integration::ExactRcRl {
+                assert!(
+                    voltage_error < 1e-10 && current_error < 1e-12,
+                    "{name}: {voltage_error} V, {current_error} A"
+                );
+            }
+            println!("{name} validation: max error {voltage_error:.3e} V, {current_error:.3e} A");
+            measure(&name, circuit.nodes.len(), setup, |solver| {
+                for _ in 0..1024 {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                black_box(solver.sample_with_flow(false));
+                1024
+            });
+        }
+    }
+}
+
+fn analog_relay_workloads() {
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    for stages in [1, 96, 384] {
+        let mut circuit = Circuit::analog_circuit();
+        let make = |part, point| Node::new(Kind::Analog(part), point, "");
+        let mut drive = make(Part::DcRail, Point(0, 0));
+        drive.analog.set_value(Part::DcRail, 1.0);
+        circuit.nodes.push(drive);
+        for stage in 0..stages {
+            let mut resistor = make(Part::Resistor, Point(stage * 80, 0));
+            resistor
+                .analog
+                .set_value(Part::Resistor, 10.0 / f64::from(stages));
+            circuit.nodes.push(resistor);
+        }
+        let coil = Point(stages * 80, 0);
+        let mut relay = make(Part::Relay, coil);
+        relay.analog.set_geometry(
+            Part::Relay,
+            &[
+                Point(0, 0),
+                Point(0, 80),
+                Point(80, 0),
+                Point(160, 0),
+                Point(160, 160),
+            ],
+        );
+        relay.analog.set_value(Part::Relay, 20e-6);
+        for (field, value) in [(0, 10.0), (1, 0.03), (3, 0.018)] {
+            relay.analog.set_extra(Part::Relay, field, value);
+        }
+        let nc = coil.add(Point(160, 0));
+        let no = coil.add(Point(160, 160));
+        circuit.nodes.extend([
+            relay,
+            make(Part::DcRail, coil.add(Point(80, 0))),
+            make(Part::Ground, coil.add(Point(0, 80))),
+            make(Part::Resistor, nc),
+            make(Part::Resistor, no),
+            make(Part::Ground, nc.add(Point(80, 0))),
+            make(Part::Ground, no.add(Point(80, 0))),
+        ]);
+        for (integration, suffix) in [
+            (Integration::Trapezoidal, "numeric"),
+            (Integration::ExactRcRl, "hybrid"),
+        ] {
+            let mut settings = circuit.analog.unwrap();
+            settings.integration = integration;
+            let setup = || Solver::new(black_box(&circuit), settings);
+            let name = format!("relay-{stages}-{suffix}");
+            let mut solver = setup();
+            let mut current_error = 0.0_f64;
+            for index in 0..64 {
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+                let sample = solver.sample_with_flow(false);
+                let expected = -0.05 * (-sample.time / 1e-6).exp_m1();
+                let relay = stages as usize + 1;
+                current_error =
+                    current_error.max((sample.currents[relay].unwrap() - expected).abs());
+                let position = if index == 0 {
+                    0
+                } else if index < 5 {
+                    2
+                } else {
+                    1
+                };
+                assert_eq!(
+                    sample.switches[relay],
+                    Some(position),
+                    "{name} at step {index}"
+                );
+            }
+            if integration == Integration::ExactRcRl {
+                assert!(current_error < 1e-12, "{name}: {current_error} A");
+            }
+            println!("{name} validation: max coil-current error {current_error:.3e} A");
+            measure(&name, circuit.nodes.len(), setup, |solver| {
+                for _ in 0..1024 {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                black_box(solver.sample_with_flow(false));
+                1024
+            });
+        }
+    }
+}
+
+fn analog_protection_workloads() {
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    for stages in [1, 96, 384] {
+        let mut circuit = Circuit::analog_circuit();
+        let make = |part, stage| Node::new(Kind::Analog(part), Point(stage * 80, 0), "");
+        let mut drive = make(Part::DcRail, 0);
+        drive.analog.set_value(Part::DcRail, 5.0);
+        circuit.nodes.push(drive);
+        for stage in 0..stages {
+            let mut resistor = make(Part::Resistor, stage);
+            resistor
+                .analog
+                .set_value(Part::Resistor, 1000.0 / f64::from(stages));
+            circuit.nodes.push(resistor);
+        }
+        let mut gap = make(Part::SparkGap, stages);
+        gap.analog.set_value(Part::SparkGap, 1.0);
+        gap.analog.set_extra(Part::SparkGap, 0, 100.0);
+        gap.analog.set_extra(Part::SparkGap, 2, 0.01);
+        let mut capacitor = make(Part::Capacitor, stages);
+        capacitor.analog.set_value(Part::Capacitor, 0.005);
+        circuit
+            .nodes
+            .extend([gap, capacitor, make(Part::Ground, stages + 1)]);
+        for (integration, suffix) in [
+            (Integration::Trapezoidal, "trap"),
+            (Integration::BackwardEuler, "be"),
+            (Integration::ExactRcRl, "exact"),
+        ] {
+            let mut settings = circuit.analog.unwrap();
+            settings.integration = integration;
+            let setup = || Solver::new(black_box(&circuit), settings);
+            let name = format!("spark-gap-{stages}-{suffix}");
+            let mut solver = setup();
+            let mut voltage_error = 0.0_f64;
+            let mut reference: f64 = 0.0;
+            let mut current: f64 = 0.0;
+            let mut closed = false;
+            for _ in 0..64 {
+                closed = reference.abs() > 1.0 || (closed && current.abs() >= 0.01);
+                let g = if closed { 0.01 } else { 1e-9 };
+                let target = 0.005 / (0.001 + g);
+                reference =
+                    target + (reference - target) * (-settings.step() * (0.001 + g) / 5e-9).exp();
+                current = g * reference;
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+                let sample = solver.sample_with_flow(false);
+                let terminal = sample.voltage(Point(stages * 80, 0)).unwrap();
+                voltage_error = voltage_error.max((terminal - reference).abs());
+            }
+            if integration == Integration::ExactRcRl {
+                assert!(voltage_error <= 1e-10, "{name}: {voltage_error} V");
+            }
+            println!("{name} validation: max gap-voltage error {voltage_error:.3e} V");
+            measure(&name, circuit.nodes.len(), setup, |solver| {
+                for _ in 0..1024 {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                black_box(solver.sample_with_flow(false));
+                1024
+            });
+        }
+    }
+}
+
+fn analog_battery_workloads() {
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    for stages in [1, 96, 384] {
+        let mut circuit = Circuit::analog_circuit();
+        let make = |part, stage| Node::new(Kind::Analog(part), Point(stage * 80, 0), "");
+        let mut battery = make(Part::Battery, 0);
+        battery.rotation = 3;
+        battery.analog.set_value(Part::Battery, 0.0);
+        battery.analog.set_extra(Part::Battery, 0, 0.2);
+        battery.analog.set_extra(Part::Battery, 1, 1.0);
+        battery.analog.set_extra(Part::Battery, 2, 1.5e-6);
+        circuit.nodes.push(battery);
+        circuit
+            .nodes
+            .push(Node::new(Kind::Analog(Part::Ground), Point(0, 80), ""));
+        for stage in 0..stages {
+            let mut load = make(Part::Resistor, stage);
+            load.analog
+                .set_value(Part::Resistor, 1.8 / f64::from(stages));
+            circuit.nodes.push(load);
+        }
+        circuit.nodes.push(make(Part::Ground, stages));
+        for (integration, suffix) in [
+            (Integration::Trapezoidal, "trap"),
+            (Integration::BackwardEuler, "be"),
+            (Integration::ExactRcRl, "exact"),
+        ] {
+            let mut settings = circuit.analog.unwrap();
+            settings.integration = integration;
+            let setup = || Solver::new(black_box(&circuit), settings);
+            let name = format!("battery-{stages}-{suffix}");
+            let mut solver = setup();
+            let mut voltage_error = 0.0_f64;
+            let mut current_error = 0.0_f64;
+            for _ in 0..64 {
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+                let sample = solver.sample_with_flow(false);
+                let polarization = 1.4 * (-sample.time / 1e-6).exp_m1();
+                let current = -(4.2 + polarization) / 2.0;
+                let voltage = -1.8 * current;
+                voltage_error =
+                    voltage_error.max((sample.voltage(Point(0, 0)).unwrap() - voltage).abs());
+                current_error = current_error.max((sample.currents[0].unwrap() - current).abs());
+            }
+            if integration == Integration::ExactRcRl {
+                assert!(
+                    voltage_error <= 1e-10 && current_error <= 1e-10,
+                    "{name}: {voltage_error} V, {current_error} A"
+                );
+            }
+            println!("{name} validation: max error {voltage_error:.3e} V, {current_error:.3e} A");
+            measure(&name, circuit.nodes.len(), setup, |solver| {
+                for _ in 0..1024 {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                black_box(solver.sample_with_flow(false));
+                1024
+            });
+        }
+    }
+}
+
+fn analog_line_workloads() {
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    for stages in [1, 96, 384] {
+        let mut circuit = Circuit::analog_circuit();
+        let make = |part, point| Node::new(Kind::Analog(part), point, "");
+        let mut source = make(Part::DcRail, Point(0, 0));
+        source.analog.set_value(Part::DcRail, 5.0);
+        circuit.nodes.push(source);
+        for stage in 0..stages {
+            let mut resistor = make(Part::Resistor, Point(stage * 80, 0));
+            resistor
+                .analog
+                .set_value(Part::Resistor, 200.0 / f64::from(stages));
+            circuit.nodes.push(resistor);
+        }
+        let left = Point(stages * 80, 0);
+        let right = left.add(Point(80, 0));
+        let mut line = make(Part::TransmissionLine, left.add(Point(0, 20)));
+        line.analog.set_value(Part::TransmissionLine, 200.0);
+        line.analog.set_extra(Part::TransmissionLine, 0, 20.0);
+        let mut load = make(Part::Resistor, right);
+        load.analog.set_value(Part::Resistor, 200.0);
+        let mut capacitor = make(Part::Capacitor, right);
+        capacitor.analog.set_value(Part::Capacitor, 0.01);
+        capacitor.rotation = 3;
+        circuit.nodes.extend([
+            line,
+            load,
+            capacitor,
+            make(Part::Ground, left.add(Point(0, 40))),
+            make(Part::Ground, right.add(Point(0, 40))),
+            make(Part::Ground, right.add(Point(80, 0))),
+            make(Part::Ground, right.add(Point(0, 80))),
+        ]);
+        for (integration, suffix) in [
+            (Integration::Trapezoidal, "trap"),
+            (Integration::BackwardEuler, "be"),
+            (Integration::ExactRcRl, "exact"),
+        ] {
+            let mut settings = circuit.analog.unwrap();
+            settings.integration = integration;
+            let name = format!("line-{stages}-{suffix}");
+            let setup = || Solver::new(black_box(&circuit), settings);
+            let mut solver = setup();
+            let mut voltage_error = 0.0_f64;
+            for index in 1_i32..=64 {
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+                let sample = solver.sample_with_flow(false);
+                // The first arrival sees a 1 µs RC time constant for one 5 µs step.
+                let elapsed = 5.0 * f64::from((index - 4).max(0));
+                let voltage = -2.5 * (-elapsed).exp_m1();
+                voltage_error = voltage_error.max((sample.voltage(right).unwrap() - voltage).abs());
+            }
+            if integration == Integration::ExactRcRl {
+                assert!(voltage_error <= 1e-10, "{name}: {voltage_error} V");
+            }
+            println!("{name} validation: max error {voltage_error:.3e} V");
+            measure(&name, circuit.nodes.len(), setup, |solver| {
+                for _ in 0..1024 {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                black_box(solver.sample_with_flow(false));
+                1024
+            });
+        }
+    }
+}
+
+fn analog_transformer_workloads() {
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    for stages in [1, 48, 192] {
+        let mut circuit = Circuit::analog_circuit();
+        let make = |part, point| Node::new(Kind::Analog(part), point, "");
+        circuit.nodes.push(make(Part::DcRail, Point(0, 0)));
+        let primary = Point(stages * 80, 0);
+        let secondary = primary.add(Point(0, 160));
+        let mut transformer = make(Part::Transformer, primary);
+        transformer.analog.set_geometry(
+            Part::Transformer,
+            &[Point(0, 0), Point(0, 80), Point(0, 160), Point(0, 80)],
+        );
+        transformer.analog.set_value(Part::Transformer, 2e-6);
+        transformer.analog.set_extra(Part::Transformer, 1, 0.5);
+        circuit.nodes.push(transformer);
+        let ground = primary.add(Point(0, 80));
+        let mut bias = make(Part::DcRail, secondary.add(Point(stages * 80, 0)));
+        bias.analog.set_value(Part::DcRail, 1.0);
+        circuit.nodes.extend([make(Part::Ground, ground), bias]);
+        for origin in [Point(0, 0), secondary] {
+            for stage in 0..stages {
+                let mut resistor = make(Part::Resistor, origin.add(Point(stage * 80, 0)));
+                resistor
+                    .analog
+                    .set_value(Part::Resistor, 1.0 / f64::from(stages));
+                circuit.nodes.push(resistor);
+            }
+        }
+        for (integration, suffix) in [
+            (Integration::Trapezoidal, "trap"),
+            (Integration::BackwardEuler, "be"),
+            (Integration::ExactRcRl, "exact"),
+        ] {
+            let mut settings = circuit.analog.unwrap();
+            settings.integration = integration;
+            let name = format!("transformer-{}-{suffix}", 2 * stages);
+            let setup = || Solver::new(black_box(&circuit), settings);
+            let mut solver = setup();
+            let mut voltage_error = 0.0_f64;
+            let mut current_error = 0.0_f64;
+            for _ in 0..64 {
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+                let sample = solver.sample_with_flow(false);
+                let common = -3.0 * (-sample.time / 3e-6).exp_m1();
+                let differential = -2.0 * (-sample.time / 1e-6).exp_m1();
+                voltage_error = voltage_error
+                    .max((sample.voltage(secondary).unwrap() - 1.0 + common - differential).abs());
+                current_error =
+                    current_error.max((sample.currents[1].unwrap() - common - differential).abs());
+            }
+            if integration == Integration::ExactRcRl {
+                assert!(voltage_error <= 1e-10 && current_error <= 1e-10, "{name}");
+            }
+            println!("{name} validation: max error {voltage_error:.3e} V, {current_error:.3e} A");
+            measure(&name, circuit.nodes.len(), setup, |solver| {
+                for _ in 0..1024 {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                black_box(solver.sample_with_flow(false));
+                1024
+            });
         }
     }
 }
@@ -842,8 +1767,80 @@ fn main() {
         analog_workloads(true);
         return;
     }
+    if std::env::args().any(|arg| arg == "--analog-newton-reduction") {
+        analog_newton_workloads(false);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-semiconductor") {
+        analog_newton_workloads(true);
+        return;
+    }
     if std::env::args().any(|arg| arg == "--analog-one-pole") {
-        analog_one_pole_workloads();
+        analog_one_pole_workloads(analog::Part::DcRail, 1, None);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-one-pole-ac") {
+        analog_one_pole_workloads(analog::Part::AcRail, 1, None);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-one-pole-pulse") {
+        analog_one_pole_workloads(analog::Part::PulseVoltage, 1, None);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-parallel-capacitors") {
+        analog_one_pole_workloads(analog::Part::DcRail, 20, None);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-fm") {
+        analog_one_pole_workloads(analog::Part::Fm, 1, None);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-op-amp") {
+        analog_one_pole_workloads(analog::Part::DcRail, 1, Some(9.0));
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-op-amp-dynamic") {
+        analog_op_amp_dynamic_workloads();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-rlc") {
+        analog_rlc_workloads(None);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-transformer") {
+        analog_transformer_workloads();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-crystal") {
+        analog_crystal_workloads();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-line") {
+        analog_line_workloads();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-battery") {
+        analog_battery_workloads();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-protection") {
+        analog_protection_workloads();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-relay") {
+        analog_relay_workloads();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-memristor") {
+        analog_memristor_workloads();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-rlc-pulse") {
+        analog_rlc_workloads(Some(200_000.0));
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-rlc-pulse-off-grid") {
+        analog_rlc_workloads(Some(86_000.0));
         return;
     }
     let workloads = [

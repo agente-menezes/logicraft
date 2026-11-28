@@ -37,6 +37,7 @@ Then:
 | Digital simulation kernels: full scan, dirty scheduling, combinational plan | [docs/simulation-kernels.md](docs/simulation-kernels.md) |
 | Execute-mode constraints at subcircuit boundaries | [docs/execute-mode.md](docs/execute-mode.md) |
 | Analog editor, solver, component library and verification | [docs/analog.md](docs/analog.md) |
+| Configurable op-amp and semiconductor models and Inspector plots (specification) | [docs/op-amp-models.md](docs/op-amp-models.md) |
 | Oscilloscope: current features and roadmap | [docs/oscilloscope.md](docs/oscilloscope.md) |
 | Native file format and importers | [docs/file-format.md](docs/file-format.md) |
 | Logisim-evolution 5.1.0 fixes and feature comparison | [docs/logisim-5.1-review.md](docs/logisim-5.1-review.md) |

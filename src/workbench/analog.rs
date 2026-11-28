@@ -3,6 +3,11 @@ use crate::analog::{
     Integration, MAX_SWITCH_THROWS, Sample, Settings, TRACE_CHANNELS, TraceChannel, TraceTarget,
 };
 use crate::ui::{inspector_card, inspector_row, quantity_drag};
+#[path = "op_amp_inspector.rs"]
+mod op_amp_inspector;
+#[path = "semiconductor_inspector.rs"]
+mod semiconductor_inspector;
+
 const CHANNEL_COLORS: [Color32; TRACE_CHANNELS] =
     [MINT, BLUE, ORANGE, Color32::from_rgb(200, 151, 250)];
 const THROW_NAMES: [&str; MAX_SWITCH_THROWS as usize] = [
@@ -185,8 +190,8 @@ impl Workbench {
             }
             ui.radio_value(&mut settings.integration, Integration::Trapezoidal, "Trapezoidal");
             ui.radio_value(&mut settings.integration, Integration::BackwardEuler, "Backward Euler");
-            ui.radio_value(&mut settings.integration, Integration::ExactRcRl, "Exact RC/RL")
-                .on_hover_text("One capacitor or inductor with DC drive. Other circuits use trapezoidal integration.");
+            ui.radio_value(&mut settings.integration, Integration::ExactRcRl, "Hybrid")
+                .on_hover_text("Exact steps for supported linear circuits and a smaller nonlinear solve where possible. Uses trapezoidal integration for other steps.");
             if Some(settings) != self.circuit.analog {
                 self.edit(|circuit| circuit.analog = Some(settings));
             }
@@ -354,6 +359,15 @@ impl Workbench {
                         inspector_card(ui, |ui| {
                             self.analog_node_properties(ui, index, &mut draft, part)
                         });
+                        if part == AnalogPart::ConfigurableOpAmp {
+                            ui.push_id(index, |ui| {
+                                op_amp_inspector::characteristics(ui, draft.analog.op_amp());
+                            });
+                        } else if let Some(settings) = draft.semiconductor_settings() {
+                            ui.push_id(index, |ui| {
+                                semiconductor_inspector::characteristics(ui, settings)
+                            });
+                        }
                         ui.add_space(5.0);
                         section(ui, "LIVE MEASUREMENTS");
                         inspector_card(ui, |ui| self.node_measurements(ui, index, &draft, part));
@@ -413,6 +427,27 @@ impl Workbench {
             )
             .on_hover_text("Component label");
         });
+
+        if part == AnalogPart::ConfigurableOpAmp {
+            let original = draft.analog.op_amp();
+            let mut settings = original;
+            ui.push_id(index, |ui| op_amp_inspector::properties(ui, &mut settings));
+            if settings != original {
+                draft.analog.set_op_amp(settings);
+            }
+        }
+
+        if let Some(original) = draft.semiconductor_settings() {
+            let mut settings = original;
+            ui.push_id(index, |ui| {
+                semiconductor_inspector::properties(ui, &mut settings)
+            });
+            if settings != original
+                && let Err(message) = draft.set_semiconductor_settings(settings)
+            {
+                text(ui, message, 11.0, ORANGE);
+            }
+        }
 
         if let Some((title, _, range)) = part.parameter() {
             let mut value = draft.analog.value();
@@ -1206,6 +1241,357 @@ mod tests {
             click(&mut editor, locate(&expanded, "Restore"), no_modifiers);
             let restored = render(&mut editor, Vec::new());
             assert!((locate(&restored, title).y - docked).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn configurable_op_amp_inspector_fits_and_undoes_effect_edits() {
+        use crate::analog::op_amp::{Effect, OpAmpSettings, Parameter, Preset};
+
+        for width in [213.0, 244.0] {
+            let ctx = Context::default();
+            let mut editor = Workbench::new(&ctx, None, None);
+            let mut circuit = Circuit::analog_circuit();
+            let mut node = Node::new(Kind::Analog(AnalogPart::ConfigurableOpAmp), Point(0, 0), "");
+            let generic = OpAmpSettings::from_preset(Preset::Generic);
+            node.analog.set_op_amp(generic);
+            circuit.nodes.push(node);
+            editor.load(circuit, "Configurable op-amp test".into(), None);
+            editor.select(Some(Selected::Node(0)));
+            let render = |editor: &mut Workbench, events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1050.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| editor.analog_inspector(ui),
+                );
+                output.textures_delta.clear();
+                output
+            };
+            render(&mut editor, Vec::new());
+            let frame = render(&mut editor, Vec::new());
+            let locate = |frame: &egui::FullOutput, label: &str| {
+                frame
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => {
+                            let bounds = text.visual_bounding_rect();
+                            assert!(
+                                bounds.left() >= 0.0 && bounds.right() <= width,
+                                "{label} at {width}: {bounds:?}"
+                            );
+                            Some(bounds.center())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        let labels: Vec<_> = frame
+                            .shapes
+                            .iter()
+                            .filter_map(|shape| match &shape.shape {
+                                egui::Shape::Text(text) => Some(text.galley.text()),
+                                _ => None,
+                            })
+                            .collect();
+                        panic!("Missing {label} at {width}. Visible labels {labels:?}");
+                    })
+            };
+            for label in [
+                "Model preset",
+                "Generic",
+                "Finite open-loop gain",
+                "Output current limiting",
+                "Input common-mode range",
+                "Small-signal bandwidth",
+                "Slew-rate limiting",
+                "Output swing (V)",
+                "Output current (mA)",
+            ] {
+                locate(&frame, label);
+            }
+            let click = |editor: &mut Workbench, pos: Pos2| {
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                render(editor, vec![egui::Event::PointerMoved(pos), button(true)]);
+                render(editor, vec![button(false)]);
+            };
+            assert!((locate(&frame, "Model preset").y - locate(&frame, "Generic").y).abs() < 2.0);
+            let swing_tick = |frame: &egui::FullOutput| {
+                let swing_y = locate(frame, "Output swing").y;
+                frame
+                    .shapes
+                    .iter()
+                    .find_map(|entry| match &entry.shape {
+                        egui::Shape::Rect(shape)
+                            if (shape.rect.width() - shape.rect.height()).abs() < 0.25
+                                && (9.0..=20.0).contains(&shape.rect.width())
+                                && (shape.rect.center().y - swing_y).abs() < 3.0
+                                && shape.rect.center().x > width - 38.0 =>
+                        {
+                            Some(shape.rect.center())
+                        }
+                        _ => None,
+                    })
+                    .expect("output swing checkbox at the right edge")
+            };
+            click(&mut editor, swing_tick(&frame));
+            assert!(
+                !editor.circuit.nodes[0]
+                    .analog
+                    .op_amp()
+                    .enabled(Effect::OutputSwing)
+            );
+            let frame = render(&mut editor, Vec::new());
+            click(&mut editor, swing_tick(&frame));
+            assert!(
+                editor.circuit.nodes[0]
+                    .analog
+                    .op_amp()
+                    .enabled(Effect::OutputSwing)
+            );
+            let frame = render(&mut editor, Vec::new());
+            let initial_headroom = format_quantity(generic.value(Parameter::HighHeadroom), "V");
+            click(&mut editor, locate(&frame, &initial_headroom));
+            render(&mut editor, vec![egui::Event::Text("2.25".into())]);
+            let edited = editor.circuit.nodes[0].analog.op_amp();
+            assert_eq!(edited.value(Parameter::HighHeadroom), 2.25);
+            assert_eq!(edited.source_preset(), Some(Preset::Generic));
+            assert_eq!(edited.preset(), None);
+            let frame = render(&mut editor, Vec::new());
+            click(&mut editor, locate(&frame, "TI LM101A reference"));
+            let frame = render(&mut editor, Vec::new());
+            locate(&frame, "TI Fig. 11 · typical · ±15 V, 25 °C");
+            click(&mut editor, locate(&frame, "Plot conditions"));
+            let frame = render(&mut editor, Vec::new());
+            let source_curve_height = |frame: &egui::FullOutput| {
+                let curve_y = frame
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::LineSegment { points, stroke }
+                            if stroke.color == BLUE && stroke.width == 1.8 =>
+                        {
+                            Some(points[0].y)
+                        }
+                        _ => None,
+                    })
+                    .expect("source curve");
+                curve_y - locate(frame, "Output swing (V)").y
+            };
+            let previous_height = source_curve_height(&frame);
+            click(&mut editor, locate(&frame, "15.00 V"));
+            render(&mut editor, vec![egui::Event::Text("12".into())]);
+            render(
+                &mut editor,
+                vec![egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert_eq!(editor.circuit.nodes[0].analog.op_amp(), edited);
+            let frame = render(&mut editor, Vec::new());
+            locate(&frame, "12.00 V");
+            locate(&frame, "Reference uses ±15 V and 25 °C");
+            assert!(source_curve_height(&frame) > previous_height + 5.0);
+            click(&mut editor, locate(&frame, "Plot conditions"));
+            let frame = render(&mut editor, Vec::new());
+            click(&mut editor, locate(&frame, "Disable all"));
+            assert!(
+                Effect::ALL
+                    .iter()
+                    .all(|&effect| !editor.circuit.nodes[0].analog.op_amp().enabled(effect))
+            );
+            let frame = render(&mut editor, Vec::new());
+            locate(&frame, "Unlimited in this model");
+            editor.undo(false);
+            assert_eq!(editor.circuit.nodes[0].analog.op_amp(), edited);
+            editor.undo(true);
+            assert!(
+                Effect::ALL
+                    .iter()
+                    .all(|&effect| !editor.circuit.nodes[0].analog.op_amp().enabled(effect))
+            );
+            editor.select(Some(Selected::Node(0)));
+            let frame = render(&mut editor, Vec::new());
+            click(&mut editor, locate(&frame, "Input common-mode range"));
+            assert!(
+                editor.circuit.nodes[0]
+                    .analog
+                    .op_amp()
+                    .enabled(Effect::CommonMode)
+            );
+            assert!(
+                !editor.circuit.nodes[0]
+                    .analog
+                    .op_amp()
+                    .enabled(Effect::OutputSwing)
+            );
+            let frame = render(&mut editor, Vec::new());
+            click(&mut editor, locate(&frame, "Slew-rate limiting"));
+            let frame = render(&mut editor, Vec::new());
+            click(&mut editor, locate(&frame, "Output swing vs. current"));
+            let frame = render(&mut editor, Vec::new());
+            click(&mut editor, locate(&frame, "Full-power response"));
+            let frame = render(&mut editor, Vec::new());
+            locate(&frame, "Frequency (Hz)");
+            locate(&frame, "Output swing (Vpp)");
+            let chart = |frame: &egui::FullOutput| {
+                frame
+                    .shapes
+                    .iter()
+                    .find_map(|entry| match &entry.shape {
+                        egui::Shape::Rect(shape)
+                            if shape.fill == BG && shape.rect.height() == 156.0 =>
+                        {
+                            Some(shape.rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("characteristic plot background")
+            };
+            let collapsed = chart(&frame);
+            click(&mut editor, locate(&frame, "Plot conditions"));
+            let frame = render(&mut editor, Vec::new());
+            let expanded = chart(&frame);
+            assert_eq!(collapsed.x_range(), expanded.x_range());
+            for label in [
+                "Positive rail",
+                "Negative rail",
+                "Resistive load",
+                "Closed-loop gain",
+                "Output DC bias",
+            ] {
+                let left = frame
+                    .shapes
+                    .iter()
+                    .find_map(|entry| match &entry.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos.x),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("Missing property {label}"));
+                assert!(
+                    (left - expanded.left()).abs() <= 1.0,
+                    "{label} is indented at {width}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn configurable_semiconductor_inspectors_fit_and_keep_preview_edits_separate() {
+        use crate::analog::semiconductor::{Preset, Settings};
+
+        for width in [213.0, 244.0] {
+            for (part, preset, initial, next, axis) in [
+                (
+                    AnalogPart::ConfigurableDiode,
+                    Preset::N4148,
+                    "Forward current–voltage",
+                    "Reverse recovery",
+                    "Time from commutation",
+                ),
+                (
+                    AnalogPart::ConfigurableBjt,
+                    Preset::N3904,
+                    "Current gain",
+                    "Turn-off after saturation",
+                    "Time from turn-off",
+                ),
+                (
+                    AnalogPart::ConfigurableMosfet,
+                    Preset::Irlz44n,
+                    "Transfer characteristics",
+                    "Gate charge",
+                    "Gate charge",
+                ),
+            ] {
+                let ctx = Context::default();
+                let mut editor = Workbench::new(&ctx, None, None);
+                let mut circuit = Circuit::analog_circuit();
+                let mut node = Node::new(Kind::Analog(part), Point(0, 0), "");
+                let family = part.semiconductor_family().unwrap();
+                let original = Settings::from_preset(family, preset).unwrap();
+                node.set_semiconductor_settings(original).unwrap();
+                circuit.nodes.push(node);
+                editor.load(circuit, "Semiconductor Inspector test".into(), None);
+                editor.select(Some(Selected::Node(0)));
+                let render = |editor: &mut Workbench, events| {
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1000.0))),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| editor.analog_inspector(ui),
+                    );
+                    output.textures_delta.clear();
+                    output
+                };
+                let locate = |frame: &egui::FullOutput, label: &str| {
+                    frame
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(text) if text.galley.text() == label => {
+                                let bounds = text.visual_bounding_rect();
+                                assert!(
+                                    bounds.left() >= 0.0 && bounds.right() <= width,
+                                    "{part:?} {label}: {bounds:?} at {width}"
+                                );
+                                Some(bounds.center())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("Missing {part:?} {label} at {width}"))
+                };
+                let click = |editor: &mut Workbench, point| {
+                    let event = |pressed| egui::Event::PointerButton {
+                        pos: point,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    render(editor, vec![egui::Event::PointerMoved(point), event(true)]);
+                    render(editor, vec![event(false)]);
+                };
+                render(&mut editor, vec![]);
+                let frame = render(&mut editor, vec![]);
+                locate(&frame, preset.label());
+                locate(&frame, "Datasheet reference");
+                click(&mut editor, locate(&frame, initial));
+                let frame = render(&mut editor, vec![]);
+                click(&mut editor, locate(&frame, next));
+                let frame = render(&mut editor, vec![]);
+                locate(&frame, axis);
+                assert_eq!(
+                    editor.circuit.nodes[0].semiconductor_settings(),
+                    Some(original)
+                );
+                click(&mut editor, locate(&frame, "Disable all effects"));
+                let disabled = editor.circuit.nodes[0].semiconductor_settings().unwrap();
+                assert!(
+                    family
+                        .effects()
+                        .iter()
+                        .all(|&effect| !disabled.enabled(effect))
+                );
+                assert_eq!(disabled.encoding().values, original.encoding().values);
+                editor.undo(false);
+                assert_eq!(
+                    editor.circuit.nodes[0].semiconductor_settings(),
+                    Some(original)
+                );
+            }
         }
     }
 

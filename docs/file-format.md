@@ -37,7 +37,7 @@ Logicraft saves digital and analog circuits in one JSON format with the `.logicr
 | `format` | Always `"logicraft"`. |
 | `version` | Schema version, currently `1`. A higher version is rejected. |
 | `domain` | `"digital"` or `"analog"`. One simulator runs each circuit; mixed-signal circuits are not supported. |
-| `simulation` | Analog only. Stores `stepNs` and `integration` (`"trapezoidal"`, `"backwardEuler"`, or `"exactRcRl"`). |
+| `simulation` | Analog only. Stores `stepNs` (1 to 10,000,000 ns, default 5,000 ns) and `integration` (`"trapezoidal"`, `"backwardEuler"`, or `"exactRcRl"`). |
 | `symbol` | How the circuit is drawn as a subcircuit: `generic`, `layout` (`default`, `simple`, `dil`, `custom`), `width`, `pinCount`, `pinSpacing`, and `pins` (label → offset) for the custom layout. |
 | `components` | One object per line. |
 | `wires` | One `[x1, y1, x2, y2]` segment per line. |
@@ -51,6 +51,29 @@ A component stores `kind`, `at`, and the properties that differ from the default
 - Coordinates are integers on a 20-unit grid, within ±10 000 000.
 - A subcircuit has exactly one of `builtin` (a 74xx chip number), `definition` (a name in `definitions`) or `file` (a `.logicraft` path relative to the referring file).
 - A multi-throw analog switch stores its contact count as `throws` when it is not 2.
+- A configurable op-amp with settings beyond the Ideal default stores its
+  effective settings in `opAmp`. Model encoding
+  `version` 1 records the source preset ID (1 for Ideal, 2 for Generic), its
+  `revision`, the `custom` flag and an `effects` bitmask for finite gain,
+  output swing, current limiting, input common-mode range, small-signal
+  bandwidth and slew-rate limiting in that order.
+  The `values` array contains
+  gain in V/V, high and low headroom in V, and source and sink limits in A.
+  `commonModeHeadroom` stores the high and low input headroom in V when the
+  effect is enabled or either value differs from its 2 V default.
+  `dynamics` stores the unity-gain bandwidth in Hz and then positive and
+  negative slew rates in V/µs. It is present if either dynamic effect is
+  enabled or a value differs from the defaults of 1 MHz and 0.5 V/µs.
+  Values are saved even when an effect is disabled. A reader rejects invalid
+  model values or unsupported model encodings and preserves unknown preset IDs.
+- A configurable diode, BJT, or MOSFET with nondefault settings stores a
+  `semiconductor` model object. Encoding `version` 1 records the source
+  preset ID, revision, enabled-effect bitmask, custom flag, polarity and
+  effective parameter values in the family's codec order. The part kind
+  selects the family. A missing model object selects that family's Generic
+  preset. The reader validates the complete payload before applying it
+  and supplies the original behavior for earlier semiconductor payloads
+  that omit appended fit parameters.
 - A seven-segment display can put its packed input on one edge with `segmentBus` set to `left`, `right`, `top`, or `bottom`. `decimalPoint: false` removes the eighth bit. `segmentsActiveLow: true` selects active-low inputs when the common pin is disabled.
 - A DIP switch bank with `rememberSwitches: true` writes its current positions as `initial` when saved.
 - Memory contents (`rom`, `ram`) are comma-separated hexadecimal words with `count*word` runs.

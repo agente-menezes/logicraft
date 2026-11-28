@@ -41,7 +41,10 @@ Run `cargo bench --locked --bench execution -- --analog` to reproduce the analog
 | Summing amplifier | 0.81 | 0.86 |
 | Common-emitter amplifier | 2.06 | 2.12 |
 
-### Hybrid solver experiment
+### Hybrid nonlinear solving
+
+Select **Solver → Hybrid** to use exact stepping on eligible linear circuits
+and smaller Newton systems on eligible nonlinear circuits.
 
 The current solver already factors a linear circuit once per topology and
 skips recurring steps for static DC circuits. A single nonlinear device,
@@ -49,7 +52,7 @@ however, makes Newton rebuild and refactor the entire matrix each iteration.
 The diode-loaded RC ladder fixtures have just one diode, so they exercise this
 cost directly.
 
-The experiment treats a diode or LED as a two-terminal load on the existing
+The single-junction path treats a diode or LED as a two-terminal load on the existing
 linear companion network. It factors the unloaded matrix once and saves the
 node-voltage and source-current response to a unit current at the diode port.
 Each step solves for the open-circuit voltage `V_th`, finds the
@@ -65,7 +68,8 @@ and the rank-one change from the diode slope. It uses the existing Newton path
 if the open-port matrix is singular, the port has negative resistance, more
 than one nonlinear device is present, or the reduced step fails its checks.
 Switch events rebuild the factorization and carry over integration history.
-The experiment is selected by the benchmark and tests.
+The benchmark can also select this path independently of the integration
+setting.
 
 Run `cargo bench --locked --bench execution -- --analog-diode-reduction` to
 time both solvers on the same fixtures. The median of nine runs on Apple
@@ -86,28 +90,65 @@ forward and reverse bias, capacitor history across switch events, and
 fallback when the open-port matrix is singular or there are multiple
 junctions.
 
-A small set of nonlinear devices can use the same reduction with a coupled
-port system, preserving the existing time discretization.
+#### Reduced Newton systems
 
-### Exact RC/RL integration
+For several nonlinear ports, Hybrid factors the unchanged linear block once.
+It eliminates that block with a Schur complement and factors only the smaller
+port block during each Newton iteration. Both paths use the same device
+stamps, limiting, and convergence checks. The reduced path checks the full
+stamped circuit equations after reconstruction and can refine the candidate
+with the cached factors. It retries full Newton when the reduced path cannot
+certify the step. Nonlinear steps use trapezoidal time discretization in
+Hybrid mode.
 
-Select **Solver → Exact RC/RL** for a passive resistive circuit with one
-capacitor or inductor and DC drive. Both storage models include their series
+This path retains at most 24 unknowns and eliminates at least eight. It keeps
+ideal source constraints with their port variables where needed. Switches that
+change circuit topology rebuild the reduction.
+
+Run `cargo bench --locked --bench execution -- --analog-newton-reduction` to
+compare the paths on an RC ladder loaded by a MOSFET and a Zener diode. These
+are median solver times over nine Apple silicon runs, excluding setup and UI.
+
+| Ladder stages | Full Newton (µs/step) | Reduced Newton (µs/step) | Speedup |
+| --- | ---: | ---: | ---: |
+| 24 | 15.05 | 4.18 | 3.6× |
+| 96 | 143.21 | 13.25 | 10.8× |
+| 384 | 2,381.37 | 85.37 | 27.9× |
+
+The largest differences from full Newton across those fixtures were 1.61 fV
+and 0.27 fA. Setup on the 384-stage circuit took about 1.14 ms for the reduced
+solver and 0.39 ms for full Newton.
+
+### Exact linear integration
+
+Select **Solver → Hybrid** for a linear circuit with one capacitor or
+inductor and DC, sine, AM, square, clock, pulse, triangle, or sawtooth drive.
+Both storage models include their series
 resistance. The solver clamps the capacitor's internal voltage or the
 inductor's current during setup and solves two linear systems to recover
 terminal voltages, branch currents, and the scalar differential equation.
+Each time-varying source adds one solve at setup. Sine and cosine coefficients
+integrate sinusoidal forcing over the entire step. The AM source uses its
+carrier and two sidebands, including a DC term when the lower sideband is
+at zero frequency. The ramp and pulse models
+integrate the affine pieces between corners analytically, including finite
+rise and fall times. All complete periods within a step combine through the
+same geometric sum. Multiple source contributions combine by superposition.
+Linear voltage-controlled voltage and current sources can participate in the
+same network.
 Each integration step evaluates that equation and reconstructs the circuit
 solution from the cached response. It evaluates from the start of each
 constant-topology segment, so even increments below one floating-point unit
-at the current state accumulate. A switch event rebuilds the response and
-carries over the capacitor voltage or inductor current.
+at the current state accumulate. Samples use the time calculated from the
+same segment origin. A switch event rebuilds the response and carries over
+the capacitor voltage or inductor current and the absolute source phase.
 
 At the default 5 µs step with a 1 µs time constant, the exact decay multiplier
 is about 0.0067. The trapezoidal multiplier is about −0.43 and produces
 alternating error. A zero-resistance inductor driven by an ideal DC source,
 or a capacitor driven by an ideal current source, can also have zero decay
-and a linear ramp. Periodic sources, additional storage elements, and
-singular clamped-port systems use trapezoidal integration.
+and a linear ramp. FM and swept sources and singular or unstable
+clamped-port systems use trapezoidal integration.
 
 Run `cargo bench --locked --bench execution -- --analog-one-pole` to compare
 step times and errors against analytic waveforms. The fixtures use a 5 V DC
@@ -131,9 +172,358 @@ were 14.0 mA, 8.0 mA, and 0.014 fA, respectively. The 384-resistor exact setup
 took about 1 ms. Tests also cover series resistance, live switch events,
 changes smaller than one floating-point unit per step, and undamped ramps.
 
-Small linear RLC networks could extend this approach with a
-[precomputed state transition](https://www.olemartin.no/artikler/vanloan.pdf).
-Waveform sources would also require integrating their forcing over each step.
+Run `cargo bench --locked --bench execution -- --analog-one-pole-ac` to use a
+40 kHz, 5 V peak sine source in the same fixtures. The benchmark checks
+against the continuous source evaluated at each reported sample time. The
+numeric modes hold the source value sampled at the start of each step.
+
+| Sine-driven fixture | Trapezoidal (µs/step) | Backward Euler (µs/step) | Exact (µs/step) |
+| --- | ---: | ---: | ---: |
+| RC, 1 resistor | 0.112 | 0.112 | 0.045 |
+| RC, 96 resistors | 4.48 | 4.43 | 0.562 |
+| RC, 384 resistors | 46.01 | 45.99 | 2.22 |
+| RL, 1 resistor | 0.102 | 0.103 | 0.041 |
+| RL, 96 resistors | 4.41 | 4.39 | 0.570 |
+| RL, 384 resistors | 45.78 | 45.93 | 2.25 |
+
+Across the sinusoidal RC fixtures, peak voltage error over the first 64 steps
+was 5.85 V with trapezoidal, 4.92 V with backward Euler, and 2.21 pV with exact
+stepping. The exact RL fixtures stayed within 0.64 fA of the analytic current.
+Tests exercise different source frequencies, phase offsets, and DC offsets
+across a switch event, plus an undamped inductor with a small sine increment.
+
+Run `cargo bench --locked --bench execution -- --analog-one-pole-pulse` for a
+200 kHz, 5 V pulse with 16% duty cycle. The 5 µs samples always fall during
+the high phase, while the exact integrator includes the 4.2 µs low interval
+between samples. The largest RC fixture took 45.77 µs per trapezoidal step and
+2.22 µs per exact step. Peak voltage errors were 5.10 V, 4.49 V, and 0.125 pV
+for trapezoidal, backward Euler, and exact stepping. Regression tests also
+check finite rise and fall times, sawtooth ramps across a wrap, and a step
+that spans 10,000 periods.
+
+#### Coupled RC, RL, and RLC networks
+
+The same setting also covers small passive networks with multiple independent
+capacitor voltages and inductor currents, driven by DC, sine, AM, square, clock,
+pulse, triangle, or sawtooth sources. The
+solver clamps all storage variables together and factors the algebraic network
+once. Its unit responses give the coupled differential equation and the
+coefficients for recovering node voltages and branch currents. The setup
+evaluates the [state-transition exponential](https://www.olemartin.no/artikler/vanloan.pdf)
+with a scaled Taylor series and repeated squaring. Each step applies the
+cached transition and reconstructs the outputs. Energy scaling gives
+capacitor voltages and inductor currents comparable weights. The solver
+corrects lossless transitions for orthogonality to limit drift in stored
+energy.
+
+For pulse and ramp sources, two extra coordinates represent the source value
+and its slope. The solver integrates across each corner and combines
+complete periods with precomputed affine powers. Short repeating phase grids
+reuse a table of forcing vectors. Other phase grids use precomputed binary
+fractions of a step and a short Taylor series for the remaining interval.
+Source contributions add by superposition.
+
+This path supports up to 16 coordinates, counting one per independent
+capacitor voltage, inductor current, or transformer winding, two per
+nonzero harmonic or piecewise periodic source, and one per held input.
+Each transmission line supplies two held inputs. Each noise, sweep, FM,
+antenna source, or finite-capacity battery supplies one. An AM source can
+contribute up to three harmonics. Polarized
+capacitors use the same integration and retain their reverse-voltage check.
+The saved integration key remains `exactRcRl`.
+
+Run `cargo bench --locked --bench execution -- --analog-rlc` to compare
+the three methods on a critically damped series RLC with a 1 µs time
+constant. The comparison checks capacitor voltage and inductor current
+against the analytic step response. These are median solver times over nine
+Apple silicon runs at a 5 µs step, excluding setup and UI work.
+
+| Series RLC fixture | Trapezoidal (µs/step) | Backward Euler (µs/step) | Exact (µs/step) |
+| --- | ---: | ---: | ---: |
+| 1 resistor | 0.131 | 0.135 | 0.048 |
+| 96 resistors | 4.79 | 4.74 | 0.713 |
+| 384 resistors | 47.88 | 47.59 | 2.99 |
+
+Across the first 64 steps, the largest fixture's peak voltage errors were
+2.247 V, 1.326 V, and 1.403 pV. The corresponding peak current errors were
+0.852 A, 0.526 A, and 0.224 pA. Regression tests cover lossless energy
+conservation, sinusoidal forcing, state continuity, polarized-capacitor
+faults, and singular clamped circuits.
+
+The `--analog-rlc-pulse` and `--analog-rlc-pulse-off-grid` benchmarks use
+the same circuit with 200 kHz and 86 kHz hard-edged pulses. At 200 kHz, the
+384-resistor circuit took 47.45 µs per trapezoidal step and 2.94 µs
+per exact step. At 86 kHz it took 526.5 µs per trapezoidal step and
+3.20 µs per exact step. The smaller 86 kHz circuit with one resistor
+took 0.152 µs with trapezoidal integration and 0.375 µs with exact
+integration. Its exact path resolves the edges between samples.
+The largest 86 kHz fixture's peak voltage error fell from 2.940 V
+to 0.450 pV against the analytic response.
+
+#### Coupled magnetic components
+
+Hybrid integrates linear two-winding and center-tapped transformers with one
+current state per winding. It uses the inverse inductance matrix that also
+defines the numerical companion, including coupling and winding polarity.
+The solver recovers individual winding currents and terminal voltages for the
+scope and current display. A winding with an electrically open terminal and
+zero current uses the induced-voltage equation for that terminal. Opening
+a winding that still carries current uses the numerical companion for the
+topology change. Saturating transformers use the nonlinear solver. Linear
+gyrators can participate in the same exact networks.
+
+Run `cargo bench --locked --bench execution -- --analog-transformer` for the
+loaded two-winding transformer fixtures. The two resistive paths are driven
+by 5 V and 1 V DC rails. The oracle uses the common and differential winding
+modes, with time constants of 3 µs and 1 µs. The step size is 5 µs.
+
+| Resistors across both winding paths | Trapezoidal (µs/step) | Backward Euler (µs/step) | Exact (µs/step) |
+| --- | ---: | ---: | ---: |
+| 2 | 0.255 | 0.244 | 0.064 |
+| 96 | 4.55 | 4.48 | 0.705 |
+| 384 | 46.98 | 46.69 | 2.99 |
+
+On the largest fixture, peak secondary-voltage error fell from 0.512 V
+with trapezoidal integration to 95 fV with exact stepping. Peak
+primary-current error fell from 1.628 A to 1.02 pA. Regression tests
+cover open secondary windings, the three center-tapped winding currents,
+gyrator-driven capacitor ramps, and winding state across switch events.
+
+#### Quartz crystal
+
+Hybrid integrates the crystal's series capacitor, motional inductance, and
+parallel capacitor as three coupled states. The motional resistance is in
+series with the inductance. The exact solver uses a private internal node
+and recovers terminal current as the sum of the motional and parallel
+currents. Both integration paths store the same physical state, so opening
+or closing a switch preserves crystal history even when the topology
+changes which path applies. When an ideal DC, sine, or AM source directly
+imposes the crystal's terminal voltage, Hybrid integrates the motional pair
+and computes the parallel capacitor current from the source derivative.
+
+Run `cargo bench --locked --bench execution -- --analog-crystal` to compare
+the integrators against a closed-form three-mode response at 5 µs per step.
+The fixture uses 0.5 Ω total feed resistance, 1 Ω motional resistance,
+1 µF for each capacitance, and 1 µH motional inductance. With 384 feed
+resistors, trapezoidal took 46.91 µs per step and Hybrid took 2.95 µs.
+Peak terminal-voltage error fell from 1.145 V to 1.08 pV. Setup increased
+from 0.96 ms to 3.14 ms. A separate test compares the default crystal
+parameters with an independent Runge–Kutta reference using 0.1 ns steps,
+under both DC and AM drive.
+
+#### Battery polarization
+
+Hybrid integrates the battery's polarization capacitor as a separate
+state, coupled to any external linear storage. The battery keeps its
+series resistance, parallel polarization resistance, and existing
+open-circuit voltage curve. For a finite-capacity battery, it holds
+the open-circuit voltage for each timestep and updates charge using
+the accepted endpoint current, as in the numerical model. This makes
+the polarization and compatible load dynamics exact for the held
+voltage. Charge and the voltage-curve lookup still update once per step.
+
+Regression tests check a battery and load capacitor against a closed-form
+two-mode response, and a finite battery against an independent recurrence
+through a load change and a voltage-curve breakpoint.
+
+Run `cargo bench --locked --bench execution -- --analog-battery` for an
+unlimited-capacity battery discharging into a resistive load with a
+1 µs polarization time constant at a 5 µs simulation step. With 384
+series load resistors on Apple silicon, median step time fell from
+48.41 µs with trapezoidal integration to 2.53 µs with Hybrid. Peak terminal
+voltage error against the closed-form response fell from 352 mV to
+0.58 pV, and peak current error fell from 195 mA to 0.48 pA. Setup
+increased from 0.87 ms to 1.06 ms.
+
+#### Shared and imposed capacitor voltages
+
+Ideal capacitors on the same two nets share one voltage coordinate. Hybrid
+sums their capacitances and reports each branch's share of current using its
+capacitance and terminal orientation. When an independent DC, sine, or AM
+source directly imposes the voltage, the capacitor needs no free state
+coordinate. Hybrid evaluates `C × dV/dt` at the sample and includes the
+capacitor load in the source current.
+
+If capacitor history and the topology disagree at startup or after a switch,
+Hybrid takes a trapezoidal step and starts exact stepping if the resulting
+voltages meet the constraints. Discontinuous ideal drives and other
+dependent constraints still use the numerical companions.
+
+Run `cargo bench --locked --bench execution -- --analog-parallel-capacitors`
+for 20 capacitors sharing a 1 µs time constant. The waveform check uses the
+analytic RC response at 5 µs per step. On Apple silicon, the largest
+fixture's median solver time fell from 46.69 µs to 3.07 µs per step.
+Its peak voltage error fell from 1.395 V to 2.37 pV. The directly driven
+crystal is checked against the analytic motional and parallel currents at
+series resonance.
+
+#### Transmission lines and sampled sources
+
+Hybrid holds each incoming transmission-line wave constant during a step
+and integrates the attached linear storage from that drive. It evaluates
+terminal voltages and currents at the end of the step before writing the
+outgoing waves to the existing delay buffer. The buffer retains the same
+delay quantization, reflection timing, and history across switch events.
+
+Hybrid holds each noise, FM, sweep and antenna voltage sample constant
+during the step. It preserves the numerical integrator's source sequence
+and clock. The FM and antenna phase updates and the sweep reversals keep
+their existing sampled behavior. Regressions compare the source sequences
+with the numerical solver and check the RC voltage and current against
+the exact response to each held sample.
+
+Run `cargo bench --locked --bench execution -- --analog-line` to compare
+the integrators on a 20 µs line with a matched 200 Ω source and a 200 Ω
+load in parallel with a 10 nF capacitor. The error check uses the analytic
+1 µs RC response after the first wave arrives. On Apple silicon at a 5 µs
+step, the fixture with 384 feed resistors took 47.09 µs per step with
+trapezoidal integration, 47.08 µs with backward Euler, and 3.11 µs with
+Hybrid. Peak load-voltage error over the first 64 steps was 697 mV, 400 mV,
+and 20 fV, respectively. Hybrid setup took 3.59 ms, compared with 0.96 ms
+for trapezoidal. A separate regression checks reflected waves and terminal
+currents through a load switch.
+
+Run `cargo bench --locked --bench execution -- --analog-fm` for the
+sampled FM drive into 1 µs RC and RL circuits at a 5 µs step. On Apple
+silicon with 384 series resistors, median RC step time fell from 46.81 µs
+with trapezoidal integration to 3.15 µs with Hybrid. Peak capacitor-voltage
+error against the exact held-sample response fell from 1.327 V to 2.22 pV.
+Setup rose from 0.95 ms to 1.06 ms. In the RL fixture, step time fell from
+46.74 µs to 3.04 µs and peak current error fell from 34.57 µA to 13.63 aA.
+
+#### Fuses and spark gaps
+
+Hybrid evaluates fuse heating and spark-gap breakdown and holding conditions
+at the same timestep boundaries as the numerical model. It holds the
+resulting conductance over the step and integrates compatible storage
+analytically. The solver caches four recent conductance patterns. Revisiting
+a pattern reuses the circuit transition and starts a new trajectory from
+the accepted storage state and current source phase.
+
+Run `cargo bench --locked --bench execution -- --analog-protection` for a
+5 V source charging a 5 nF capacitor through a 1 kΩ resistor chain. The
+parallel spark gap repeatedly switches between 100 Ω and 1 GΩ. The
+reference uses the same sampled breakdown and holding conditions with a
+closed-form RC response in each interval. On Apple silicon with 384 feed
+resistors, median step time fell from 827 µs with trapezoidal integration
+to 4.37 µs with Hybrid, including the first construction of both region
+transitions in each timed run. Peak voltage error fell from 3.261 V to
+0.88 pV. Backward Euler took 980 µs per step with a peak error of 0.661 V.
+Solver setup took 0.18 ms for trapezoidal and 0.19 ms for Hybrid.
+
+#### Relays
+
+Hybrid integrates the coil as a series RL branch. Pull-in, drop-out and
+contact travel still use the preceding accepted coil current and the
+existing timestep rules. The solver holds the selected contact stamp
+for the step and integrates the coil and compatible contact loads
+together. Its region cache distinguishes normally closed, normally open
+and travel positions, including the zero-delay setting.
+
+Run `cargo bench --locked --bench execution -- --analog-relay` for a
+1 µs coil time constant at a 5 µs simulation step. With 384 feed
+resistors, median step time fell from 762 µs using the numerical
+companion to 9.81 µs with Hybrid, including the first construction of
+each contact region in the timed run. Peak coil-current error against
+the closed-form RL response fell from 8.00 mA to 7.96 fA. Tests also
+verify the contact timing and capacitor loads during pull-in and release.
+
+#### Lamps and memristors
+
+For a single lamp or memristor in a DC-driven circuit with one free
+storage state, Hybrid integrates the storage exactly at each selected
+conductance. It retains the existing sampled updates for lamp temperature
+and memristor state. Three checked reference solves describe the DC
+drive, storage response, and effect of a current injected at the device.
+A rank-one update adjusts these responses each step without refactoring
+the circuit. Ill-conditioned updates use the numerical solver from
+the last accepted storage state.
+
+Run `cargo bench --locked --bench execution -- --analog-memristor` for a
+30 nF capacitor and a 100 Ω parallel load fed through a memristor and
+a 100 Ω resistor chain at a 5 µs step. With 384 feed resistors on Apple
+silicon, median step time fell from 795 µs with trapezoidal integration
+to 2.63 µs with Hybrid. Peak voltage error against the exact held-resistance
+recurrence fell from 457 mV to 0.095 pV. Setup took 0.19 ms and 2.54 ms,
+respectively.
+
+#### Controlled sources and ohmmeters
+
+VCVS, VCCS, ordinary CCCS and CCVS, and both current conveyors can drive
+exact RC, RL, and coupled linear networks. Hybrid keeps their algebraic
+stamps in the checked circuit solves that build the state transition.
+Ohmmeters contribute their test current to the exact drive. The optocoupler's
+nonlinear current transfer continues through the numerical solver.
+Parameterized regressions check two-pole voltage and current responses for
+all six controlled-source kinds.
+
+#### Configurable op-amp
+
+The Ideal preset stamps a nullor. With finite gain enabled and the output
+limits disabled, the amplifier stamps a linear gain and Hybrid can integrate
+the surrounding RC, RL, or coupled linear network exactly. With an output
+limit enabled, the solver selects an affine constraint from the available
+gain, swing, and current-limited regions and verifies that the solved point
+lies in the selected region. The Inspector uses the same rail headroom and
+source/sink limits to calculate its output envelope.
+
+Run `cargo bench --locked --bench execution -- --analog-op-amp` for a
+finite-gain voltage follower driving a 1 µs RC or RL response. With 384 feed
+resistors and a 5 µs step on Apple silicon, the RC fixture took 48.29 µs
+per step with trapezoidal integration and 2.42 µs with Hybrid. Peak voltage
+error was 1.255 V and 2.03 pV, respectively. Setup took 0.92 ms with
+trapezoidal integration and 1.02 ms with Hybrid. The RL fixture took
+48.45 µs and 2.41 µs per step, with peak current errors of 32.69 µA and
+12.69 aA.
+
+Bandwidth and slew limiting are independently switchable. The bandwidth
+model evolves an internal drive voltage `x`. Its unlimited derivative is
+`2π × bandwidth × (V+ − V− − x/A)`, where the reciprocal gain is zero
+when finite gain is disabled. Slew limiting bounds this derivative. With
+bandwidth disabled, slew limiting moves the drive toward its instantaneous
+target at up to the configured rate in each direction.
+
+For one dynamic drive in a constant affine circuit, Hybrid solves the
+closed-loop drive equation from two checked circuit solves at setup. It
+computes the time a slew ramp reaches its exponential region and
+integrates the remainder of the step from that point. The exact step also
+checks whether voltage swing or current limiting could intervene. A step
+outside the verified region, or a circuit with other dynamic or nonlinear
+elements, uses an implicit backward-Euler drive companion and the standard
+circuit solve. Hybrid can resume exact stepping after the drive reenters
+the verified region.
+
+Run `cargo bench --locked --bench execution -- --analog-op-amp-dynamic`
+for a 3 V follower step with a 1 µs closed-loop time constant and a
+1 V/µs positive slew limit. The first 5 µs step contains 2 µs of slew
+limiting and 3 µs of exponential settling. On Apple silicon with 384
+series load resistors, the numerical companion took 884 µs per step
+and Hybrid took 2.73 µs, using the median of nine runs. Hybrid setup
+took 2.45 ms, compared with 0.21 ms for the numerical path. Over the
+first 64 steps the numerical path had a peak error of 450 mV. Hybrid
+matched the analytic reference at the precision of the comparison.
+
+#### Configurable diode, BJT, and MOSFET
+
+The three configurable devices stamp their shared model's terminal currents
+and voltage Jacobian into modified nodal analysis. Enabled terminal charge
+adds a displacement current from the charge difference between accepted
+samples and the corresponding charge Jacobian. The charge history follows
+the selected numerical method and carries through a compatible solver
+rebuild. Terminal reports include both conduction and displacement current.
+
+Hybrid eliminates eligible linear circuit variables before iterating on
+the nonlinear device ports. The reduced and full Newton paths evaluate
+the same terminal equations. In netlist tests, Generic DC currents agree
+with the legacy devices in both polarities where applicable. Charge tests
+check terminal current conservation and history across a rebuild.
+
+Run `cargo bench --locked --bench execution -- --analog-semiconductor`
+for an RC ladder with all three configurable families and terminal charge
+enabled. On the 384-stage fixture, the median step time on Apple silicon
+fell from 2.66 ms with dense Newton to 97.2 µs with Hybrid reduction.
+The paths agreed within 1.12 fV and 0.22 fA over 96 steps. Hybrid setup
+took 1.58 ms, compared with 0.41 ms for dense Newton.
 
 ## Component library and example verification
 
