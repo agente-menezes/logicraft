@@ -22,6 +22,14 @@ pub enum AudioStatus {
     Unavailable,
 }
 
+fn ring_samples<T>(ring: &[T], start: usize, count: usize) -> impl Iterator<Item = &T> {
+    let start = start % ring.len();
+    let first = count.min(ring.len() - start);
+    ring[start..start + first]
+        .iter()
+        .chain(&ring[..count - first])
+}
+
 struct PcmHistory {
     samples: Box<[AtomicI16]>,
     written: AtomicUsize,
@@ -42,9 +50,8 @@ impl PcmHistory {
     fn extend(&self, data: &[f32]) {
         let mut start = self.written.load(Ordering::Relaxed);
         for block in data.chunks(HISTORY_WRITE_BATCH) {
-            for (index, &sample) in block.iter().enumerate() {
-                let pcm = pcm16(sample);
-                self.samples[(start + index) % self.samples.len()].store(pcm, Ordering::Relaxed);
+            for (slot, &sample) in ring_samples(&self.samples, start, block.len()).zip(block) {
+                slot.store(pcm16(sample), Ordering::Relaxed);
             }
             start += block.len();
             self.written.store(start, Ordering::Release);
@@ -55,8 +62,8 @@ impl PcmHistory {
         for _ in 0..3 {
             let end = self.written.load(Ordering::Acquire);
             let start = end.saturating_sub(HISTORY_FRAMES);
-            let samples = (start..end)
-                .map(|i| self.samples[i % self.samples.len()].load(Ordering::Relaxed))
+            let samples = ring_samples(&self.samples, start, end - start)
+                .map(|slot| slot.load(Ordering::Relaxed))
                 .collect();
             if self.written.load(Ordering::Acquire) - start + HISTORY_WRITE_BATCH
                 < self.samples.len()
@@ -807,6 +814,23 @@ mod host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pcm_history_reads_and_writes_across_the_ring_boundary() {
+        let history = PcmHistory::default();
+        history
+            .written
+            .store(history.samples.len() - 2, Ordering::Relaxed);
+        let samples = [0.125, -0.25, 0.5, -0.75];
+        history.extend(&samples);
+
+        let snapshot = history.snapshot();
+        assert_eq!(snapshot.len(), HISTORY_FRAMES);
+        assert_eq!(
+            &snapshot[snapshot.len() - samples.len()..],
+            &samples.map(pcm16)
+        );
+    }
 
     fn waveform(hz: f64, duty: f64) -> Vec<f32> {
         let mut dac = PwmDac::default();
