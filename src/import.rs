@@ -76,6 +76,16 @@ impl Format {
             Self::Logisim => "Logisim-evolution",
         }
     }
+
+    fn read(self, source: &Source) -> Result<(Circuit, Report), String> {
+        match self {
+            Self::Native => Ok((source.native()?, Report::default())),
+            Self::Digital => digital::load_source(source),
+            Self::StateMachine => Ok((digital_fsm::compile(&source.text)?, Report::default())),
+            Self::CircuitJs => circuitjs::parse(&source.text),
+            Self::Logisim => logisim::parse(&source.text),
+        }
+    }
 }
 
 /// File extensions offered when importing.
@@ -126,30 +136,30 @@ pub fn detect(path: &Path, text: &str) -> Option<Format> {
 /// Loads a circuit as a subcircuit definition. A native file stays an
 /// external reference; an imported one is embedded in the circuit using it.
 pub fn module(path: &Path) -> Result<Arc<Module>, String> {
-    let source = Source::open(path)?;
-    match detect(path, &source.text).ok_or("The file format is not recognised.")? {
+    let (source, format) = open_source(path)?;
+    match format {
         Format::Native => {
-            let circuit = source.native()?;
+            let (circuit, _) = format.read(&source)?;
             Module::from_circuit(source.path, circuit).map(Arc::new)
         }
         Format::Digital => digital::module_source(&source),
-        Format::StateMachine => {
-            let name = path.file_stem().unwrap_or_default();
-            let mut module =
-                Module::from_circuit(name.into(), digital_fsm::compile(&source.text)?)?;
-            module.embedded = true;
-            Ok(Arc::new(module))
-        }
         Format::CircuitJs => {
             Err("Analog circuits cannot be inserted as digital subcircuits.".into())
         }
-        Format::Logisim => {
+        Format::StateMachine | Format::Logisim => {
+            let (circuit, _) = format.read(&source)?;
             let name = path.file_stem().unwrap_or_default();
-            let mut module = Module::from_circuit(name.into(), logisim::parse(&source.text)?.0)?;
+            let mut module = Module::from_circuit(name.into(), circuit)?;
             module.embedded = true;
             Ok(Arc::new(module))
         }
     }
+}
+
+fn open_source(path: &Path) -> Result<(Source, Format), String> {
+    let source = Source::open(path)?;
+    let format = detect(path, &source.text).ok_or("The file format is not recognised.")?;
+    Ok((source, format))
 }
 
 /// Opens a native circuit or imports a foreign one, discarding the report.
@@ -166,15 +176,8 @@ pub struct Opened {
 
 /// Opens a native circuit or imports a foreign one.
 pub fn open(path: &Path) -> Result<Opened, String> {
-    let source = Source::open(path)?;
-    let format = detect(path, &source.text).ok_or("The file format is not recognised.")?;
-    let (circuit, report) = match format {
-        Format::Native => (source.native()?, Report::default()),
-        Format::Digital => digital::load_source(&source)?,
-        Format::StateMachine => (digital_fsm::compile(&source.text)?, Report::default()),
-        Format::CircuitJs => circuitjs::parse(&source.text)?,
-        Format::Logisim => logisim::parse(&source.text)?,
-    };
+    let (source, format) = open_source(path)?;
+    let (circuit, report) = format.read(&source)?;
     Ok(Opened {
         circuit,
         report,
