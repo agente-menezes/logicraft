@@ -9,7 +9,8 @@ pub(super) struct Reduction {
     lookup: Vec<Option<usize>>,
     base_port: Matrix,
     feedback: Vec<f64>,
-    response: Vec<f64>,
+    response: Response,
+    port_rows: Vec<Vec<(usize, f64)>>,
     // Port rows hold only their linear columns. The full port block is
     // restamped for each Newton iteration.
     static_rows: Vec<Vec<(usize, f64)>>,
@@ -20,6 +21,68 @@ pub(super) struct Reduction {
     port_rhs: Vec<f64>,
     port_solution: Vec<f64>,
     port_correction: Vec<f64>,
+    port_factor: Option<PortFactor>,
+    #[cfg(test)]
+    pub(super) port_factor_reuses: usize,
+}
+
+struct PortFactor {
+    stamped: Matrix,
+    reduced: Matrix,
+    factor: Lu,
+}
+
+enum Response {
+    Dense(Vec<f64>),
+    Sparse {
+        offsets: Vec<usize>,
+        entries: Vec<(usize, f64)>,
+    },
+}
+
+impl Response {
+    fn new(values: Vec<f64>, width: usize) -> Self {
+        if values.iter().filter(|&&value| value != 0.0).count() > values.len() / 2 {
+            return Self::Dense(values);
+        }
+        let mut offsets = Vec::with_capacity(values.len() / width + 1);
+        let mut entries = Vec::new();
+        for row in values.chunks_exact(width) {
+            offsets.push(entries.len());
+            entries.extend(
+                row.iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|&(_, value)| value != 0.0),
+            );
+        }
+        offsets.push(entries.len());
+        Self::Sparse { offsets, entries }
+    }
+
+    fn recover(&self, linear: &[usize], bias: &[f64], ports: &[f64], solution: &mut [f64]) {
+        match self {
+            Self::Dense(values) => {
+                for ((&node, &bias), row) in linear
+                    .iter()
+                    .zip(bias)
+                    .zip(values.chunks_exact(ports.len()))
+                {
+                    solution[node] = row
+                        .iter()
+                        .zip(ports)
+                        .fold(bias, |sum, (&a, &b)| a.mul_add(b, sum));
+                }
+            }
+            Self::Sparse { offsets, entries } => {
+                for ((&node, &bias), range) in linear.iter().zip(bias).zip(offsets.windows(2)) {
+                    solution[node] = entries[range[0]..range[1]]
+                        .iter()
+                        .fold(bias, |sum, &(port, a)| a.mul_add(ports[port], sum));
+                }
+            }
+        }
+    }
 }
 
 impl Reduction {
@@ -136,12 +199,21 @@ impl Reduction {
             .collect();
         let mut base_port = Matrix::zero(count);
         let mut feedback = vec![0.0; count * count];
+        let port_rows: Vec<Vec<_>> = ports
+            .iter()
+            .map(|&row| {
+                static_rows[row]
+                    .iter()
+                    .map(|&(column, value)| (linear_lookup[column], value))
+                    .collect()
+            })
+            .collect();
         for (index, &row) in ports.iter().enumerate() {
             for (local, &column) in ports.iter().enumerate() {
                 base_port.cells[index * count + local] = coefficient(row, column);
                 feedback[index * count + local] =
-                    static_rows[row].iter().fold(0.0, |sum, &(linear, cell)| {
-                        cell.mul_add(response[linear_lookup[linear] * count + local], sum)
+                    port_rows[index].iter().fold(0.0, |sum, &(linear, cell)| {
+                        cell.mul_add(response[linear * count + local], sum)
                     });
             }
         }
@@ -151,7 +223,8 @@ impl Reduction {
             lookup,
             base_port,
             feedback,
-            response,
+            response: Response::new(response, count),
+            port_rows,
             static_rows,
             linear_factor,
             linear_rhs,
@@ -160,6 +233,9 @@ impl Reduction {
             port_rhs: vec![0.0; count],
             port_solution: vec![0.0; count],
             port_correction: vec![0.0; count],
+            port_factor: None,
+            #[cfg(test)]
+            port_factor_reuses: 0,
         })
     }
 
@@ -179,13 +255,7 @@ impl Reduction {
         }
     }
 
-    pub(super) fn solve(
-        &mut self,
-        port: &Matrix,
-        rhs: &[f64],
-        solution: &mut [f64],
-        residual: &mut [f64],
-    ) -> bool {
+    pub(super) fn solve(&mut self, port: &Matrix, rhs: &[f64], solution: &mut [f64]) -> bool {
         if self
             .linear
             .iter()
@@ -194,23 +264,71 @@ impl Reduction {
         {
             return false;
         }
-        let mut reduced = port.clone();
-        for (value, &feedback) in reduced.cells.iter_mut().zip(&self.feedback) {
-            *value += feedback;
-        }
-        let Some(mut factor) = reduced.factor() else {
-            return false;
+        let mut cached = match self.port_factor.take() {
+            Some(cached) if cached.stamped.cells == port.cells => {
+                #[cfg(test)]
+                {
+                    self.port_factor_reuses += 1;
+                }
+                cached
+            }
+            old => {
+                let (mut stamped, mut reduced) = old.map_or_else(
+                    || (port.clone(), port.clone()),
+                    |cached| (cached.stamped, cached.reduced),
+                );
+                stamped.cells.copy_from_slice(&port.cells);
+                for ((value, &stamped), &feedback) in reduced
+                    .cells
+                    .iter_mut()
+                    .zip(&port.cells)
+                    .zip(&self.feedback)
+                {
+                    *value = stamped + feedback;
+                }
+                let Some(factor) = reduced.factor() else {
+                    return false;
+                };
+                PortFactor {
+                    stamped,
+                    reduced,
+                    factor,
+                }
+            }
         };
-        if !self.recover(&reduced, &mut factor, rhs, solution) {
-            return false;
-        }
+        let solved = self.recover(&cached.reduced, &mut cached.factor, rhs, solution);
+        self.port_factor = Some(cached);
+        solved
+    }
+
+    /// Returns whether refinement changed the candidate, or `None` when the
+    /// reconstructed solution cannot satisfy the full stamped equations.
+    pub(super) fn certify(
+        &mut self,
+        rhs: &[f64],
+        solution: &mut [f64],
+        residual: &mut [f64],
+    ) -> Option<bool> {
+        let mut cached = self.port_factor.take()?;
+        let result = self.certify_factored(&mut cached, rhs, solution, residual);
+        self.port_factor = Some(cached);
+        result
+    }
+
+    fn certify_factored(
+        &mut self,
+        cached: &mut PortFactor,
+        rhs: &[f64],
+        solution: &mut [f64],
+        residual: &mut [f64],
+    ) -> Option<bool> {
         let mut delta = Vec::new();
         for attempt in 0..=2 {
-            if self.check(port, rhs, solution, residual) {
-                return true;
+            if self.check(&cached.stamped, rhs, solution, residual) {
+                return Some(attempt != 0);
             }
             if attempt == 2 {
-                return false;
+                return None;
             }
             // Refine the full stamped equations using the same elimination.
             // Preserve the step's cached linear RHS for the next Newton iteration.
@@ -220,16 +338,16 @@ impl Reduction {
                 *value = residual[node];
             }
             let repaired = self.linear_factor.kernel.solve(&mut self.linear_bias)
-                && self.recover(&reduced, &mut factor, residual, &mut delta);
+                && self.recover(&cached.reduced, &mut cached.factor, residual, &mut delta);
             std::mem::swap(&mut self.linear_bias, &mut self.repair_bias);
             if !repaired {
-                return false;
+                return None;
             }
             for (value, &change) in solution.iter_mut().zip(&delta) {
                 *value += change;
             }
         }
-        false
+        None
     }
 
     fn recover(
@@ -239,15 +357,15 @@ impl Reduction {
         rhs: &[f64],
         solution: &mut [f64],
     ) -> bool {
-        for (&node, &bias) in self.linear.iter().zip(&self.linear_bias) {
-            solution[node] = bias;
-        }
-        for (entry, &node) in self.port_rhs.iter_mut().zip(&self.ports) {
-            *entry = self.static_rows[node]
-                .iter()
-                .fold(rhs[node], |sum, &(column, cell)| {
-                    (-cell).mul_add(solution[column], sum)
-                });
+        for ((entry, &node), row) in self
+            .port_rhs
+            .iter_mut()
+            .zip(&self.ports)
+            .zip(&self.port_rows)
+        {
+            *entry = row.iter().fold(rhs[node], |sum, &(column, cell)| {
+                (-cell).mul_add(self.linear_bias[column], sum)
+            });
         }
         if !factor.solve_checked(
             reduced,
@@ -260,16 +378,12 @@ impl Reduction {
         for (&node, &value) in self.ports.iter().zip(&self.port_solution) {
             solution[node] = value;
         }
-        for (&node, row) in self
-            .linear
-            .iter()
-            .zip(self.response.chunks_exact(self.ports.len()))
-        {
-            solution[node] = row
-                .iter()
-                .zip(&self.port_solution)
-                .fold(solution[node], |sum, (&a, &b)| a.mul_add(b, sum));
-        }
+        self.response.recover(
+            &self.linear,
+            &self.linear_bias,
+            &self.port_solution,
+            solution,
+        );
         true
     }
 

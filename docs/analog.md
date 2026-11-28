@@ -170,6 +170,29 @@ This path retains at most 24 unknowns and eliminates at least eight. It keeps
 ideal source constraints with their port variables where needed. Switches that
 change circuit topology rebuild the reduction.
 
+Hybrid reuses the reduced factorization when the next Newton stamp has the
+same coefficients. A change in the right-hand side alone can reuse the
+factorization. Sparse recovery maps store just the nonzero responses, and
+port equations read the cached linear bias directly. Newton checks the
+reduced equations during iteration and checks the full stamped equations
+before accepting a step. A correction to the reconstructed solution triggers
+another nonlinear convergence check.
+
+The following 384-stage fixtures compare the earlier Hybrid solver with
+factor reuse, sparse recovery, and one full check at convergence. Times are
+medians of nine Apple silicon runs in µs per step.
+
+| Fixture | Previous Hybrid | Updated Hybrid |
+| --- | ---: | ---: |
+| RC ladder driving a comparator | 30.32 | 28.88 |
+| MOSFET and Zener | 54.26 | 47.08 |
+| Configurable diode, BJT, and MOSFET | 60.29 | 52.94 |
+
+The measured voltage and current differences from dense Newton stayed the
+same in these comparisons. Run `cargo bench --locked --bench execution`
+with `-- --analog-piecewise-newton`, `-- --analog-newton-reduction`, or
+`-- --analog-semiconductor` to reproduce the comparisons between solver modes.
+
 Run `cargo bench --locked --bench execution -- --analog-newton-reduction` to
 compare the paths on an RC ladder loaded by a MOSFET and a Zener diode. These
 are median solver times over nine Apple silicon runs, excluding setup and UI.

@@ -2054,7 +2054,7 @@ impl Solver {
                 let Some(matrix) = matrix.finish() else {
                     return false;
                 };
-                if !plan.solve(&matrix, &rhs, &mut next, &mut self.correction) {
+                if !plan.solve(&matrix, &rhs, &mut next) {
                     return false;
                 }
             } else {
@@ -2130,67 +2130,85 @@ impl Solver {
                 }
                 continue;
             }
-            let converged = self
-                .branches
-                .iter()
-                .zip(&junction_voltage)
-                .zip(&transistor_voltages)
-                .all(|((branch, guess), transistor_bias)| {
-                    let Some(branch) = branch else {
-                        return true;
+            let settings = self.settings;
+            let converged = |next: &[f64]| {
+                let branches_converged = self
+                    .branches
+                    .iter()
+                    .zip(&junction_voltage)
+                    .zip(&transistor_voltages)
+                    .all(|((branch, guess), transistor_bias)| {
+                        let Some(branch) = branch else {
+                            return true;
+                        };
+                        if branch.kind.junction() {
+                            let actual = branch.voltage(next);
+                            let (current, slope) = branch.diode(*guess);
+                            let predicted =
+                                (slope + branch.extra[0] * 0.01).mul_add(actual - guess, current);
+                            let actual_current = branch.diode(actual).0;
+                            (actual - guess).abs() <= 0.01
+                                && current_agrees(actual_current, predicted)
+                        } else if branch.kind.transistor() {
+                            branch.transistor_converged(
+                                branch.transistor_voltages(next),
+                                *transistor_bias,
+                            )
+                        } else if branch.kind == Part::AnalogSwitch {
+                            branch.switch_conductance(next)
+                                == branch.switch_conductance(&self.candidate)
+                        } else if branch.kind == Part::OpAmp {
+                            branch.opamp_tangent(difference(branch.controls, next))
+                                == branch
+                                    .opamp_tangent(difference(branch.controls, &self.candidate))
+                        } else if let Some(model) = &branch.op_amp {
+                            (!model.has_limits()
+                                || branch.op_amp_constraint(model, next)
+                                    == branch.op_amp_constraint(model, &self.candidate))
+                                && (branch.op_amp_drive.is_none()
+                                    || branch.op_amp_drive_constraint(
+                                        model,
+                                        next,
+                                        settings.step(),
+                                        false,
+                                    ) == branch.op_amp_drive_constraint(
+                                        model,
+                                        &self.candidate,
+                                        settings.step(),
+                                        false,
+                                    ))
+                        } else {
+                            !branch.step_model
+                                || branch.model_converged(&self.candidate, next, settings)
+                        }
+                    });
+                let semiconductors_converged = self
+                    .semiconductor_devices
+                    .iter()
+                    .zip(&semiconductor_trials)
+                    .all(|(device, trial)| device.converged(trial, next, settings));
+                branches_converged && semiconductors_converged
+            };
+            if converged(&next) {
+                // Only the accepted Newton step needs the full residual check.
+                // A repair can change nonlinear port voltages, so recheck it.
+                if let Some(plan) = &mut reduction {
+                    let Some(repaired) = plan.certify(&rhs, &mut next, &mut self.correction) else {
+                        return false;
                     };
-                    if branch.kind.junction() {
-                        let actual = branch.voltage(&next);
-                        let (current, slope) = branch.diode(*guess);
-                        let predicted =
-                            (slope + branch.extra[0] * 0.01).mul_add(actual - guess, current);
-                        let actual_current = branch.diode(actual).0;
-                        (actual - guess).abs() <= 0.01 && current_agrees(actual_current, predicted)
-                    } else if branch.kind.transistor() {
-                        branch.transistor_converged(
-                            branch.transistor_voltages(&next),
-                            *transistor_bias,
-                        )
-                    } else if branch.kind == Part::AnalogSwitch {
-                        branch.switch_conductance(&next)
-                            == branch.switch_conductance(&self.candidate)
-                    } else if branch.kind == Part::OpAmp {
-                        branch.opamp_tangent(difference(branch.controls, &next))
-                            == branch.opamp_tangent(difference(branch.controls, &self.candidate))
-                    } else if let Some(model) = &branch.op_amp {
-                        (!model.has_limits()
-                            || branch.op_amp_constraint(model, &next)
-                                == branch.op_amp_constraint(model, &self.candidate))
-                            && (branch.op_amp_drive.is_none()
-                                || branch.op_amp_drive_constraint(
-                                    model,
-                                    &next,
-                                    self.settings.step(),
-                                    false,
-                                ) == branch.op_amp_drive_constraint(
-                                    model,
-                                    &self.candidate,
-                                    self.settings.step(),
-                                    false,
-                                ))
-                    } else {
-                        !branch.step_model
-                            || branch.model_converged(&self.candidate, &next, self.settings)
+                    if repaired && !converged(&next) {
+                        std::mem::swap(&mut self.candidate, &mut next);
+                        continue;
                     }
-                });
-            let semiconductors_converged = self
-                .semiconductor_devices
-                .iter()
-                .zip(&semiconductor_trials)
-                .all(|(device, trial)| device.converged(trial, &next, self.settings));
-            std::mem::swap(&mut self.candidate, &mut next);
-            if converged && semiconductors_converged {
+                }
+                std::mem::swap(&mut self.candidate, &mut next);
                 #[cfg(test)]
                 if reduced {
                     self.reduced_newton_steps += 1;
                 }
                 return true;
             }
+            std::mem::swap(&mut self.candidate, &mut next);
         }
         false
     }
@@ -3661,6 +3679,7 @@ mod tests {
             approx(solver.sample().voltage(C).unwrap(), expected, 1e-10);
         }
         assert_eq!(solver.reduced_newton_steps, 80);
+        assert!(solver.newton_reduction.as_ref().unwrap().port_factor_reuses >= 60);
     }
 
     #[test]

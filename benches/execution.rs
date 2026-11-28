@@ -785,6 +785,51 @@ fn analog_newton_workloads(configurable: bool) {
     }
 }
 
+fn analog_piecewise_newton_workloads() {
+    use analog::{Integration, Part, Solver};
+    print_columns();
+    for (stages, steps) in [(24, 1024), (96, 512), (384, 96)] {
+        let mut circuit = analog_ladder(stages);
+        let mut comparator = Node::new(Kind::Analog(Part::Comparator), Point(0, 0), "");
+        let output = Point(0, -160);
+        let supply = Point(80, -160);
+        comparator
+            .analog
+            .set_geometry(Part::Comparator, &[Point(80, 80), Point(80, 0), output]);
+        let mut pullup = Node::new(Kind::Analog(Part::Resistor), output, "");
+        pullup.analog.set_value(Part::Resistor, 1000.0);
+        circuit.nodes.extend([
+            comparator,
+            pullup,
+            Node::new(Kind::Analog(Part::DcRail), supply, ""),
+        ]);
+        let settings = circuit.analog.unwrap();
+        let dense = || Solver::new(black_box(&circuit), settings);
+        let hybrid = || {
+            Solver::new(
+                black_box(&circuit),
+                analog::Settings {
+                    integration: Integration::ExactRcRl,
+                    ..settings
+                },
+            )
+        };
+        let name = format!("ladder-comparator-{stages}");
+        compare_analog_waveforms(&name, &circuit, steps, dense(), hybrid());
+        measure(&name, circuit.nodes.len(), hybrid, |solver| {
+            for _ in 0..steps {
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+            }
+            black_box(solver.sample_with_flow(false));
+            steps
+        });
+    }
+}
+
 fn compare_analog_waveforms(
     name: &str,
     circuit: &Circuit,
@@ -2376,6 +2421,10 @@ fn main() {
     }
     if std::env::args().any(|arg| arg == "--analog-newton-reduction") {
         analog_newton_workloads(false);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-piecewise-newton") {
+        analog_piecewise_newton_workloads();
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-semiconductor") {
