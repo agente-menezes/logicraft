@@ -423,21 +423,6 @@ fn bits(value: u64, width: u8) -> Signal {
     Signal::Bits(value & mask(width), width)
 }
 
-fn bus_signal(value: u64, driven: u64, width: u8) -> Signal {
-    let driven = driven & mask(width);
-    if driven == 0 {
-        Signal::Z
-    } else if driven == mask(width) {
-        bits(value, width)
-    } else {
-        Signal::PartialBus {
-            value: value & driven,
-            driven,
-            width,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Default)]
 struct BusLanes {
     value: u64,
@@ -451,19 +436,7 @@ impl BusLanes {
     }
 
     fn project(self, start: usize, width: u8) -> Signal {
-        bus_signal(self.value >> start, self.driven >> start, width)
-    }
-}
-
-fn bus_lanes(signal: Signal) -> Option<(u64, u64, u8)> {
-    match signal {
-        Signal::Bits(value, width) => Some((value, mask(width), width)),
-        Signal::PartialBus {
-            value,
-            driven,
-            width,
-        } => Some((value, driven, width)),
-        _ => None,
+        Signal::from_driven_lanes(self.value >> start, self.driven >> start, width)
     }
 }
 
@@ -1813,7 +1786,7 @@ impl Evaluator<'_> {
                             value,
                             driven,
                             width,
-                        } if node.invert_output => bus_signal(!value, driven, width),
+                        } if node.invert_output => Signal::from_driven_lanes(!value, driven, width),
                         signal => signal,
                     },
                     Some(_) => Signal::Z,
@@ -2160,11 +2133,11 @@ fn drive(net: &mut Signal, value: Signal) {
         (Signal::Conflict, _) | (_, Signal::Conflict) => Signal::Conflict,
         (Signal::Unknown, _) | (_, Signal::Unknown) => Signal::Unknown,
         (old, current) if old == current => old,
-        (old, current) => match bus_lanes(old).zip(bus_lanes(current)) {
-            Some(((a, a_mask, width), (b, b_mask, other_width)))
-                if width == other_width && (a ^ b) & a_mask & b_mask == 0 =>
+        (old, current) => match old.driven_lanes().zip(current.driven_lanes()) {
+            Some((a, b))
+                if a.width == b.width && (a.value ^ b.value) & a.driven & b.driven == 0 =>
             {
-                bus_signal(a | b, a_mask | b_mask, width)
+                Signal::from_driven_lanes(a.value | b.value, a.driven | b.driven, a.width)
             }
             _ => Signal::Conflict,
         },

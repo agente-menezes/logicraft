@@ -173,16 +173,17 @@ impl DisplaySettings {
                 self.active_low
             };
             let lit = if packed {
-                let (value, driven) = match signal(0) {
-                    Signal::Bits(value, bits) if usize::from(bits) == width => (value, u64::MAX),
-                    Signal::PartialBus {
-                        value,
-                        driven,
-                        width: bits,
-                    } if usize::from(bits) == width => (value, driven),
-                    _ => (0, 0),
-                };
-                ((if active_low { !value } else { value }) & driven) as u16
+                signal(0)
+                    .driven_lanes()
+                    .filter(|lanes| usize::from(lanes.width) == width)
+                    .map_or(0, |lanes| {
+                        let value = if active_low {
+                            !lanes.value
+                        } else {
+                            lanes.value
+                        };
+                        (value & lanes.driven) as u16
+                    })
             } else {
                 let on = Signal::Bits(u64::from(!active_low), 1);
                 (0..width).fold(0, |bits, i| bits | (u16::from(signal(i) == on) << i))

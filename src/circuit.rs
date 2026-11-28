@@ -814,6 +814,12 @@ pub enum Signal {
     PartialBus { value: u64, driven: u64, width: u8 },
 }
 
+pub(crate) struct DrivenLanes {
+    pub(crate) value: u64,
+    pub(crate) driven: u64,
+    pub(crate) width: u8,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NumberFormat {
     #[default]
@@ -856,6 +862,44 @@ impl NumberFormat {
 }
 
 impl Signal {
+    #[inline]
+    pub(crate) fn driven_lanes(self) -> Option<DrivenLanes> {
+        match self {
+            Self::Bits(value, width) => Some(DrivenLanes {
+                value,
+                driven: mask(width),
+                width,
+            }),
+            Self::PartialBus {
+                value,
+                driven,
+                width,
+            } => Some(DrivenLanes {
+                value,
+                driven,
+                width,
+            }),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_driven_lanes(value: u64, driven: u64, width: u8) -> Self {
+        let width_mask = mask(width);
+        let driven = driven & width_mask;
+        if driven == 0 {
+            Self::Z
+        } else if driven == width_mask {
+            Self::Bits(value & width_mask, width)
+        } else {
+            Self::PartialBus {
+                value: value & driven,
+                driven,
+                width,
+            }
+        }
+    }
+
     pub fn display(self) -> String {
         self.display_as(NumberFormat::Automatic)
     }
