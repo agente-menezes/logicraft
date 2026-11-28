@@ -23,6 +23,7 @@ const CLOCK_SLICE: Duration = Duration::from_millis(3);
 const MAX_CLOCK_LAG: Duration = Duration::from_millis(100);
 pub(crate) const HISTORY_LENGTH: usize = 96;
 pub(crate) const MAX_HISTORY_LENGTH: usize = 2048;
+const MAX_ADDED_NET_TRACES: usize = 128;
 
 #[derive(Clone)]
 pub struct TraceChannel {
@@ -1083,18 +1084,13 @@ fn run_worker(
     }
 }
 
-const MAX_ADDED_NET_TRACES: usize = 128;
-
 fn timing_channels(circuit: &Circuit) -> Vec<TraceChannel> {
     circuit
         .nodes
         .iter()
         .enumerate()
-        .filter_map(|(index, node)| {
-            node.kind
-                .has_automatic_trace()
-                .then(|| TraceChannel::root(index, node))
-        })
+        .filter(|(_, node)| node.kind.has_automatic_trace())
+        .map(|(index, node)| TraceChannel::root(index, node))
         .collect()
 }
 
@@ -1108,10 +1104,12 @@ mod tests {
         use crate::circuit::Wire;
 
         let point = |index: usize| Point(index as i32 * 80, 0);
-        let mut circuit = Circuit::default();
-        circuit.wires = (0..=MAX_ADDED_NET_TRACES)
-            .map(|index| Wire(point(index), point(index) + Point(40, 0)))
-            .collect();
+        let mut circuit = Circuit {
+            wires: (0..=MAX_ADDED_NET_TRACES)
+                .map(|index| Wire(point(index), point(index) + Point(40, 0)))
+                .collect(),
+            ..Circuit::default()
+        };
         let mut runtime = Runtime::manual(circuit.clone());
         let add_traces = |runtime: &mut Runtime| {
             for index in 0..=MAX_ADDED_NET_TRACES {
