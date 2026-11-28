@@ -2039,23 +2039,52 @@ fn weak_pulls_preserve_strong_values_and_report_opposing_bias() {
         vec![input, down, out],
         vec![Wire(Point(0, 0), Point(40, 0)), Wire(Point(40, 0), net)],
     );
-    let mut sim = Simulator::new(&circuit);
-    assert_eq!(sim.at(net), Signal::Bits(0, 8));
-    sim.set_source(0, Signal::Bits(0xa5, 8));
-    sim.settle();
-    assert_eq!(sim.at(net), Signal::Bits(0xa5, 8));
-    sim.set_source(0, Signal::Unknown);
-    sim.settle();
-    assert_eq!(sim.at(net), Signal::Unknown);
+    let kernels = [
+        sim::Kernel::FullScan,
+        sim::Kernel::Dirty,
+        sim::Kernel::Planned,
+    ];
+    for kernel in kernels {
+        let mut simulator = Simulator::with_kernel(&circuit, kernel);
+        assert_eq!(simulator.at(net), Signal::Bits(0, 8));
+        simulator.set_source(0, Signal::Bits(0xa5, 8));
+        simulator.settle();
+        assert_eq!(simulator.at(net), Signal::Bits(0xa5, 8));
+        simulator.set_source(
+            0,
+            Signal::PartialBus {
+                value: 0xa0,
+                driven: 0xf0,
+                width: 8,
+            },
+        );
+        simulator.settle();
+        assert_eq!(simulator.at(net), Signal::Bits(0xa0, 8));
+        simulator.set_source(0, Signal::Unknown);
+        simulator.settle();
+        assert_eq!(simulator.at(net), Signal::Unknown);
+    }
     let mut up = Node::new(Kind::PullUp, Point(40, 0), "");
     up.bits = 8;
     circuit.nodes.push(up);
-    let sim = Simulator::new(&circuit);
-    assert_eq!(sim.at(net), Signal::Conflict);
-    assert_eq!(
-        sim.issue_at(net),
-        Some("Pull-up and pull-down resistors share this bus.")
-    );
+    for kernel in kernels {
+        let simulator = Simulator::with_kernel(&circuit, kernel);
+        assert_eq!(simulator.at(net), Signal::Conflict);
+        assert_eq!(
+            simulator.issue_at(net),
+            Some("Pull-up and pull-down resistors share this bus.")
+        );
+    }
+
+    circuit.nodes[2].bits = 4;
+    for kernel in kernels {
+        let simulator = Simulator::with_kernel(&circuit, kernel);
+        assert_eq!(simulator.at(net), Signal::Conflict);
+        assert_eq!(
+            simulator.issue_at(net),
+            Some("Pins with different bit widths share this wire.")
+        );
+    }
 }
 
 #[test]

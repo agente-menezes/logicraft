@@ -1,4 +1,4 @@
-use super::{Kernel, OSCILLATION_LIMIT, Signal, Simulator, apply_pull, drive, plan::Plan};
+use super::{Kernel, NetBias, OSCILLATION_LIMIT, Signal, Simulator, drive, plan::Plan};
 use crate::circuit::{Kind, OSCILLATION_GRACE};
 
 /// Duplicate-free work scheduled for the next simulator pass.
@@ -51,13 +51,12 @@ impl Pending {
 pub(super) struct Net {
     pub(super) readers: Vec<usize>,
     pub(super) drivers: Vec<(usize, usize)>,
-    base: Signal,
-    pull: Signal,
+    bias: NetBias,
 }
 
 impl Net {
     pub(super) fn direct(&self) -> bool {
-        self.base == Signal::Z && self.pull == Signal::Z
+        self.bias.direct()
     }
 }
 
@@ -76,12 +75,11 @@ impl DirtyScheduler {
             .map(|_| Net {
                 readers: Vec::new(),
                 drivers: Vec::new(),
-                base: Signal::Z,
-                pull: Signal::Z,
+                bias: NetBias::NONE,
             })
             .collect();
-        for &net in &connections.mismatched_nets {
-            nets[net].base = Signal::Conflict;
+        for &(net, bias) in &connections.biases {
+            nets[net].bias = bias;
         }
         let mut active_nodes = Vec::new();
         for (index, pins) in connections.pins.iter().enumerate() {
@@ -101,9 +99,6 @@ impl DirtyScheduler {
             for (output, &net) in outputs.iter().enumerate() {
                 nets[net].drivers.push((index, output));
             }
-        }
-        for &(net, pull) in &connections.pulls {
-            nets[net].pull = pull;
         }
         let plan =
             (kernel == Kernel::Planned).then(|| Plan::build(sim, &mut nets, &mut active_nodes));
@@ -151,11 +146,11 @@ impl DirtyScheduler {
             // depends only on driver outputs, so publishing here is safe.
             for index in self.resolve.drain() {
                 let net = &self.nets[index];
-                let mut value = net.base;
+                let mut value = net.bias.seed();
                 for &(node, output) in &net.drivers {
                     drive(&mut value, sim.outputs[node][output]);
                 }
-                apply_pull(&mut value, net.pull);
+                net.bias.finish(&mut value);
                 if sim.view.nets[index] != value {
                     if delta == limit {
                         sim.view.nets[index] = Signal::Unknown;

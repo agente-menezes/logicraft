@@ -118,6 +118,45 @@ impl ExpandedCircuit {
     }
 }
 
+#[derive(Clone, Copy)]
+struct NetBias {
+    width_conflict: bool,
+    pull: Signal,
+}
+
+impl NetBias {
+    const NONE: Self = Self {
+        width_conflict: false,
+        pull: Signal::Z,
+    };
+
+    fn seed(self) -> Signal {
+        if self.width_conflict {
+            Signal::Conflict
+        } else {
+            Signal::Z
+        }
+    }
+
+    fn finish(self, value: &mut Signal) {
+        apply_pull(value, self.pull);
+    }
+
+    fn direct(self) -> bool {
+        !self.width_conflict && self.pull == Signal::Z
+    }
+
+    fn issue(self) -> Option<&'static str> {
+        if self.width_conflict {
+            Some("Pins with different bit widths share this wire.")
+        } else if self.pull == Signal::Conflict {
+            Some("Pull-up and pull-down resistors share this bus.")
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Default)]
 struct Connections {
     points: HashMap<NetPoint, usize>,
@@ -125,12 +164,16 @@ struct Connections {
     input_counts: Vec<usize>,
     primary_nets: Vec<Option<usize>>,
     width_masks: Vec<u64>,
-    mismatched_nets: Vec<usize>,
-    pulls: Vec<(usize, Signal)>,
-    opposed_pulls: HashSet<usize>,
+    biases: Vec<(usize, NetBias)>,
 }
 
 impl Connections {
+    fn bias(&self, net: usize) -> NetBias {
+        self.biases
+            .binary_search_by_key(&net, |&(index, _)| index)
+            .map_or(NetBias::NONE, |index| self.biases[index].1)
+    }
+
     fn new(circuit: &ExpandedCircuit) -> Self {
         let mut points = NetPoints::new(0);
         let wires: Vec<_> = circuit
@@ -198,12 +241,18 @@ impl Connections {
                     .collect()
             })
             .collect();
-        let mismatched_nets = width_masks
-            .iter()
-            .enumerate()
-            .filter_map(|(net, widths)| (widths.count_ones() > 1).then_some(net))
-            .collect();
-        let mut pulls = BTreeMap::new();
+        let mut biases = BTreeMap::new();
+        for (net, widths) in width_masks.iter().enumerate() {
+            if widths.count_ones() > 1 {
+                biases.insert(
+                    net,
+                    NetBias {
+                        width_conflict: true,
+                        ..NetBias::NONE
+                    },
+                );
+            }
+        }
         for (entry, pins) in circuit.nodes.iter().zip(&pins) {
             if entry.node.kind.pull() {
                 let value = if entry.node.kind == Kind::PullUp {
@@ -211,18 +260,11 @@ impl Connections {
                 } else {
                     0
                 };
-                drive(
-                    pulls.entry(pins[0]).or_insert(Signal::Z),
-                    bits(value, entry.node.bits),
-                );
+                let bias = biases.entry(pins[0]).or_insert(NetBias::NONE);
+                drive(&mut bias.pull, bits(value, entry.node.bits));
             }
         }
-        let opposed_pulls = pulls
-            .iter()
-            .filter(|(_, signal)| **signal == Signal::Conflict)
-            .map(|(&net, _)| net)
-            .collect();
-        let pulls = pulls.into_iter().collect();
+        let biases = biases.into_iter().collect();
         let primary_nets = pins
             .iter()
             .zip(primary_pins)
@@ -238,9 +280,7 @@ impl Connections {
             input_counts,
             primary_nets,
             width_masks,
-            mismatched_nets,
-            pulls,
-            opposed_pulls,
+            biases,
         }
     }
 }
@@ -939,12 +979,7 @@ impl Simulator {
 
     pub fn isolated_speaker_clock(&self, net: usize) -> Option<(usize, [f64; 2])> {
         let connections = &self.view.connections;
-        if connections.mismatched_nets.binary_search(&net).is_ok()
-            || connections
-                .pulls
-                .binary_search_by_key(&net, |&(net, _)| net)
-                .is_ok()
-        {
+        if !connections.bias(net).direct() {
             return None;
         }
         let mut clock = None;
@@ -1015,8 +1050,8 @@ impl Simulator {
             evaluator.evaluate(index, node, outputs);
         }
         self.next_nets.fill(Signal::Z);
-        for &net in &self.view.connections.mismatched_nets {
-            self.next_nets[net] = Signal::Conflict;
+        for &(net, bias) in &self.view.connections.biases {
+            self.next_nets[net] = bias.seed();
         }
         for (index, pins) in self.view.connections.pins.iter().enumerate() {
             let output_nets = &pins[self.view.connections.input_counts[index]..];
@@ -1024,8 +1059,8 @@ impl Simulator {
                 drive(&mut self.next_nets[net], signal);
             }
         }
-        for &(net, pull) in &self.view.connections.pulls {
-            apply_pull(&mut self.next_nets[net], pull);
+        for &(net, bias) in &self.view.connections.biases {
+            bias.finish(&mut self.next_nets[net]);
         }
     }
 
@@ -2070,15 +2105,10 @@ impl SignalView {
 
     pub fn scoped_issue(&self, scope: usize, point: Point) -> Option<&'static str> {
         let net = self.scoped_net(scope, point)?;
-        if self.connections.mismatched_nets.binary_search(&net).is_ok() {
-            Some("Pins with different bit widths share this wire.")
-        } else if self.connections.opposed_pulls.contains(&net) {
-            Some("Pull-up and pull-down resistors share this bus.")
-        } else if self.nets[net] == Signal::Conflict {
-            Some("Connected or upstream outputs drive different values.")
-        } else {
-            None
-        }
+        self.connections.bias(net).issue().or_else(|| {
+            (self.nets[net] == Signal::Conflict)
+                .then_some("Connected or upstream outputs drive different values.")
+        })
     }
 
     pub fn read_node(&self, index: usize, node: &Node) -> Signal {
