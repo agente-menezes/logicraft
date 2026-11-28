@@ -1,6 +1,7 @@
 use super::{Capture, DigitalAxis, waveform_rect};
 use crate::{analog::format_quantity, circuit::Signal, paint, runtime::SimulationFrame};
 use eframe::egui::{self, Align2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Protocol {
@@ -22,7 +23,7 @@ impl Protocol {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Decoder {
     protocol: Protocol,
     data: usize,
@@ -135,6 +136,29 @@ struct Event {
     last: usize,
     label: String,
     error: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    frame: Weak<SimulationFrame>,
+    config: Decoder,
+    events: Vec<Event>,
+}
+
+impl Cache {
+    fn events(&mut self, frame: &Arc<SimulationFrame>, config: Decoder) -> &[Event] {
+        if self.frame.as_ptr() != Arc::as_ptr(frame) || self.config != config {
+            self.events = match config.protocol {
+                Protocol::Off => Vec::new(),
+                Protocol::Uart => uart(frame, config),
+                Protocol::I2c => i2c(frame, config),
+                Protocol::Spi => spi(frame, config),
+            };
+            self.frame = Arc::downgrade(frame);
+            self.config = config;
+        }
+        &self.events
+    }
 }
 
 fn bit(frame: &SimulationFrame, index: usize, column: usize) -> Option<bool> {
@@ -309,10 +333,11 @@ fn spi(frame: &SimulationFrame, config: Decoder) -> Vec<Event> {
 
 pub(super) fn show(
     ui: &mut Ui,
-    frame: &SimulationFrame,
+    frame: &Arc<SimulationFrame>,
     axis: &DigitalAxis<'_>,
     trigger_time: Option<f64>,
     config: Decoder,
+    cache: &mut Cache,
 ) {
     let range = axis.range;
     let eligible = |column| frame.trigger_unit(column).is_some();
@@ -336,12 +361,7 @@ pub(super) fn show(
         ui.label("Choose distinct single-bit signals under Scope → Decode.");
         return;
     }
-    let events = match config.protocol {
-        Protocol::Off => unreachable!(),
-        Protocol::Uart => uart(frame, config),
-        Protocol::I2c => i2c(frame, config),
-        Protocol::Spi => spi(frame, config),
-    };
+    let events = cache.events(frame, config);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::hover());
     let plot = waveform_rect(row);
     let visible = events
@@ -518,16 +538,24 @@ mod tests {
             emit(high, true, false);
             emit(high, false, false);
         }
-        let events = spi(
-            &frame,
-            Decoder {
-                select: Some(2),
-                falling: true,
-                lsb_first: true,
-                ..Decoder::default()
-            },
-        );
+        let frame = Arc::new(frame);
+        let mut config = Decoder {
+            protocol: Protocol::Spi,
+            select: Some(2),
+            falling: true,
+            lsb_first: true,
+            ..Decoder::default()
+        };
+        let mut cache = Cache::default();
+        let events = cache.events(&frame, config);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].label, "0x93");
+        let event_address = events.as_ptr();
+        assert_eq!(cache.events(&frame, config).as_ptr(), event_address);
+        assert_eq!(Arc::strong_count(&frame), 1);
+
+        config.lsb_first = false;
+        assert_eq!(cache.events(&frame, config)[0].label, "0xC9");
+        assert!(cache.events(&Arc::default(), config).is_empty());
     }
 }

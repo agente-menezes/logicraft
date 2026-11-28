@@ -138,6 +138,7 @@ pub struct ScopeView<T> {
     hidden: HashSet<usize>,
     acquisition: Acquisition<T>,
     decoder: decode::Decoder,
+    decoded: decode::Cache,
     trigger_open: bool,
     digital_axis: AxisMode,
 }
@@ -627,7 +628,14 @@ impl TimingView {
             axis_scale.time =
                 Some((trigger - span * fraction)..=(trigger + span * (1.0 - fraction)));
         }
-        decode::show(ui, &frame, &axis_scale, trigger_time, self.decoder);
+        decode::show(
+            ui,
+            &frame,
+            &axis_scale,
+            trigger_time,
+            self.decoder,
+            &mut self.decoded,
+        );
 
         // Reserve the same scrollbar space on the fixed ruler and waveform rows.
         let width = ui.available_width();
