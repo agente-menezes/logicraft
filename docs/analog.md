@@ -163,6 +163,16 @@ Hybrid case fell from about 6.51 to 5.99 µs, and the 384-resistor Hybrid case
 stayed near 11.9 µs. All six configurations reported identical peak errors
 before and after this change.
 
+The reverse-bias leakage and avalanche terms retain small currents near
+zero by evaluating their differences directly. The common square-root
+leakage law uses one square root, and the avalanche constants are computed
+when the model is built. Against `f8ee359` on Apple silicon, two interleaved
+runs per revision put the one-resistor 1N4148 case at about 2.61 µs per step
+with Trapezoidal and 2.68 µs with Hybrid, down from 3.45 and 3.77 µs. The
+96-resistor Hybrid case went from 5.88 to 4.81 µs per step. The 384-resistor
+Hybrid case stayed near 12.0 µs. Reported peak waveform errors matched in
+all six configurations.
+
 #### Reduced Newton systems
 
 For several nonlinear ports, Hybrid factors the unchanged linear block once.

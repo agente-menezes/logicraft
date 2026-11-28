@@ -546,10 +546,60 @@ struct Diode {
     junction: Junction,
     thermal: f64,
     resistance: f64,
-    breakdown: Option<(f64, f64)>,
+    breakdown: Option<Avalanche>,
     reverse_leakage: Option<(f64, f64)>,
     depletion: Option<(f64, f64, f64)>,
     transit_time: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Avalanche {
+    knee: f64,
+    amplitude: f64,
+    idle: f64,
+}
+
+impl Avalanche {
+    fn new(knee: f64, at_knee: f64, thermal: f64, junction: Junction) -> Self {
+        Self {
+            knee,
+            amplitude: (at_knee + junction.current(-knee).0).max(0.0),
+            idle: (-knee / thermal).exp(),
+        }
+    }
+
+    fn reverse(self, magnitude: f64, thermal: f64) -> (f64, f64) {
+        let avalanche = ((magnitude - self.knee) / thermal).min(80.0).exp();
+        let excess = if magnitude <= thermal && avalanche > 0.0 {
+            avalanche * -(-magnitude / thermal).exp_m1()
+        } else {
+            avalanche - self.idle
+        };
+        (
+            self.amplitude * excess,
+            self.amplitude * avalanche / thermal,
+        )
+    }
+}
+
+fn reverse_leakage(magnitude: f64, amplitude: f64, power: f64) -> (f64, f64) {
+    let base = 1.0 + magnitude;
+    if power == 0.5 {
+        let root = base.sqrt();
+        // Rationalize sqrt(1 + magnitude) - 1, even if the base rounds to 1.
+        return (
+            amplitude * (magnitude / (1.0 + root)),
+            0.5 * amplitude / root,
+        );
+    }
+    let logarithm = magnitude.ln_1p();
+    let growth = (power * logarithm).exp_m1();
+    let derivative = if growth.is_finite() {
+        (1.0 + growth) / base
+    } else {
+        ((power - 1.0) * logarithm).exp()
+    };
+    (amplitude * growth, amplitude * power * derivative)
 }
 
 struct JunctionBias {
@@ -643,31 +693,41 @@ impl Model {
         };
         let polarity = if settings.negative() { -1.0 } else { 1.0 };
         let inner = match settings.family() {
-            Family::Diode => Device::Diode(Diode {
-                junction: junction(value(Ideality)),
-                thermal,
-                resistance: active(SeriesResistance, Resistance),
-                breakdown: enabled(Breakdown)
-                    .then(|| (value(BreakdownVoltage), value(BreakdownCurrent))),
-                reverse_leakage: enabled(ReverseLeakage).then(|| {
-                    let power = value(LeakagePower);
-                    let temperature_scale =
-                        (0.60 * (THERMAL_VOLTAGE.recip() - thermal.recip())).exp();
-                    (
-                        temperature_scale * value(ReverseLeakageAt20)
-                            / (21.0_f64.powf(power) - 1.0),
-                        power,
-                    )
-                }),
-                depletion: enabled(Capacitance).then(|| {
-                    (
-                        value(JunctionCapacitance),
-                        value(JunctionPotential),
-                        value(Grading),
-                    )
-                }),
-                transit_time: active(Storage, TransitTime),
-            }),
+            Family::Diode => {
+                let junction = junction(value(Ideality));
+                Device::Diode(Diode {
+                    junction,
+                    thermal,
+                    resistance: active(SeriesResistance, Resistance),
+                    breakdown: enabled(Breakdown).then(|| {
+                        Avalanche::new(
+                            value(BreakdownVoltage),
+                            value(BreakdownCurrent),
+                            thermal,
+                            junction,
+                        )
+                    }),
+                    reverse_leakage: (enabled(ReverseLeakage) && value(ReverseLeakageAt20) > 0.0)
+                        .then(|| {
+                            let power = value(LeakagePower);
+                            let temperature_scale =
+                                (0.60 * (THERMAL_VOLTAGE.recip() - thermal.recip())).exp();
+                            (
+                                temperature_scale * value(ReverseLeakageAt20)
+                                    / (21.0_f64.powf(power) - 1.0),
+                                power,
+                            )
+                        }),
+                    depletion: enabled(Capacitance).then(|| {
+                        (
+                            value(JunctionCapacitance),
+                            value(JunctionPotential),
+                            value(Grading),
+                        )
+                    }),
+                    transit_time: active(Storage, TransitTime),
+                })
+            }
             Family::Bjt => Device::Bjt(Bjt {
                 polarity,
                 junction: junction(1.0),
@@ -823,15 +883,14 @@ impl Diode {
     fn law(&self, voltage: f64) -> (f64, f64) {
         let (mut current, mut slope) = self.junction.current(voltage);
         if let Some((amplitude, power)) = self.reverse_leakage.filter(|_| voltage < 0.0) {
-            current -= amplitude * ((1.0 - voltage).powf(power) - 1.0);
-            slope += amplitude * power * (1.0 - voltage).powf(power - 1.0);
+            let (leakage, derivative) = reverse_leakage(-voltage, amplitude, power);
+            current -= leakage;
+            slope += derivative;
         }
-        if let Some((breakdown, at_knee)) = self.breakdown.filter(|_| voltage < 0.0) {
-            let amplitude = (at_knee + self.junction.current(-breakdown).0).max(0.0);
-            let idle = (-breakdown / self.thermal).exp();
-            let avalanche = ((-voltage - breakdown) / self.thermal).min(80.0).exp();
-            current -= amplitude * (avalanche - idle);
-            slope += amplitude * avalanche / self.thermal;
+        if let Some(breakdown) = self.breakdown.filter(|_| voltage < 0.0) {
+            let (avalanche, derivative) = breakdown.reverse(-voltage, self.thermal);
+            current -= avalanche;
+            slope += derivative;
         }
         (current, slope)
     }
@@ -1229,6 +1288,48 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn reverse_diode_effects_keep_the_current_near_zero_bias() {
+        use Parameter::*;
+        let mut settings = Settings::new(Family::Diode);
+        settings.disable_all();
+        settings.set_value(SaturationCurrent, 1e-24).unwrap();
+        settings.set_value(Ideality, 1.0).unwrap();
+        settings.set_value(ReverseLeakageAt20, 0.001).unwrap();
+        settings.set_value(BreakdownVoltage, 0.1).unwrap();
+        settings.set_value(BreakdownCurrent, 0.005).unwrap();
+
+        // The original reverse current and its slope evaluated in 92-digit decimal arithmetic.
+        for (power, effect, expected_current, expected_slope) in [
+            (
+                0.5,
+                Effect::ReverseLeakage,
+                -1.39564392373896e-24,
+                0.000139564392373896,
+            ),
+            (
+                1.25,
+                Effect::ReverseLeakage,
+                -2.8438435495591166e-25,
+                2.8438435495591165e-05,
+            ),
+            (
+                0.5,
+                Effect::Breakdown,
+                -4.047397143351494e-23,
+                0.004047397143351493,
+            ),
+        ] {
+            settings.disable_all();
+            settings.set_enabled(effect, true);
+            settings.set_value(LeakagePower, power).unwrap();
+            let model = Model::new(&settings);
+            let evaluation = model.dc([-1e-20, 0.0, 0.0]);
+            assert!((evaluation.values[0] / expected_current - 1.0).abs() < 4e-15);
+            assert!((evaluation.jacobian[0][0] / expected_slope - 1.0).abs() < 4e-15);
         }
     }
 
