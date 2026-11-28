@@ -1753,7 +1753,6 @@ impl Solver {
         let available = self.error.is_none();
         let (wire_flow, pin_currents) = if available && flow {
             self.flow_topology.measure(
-                &self.branches[..self.compounds.len()],
                 (0..self.compounds.len()).map(|index| self.pin_currents(index)),
                 &self.solution,
                 &self.flow_shunts,
@@ -3395,6 +3394,7 @@ mod tests {
             load_b,
             node(Part::Ground, Point(80, 80)),
             node(Part::Ground, Point(200, 80)),
+            node(Part::Ground, Point(80, 80)),
         ];
         circuit.wires = vec![Wire(A, end)];
         for sign in [1.0, -1.0] {
@@ -3416,6 +3416,7 @@ mod tests {
             approx(frame.pin_currents[0][0], -sign * 0.01, 1e-12);
             approx(frame.pin_currents[1][0], sign * 0.005, 1e-12);
             approx(frame.pin_currents[3][0], sign * 0.005, 1e-12);
+            approx(frame.pin_currents[5][0], frame.pin_currents[3][0], 1e-12);
             assert!(solver.sample().wire_flow.is_empty());
         }
     }

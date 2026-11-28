@@ -136,17 +136,17 @@ fn join_grounds(
     circuit: &Circuit,
     pins: &[[usize; PORTS]],
     groups: &mut NetGroups,
-) -> HashSet<usize> {
-    let mut grounds = HashSet::new();
+) -> Vec<(usize, usize)> {
+    let mut grounds = Vec::new();
     let mut rail = false;
     let mut fallback = None;
-    for (node, pins) in circuit.nodes.iter().zip(pins) {
+    for (index, (node, pins)) in circuit.nodes.iter().zip(pins).enumerate() {
         let Kind::Analog(kind) = node.kind else {
             continue;
         };
         rail |= kind.is_voltage_source() && kind.terminals() == 1;
         if kind == Part::Ground {
-            grounds.insert(pins[0]);
+            grounds.push((index, pins[0]));
             groups.join_lowest(GROUND, pins[0]);
         } else if kind.is_voltage_source() && kind.terminals() == 2 {
             fallback.get_or_insert(pins[1]);

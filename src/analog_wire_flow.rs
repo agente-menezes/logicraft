@@ -25,7 +25,7 @@ pub(super) struct Topology {
     // record the child node and its orientation relative to the drawn segment.
     bridges: Vec<(usize, usize)>,
     postorder: Vec<(usize, usize)>,
-    ground_returns: HashSet<usize>,
+    ground_returns: Vec<(usize, usize)>,
 }
 
 impl Topology {
@@ -33,12 +33,13 @@ impl Topology {
         points: Vec<Point>,
         pins: Vec<[usize; PORTS]>,
         segments: HashSet<(usize, usize)>,
-        grounds: HashSet<usize>,
+        grounds: Vec<(usize, usize)>,
     ) -> Self {
+        let ground_points: HashSet<_> = grounds.iter().map(|&(_, point)| point).collect();
         let mut adjacency = vec![Vec::new(); points.len()];
         for (a, b) in segments
             .into_iter()
-            .chain(grounds.into_iter().map(|id| (0, id)))
+            .chain(ground_points.into_iter().map(|id| (0, id)))
         {
             adjacency[a].push(b);
             adjacency[b].push(a);
@@ -52,6 +53,7 @@ impl Topology {
         let mut low = order.clone();
         let mut time = 0;
         let mut stack = Vec::new();
+        let mut ground_returns = HashSet::new();
         // The virtual ground is visited first so grounded subtrees drain through
         // it. An explicit stack also handles long routes without stack growth.
         for root in 0..adjacency.len() {
@@ -84,7 +86,7 @@ impl Topology {
                     }
                     if low[a] > order[p] {
                         if p == 0 {
-                            result.ground_returns.insert(a);
+                            ground_returns.insert(a);
                         } else {
                             result.bridges.push((p, a));
                         }
@@ -94,12 +96,15 @@ impl Topology {
                 }
             }
         }
+        result.ground_returns = grounds
+            .into_iter()
+            .filter(|&(_, point)| ground_returns.contains(&point))
+            .collect();
         result
     }
 
     pub(super) fn measure(
         &self,
-        branches: &[Option<Branch>],
         currents: impl Iterator<Item = [f64; PORTS]>,
         solution: &[f64],
         shunts: &[(usize, usize)],
@@ -119,13 +124,8 @@ impl Topology {
         for &(child, parent) in &self.postorder {
             loads[parent] += loads[child];
         }
-        for (index, branch) in branches.iter().enumerate() {
-            if branch.is_some_and(|branch| branch.kind == Part::Ground) {
-                let point = self.pins[index][0];
-                if self.ground_returns.contains(&point) {
-                    terminals[index][0] = -loads[point];
-                }
-            }
+        for &(index, point) in &self.ground_returns {
+            terminals[index][0] = -loads[point];
         }
         let segments = self
             .bridges
