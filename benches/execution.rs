@@ -2083,26 +2083,29 @@ fn analog_line_workloads() {
     }
 }
 
-fn analog_transformer_workloads(saturating: bool) {
+fn analog_transformer_workloads(drive_kind: analog::Part) {
     use analog::{Integration, Part, Solver};
 
     print_columns();
+    let saturating = drive_kind != Part::DcRail;
+    let triangular = drive_kind == Part::TriangleVoltage;
+    let frequency = if triangular { 25_000.0 } else { 19_000.0 };
     for stages in [1, 48, 192] {
         let mut circuit = Circuit::analog_circuit();
         let make = |part, point| Node::new(Kind::Analog(part), point, "");
-        let mut drive = make(
-            if saturating {
-                Part::AcRail
-            } else {
-                Part::DcRail
-            },
-            Point(0, 0),
-        );
+        let mut drive = make(drive_kind, Point(0, 0));
         if saturating {
-            drive.analog.set_value(Part::AcRail, 0.3);
-            drive.analog.set_extra(Part::AcRail, 0, 0.1);
-            drive.analog.set_frequency(19_000.0);
+            drive.analog.set_value(drive_kind, 0.3);
+            drive.analog.set_extra(drive_kind, 0, 0.1);
+            drive.analog.set_frequency(frequency);
         }
+        if triangular {
+            drive
+                .analog
+                .set_geometry(drive_kind, &[Point(0, 0), Point(0, -80)]);
+            circuit.nodes.push(make(Part::Ground, Point(0, -80)));
+        }
+        let transformer_index = circuit.nodes.len() + 1;
         circuit.nodes.push(drive);
         let primary = Point(stages * 80, 0);
         let secondary = primary.add(Point(0, 160));
@@ -2138,7 +2141,9 @@ fn analog_transformer_workloads(saturating: bool) {
         ] {
             let mut settings = circuit.analog.unwrap();
             settings.integration = integration;
-            let prefix = if saturating {
+            let prefix = if triangular {
+                "triangle-transformer"
+            } else if saturating {
                 "saturating-transformer"
             } else {
                 "transformer"
@@ -2161,6 +2166,14 @@ fn analog_transformer_workloads(saturating: bool) {
                         reference,
                         f64::from(index) * settings.step(),
                         settings.step(),
+                        |time| {
+                            let phase = (frequency * time).rem_euclid(1.0);
+                            if triangular {
+                                1.0 - 4.0 * (phase - 0.5).abs()
+                            } else {
+                                (std::f64::consts::TAU * phase).sin()
+                            }
+                        },
                     );
                     (0.15 - reference[1], reference[0])
                 } else {
@@ -2170,8 +2183,8 @@ fn analog_transformer_workloads(saturating: bool) {
                 };
                 voltage_error = voltage_error
                     .max((sample.voltage(secondary).unwrap() - expected_voltage).abs());
-                current_error =
-                    current_error.max((sample.currents[1].unwrap() - expected_current).abs());
+                current_error = current_error
+                    .max((sample.currents[transformer_index].unwrap() - expected_current).abs());
             }
             if integration == Integration::ExactRcRl {
                 assert!(voltage_error <= 1e-10 && current_error <= 1e-10, "{name}");
@@ -2192,12 +2205,17 @@ fn analog_transformer_workloads(saturating: bool) {
     }
 }
 
-fn saturating_transformer_reference(mut current: [f64; 2], time: f64, step: f64) -> [f64; 2] {
+fn saturating_transformer_reference(
+    mut current: [f64; 2],
+    time: f64,
+    step: f64,
+    input: impl Fn(f64) -> f64,
+) -> [f64; 2] {
     let [primary, secondary] = current.map(|i| 2e-6 / (1.0 + (i / 0.2).powi(2)));
     let mutual = 0.5 * (primary * secondary).sqrt();
     let determinant = primary * secondary - mutual * mutual;
     let rate = |t: f64, [ip, is]: [f64; 2]| {
-        let vp = 0.1 + 0.3 * (std::f64::consts::TAU * 19_000.0 * t).sin() - ip;
+        let vp = 0.1 + 0.3 * input(t) - ip;
         let vs = 0.15 - is;
         [
             (secondary * vp - mutual * vs) / determinant,
@@ -2464,11 +2482,15 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-transformer") {
-        analog_transformer_workloads(false);
+        analog_transformer_workloads(analog::Part::DcRail);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-saturating-transformer") {
-        analog_transformer_workloads(true);
+        analog_transformer_workloads(analog::Part::AcRail);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-triangle-transformer") {
+        analog_transformer_workloads(analog::Part::TriangleVoltage);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-crystal") {

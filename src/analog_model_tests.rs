@@ -3167,63 +3167,75 @@ fn hybrid_relay_integrates_coil_and_both_contact_loads_across_pull_in_and_releas
 
 #[test]
 fn hybrid_saturating_transformer_matches_frozen_inductance_reference() {
-    let secondary = Point(0, 200);
-    let primary = Point(80, 0);
-    let mut source = valued(Part::AcRail, &[INPUT], 0.4);
-    source.analog.set_frequency(19_000.0);
-    source.analog.set_extra(Part::AcRail, 0, 0.08);
-    let mut transformer = valued(Part::Transformer, &[primary, GND, secondary, GND], 20e-6);
-    for (field, value) in [(0, 1.4), (1, 0.65), (2, 1.0), (3, 0.12)] {
-        transformer
-            .analog
-            .set_extra(Part::Transformer, field, value);
-    }
-    let mut circuit = circuit(vec![
-        source,
-        valued(Part::Resistor, &[INPUT, primary], 2.5),
-        transformer,
-        valued(Part::Resistor, &[secondary, GND], 3.0),
-        valued(Part::Capacitor, &[secondary, GND], 0.004),
-    ]);
-    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
-    let mut solver = solve(&circuit);
-    assert!(solver.exact.is_some());
-    let dt = solver.settings.step();
-    let mut reference: [f64; 3] = [0.0; 3];
-    let mut initial_time = 0.0;
-    for _ in 0..56 {
-        let lp = 20e-6 / (1.0 + (reference[0] / 0.12).powi(2));
-        let ls = 20e-6 * 1.4_f64.powi(2) / (1.0 + (reference[1] / (0.12 * 1.4)).powi(2));
-        let mutual = -0.65 * (lp * ls).sqrt();
-        let determinant = lp * ls - mutual * mutual;
-        let rate = |time: f64, [ip, is, vs]: [f64; 3]| {
-            let vp = 0.08 + 0.4 * (TAU * 19_000.0 * time).sin() - 2.5 * ip;
-            [
-                (ls * vp - mutual * vs) / determinant,
-                (lp * vs - mutual * vp) / determinant,
-                (-is - vs / 3.0) / 4e-9,
-            ]
+    for drive in [Part::AcRail, Part::TriangleVoltage] {
+        let secondary = Point(0, 200);
+        let primary = Point(80, 0);
+        let mut source = if drive == Part::AcRail {
+            valued(drive, &[INPUT], 0.4)
+        } else {
+            valued(drive, &[INPUT, GND], 0.4)
         };
-        let h = dt / 4096.0;
-        for substep in 0..4096 {
-            let time = initial_time + f64::from(substep) * h;
-            let offset = |slope: [f64; 3], span: f64| {
-                std::array::from_fn(|i| reference[i] + span * slope[i])
-            };
-            let k1 = rate(time, reference);
-            let k2 = rate(time + h / 2.0, offset(k1, h / 2.0));
-            let k3 = rate(time + h / 2.0, offset(k2, h / 2.0));
-            let k4 = rate(time + h, offset(k3, h));
-            for i in 0..3 {
-                reference[i] += h / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
-            }
+        source.analog.set_frequency(19_000.0);
+        source.analog.set_extra(drive, 0, 0.08);
+        let mut transformer = valued(Part::Transformer, &[primary, GND, secondary, GND], 20e-6);
+        for (field, value) in [(0, 1.4), (1, 0.65), (2, 1.0), (3, 0.12)] {
+            transformer
+                .analog
+                .set_extra(Part::Transformer, field, value);
         }
-        initial_time += dt;
-        let sample = step(&mut solver);
-        assert!(solver.newton_reduction_pending);
-        near(sample.currents[2].unwrap(), reference[0], 2e-10);
-        near(sample.pin_currents[2][2], reference[1], 2e-10);
-        near(sample.voltage(secondary).unwrap(), reference[2], 2e-9);
+        let mut circuit = circuit(vec![
+            source,
+            valued(Part::Resistor, &[INPUT, primary], 2.5),
+            transformer,
+            valued(Part::Resistor, &[secondary, GND], 3.0),
+            valued(Part::Capacitor, &[secondary, GND], 0.004),
+        ]);
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        let mut solver = solve(&circuit);
+        assert!(solver.exact.is_some());
+        let dt = solver.settings.step();
+        let mut reference: [f64; 3] = [0.0; 3];
+        let mut initial_time = 0.0;
+        for _ in 0..56 {
+            let lp = 20e-6 / (1.0 + (reference[0] / 0.12).powi(2));
+            let ls = 20e-6 * 1.4_f64.powi(2) / (1.0 + (reference[1] / (0.12 * 1.4)).powi(2));
+            let mutual = -0.65 * (lp * ls).sqrt();
+            let determinant = lp * ls - mutual * mutual;
+            let rate = |time: f64, [ip, is, vs]: [f64; 3]| {
+                let phase = (19_000.0 * time).rem_euclid(1.0);
+                let amplitude = if drive == Part::AcRail {
+                    (TAU * phase).sin()
+                } else {
+                    1.0 - 4.0 * (phase - 0.5).abs()
+                };
+                let vp = 0.08 + 0.4 * amplitude - 2.5 * ip;
+                [
+                    (ls * vp - mutual * vs) / determinant,
+                    (lp * vs - mutual * vp) / determinant,
+                    (-is - vs / 3.0) / 4e-9,
+                ]
+            };
+            let h = dt / 4096.0;
+            for substep in 0..4096 {
+                let time = initial_time + f64::from(substep) * h;
+                let offset = |slope: [f64; 3], span: f64| {
+                    std::array::from_fn(|i| reference[i] + span * slope[i])
+                };
+                let k1 = rate(time, reference);
+                let k2 = rate(time + h / 2.0, offset(k1, h / 2.0));
+                let k3 = rate(time + h / 2.0, offset(k2, h / 2.0));
+                let k4 = rate(time + h, offset(k3, h));
+                for i in 0..3 {
+                    reference[i] += h / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
+                }
+            }
+            initial_time += dt;
+            let sample = step(&mut solver);
+            assert!(solver.newton_reduction_pending);
+            near(sample.currents[2].unwrap(), reference[0], 2e-10);
+            near(sample.pin_currents[2][2], reference[1], 2e-10);
+            near(sample.voltage(secondary).unwrap(), reference[2], 2e-9);
+        }
     }
 }
 

@@ -74,7 +74,7 @@ pub(super) struct Network {
     oscillators: Vec<Oscillator>,
     held: Vec<HeldInput>,
     sampled_clock: bool,
-    ramps: Vec<forcing::Periodic>,
+    ramps: Vec<PeriodicDrive>,
     transition: Vec<Transition>,
     adaptive: Option<Adaptive>,
     projection: Vec<Projection>,
@@ -107,6 +107,11 @@ struct Transition {
 enum Adaptive {
     Windings(AdaptiveWindings),
     Conductance(VariableConductance),
+}
+
+enum PeriodicDrive {
+    Fixed(forcing::Periodic),
+    Adaptive(forcing::AdaptivePeriodic),
 }
 
 struct VariableConductance {
@@ -148,6 +153,7 @@ impl VariableConductance {
 
 struct AdaptiveWindings {
     generator: Vec<f64>,
+    ramp_drives: Vec<Vec<f64>>,
     settings: Settings,
     blocks: Vec<WindingBlock>,
     exponential: Exponential,
@@ -181,11 +187,19 @@ impl AdaptiveWindings {
                 let index = start + local;
                 let row = &mut self.generator[index * width..(index + 1) * width];
                 row.fill(0.0);
+                for drive in &mut self.ramp_drives {
+                    drive[index] = 0.0;
+                }
                 for (projection, coefficient) in rates[start..start + 2].iter().zip(inverse[local])
                 {
                     let weight = ports[index].scale * coefficient;
                     for &(column, drive) in &projection.0 {
-                        row[column] = weight.mul_add(drive, row[column]);
+                        let entry = if column < width {
+                            &mut row[column]
+                        } else {
+                            &mut self.ramp_drives[column - width][index]
+                        };
+                        *entry = weight.mul_add(drive, *entry);
                     }
                 }
             }
@@ -264,7 +278,6 @@ impl Network {
                 continue;
             }
             // An open winding's algebraic constraint depends on inductance.
-            // Piecewise waveform forcing also depends on the full dynamics.
             if storage.port.open {
                 return None;
             }
@@ -276,9 +289,10 @@ impl Network {
             }
         }
         let count = ports.len();
-        if (!blocks.is_empty() || variable.is_some()) && ramps(branches).next().is_some()
-            || variable.is_some()
-                && (!blocks.is_empty() || ports.iter().any(|storage| storage.port.open))
+        if variable.is_some()
+            && (!blocks.is_empty()
+                || ports.iter().any(|storage| storage.port.open)
+                || ramps(branches).next().is_some())
             || !fits(branches, count)
         {
             return None;
@@ -353,6 +367,7 @@ impl Network {
             dynamics.extend_from_slice(&row[..count]);
         }
         let mut periodic = Vec::new();
+        let mut ramp_drives = Vec::new();
         for (source, shape) in ramps(branches) {
             let column = dimension + periodic.len();
             let response = clamped.source(source, 1.0)?;
@@ -361,14 +376,26 @@ impl Network {
                 .iter()
                 .map(|weight| weight.evaluate(&drives))
                 .collect();
-            periodic.push(forcing::Periodic::new(
-                shape,
-                &dynamics,
-                &drive,
-                source.frequency,
-                source.extra[1] / 360.0,
-                step,
-            )?);
+            let offset = source.extra[1] / 360.0;
+            if blocks.is_empty() {
+                periodic.push(PeriodicDrive::Fixed(forcing::Periodic::new(
+                    shape,
+                    &dynamics,
+                    &drive,
+                    source.frequency,
+                    offset,
+                    step,
+                )?));
+            } else {
+                periodic.push(PeriodicDrive::Adaptive(forcing::AdaptivePeriodic::new(
+                    shape,
+                    count,
+                    source.frequency,
+                    offset,
+                    step,
+                )?));
+                ramp_drives.push(drive);
+            }
         }
         let mut exponential = Exponential::new(dimension);
         exponential.compute(&generator, dimension)?;
@@ -418,6 +445,7 @@ impl Network {
         } else if !blocks.is_empty() {
             Some(Adaptive::Windings(AdaptiveWindings {
                 generator,
+                ramp_drives,
                 settings,
                 blocks,
                 exponential,
@@ -495,7 +523,7 @@ impl Network {
         let held_start = count + 2 * self.oscillators.len();
         let held_end = held_start + self.held.len();
         let phase_start = held_end + 1;
-        let variable = match &mut self.adaptive {
+        let (variable, windings) = match &mut self.adaptive {
             Some(Adaptive::Windings(adaptive)) => {
                 adaptive.update(
                     &self.ports,
@@ -503,16 +531,16 @@ impl Network {
                     &self.projection[candidate.len()..],
                     &mut self.transition,
                 )?;
-                None
+                (None, Some(adaptive))
             }
             Some(Adaptive::Conductance(adaptive)) => {
                 adaptive.update(
                     branches[adaptive.device].as_ref()?.conductance,
                     &mut self.transition,
                 )?;
-                Some(adaptive)
+                (Some(adaptive), None)
             }
-            None => None,
+            None => (None, None),
         };
         if self.origin.is_none() {
             self.origin = Some(time);
@@ -547,8 +575,28 @@ impl Network {
             };
         }
         self.forcing.fill(0.0);
-        for (source, sample) in self.ramps.iter_mut().zip(&mut self.input[phase_start..]) {
-            *sample = source.advance(self.origin?, self.steps, &mut self.forcing)?;
+        for (index, (source, sample)) in self
+            .ramps
+            .iter_mut()
+            .zip(&mut self.input[phase_start..])
+            .enumerate()
+        {
+            *sample = match source {
+                PeriodicDrive::Fixed(source) => {
+                    source.advance(self.origin?, self.steps, &mut self.forcing)?
+                }
+                PeriodicDrive::Adaptive(source) => {
+                    let windings = windings.as_deref()?;
+                    source.advance(
+                        self.origin?,
+                        self.steps,
+                        &windings.generator,
+                        phase_start,
+                        &windings.ramp_drives[index],
+                        &mut self.forcing,
+                    )?
+                }
+            };
         }
         for (index, row) in self.transition.iter().enumerate() {
             let value = dot(&row.coefficients, &self.input) + self.forcing[index];

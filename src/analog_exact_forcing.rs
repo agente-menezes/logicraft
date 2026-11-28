@@ -1,5 +1,5 @@
 use super::Piecewise;
-use super::{MAX_STATES, dot, exponential, product};
+use super::{Exponential, MAX_STATES, dot, exponential, product};
 use crate::analog::waveform::Segment;
 
 const MAX_PHASE_CLASSES: u32 = 16;
@@ -33,6 +33,117 @@ struct PhaseStep {
 struct Fractional {
     blocks: Vec<Vec<f64>>,
     resolution: f64,
+}
+
+pub(super) struct AdaptivePeriodic {
+    shape: Piecewise,
+    segments: Vec<Segment>,
+    frequency: f64,
+    phase_offset: f64,
+    step_cycles: f64,
+    start_phase: f64,
+    width: usize,
+    generator: Vec<f64>,
+    exponential: Exponential,
+}
+
+impl AdaptivePeriodic {
+    pub(super) fn new(
+        shape: Piecewise,
+        count: usize,
+        frequency: f64,
+        phase_offset: f64,
+        step: f64,
+    ) -> Option<Self> {
+        let step_cycles = frequency * step;
+        if !(0.0 < step_cycles && step_cycles <= 1.0) {
+            return None;
+        }
+        let width = count + 2;
+        Some(Self {
+            shape,
+            segments: shape.segments(),
+            frequency,
+            phase_offset,
+            step_cycles,
+            start_phase: 0.0,
+            width,
+            generator: vec![0.0; width * width],
+            exponential: Exponential::new(width),
+        })
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        origin: f64,
+        index: u64,
+        dynamics: &[f64],
+        dynamics_width: usize,
+        drive: &[f64],
+        forcing: &mut [f64],
+    ) -> Option<f64> {
+        if index == 0 {
+            self.start_phase = (self.frequency * origin + self.phase_offset)
+                .rem_euclid(1.0)
+                .min(1.0_f64.next_down());
+        }
+        let phase_at =
+            |index| (self.start_phase + (index as f64 * self.step_cycles.fract()).fract()).fract();
+        let mut phase = phase_at(index);
+        let endpoint = phase_at(index + 1);
+        let count = forcing.len();
+        let mut remaining = self.step_cycles;
+        let mut kick = [0.0; MAX_STATES];
+        let mut next = [0.0; MAX_STATES];
+        for _ in 0..2 {
+            let mut start = 0.0;
+            for segment in &self.segments {
+                if remaining <= 0.0 {
+                    break;
+                }
+                if phase < segment.end {
+                    let available = segment.end - phase;
+                    let fraction = remaining.min(available) / self.step_cycles;
+                    for ((row, dynamics), &gain) in self
+                        .generator
+                        .chunks_exact_mut(self.width)
+                        .zip(dynamics.chunks_exact(dynamics_width))
+                        .zip(drive)
+                    {
+                        for (entry, &coefficient) in row[..count].iter_mut().zip(dynamics) {
+                            *entry = coefficient * fraction;
+                        }
+                        row[count] = gain * fraction;
+                    }
+                    self.generator[count * self.width + count + 1] = fraction;
+                    self.exponential.compute(&self.generator, self.width)?;
+                    let value = segment.slope.mul_add(phase - start, segment.value);
+                    let slope = segment.slope * self.step_cycles;
+                    for (output, row) in next[..count]
+                        .iter_mut()
+                        .zip(self.exponential.flow.chunks_exact(self.width))
+                    {
+                        *output = row[count + 1].mul_add(
+                            slope,
+                            row[count].mul_add(value, dot(&row[..count], &kick[..count])),
+                        );
+                    }
+                    std::mem::swap(&mut kick, &mut next);
+                    phase = segment.end;
+                    remaining -= available;
+                }
+                start = segment.end;
+            }
+            phase = 0.0;
+        }
+        for (value, added) in forcing.iter_mut().zip(kick) {
+            *value += added;
+            if !value.is_finite() {
+                return None;
+            }
+        }
+        Some(self.shape.value(endpoint))
+    }
 }
 
 impl Periodic {
@@ -253,6 +364,37 @@ impl Periodic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_pulse_integrates_across_edges_and_period_wrap() {
+        let shape = Piecewise::Pulse {
+            duty: 0.35,
+            edge: 0.0,
+            bipolar: true,
+        };
+        let mut source = AdaptivePeriodic::new(shape, 1, 1.0, 0.2, 0.7).unwrap();
+        let response = |intervals: &[(f64, f64)]| {
+            intervals
+                .iter()
+                .fold(0.0_f64, |initial, &(duration, level)| {
+                    level + (initial - level) * (-duration / 0.7).exp()
+                })
+        };
+        for (index, (intervals, endpoint)) in [
+            (&[(0.15, 1.0), (0.55, -1.0)][..], -1.0),
+            (&[(0.1, -1.0), (0.35, 1.0), (0.25, -1.0)][..], -1.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut forcing = [0.0];
+            let sample = source
+                .advance(0.0, index as u64, &[-1.0], 1, &[1.0], &mut forcing)
+                .unwrap();
+            assert_eq!(sample, endpoint);
+            assert!((forcing[0] - response(intervals)).abs() < 1e-14);
+        }
+    }
 
     #[test]
     fn coupled_period_map_accumulates_ten_thousand_complete_cycles() {

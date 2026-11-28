@@ -408,9 +408,12 @@ For a saturating transformer, Hybrid samples inductance from the last
 accepted winding currents and holds it for the next step, as the numerical
 companion does. It integrates the resulting coupled linear equations over
 that interval, including other supported storage and harmonic sources.
-Unchanged inductance reuses the previous transition. Open saturating
-windings, time-varying piecewise sources, and rejected transitions use the
-numerical solver, starting from the last accepted state.
+Unchanged inductance reuses the previous transition. For piecewise periodic
+sources, Hybrid integrates each linear segment with the same frozen winding
+dynamics, including edges and phase wrap within a step. This path supports
+up to one period of each piecewise source per step. Open saturating windings,
+longer piecewise intervals, and rejected transitions use the numerical
+solver starting from the last accepted state.
 
 Run `cargo bench --locked --bench execution -- --analog-saturating-transformer`
 for the sampled-inductance comparison. The reference independently freezes
@@ -428,6 +431,14 @@ trapezoidal integration to 89 fV with Hybrid. Peak primary-current error
 fell from 176.8 mA to 0.33 pA. These errors measure integration of the sampled
 model. Its approximation of continuously changing inductance depends on the
 configured step size.
+
+Run `cargo bench --locked --bench execution -- --analog-triangle-transformer`
+to exercise the same transformer with a 25 kHz triangular drive. At 384 feed
+resistors, peak secondary-voltage error fell from 38.46 mV with trapezoidal
+integration to 27 fV with Hybrid, and peak primary-current error fell from
+181.5 mA to 31 fA against the independent frozen-inductance reference.
+Median Hybrid step time fell from 14.11 µs to 5.84 µs at 384 feed resistors.
+At two feed resistors, it rose from 0.83 µs to 2.47 µs.
 
 #### Quartz crystal
 
