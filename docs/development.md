@@ -1,0 +1,75 @@
+# Development
+
+Logicraft is written in Rust, with an egui interface rendered through wgpu. [Build and launch](../README.md#try-it)
+
+## Simulation kernels
+
+Choose a digital simulation kernel under **View options → Execution kernel**.
+
+- **Full scan** is the reference for checking the other two.
+- **Dirty scheduling** is the default. It evaluates components whose input nets changed and preserves full-scan propagation steps.
+- **Combinational plan** adds Boolean gate regions that run once in topological order to dirty scheduling.
+
+See the [simulation kernel reference](simulation-kernels.md) and [Execute mode](execute-mode.md) for architecture and verification. The [paused editor profile](editor-performance.md) records CPU and memory measurements. The [Logisim-evolution 5.1.0 review](logisim-5.1-review.md) documents importer and component work prompted by that release.
+
+## Command line
+
+```
+cargo run --release --locked -- [FILE] [--screenshot OUT.png]
+```
+
+| Argument | Effect |
+| --- | --- |
+| `FILE` | Circuit to open at startup. |
+| `--screenshot OUT.png` | Writes a PNG of the startup view to `OUT.png` and closes the window. Requires a graphical session. |
+
+## Tests and benchmarks
+
+```sh
+cargo test --locked
+```
+
+Set these variables to include tests that read example circuits from other simulators. Each test skips its external corpus if the corresponding folder is unavailable.
+
+```sh
+DIGITAL_EXAMPLES=/path/to/Digital/examples \
+CIRCUITJS_EXAMPLES=/path/to/circuitjs1/ts/public/circuits \
+LOGISIM_EXAMPLES=/path/to/folder/of/circ/files cargo test --locked
+```
+
+Adding `LOGICRAFT_IMPORT_AUDIT=1` with `-- --nocapture` prints what each importer left out.
+
+Run the headless simulation benchmarks from the repository root.
+
+```sh
+cargo bench --locked --bench execution               # digital fixtures
+cargo bench --locked --bench execution -- --analog   # analog fixtures
+```
+
+[`benches/baseline.txt`](../benches/baseline.txt) records a reference run and the conditions for comparing results across engines.
+
+## Source layout
+
+| Path | Contents |
+| --- | --- |
+| `src/main.rs` | Argument parsing and window setup. |
+| `src/lib.rs` | Library crate with every module. The binary uses `workbench` and `snapshot`; the other modules are public only with the `internals` feature, which Cargo enables for tests and benchmarks, so a normal build still reports unused code. |
+| `src/workbench.rs`, `src/workbench/` | Editor application: menus, canvas interaction, example browser, memory editor. |
+| `src/circuit.rs`, `src/circuit_connections.rs` | Circuit model and shared connectivity. |
+| `src/format.rs`, `src/format/` | Native `.logicraft` reader and writer. |
+| `src/import.rs`, `src/import/` | Format detection and the Digital, Logisim-evolution and CircuitJS1 importers. |
+| `src/sim.rs`, `src/sim/` | Digital simulator and its three kernels, 6502 integration. |
+| `src/runtime.rs` | Clock worker and real-time pacing. |
+| `src/analog*.rs` | Analog solver, device models, parts and examples. |
+| `src/timing.rs`, `src/timing/` | Scope acquisition, triggers, measurements and protocol decoding. |
+| `src/chips.rs`, `src/package.rs`, `src/subcircuit.rs` | 74xx catalogue, DIL packages and subcircuits. |
+| `src/terminal.rs`, `src/uart.rs`, `src/spi.rs`, `src/sdcard.rs`, `src/audio.rs`, `src/displays.rs` | Peripherals. |
+| `src/paint.rs`, `src/scene.rs`, `src/ui.rs` | Rendering and shared widgets. |
+| `tests/core.rs` | Integration tests. |
+| `benches/execution.rs` | Benchmark harness. |
+
+## Binary distribution
+
+The MIT license covers Logicraft’s original code. The source package includes GPL-2.0-or-later CircuitJS1 materials. Keep their license and attribution with the source. [MIT license](../LICENSE) · [CircuitJS1 example provenance](../examples/analog/README.md)
+
+The desktop build links the GPL-2.0-or-later 6502 core and Apache-2.0 dependencies, including winit. GPLv3 is compatible with both. Distributing the combined desktop binary under GPLv3 requires supplying its corresponding source or a source offer as allowed by GPLv3, and preserving the applicable third-party notices. [6502 dependency](../MECHANICS.md#mos-6502) · [GNU license compatibility](https://www.gnu.org/licenses/license-list.html#apache2) · [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6)

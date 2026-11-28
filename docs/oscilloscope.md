@@ -1,4 +1,4 @@
-# Oscilloscope roadmap
+# Oscilloscope
 
 A bench scope repeatedly records a window around a trigger. The operator picks
 the trigger source, edge, level and timing, then compares records on a common
@@ -22,8 +22,9 @@ primer](https://www.tek.com/en/documents/primer/oscilloscope-systems-and-control
 3. Compare sweeps at the orange **T** marker. Analog uses recorded simulation
    time, and digital can use simulation time or update order. Digital time
    view anchors the first complete record's time scale until the trigger is
-   reconfigured. Both scopes retain the existing zoom, freeze and A/B
-   cursors. Triggered CSV and VCD exports include the captured window.
+   reconfigured. Both scopes support zoom, freeze, A/B cursors, and CSV export.
+   The digital scope also exports VCD. In a triggered mode, exports include
+   the captured window.
 4. Pick **Scope → Persistence** to fade earlier waveforms over 750 ms or
    hold up to six. Live mode aligns history at the newest sample, and
    triggered modes align it at the trigger. Fading continues when you pause

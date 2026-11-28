@@ -227,7 +227,7 @@ An incomplete instruction displays its mnemonic while operand bytes arrive.
 
 ### Run the RAM and ROM example
 
-Open **Browse examples → Processors → MOS 6502 with RAM and ROM** and run the clock. The **32 KiB RAM** stores the firmware’s counter at `$0200`. Open **Browse memory…** to watch it. Press **RESET** to restart the CPU and reload the reset vector. The counter lives in RAM, so resetting the CPU preserves its value.
+Open **File → Browse examples → Digital → Processors → MOS 6502 with RAM and ROM** and run the clock. The **32 KiB RAM** stores the firmware’s counter at `$0200`. Open **Browse memory…** to watch it. Press **RESET** to restart the CPU and reload the reset vector. The counter lives in RAM, so resetting the CPU preserves its value.
 
 | CPU address range | Device | Bus control |
 | --- | --- | --- |

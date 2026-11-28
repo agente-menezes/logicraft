@@ -1,0 +1,56 @@
+# User guide
+
+[Build and run Logicraft](../README.md#try-it) from the repository root. To open a specific file on launch, pass its path after `--`.
+
+```sh
+cargo run --release --locked -- examples/analog/fullrectf.logicraft
+```
+
+## Edit a schematic
+
+1. Choose **File → New digital circuit** for gates, memory, and peripherals, or **File → New analog circuit** for voltage and current simulation.
+2. Pick a part from the component library on the left, then click the canvas to place it. Select a placed part to edit its properties in the Inspector.
+3. Choose **Wire** or press **W**, then connect the pins. Use **Select** (**V**) to move components. Open **View options → Keyboard shortcuts** for the rest of the controls.
+4. Press **Space** to pause or resume the simulation. In a digital circuit, **C** pulses the manual clock. Save your design with **File → Save as…**.
+
+## Follow digital signals
+
+The startup **Half-adder** adds the one-bit inputs A and B. Click the inputs on the canvas. With one input high, **Sum** is high. With both high, **Carry** is high and **Sum** is low. Press **F9** to see all four input combinations.
+
+For a clocked example, open **File → Browse examples → Digital → Memory & clocks → Automatic counter**. Right-click a wire or pin and choose **Add to timing view**. Use the scope to watch the counter change over time. The digital scope can export VCD for a waveform viewer and CSV for further analysis. [Oscilloscope guide](oscilloscope.md)
+
+### Run a 6502 system
+
+1. Open **File → Browse examples → Digital → Processors → MOS 6502 with RAM and ROM**. The firmware runs from ROM and increments a counter in RAM.
+2. Select **32 KiB RAM** and click **Browse memory…**. Watch address `$0200` change as the clock runs.
+3. Select the CPU and click **Instruction trace…** in the Inspector. Observe the loop's subroutine calls, memory operations, and returns. Pause to inspect the trace.
+
+The [6502 reference](../MECHANICS.md#mos-6502) describes the memory map, bus timing, and a smaller ROM-only circuit.
+
+### Try a serial peripheral
+
+Open **File → Browse examples → Digital → Displays → UART keyboard and terminal**. Click the keyboard component and type. Characters appear on the terminal. Press **Shift+Esc** to release keyboard capture. To inspect the transmission, add the serial wire to the scope and configure UART under **Scope → Decode**.
+
+## Measure an analog circuit
+
+1. Open **File → Browse examples → Analog → RC filter with live scope**. The scope opens with input voltage **Vin** and output voltage **Vout**. Observe the output's attenuation and phase lag.
+2. Use **Add signal…** in the scope toolbar to browse and plot voltages or currents without selecting a component. You can also plot a measurement from the component Inspector or right-click a wire to plot its voltage.
+3. Pause or freeze the scope to examine a waveform. Use the scope menu to configure a trigger, display measurements, or export the recording as CSV.
+
+For solver settings, analog signal display, and model coverage, see [Analog simulation](analog.md). For configurable device presets and their measurement conditions, see [Op-amp and semiconductor models](op-amp-models.md).
+
+## Bring in an existing design
+
+| Source | File to import |
+| --- | --- |
+| Digital | A circuit (`.dig`) or state machine (`.fsm`). Keep any referenced `.dig` files with the original project. |
+| Logisim-evolution | A project (`.circ`). Original Logisim 2.7.x and earlier files are rejected. |
+| Falstad / CircuitJS1 | A plain-text circuit export. |
+
+Use **File → Import…** and review the import report when it appears. Check component values, connections, and the expected outputs before saving the result as a new `.logicraft` file. The conversion leaves the original file intact. Check [import coverage](file-format.md#importers) for supported parts and settings.
+
+To browse examples from an installed copy of Digital, open **File → Browse examples → Digital example library…** and choose the installation or its examples folder. On macOS, Logicraft checks `/Applications/Digital/examples`. Set `DIGITAL_EXAMPLES` when launching to specify a different folder.
+
+## Report an alpha issue
+
+Include your operating system and architecture, the build version or commit, and the steps that reproduce the behavior. If you can share the design, attach a small circuit that shows the issue. For import problems, include the source simulator version and the omission report. For simulation problems, include the expected result and relevant scope or Inspector readings.
