@@ -1,7 +1,7 @@
 //! Importer for circuits saved by Digital (`.dig`), including files in the
 //! Digital-shaped encoding that earlier Logicraft versions wrote.
 use super::Report;
-use crate::analog::{Part as AnalogPart, Settings as AnalogSettings};
+use crate::analog::{Integration, Part as AnalogPart, Settings as AnalogSettings};
 use crate::bus::Splitter;
 use crate::circuit::{
     BUTTON_CYCLES, ButtonMode, Circuit, DEFAULT_SPEAKER_BUFFER_MS, Kind, MAX_DELAY_CYCLES,
@@ -70,7 +70,10 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                         .and_then(|value| value.parse().ok())
                         .filter(|ns| AnalogSettings::STEP_RANGE.contains(ns))
                         .unwrap_or(defaults.step_ns),
-                    trapezoidal: item.attribute("integration") != Some("backwardEuler"),
+                    integration: Integration::ALL
+                        .into_iter()
+                        .find(|method| item.attribute("integration") == Some(method.key()))
+                        .unwrap_or(defaults.integration),
                 });
             }
             "version" => {

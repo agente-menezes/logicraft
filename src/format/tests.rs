@@ -264,11 +264,13 @@ fn symbol_and_simulation_settings_round_trip() {
     assert_eq!(reread(&circuit), circuit);
 
     let mut analog = Circuit::analog_circuit();
-    analog.analog = Some(AnalogSettings {
-        step_ns: 400,
-        trapezoidal: false,
-    });
-    assert_eq!(reread(&analog), analog);
+    for integration in Integration::ALL {
+        analog.analog = Some(AnalogSettings {
+            step_ns: 400,
+            integration,
+        });
+        assert_eq!(reread(&analog), analog);
+    }
 }
 
 fn inverter(label: &str) -> Circuit {

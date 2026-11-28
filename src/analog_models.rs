@@ -410,7 +410,7 @@ impl Branch {
             Part::Transformer => {
                 let [a, b, d] = self.transformer_admittance(settings);
                 let [i, v] = [self.state[0], self.state[1]];
-                let voltages = if settings.trapezoidal {
+                let voltages = if settings.trapezoidal() {
                     [self.last_voltage, v]
                 } else {
                     [0.0; 2]
@@ -551,7 +551,7 @@ impl Branch {
                 let (resistance, memory, capacitor_g) = self.battery_companion(settings);
                 let polar = resistance.mul_add(current, memory);
                 self.state[2] = capacitor_g * (polar - self.state[1])
-                    - if settings.trapezoidal {
+                    - if settings.trapezoidal() {
                         self.state[2]
                     } else {
                         0.0
@@ -565,12 +565,12 @@ impl Branch {
             Part::Transformer => {
                 let [a, b, d] = self.transformer_admittance(settings);
                 let secondary = difference(self.controls, solution);
-                let dv = if settings.trapezoidal {
+                let dv = if settings.trapezoidal() {
                     voltage + self.last_voltage
                 } else {
                     voltage
                 };
-                let dw = if settings.trapezoidal {
+                let dw = if settings.trapezoidal() {
                     secondary + self.state[1]
                 } else {
                     secondary
@@ -688,17 +688,17 @@ impl Branch {
             self.value,
             self.extra,
             settings.step(),
-            settings.trapezoidal,
+            settings.trapezoidal(),
         )
     }
 
     fn battery_companion(&self, settings: Settings) -> (f64, f64, f64) {
         let capacitor_g =
-            (if settings.trapezoidal { 2.0 } else { 1.0 }) * self.extra[2] / settings.step();
+            (if settings.trapezoidal() { 2.0 } else { 1.0 }) * self.extra[2] / settings.step();
         let resistance = (self.extra[1].recip() + capacitor_g).recip();
         let history = capacitor_g.mul_add(
             self.state[1],
-            if settings.trapezoidal {
+            if settings.trapezoidal() {
                 self.state[2]
             } else {
                 0.0
@@ -716,7 +716,7 @@ impl Branch {
             secondary /= 1.0 + (self.state[0] / (saturation * ratio)).powi(2);
         }
         let factor = settings.step()
-            / (if settings.trapezoidal { 2.0 } else { 1.0 })
+            / (if settings.trapezoidal() { 2.0 } else { 1.0 })
             / (1.0 - coupling * coupling);
         let sign = if reversed != 0.0 { -1.0 } else { 1.0 };
         [
@@ -743,7 +743,7 @@ impl Branch {
         let secondary = primary * (self.extra[0] / 2.0).powi(2);
         let k = self.extra[1];
         let determinant = primary * secondary * (1.0 - k) * (1.0 + 2.0 * k);
-        let scale = settings.step() / if settings.trapezoidal { 2.0 } else { 1.0 } / determinant;
+        let scale = settings.step() / if settings.trapezoidal() { 2.0 } else { 1.0 } / determinant;
         let a = secondary * (1.0 + k) * scale;
         let b = -k * (primary * secondary).sqrt() * scale;
         let d = primary * (1.0 + k) * scale;
@@ -752,7 +752,7 @@ impl Branch {
     }
 
     fn tapped_history(&self, settings: Settings) -> [f64; 3] {
-        let voltages = if settings.trapezoidal {
+        let voltages = if settings.trapezoidal() {
             [self.last_voltage, self.state[1], self.state[3]]
         } else {
             [0.0; 3]

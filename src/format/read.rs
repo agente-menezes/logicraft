@@ -583,16 +583,10 @@ impl Scope<'_> {
                     )? {
                         settings.step_ns = step as u32;
                     }
-                    if let Some(trapezoidal) =
-                        simulation.choice("integration", &[true, false], |trapezoidal| {
-                            if trapezoidal {
-                                "trapezoidal"
-                            } else {
-                                "backwardEuler"
-                            }
-                        })?
+                    if let Some(integration) =
+                        simulation.choice("integration", &Integration::ALL, Integration::key)?
                     {
-                        settings.trapezoidal = trapezoidal;
+                        settings.integration = integration;
                     }
                     simulation.finish()?;
                 }

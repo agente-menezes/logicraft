@@ -1,6 +1,6 @@
 use super::*;
 use crate::analog::{
-    MAX_SWITCH_THROWS, Sample, Settings, TRACE_CHANNELS, TraceChannel, TraceTarget,
+    Integration, MAX_SWITCH_THROWS, Sample, Settings, TRACE_CHANNELS, TraceChannel, TraceTarget,
 };
 use crate::ui::{inspector_card, inspector_row, quantity_drag};
 const CHANNEL_COLORS: [Color32; TRACE_CHANNELS] =
@@ -183,8 +183,10 @@ impl Workbench {
             ) {
                 settings.step_ns = (step * 1_000.0).round() as u32;
             }
-            ui.radio_value(&mut settings.trapezoidal, true, "Trapezoidal");
-            ui.radio_value(&mut settings.trapezoidal, false, "Backward Euler");
+            ui.radio_value(&mut settings.integration, Integration::Trapezoidal, "Trapezoidal");
+            ui.radio_value(&mut settings.integration, Integration::BackwardEuler, "Backward Euler");
+            ui.radio_value(&mut settings.integration, Integration::ExactRcRl, "Exact RC/RL")
+                .on_hover_text("One capacitor or inductor with DC drive. Other circuits use trapezoidal integration.");
             if Some(settings) != self.circuit.analog {
                 self.edit(|circuit| circuit.analog = Some(settings));
             }

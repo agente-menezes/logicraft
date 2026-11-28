@@ -1,4 +1,4 @@
-use super::{Part, Solver};
+use super::{Integration, Part, Solver};
 use crate::circuit::{Circuit, Kind, Node, Point};
 use std::f64::consts::TAU;
 
@@ -291,13 +291,13 @@ fn junction_variants_and_ohmmeter_report_physical_currents() {
 fn crystal_companion_matches_its_discrete_rlc_network() {
     let a = Point(40, 50);
     let b = Point(80, 50);
-    for trapezoidal in [false, true] {
+    for integration in [Integration::BackwardEuler, Integration::Trapezoidal] {
         let mut crystal = component(Part::Crystal, &[INPUT, GND]);
         crystal.analog.set_extra(Part::Crystal, 1, 3.0);
         let mut source = component(Part::AcRail, &[INPUT]);
         source.analog.set_frequency(8000.0);
         let mut quartz = circuit(vec![source.clone(), crystal]);
-        quartz.analog.as_mut().unwrap().trapezoidal = trapezoidal;
+        quartz.analog.as_mut().unwrap().integration = integration;
         let mut inductor = valued(Part::Inductor, &[a, b], 2.5e-3);
         inductor.analog.set_series_resistance(0.0);
         let mut discrete = circuit(vec![
@@ -307,7 +307,7 @@ fn crystal_companion_matches_its_discrete_rlc_network() {
             inductor,
             valued(Part::Resistor, &[b, GND], 6.4),
         ]);
-        discrete.analog.as_mut().unwrap().trapezoidal = trapezoidal;
+        discrete.analog.as_mut().unwrap().integration = integration;
         let mut actual = solve(&quartz);
         let mut expected = solve(&discrete);
         for _ in 0..128 {

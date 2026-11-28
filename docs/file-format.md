@@ -37,7 +37,7 @@ Logicraft saves digital and analog circuits in one JSON format with the `.logicr
 | `format` | Always `"logicraft"`. |
 | `version` | Schema version, currently `1`. A higher version is rejected. |
 | `domain` | `"digital"` or `"analog"`. One simulator runs each circuit; mixed-signal circuits are not supported. |
-| `simulation` | Analog only: `stepNs` and `integration` (`"trapezoidal"` or `"backwardEuler"`). |
+| `simulation` | Analog only. Stores `stepNs` and `integration` (`"trapezoidal"`, `"backwardEuler"`, or `"exactRcRl"`). |
 | `symbol` | How the circuit is drawn as a subcircuit: `generic`, `layout` (`default`, `simple`, `dil`, `custom`), `width`, `pinCount`, `pinSpacing`, and `pins` (label → offset) for the custom layout. |
 | `components` | One object per line. |
 | `wires` | One `[x1, y1, x2, y2]` segment per line. |

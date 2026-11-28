@@ -13,12 +13,17 @@ pub(crate) const TRACE_SAMPLES: usize = 2048;
 pub const TRACE_CHANNELS: usize = 4;
 const FLOATING_CONDUCTANCE: f64 = 1.0 / 1e8;
 const THERMAL_VOLTAGE: f64 = 0.025865;
+const SINGULAR_CIRCUIT: &str = "Singular circuit matrix. Check voltage source loops and shorts.";
 
 #[cfg(target_os = "macos")]
 #[path = "analog_accelerate.rs"]
 mod accelerate;
 #[path = "analog_compounds.rs"]
 mod compounds;
+#[path = "analog_diode_reduction.rs"]
+mod diode_reduction;
+#[path = "analog_exact.rs"]
+mod exact;
 #[path = "analog_examples.rs"]
 pub mod examples;
 #[path = "analog_geometry.rs"]
@@ -195,16 +200,35 @@ impl Parameters {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Integration {
+    Trapezoidal,
+    BackwardEuler,
+    ExactRcRl,
+}
+
+impl Integration {
+    pub const ALL: [Self; 3] = [Self::Trapezoidal, Self::BackwardEuler, Self::ExactRcRl];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Trapezoidal => "trapezoidal",
+            Self::BackwardEuler => "backwardEuler",
+            Self::ExactRcRl => "exactRcRl",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Settings {
     pub step_ns: u32,
-    pub trapezoidal: bool,
+    pub integration: Integration,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             step_ns: 5000,
-            trapezoidal: true,
+            integration: Integration::Trapezoidal,
         }
     }
 }
@@ -214,6 +238,10 @@ impl Settings {
 
     pub fn step(self) -> f64 {
         self.step_ns as f64 * 1e-9
+    }
+
+    fn trapezoidal(self) -> bool {
+        self.integration != Integration::BackwardEuler
     }
 }
 
@@ -803,6 +831,13 @@ enum LuKernel {
 }
 
 impl Lu {
+    fn check_residual(&self, matrix: &Matrix, rhs: &[f64], x: &[f64], out: &mut [f64]) -> bool {
+        match &self.residual {
+            Some(rows) => rows.check(rhs, x, out),
+            None => matrix.check_residual(rhs, x, out),
+        }
+    }
+
     fn solve_checked(
         &mut self,
         matrix: &Matrix,
@@ -826,10 +861,8 @@ impl Lu {
     }
 
     fn refine(&self, matrix: &Matrix, rhs: &[f64], x: &mut [f64], correction: &mut [f64]) -> bool {
-        let check = |x: &[f64], correction: &mut [f64]| match &self.residual {
-            Some(rows) => rows.check(rhs, x, correction),
-            None => matrix.check_residual(rhs, x, correction),
-        };
+        let check =
+            |x: &[f64], correction: &mut [f64]| self.check_residual(matrix, rhs, x, correction);
         x.copy_from_slice(rhs);
         if !self.kernel.solve(x) {
             return false;
@@ -900,6 +933,9 @@ pub struct Solver {
     points: Arc<HashMap<Point, Option<usize>>>,
     base: Matrix,
     factor: Option<Lu>,
+    exact: Option<Box<exact::OnePole>>,
+    reduce_diode: bool,
+    diode_reduction: Option<Box<diode_reduction::Reduction>>,
     nonlinear: bool,
     time_dependent: bool,
     solution: Vec<f64>,
@@ -918,6 +954,15 @@ pub struct Solver {
 
 impl Solver {
     pub fn new(circuit: &Circuit, settings: Settings) -> Self {
+        Self::with_diode_reduction(circuit, settings, false)
+    }
+
+    #[cfg(any(test, feature = "internals"))]
+    pub fn experimental_diode_reduction(circuit: &Circuit, settings: Settings) -> Self {
+        Self::with_diode_reduction(circuit, settings, true)
+    }
+
+    fn with_diode_reduction(circuit: &Circuit, settings: Settings, reduce_diode: bool) -> Self {
         let mut solver = Self {
             flow_topology: wire_flow::Topology::default(),
             flow_shunts: Vec::new(),
@@ -928,6 +973,9 @@ impl Solver {
             points: Arc::default(),
             base: Matrix::zero(0),
             factor: None,
+            exact: None,
+            reduce_diode,
+            diode_reduction: None,
             nonlinear: false,
             time_dependent: false,
             solution: Vec::new(),
@@ -1065,7 +1113,11 @@ impl Solver {
             let extra = std::array::from_fn(|i| analog.extra(i));
             let value = analog.value();
             let dt = self.settings.step();
-            let integration = if self.settings.trapezoidal { 2.0 } else { 1.0 };
+            let integration = if self.settings.trapezoidal() {
+                2.0
+            } else {
+                1.0
+            };
             let series_resistance = analog.series_resistance();
             let mut terminals = [pins[0], pins[1]];
             let mut controls = [None; 2];
@@ -1152,7 +1204,7 @@ impl Solver {
                     }
                 }
                 Part::Crystal => {
-                    models::crystal_conductance(value, extra, dt, self.settings.trapezoidal)
+                    models::crystal_conductance(value, extra, dt, self.settings.trapezoidal())
                 }
                 part if part.mechanical() => {
                     if kind == Part::Spdt && closed {
@@ -1244,12 +1296,18 @@ impl Solver {
         }
         let mut connected = NetGroups::new(size + 1);
         let mut matrix = Matrix::zero(size);
-        for branch in branches.iter().flatten() {
+        let exact_branch = (self.settings.integration == Integration::ExactRcRl)
+            .then(|| exact::storage_branch(&branches))
+            .flatten();
+        for (index, branch) in branches.iter().enumerate() {
+            let Some(branch) = branch else { continue };
             let node_index = |pin: Option<usize>| pin.map_or(0, |i| i + 1);
             let mut connect =
                 |[a, b]: [Option<usize>; 2]| connected.join_lowest(node_index(a), node_index(b));
             if branch.conductance > 0.0 {
-                matrix.conductance(branch.terminals, branch.conductance);
+                if Some(index) != exact_branch {
+                    matrix.conductance(branch.terminals, branch.conductance);
+                }
                 connect(branch.terminals);
             }
             for (pins, g) in [branch.secondary, branch.internal].into_iter().flatten() {
@@ -1324,19 +1382,27 @@ impl Solver {
         self.rhs.resize(size, 0.0);
         self.candidate.resize(size, 0.0);
         self.correction.resize(size, 0.0);
+        if let Some(index) = exact_branch {
+            self.exact =
+                exact::OnePole::new(&matrix, &self.branches, index, self.settings).map(Box::new);
+            let branch = self.branches[index].as_ref().unwrap();
+            matrix.conductance(branch.terminals, branch.conductance);
+        }
         if !self.nonlinear {
-            self.factor = Some(
-                matrix
-                    .factor()
-                    .ok_or("Singular circuit matrix. Check voltage source loops and shorts.")?,
-            );
+            if self.exact.is_none() {
+                self.factor = Some(matrix.factor().ok_or(SINGULAR_CIRCUIT)?);
+            }
+        } else if self.reduce_diode {
+            self.diode_reduction =
+                diode_reduction::Reduction::new(&matrix, &self.branches, &mut self.correction)
+                    .map(Box::new);
         }
         self.base = matrix;
         Ok(())
     }
 
     pub fn after_switch(&self, circuit: &Circuit) -> Self {
-        let mut next = Self::new(circuit, self.settings);
+        let mut next = Self::with_diode_reduction(circuit, self.settings, self.reduce_diode);
         for (old, new) in self.branches.iter().zip(&mut next.branches) {
             if let (Some(old), Some(new)) = (old, new) {
                 new.last_current = old.last_current;
@@ -1372,47 +1438,31 @@ impl Solver {
             return false;
         }
         let time = self.time + self.settings.step();
-        self.rhs.fill(0.0);
-        for (branch, line) in self.branches.iter_mut().zip(&self.lines) {
-            let Some(branch) = branch else { continue };
-            if branch.step_model {
-                branch.prepare_model(self.settings);
+        let exact = if let Some(one_pole) = &mut self.exact {
+            let step = one_pole.advance(&self.branches, &mut self.candidate);
+            if step.is_none() {
+                self.exact = None;
+                self.factor = self.base.factor();
+                if self.factor.is_none() {
+                    self.error = Some(SINGULAR_CIRCUIT);
+                    return false;
+                }
             }
-            if let Some(source) = branch.source {
-                self.rhs[source] = branch.source_voltage(self.time);
-            }
-            stamp_current(
-                &mut self.rhs,
-                branch.terminals,
-                branch.history(self.settings.trapezoidal),
-            );
-            if branch.step_model {
-                branch.stamp_model_history(&mut self.rhs, self.settings);
-            }
-            if let Some(line) = line {
-                line.stamp(branch, &mut self.rhs);
-            }
-        }
-        if let Some(factor) = &mut self.factor {
-            if !factor.solve_checked(
-                &self.base,
-                &self.rhs,
-                &mut self.candidate,
-                &mut self.correction,
-            ) {
-                self.error =
-                    Some("Analog solution could not satisfy the circuit equations accurately.");
-                return false;
-            }
-        } else if !self.solve_nonlinear() {
-            self.error = Some(
-                "Analog solution did not converge. Check the circuit or reduce the time step.",
-            );
+            step
+        } else {
+            None
+        };
+        if exact.is_none() && !self.solve_numeric_step() {
             return false;
         }
         std::mem::swap(&mut self.solution, &mut self.candidate);
-        for (branch, line) in self.branches.iter_mut().zip(&mut self.lines) {
+        for (index, (branch, line)) in self.branches.iter_mut().zip(&mut self.lines).enumerate() {
             let Some(branch) = branch else { continue };
+            if let Some(storage) = exact.as_ref().filter(|storage| storage.index == index) {
+                branch.last_voltage = storage.voltage;
+                branch.last_current = storage.current;
+                continue;
+            }
             let v = branch.voltage(&self.solution);
             branch.last_current = if let Some(line) = line {
                 match line.finish(branch, v, &self.solution) {
@@ -1440,7 +1490,7 @@ impl Solver {
             } else if branch.kind == Part::Vccs {
                 branch.value * difference(branch.controls, &self.solution)
             } else {
-                branch.companion_current(v, self.settings.trapezoidal)
+                branch.companion_current(v, self.settings.trapezoidal())
             };
             branch.last_voltage = (-branch.series_resistance).mul_add(branch.last_current, v);
             if !branch.last_current.is_finite() || !branch.last_voltage.is_finite() {
@@ -1463,6 +1513,60 @@ impl Solver {
             self.record();
         }
         true
+    }
+
+    fn solve_numeric_step(&mut self) -> bool {
+        self.rhs.fill(0.0);
+        for (branch, line) in self.branches.iter_mut().zip(&self.lines) {
+            let Some(branch) = branch else { continue };
+            if branch.step_model {
+                branch.prepare_model(self.settings);
+            }
+            if let Some(source) = branch.source {
+                self.rhs[source] = branch.source_voltage(self.time);
+            }
+            stamp_current(
+                &mut self.rhs,
+                branch.terminals,
+                branch.history(self.settings.trapezoidal()),
+            );
+            if branch.step_model {
+                branch.stamp_model_history(&mut self.rhs, self.settings);
+            }
+            if let Some(line) = line {
+                line.stamp(branch, &mut self.rhs);
+            }
+        }
+        if let Some(factor) = &mut self.factor {
+            if !factor.solve_checked(
+                &self.base,
+                &self.rhs,
+                &mut self.candidate,
+                &mut self.correction,
+            ) {
+                self.error =
+                    Some("Analog solution could not satisfy the circuit equations accurately.");
+                return false;
+            }
+        } else if !self.solve_reduced_diode() && !self.solve_nonlinear() {
+            self.error = Some(
+                "Analog solution did not converge. Check the circuit or reduce the time step.",
+            );
+            return false;
+        }
+        true
+    }
+
+    fn solve_reduced_diode(&mut self) -> bool {
+        self.diode_reduction.as_mut().is_some_and(|reduction| {
+            reduction.solve(
+                &self.base,
+                &self.branches,
+                &self.rhs,
+                &mut self.candidate,
+                &mut self.correction,
+            )
+        })
     }
 
     fn solve_nonlinear(&mut self) -> bool {
@@ -1945,7 +2049,7 @@ mod tests {
         let voltage = initial.next_up();
         let capacitance = 1e9;
         let mut circuit = Circuit::analog_circuit();
-        circuit.analog.as_mut().unwrap().trapezoidal = false;
+        circuit.analog.as_mut().unwrap().integration = Integration::BackwardEuler;
         let mut source = node(Part::DcRail, A);
         source.analog.set_value(Part::DcRail, voltage);
         let mut capacitor = node(Part::Capacitor, A);
@@ -1978,10 +2082,10 @@ mod tests {
 
     #[test]
     fn matches_rc_charge_and_rl_current_under_both_integrators() {
-        for trapezoidal in [false, true] {
+        for integration in [Integration::BackwardEuler, Integration::Trapezoidal] {
             for part in [Part::Capacitor, Part::Inductor] {
                 let mut circuit = series(Part::DcVoltage, part);
-                circuit.analog.as_mut().unwrap().trapezoidal = trapezoidal;
+                circuit.analog.as_mut().unwrap().integration = integration;
                 if part == Part::Inductor {
                     circuit.nodes[2].analog.set_series_resistance(250.0);
                 }
@@ -2002,6 +2106,137 @@ mod tests {
     }
 
     #[test]
+    fn exact_rc_and_rl_preserve_storage_across_live_switches() {
+        for part in [Part::Capacitor, Part::Inductor] {
+            let capacitor = part == Part::Capacitor;
+            let mut circuit = series(Part::DcVoltage, part);
+            circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+            let initial = if capacitor { 1.25 } else { 0.001 };
+            let value = if capacitor { 0.0008 } else { 0.00125 };
+            circuit.nodes[2].analog.set_value(part, value);
+            circuit.nodes[2].analog.set_extra(part, 0, initial);
+            circuit.nodes[2].analog.set_series_resistance(250.0);
+            let mut switch = node(Part::Switch, A);
+            switch.analog.set_value(Part::Switch, 1000.0);
+            circuit.nodes.push(switch);
+            let mut solver = solve(&circuit);
+            let dt = solver.settings.step();
+            let mut start = initial;
+            let mut resistance = 1000.0;
+            let mut steps = 0;
+            for step in 0..16 {
+                if step == 1 {
+                    circuit.nodes[5].initial = 1;
+                    let time = solver.time;
+                    solver = solver.after_switch(&circuit);
+                    assert_eq!(solver.time, time);
+                    resistance = 500.0;
+                    steps = 0;
+                }
+                assert!(solver.exact.is_some());
+                assert!(solver.advance(), "{:?}", solver.error);
+                steps += 1;
+                let total_r = resistance + 250.0;
+                let (steady, tau) = if capacitor {
+                    (5.0, total_r * value * 1e-6)
+                } else {
+                    (5.0 / total_r, value / total_r)
+                };
+                let departure = (start - steady) * (-(steps as f64) * dt / tau).exp();
+                let state = steady + departure;
+                let current = if capacitor {
+                    -departure / total_r
+                } else {
+                    state
+                };
+                let voltage = 5.0 - resistance * current;
+                let sample = solver.sample_with_flow(true);
+                approx(sample.voltage(B).unwrap(), voltage, 2e-14);
+                approx(sample.currents[2].unwrap(), current, 5e-17);
+                approx(sample.pin_currents[2][0], current, 5e-17);
+                approx(sample.currents[0].unwrap(), -current, 5e-17);
+                if step == 0 {
+                    start = state;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exact_rc_rl_tracks_sub_ulp_steps_and_undamped_ramps() {
+        let mut circuit = series(Part::DcVoltage, Part::Capacitor);
+        circuit.analog = Some(Settings {
+            step_ns: 100,
+            integration: Integration::ExactRcRl,
+        });
+        circuit.nodes[0].analog.set_value(Part::DcVoltage, 10_000.0);
+        circuit.nodes[1].analog.set_value(Part::Resistor, 1e6);
+        circuit.nodes[2].analog.set_value(Part::Capacitor, 1e6);
+        circuit.nodes[2]
+            .analog
+            .set_extra(Part::Capacitor, 0, 9999.0);
+        let mut solver = solve(&circuit);
+        assert!(solver.exact.is_some());
+        for _ in 0..2048 {
+            assert!(solver.advance());
+        }
+        let expected = 9999.0 - (-2048.0 * solver.settings.step() / 1e6).exp_m1();
+        assert!(expected > 9999.0);
+        approx(solver.sample().voltage(B).unwrap(), expected, 2e-12);
+
+        let mut current = node(Part::Current, B);
+        current.analog.set_value(Part::Current, -10.0);
+        circuit.nodes[2].analog.set_value(Part::Capacitor, 10.0);
+        circuit.nodes[2].analog.set_extra(Part::Capacitor, 0, 0.0);
+        circuit.nodes.drain(..2);
+        circuit.nodes.push(current);
+        let mut solver = solve(&circuit);
+        assert!(solver.exact.is_some());
+        for _ in 0..200 {
+            assert!(solver.advance());
+        }
+        approx(solver.sample().voltage(B).unwrap(), 0.02, 1e-15);
+        approx(solver.sample().currents[0].unwrap(), 0.01, 1e-15);
+
+        let mut inductor = node(Part::Inductor, A);
+        inductor.analog.set_value(Part::Inductor, 0.001);
+        inductor.analog.set_extra(Part::Inductor, 0, -1.0);
+        inductor.analog.set_series_resistance(0.0);
+        circuit.analog.as_mut().unwrap().step_ns = 5000;
+        circuit.nodes = vec![node(Part::DcRail, A), inductor, node(Part::Ground, B)];
+        let mut solver = solve(&circuit);
+        assert!(solver.exact.is_some());
+        for _ in 0..200 {
+            assert!(solver.advance());
+        }
+        approx(solver.sample().currents[1].unwrap(), 4.0, 1e-14);
+    }
+
+    #[test]
+    fn exact_rc_rl_uses_trapezoidal_for_unsupported_or_singular_ports() {
+        let mut circuit = series(Part::AcVoltage, Part::Capacitor);
+        let mut trapezoidal = solve(&circuit);
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        let mut fallback = solve(&circuit);
+        assert!(fallback.exact.is_none());
+        for _ in 0..64 {
+            assert!(trapezoidal.advance() && fallback.advance());
+            assert_eq!(trapezoidal.solution, fallback.solution);
+        }
+
+        // An ideal voltage source fixes this capacitor's voltage directly.
+        circuit.nodes = vec![
+            node(Part::DcRail, A),
+            node(Part::Capacitor, A),
+            node(Part::Ground, B),
+        ];
+        let mut fallback = solve(&circuit);
+        assert!(fallback.exact.is_none());
+        assert!(fallback.advance());
+        assert_eq!(fallback.sample().voltage(A), Some(5.0));
+    }
+
+    #[test]
     fn solves_current_source_and_nonlinear_diode() {
         let mut circuit = series(Part::DcVoltage, Part::Diode);
         let mut solver = solve(&circuit);
@@ -2017,6 +2252,87 @@ mod tests {
         let mut solver = solve(&circuit);
         assert!(solver.advance());
         approx(solver.sample().voltage(B).unwrap(), -10.0, 1e-9);
+    }
+
+    #[test]
+    fn diode_reduction_matches_transient_voltages_and_currents_across_switch_events() {
+        for load in [Part::Diode, Part::Led] {
+            for integration in [Integration::Trapezoidal, Integration::BackwardEuler] {
+                let mut circuit = series(Part::SquareVoltage, load);
+                circuit.analog.as_mut().unwrap().integration = integration;
+                circuit.nodes[0].analog.set_frequency(5_000.0);
+                let feed = Point(-80, 0);
+                circuit.nodes[0].rotation = 0;
+                circuit.nodes[0]
+                    .analog
+                    .set_geometry(Part::SquareVoltage, &[feed, Point(0, 80)]);
+                let mut switch = node(Part::Switch, feed);
+                switch.initial = 1;
+                circuit.nodes.push(switch);
+                let mut capacitor = node(Part::Capacitor, B);
+                capacitor.analog.set_value(Part::Capacitor, 0.02);
+                capacitor.analog.set_extra(Part::Capacitor, 0, -0.3);
+                circuit.nodes.push(capacitor);
+
+                let mut reference = solve(&circuit);
+                let mut reduced =
+                    Solver::experimental_diode_reduction(&circuit, circuit.analog.unwrap());
+                assert!(reduced.diode_reduction.is_some());
+                let mut forward = false;
+                let mut reverse = false;
+                for step in 0..240 {
+                    if step == 73 || step == 116 {
+                        circuit.nodes[5].initial ^= 1;
+                        reference = reference.after_switch(&circuit);
+                        reduced = reduced.after_switch(&circuit);
+                        assert!(reduced.diode_reduction.is_some());
+                    }
+                    assert!(reference.advance(), "{:?}", reference.error);
+                    assert!(reduced.advance(), "{:?}", reduced.error);
+                    let expected = reference.sample_with_flow(false);
+                    let actual = reduced.sample_with_flow(false);
+                    assert_eq!(actual.time, expected.time);
+                    for point in [feed, A, B, C] {
+                        approx(
+                            actual.voltage(point).unwrap(),
+                            expected.voltage(point).unwrap(),
+                            1e-8,
+                        );
+                    }
+                    for (actual, expected) in actual.currents.iter().zip(expected.currents) {
+                        match (*actual, expected) {
+                            (Some(actual), Some(expected)) => approx(actual, expected, 1e-10),
+                            (actual, expected) => assert_eq!(actual, expected),
+                        }
+                    }
+                    let diode_current = actual.currents[2].unwrap();
+                    forward |= diode_current > 0.0;
+                    reverse |= diode_current < 0.0;
+                    approx(
+                        actual.currents[1].unwrap(),
+                        diode_current + actual.currents[6].unwrap(),
+                        1e-11,
+                    );
+                }
+                assert!(forward && reverse);
+            }
+        }
+    }
+
+    #[test]
+    fn diode_reduction_defers_to_newton_for_singular_open_port_or_multiple_junctions() {
+        let mut circuit = series(Part::DcVoltage, Part::Diode);
+        circuit.nodes.push(node(Part::Led, B));
+        let mut solver = Solver::experimental_diode_reduction(&circuit, circuit.analog.unwrap());
+        assert!(solver.diode_reduction.is_none());
+        assert!(solver.advance());
+
+        circuit.nodes.pop();
+        circuit.nodes[1] = node(Part::Current, A);
+        let mut solver = Solver::experimental_diode_reduction(&circuit, circuit.analog.unwrap());
+        assert!(solver.diode_reduction.is_none());
+        assert!(solver.advance());
+        approx(solver.sample().currents[2].unwrap(), 0.01, 1e-10);
     }
 
     #[test]
@@ -2437,7 +2753,7 @@ mod tests {
         let mut circuit = series(Part::AcVoltage, Part::Inductor);
         circuit.analog = Some(Settings {
             step_ns: 400,
-            trapezoidal: false,
+            integration: Integration::BackwardEuler,
         });
         circuit.nodes[0].analog.set_frequency(120.125);
         circuit.nodes[0].analog.set_value(Part::AcVoltage, 3.75);

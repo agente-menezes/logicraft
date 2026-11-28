@@ -412,17 +412,12 @@ impl Writer<'_> {
             head.push(("domain", format!("\"{domain}\"")));
         }
         if let Some(settings) = circuit.analog {
-            let integration = if settings.trapezoidal {
-                "trapezoidal"
-            } else {
-                "backwardEuler"
-            };
             let mut text = String::new();
             inline_object(
                 &mut text,
                 &vec![
                     ("stepNs", settings.step_ns.into()),
-                    ("integration", integration.into()),
+                    ("integration", settings.integration.key().into()),
                 ],
             );
             head.push(("simulation", text));

@@ -453,13 +453,18 @@ fn mos6502_replay(kernel: Kernel, capture: bool) {
     );
 }
 
-fn analog_workloads() {
+fn analog_workloads(compare_diode_reduction: bool) {
     use analog::{Part, Solver};
 
+    let example_ids: &[_] = if compare_diode_reduction {
+        &["rectify"]
+    } else {
+        &["amp-sum", "fullrectf", "ceamp"]
+    };
     let mut fixtures: Vec<_> = analog::examples::Example::GROUPS
         .iter()
         .flat_map(|(_, examples)| *examples)
-        .filter(|example| ["amp-sum", "fullrectf", "ceamp"].contains(&example.id))
+        .filter(|example| example_ids.contains(&example.id))
         .map(|example| (example.id, example.circuit().unwrap(), 4096))
         .collect();
     for (name, stages, nonlinear, steps) in [
@@ -470,6 +475,9 @@ fn analog_workloads() {
         ("diode-ladder-96", 96, true, 512),
         ("diode-ladder-384", 384, true, 96),
     ] {
+        if compare_diode_reduction && !nonlinear {
+            continue;
+        }
         let mut circuit = Circuit::analog_circuit();
         let point = |stage| Point(stage * 80, 0);
         let mut source = Node::new(Kind::Analog(Part::AcRail), point(0), "");
@@ -498,24 +506,153 @@ fn analog_workloads() {
     }
     print_columns();
     for (name, circuit, steps) in fixtures {
-        measure(
-            name,
-            circuit.nodes.len(),
-            || Solver::new(black_box(&circuit), circuit.analog.unwrap()),
-            |solver| {
-                for _ in 0..steps {
+        let settings = circuit.analog.unwrap();
+        let newton = || Solver::new(black_box(&circuit), settings);
+        let reduced = || Solver::experimental_diode_reduction(black_box(&circuit), settings);
+        let replay = |solver: &mut Solver| {
+            for _ in 0..steps {
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+            }
+            let frame = solver.sample_with_flow(false);
+            assert!(frame.time > 0.0 && frame.error.is_none(), "{name}");
+            black_box(frame);
+            steps
+        };
+        if compare_diode_reduction {
+            check_diode_reduction(name, &circuit, steps, newton(), reduced());
+        }
+        measure(name, circuit.nodes.len(), newton, replay);
+        if compare_diode_reduction {
+            measure(
+                &format!("{name}-reduced"),
+                circuit.nodes.len(),
+                reduced,
+                replay,
+            );
+        }
+    }
+}
+
+fn check_diode_reduction(
+    name: &str,
+    circuit: &Circuit,
+    steps: usize,
+    mut newton: analog::Solver,
+    mut reduced: analog::Solver,
+) {
+    let points: Vec<_> = circuit
+        .nodes
+        .iter()
+        .flat_map(|node| node.positioned_pins().map(|(_, point)| point))
+        .collect();
+    let mut max_voltage_delta = 0.0_f64;
+    let mut max_current_delta = 0.0_f64;
+    for step in 1..=steps {
+        assert!(newton.advance() && reduced.advance(), "{name}, step {step}");
+        let expected = newton.sample_with_flow(false);
+        let actual = reduced.sample_with_flow(false);
+        assert_eq!(expected.time, actual.time);
+        for &point in &points {
+            let delta = actual.voltage(point).unwrap() - expected.voltage(point).unwrap();
+            assert!(
+                delta.abs() <= 1e-8,
+                "{name}, step {step}, {point:?}: {delta} V"
+            );
+            max_voltage_delta = max_voltage_delta.max(delta.abs());
+        }
+        for (index, (actual, expected)) in actual.currents.iter().zip(expected.currents).enumerate()
+        {
+            if let (Some(actual), Some(expected)) = (actual, expected) {
+                let delta = actual - expected;
+                assert!(
+                    delta.abs() <= 1e-8,
+                    "{name}, step {step}, branch {index}: {delta} A"
+                );
+                max_current_delta = max_current_delta.max(delta.abs());
+            } else {
+                assert_eq!(*actual, expected, "{name}, step {step}, branch {index}");
+            }
+        }
+    }
+    println!(
+        "{name} validation: max ΔV={max_voltage_delta:.3e} V, max ΔI={max_current_delta:.3e} A"
+    );
+}
+
+fn analog_one_pole_workloads() {
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    for part in [Part::Capacitor, Part::Inductor] {
+        let capacitor = part == Part::Capacitor;
+        for stages in [1, 96, 384] {
+            let mut circuit = Circuit::analog_circuit();
+            let point = |stage| Point(stage * 80, 0);
+            let make = |part, stage| Node::new(Kind::Analog(part), point(stage), "");
+            circuit.nodes.push(make(Part::DcRail, 0));
+            for stage in 0..stages {
+                let mut resistor = make(Part::Resistor, stage);
+                resistor.analog.set_value(Part::Resistor, 100.0);
+                circuit.nodes.push(resistor);
+            }
+            let resistance = f64::from(stages) * 100.0;
+            let mut storage = make(part, stages);
+            let value = if capacitor {
+                resistance.recip()
+            } else {
+                resistance * 1e-6
+            };
+            storage.analog.set_value(part, value);
+            storage.analog.set_series_resistance(0.0);
+            circuit.nodes.push(storage);
+            circuit.nodes.push(make(Part::Ground, stages + 1));
+            let label = if capacitor { "rc" } else { "rl" };
+            for (method, suffix) in [
+                (Integration::Trapezoidal, "trap"),
+                (Integration::BackwardEuler, "be"),
+                (Integration::ExactRcRl, "exact"),
+            ] {
+                let mut settings = circuit.analog.unwrap();
+                settings.integration = method;
+                let name = format!("{label}-{stages}-{suffix}");
+                let setup = || Solver::new(black_box(&circuit), settings);
+                let mut solver = setup();
+                let mut max_error = 0.0_f64;
+                let equilibrium = if capacitor { 5.0 } else { 5.0 / resistance };
+                for step in 1..=64 {
                     assert!(
                         solver.advance(),
                         "{name}: {:?}",
                         solver.sample_with_flow(false).error
                     );
+                    let sample = solver.sample_with_flow(false);
+                    let actual = if capacitor {
+                        sample.voltage(point(stages)).unwrap()
+                    } else {
+                        sample.currents[stages as usize + 1].unwrap()
+                    };
+                    let expected =
+                        -equilibrium * (-f64::from(step) * settings.step() / 1e-6).exp_m1();
+                    max_error = max_error.max((actual - expected).abs());
                 }
-                let frame = solver.sample_with_flow(false);
-                assert!(frame.time > 0.0 && frame.error.is_none(), "{name}");
-                black_box(frame);
-                steps
-            },
-        );
+                if method == Integration::ExactRcRl {
+                    assert!(max_error <= equilibrium * 1e-10, "{name}: {max_error}");
+                }
+                let unit = if capacitor { "V" } else { "A" };
+                println!("{name} validation: max error {max_error:.3e} {unit}");
+                measure(&name, circuit.nodes.len(), setup, |solver| {
+                    for _ in 0..1024 {
+                        assert!(solver.advance());
+                    }
+                    black_box(solver.sample_with_flow(false));
+                    1024
+                });
+            }
+        }
     }
 }
 
@@ -698,7 +835,15 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--analog") {
-        analog_workloads();
+        analog_workloads(false);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-diode-reduction") {
+        analog_workloads(true);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-one-pole") {
+        analog_one_pole_workloads();
         return;
     }
     let workloads = [

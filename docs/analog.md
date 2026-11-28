@@ -41,6 +41,100 @@ Run `cargo bench --locked --bench execution -- --analog` to reproduce the analog
 | Summing amplifier | 0.81 | 0.86 |
 | Common-emitter amplifier | 2.06 | 2.12 |
 
+### Hybrid solver experiment
+
+The current solver already factors a linear circuit once per topology and
+skips recurring steps for static DC circuits. A single nonlinear device,
+however, makes Newton rebuild and refactor the entire matrix each iteration.
+The diode-loaded RC ladder fixtures have just one diode, so they exercise this
+cost directly.
+
+The experiment treats a diode or LED as a two-terminal load on the existing
+linear companion network. It factors the unloaded matrix once and saves the
+node-voltage and source-current response to a unit current at the diode port.
+Each step solves for the open-circuit voltage `V_th`, finds the
+loaded voltage from `v + R_th × I(v) = V_th`, and uses the
+saved response to recover the full circuit solution. A bracketed Newton solve
+uses the existing diode law, including its exponent cap. The closed-form
+[Lambert W solution](https://doi.org/10.1049/el:20000301) applies to an
+uncapped Shockley junction with a series resistance.
+
+The reduced path checks the full circuit residual using the current at the
+recovered diode voltage. It can correct the result with the same factorization
+and the rank-one change from the diode slope. It uses the existing Newton path
+if the open-port matrix is singular, the port has negative resistance, more
+than one nonlinear device is present, or the reduced step fails its checks.
+Switch events rebuild the factorization and carry over integration history.
+The experiment is selected by the benchmark and tests.
+
+Run `cargo bench --locked --bench execution -- --analog-diode-reduction` to
+time both solvers on the same fixtures. The median of nine runs on Apple
+silicon was as follows. Step time excludes setup and UI work.
+
+| Fixture | Full Newton (µs/step) | Reduced (µs/step) | Speedup |
+| --- | ---: | ---: | ---: |
+| Half-wave rectifier | 0.530 | 0.299 | 1.8× |
+| Diode-loaded RC ladder, 24 stages | 10.59 | 1.80 | 5.9× |
+| Diode-loaded RC ladder, 96 stages | 107.64 | 12.58 | 8.6× |
+| Diode-loaded RC ladder, 384 stages | 1,967.73 | 202.42 | 9.7× |
+
+The 384-stage fixture's setup increased from 0.37 ms to 1.06 ms. The
+benchmark compares the two solvers' terminal voltages and branch currents
+at every step before timing. The largest observed differences across these
+fixtures were 6.4 nV and 0.35 nA. Regression tests cover both integrators,
+forward and reverse bias, capacitor history across switch events, and
+fallback when the open-port matrix is singular or there are multiple
+junctions.
+
+A small set of nonlinear devices can use the same reduction with a coupled
+port system, preserving the existing time discretization.
+
+### Exact RC/RL integration
+
+Select **Solver → Exact RC/RL** for a passive resistive circuit with one
+capacitor or inductor and DC drive. Both storage models include their series
+resistance. The solver clamps the capacitor's internal voltage or the
+inductor's current during setup and solves two linear systems to recover
+terminal voltages, branch currents, and the scalar differential equation.
+Each integration step evaluates that equation and reconstructs the circuit
+solution from the cached response. It evaluates from the start of each
+constant-topology segment, so even increments below one floating-point unit
+at the current state accumulate. A switch event rebuilds the response and
+carries over the capacitor voltage or inductor current.
+
+At the default 5 µs step with a 1 µs time constant, the exact decay multiplier
+is about 0.0067. The trapezoidal multiplier is about −0.43 and produces
+alternating error. A zero-resistance inductor driven by an ideal DC source,
+or a capacitor driven by an ideal current source, can also have zero decay
+and a linear ramp. Periodic sources, additional storage elements, and
+singular clamped-port systems use trapezoidal integration.
+
+Run `cargo bench --locked --bench execution -- --analog-one-pole` to compare
+step times and errors against analytic waveforms. The fixtures use a 5 V DC
+source, one storage element, and 1 to 384 series resistors. All have a 1 µs
+time constant and step at 5 µs. These are median solver times over nine runs on
+Apple silicon, excluding setup and UI work.
+
+| Fixture | Trapezoidal (µs/step) | Backward Euler (µs/step) | Exact (µs/step) |
+| --- | ---: | ---: | ---: |
+| RC, 1 resistor | 0.093 | 0.093 | 0.029 |
+| RC, 96 resistors | 4.39 | 4.39 | 0.527 |
+| RC, 384 resistors | 45.76 | 45.94 | 2.15 |
+| RL, 1 resistor | 0.086 | 0.087 | 0.026 |
+| RL, 96 resistors | 4.37 | 4.39 | 0.529 |
+| RL, 384 resistors | 46.01 | 46.09 | 2.14 |
+
+Across the RC cases, the maximum capacitor-voltage errors in the first 64
+steps were 1.395 V for trapezoidal, 0.800 V for backward Euler, and 2.4 pV
+for exact stepping. Across the RL cases, the maximum inductor-current errors
+were 14.0 mA, 8.0 mA, and 0.014 fA, respectively. The 384-resistor exact setup
+took about 1 ms. Tests also cover series resistance, live switch events,
+changes smaller than one floating-point unit per step, and undamped ramps.
+
+Small linear RLC networks could extend this approach with a
+[precomputed state transition](https://www.olemartin.no/artikler/vanloan.pdf).
+Waveform sources would also require integrating their forcing over each step.
+
 ## Component library and example verification
 
 **File → Browse examples → Analog** groups 28 CircuitJS1 ports across fundamentals, filters, diodes and rectifiers, amplifiers, switches and power, bipolar transistors, and MOSFETs. Each port opens with relevant scope channels already connected. The original RC scope example is still available. The ports retain the reference connections, source timing, and the saved capacitor and inductor states where used. Long legacy terminals load as compact symbols joined to their original contacts by editable wires. The minimap and selection use the symbol body bounds. The app draws its own schematic symbols.
