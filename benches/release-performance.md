@@ -47,6 +47,26 @@ Full Scan delta propagation and gate evaluation. The analog profile showed
 point hashing and lookup inside scope recording, alongside Newton
 factorization, convergence, and allocation work.
 
+## Profile-guided scope optimization
+
+The paired run compared `b3ff98e` with only the analog probe change from
+`81cf1a435cd8` applied. Three alternating pairs ran nine measured samples
+per fixture. Probe points now resolve when the trace channels or circuit
+topology change, and untraced runs skip the trace cache entirely.
+
+| Fixture | Before | After | Time change |
+| --- | ---: | ---: | ---: |
+| DC source, trace | 62.3 ns | 52.2 ns | −16.2% |
+| DC resistor, trace | 70.3 ns | 60.3 ns | −14.2% |
+| DC source, scope snapshots | 96.9 ns | 86.2 ns | −11.0% |
+| AC source, trace | 62.9 ns | 59.3 ns | −5.7% |
+| Inverting amplifier, scope snapshots | 633.2 ns | 620.7 ns | −2.0% |
+
+All 20 raw fixture medians improved in this run. The paced worker
+measurements remained within 0.1% of the pre-change rates.
+
+## Reproduce the release comparisons
+
 ```sh
 python3 benches/compare.py --offline --baseline 0ec0866745ef --candidate 7c70310be00c \
   --suite digital --suite analog-speed --suite analog-newton --json

@@ -67,6 +67,7 @@ JSON report records both commit IDs and each round's timing range so a later
 review can distinguish a change from measurement noise. Lower ns/update and
 higher steps/s are faster. A paced worker may stay near its configured target
 even when the raw solver gets faster.
+[Measured release checkpoints](../benches/release-performance.md)
 
 ## Source layout
 
