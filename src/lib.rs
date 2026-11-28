@@ -20,6 +20,7 @@ macro_rules! internal {
     };
 }
 
+mod atomic_file;
 pub mod snapshot;
 pub mod workbench;
 

@@ -1,10 +1,11 @@
 //! Versioned model libraries. Circuit components keep effective model settings of their own.
 use crate::analog::{op_amp as op, semiconductor as sc};
+use crate::atomic_file::{self, Operation, Publish, parent_directory};
 use serde_json::{Map, Value, json};
 use std::collections::{HashSet, hash_map::RandomState};
 use std::fs::{self, OpenOptions};
 use std::hash::BuildHasher;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::{error::Error, fmt};
@@ -594,9 +595,7 @@ impl Catalog {
         Self::load(Some(directory.clone())).check_import(&library)?;
         let path = directory.join(format!("library-{:08x}.json", nonce()));
         let bytes = library.write();
-        let file = stage_file(directory, &bytes)?;
-        file.persist_noclobber(&path)
-            .map_err(|error| LibraryError::io("Save library", &path, error.error))?;
+        write_file(&path, &bytes, Publish::Create)?;
         let index = BUILTIN.len() + self.user.len();
         self.user.push(UserLibrary {
             library,
@@ -653,7 +652,7 @@ impl Catalog {
             });
         }
         let bytes = next.write();
-        write_file(&file.path, &bytes)?;
+        write_file(&file.path, &bytes, Publish::Replace)?;
         let file = &mut self.user[user];
         file.bytes = bytes;
         file.library = next;
@@ -673,7 +672,7 @@ impl Catalog {
         {
             return Err("Choose an export location outside the Model Libraries folder.".into());
         }
-        write_file(path, &library.write())
+        write_file(path, &library.write(), Publish::Replace)
     }
 }
 
@@ -690,12 +689,6 @@ fn read_file(path: &Path) -> Result<Vec<u8>, LibraryError> {
     Ok(bytes)
 }
 
-fn parent_directory(path: &Path) -> &Path {
-    path.parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-}
-
 fn lock_directory(directory: &Path) -> Result<fs::File, LibraryError> {
     let path = directory.join(".logicraft-model-library.lock");
     let lock = OpenOptions::new()
@@ -710,23 +703,19 @@ fn lock_directory(directory: &Path) -> Result<fs::File, LibraryError> {
     Ok(lock)
 }
 
-fn stage_file(directory: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, LibraryError> {
+fn write_file(path: &Path, bytes: &[u8], publish: Publish) -> Result<(), LibraryError> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("The library exceeds 8 MiB.".into());
     }
-    let mut file = tempfile::NamedTempFile::new_in(directory)
-        .map_err(|error| LibraryError::io("Create temporary file in", directory, error))?;
-    file.write_all(bytes)
-        .and_then(|()| file.as_file().sync_all())
-        .map_err(|error| LibraryError::io("Write temporary file", file.path(), error))?;
-    Ok(file)
-}
-
-fn write_file(path: &Path, bytes: &[u8]) -> Result<(), LibraryError> {
-    stage_file(parent_directory(path), bytes)?
-        .persist(path)
-        .map(|_| ())
-        .map_err(|error| LibraryError::io("Save library", path, error.error))
+    atomic_file::write(path, bytes, publish).map_err(|error| LibraryError::Io {
+        action: match error.operation {
+            Operation::CreateTemporary => "Create temporary file in",
+            Operation::WriteTemporary => "Write temporary file",
+            Operation::Publish => "Save library",
+        },
+        path: error.path,
+        source: error.source,
+    })
 }
 
 fn nonce() -> u32 {

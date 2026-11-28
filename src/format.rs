@@ -1,6 +1,7 @@
 //! Native `.logicraft` documents: one JSON encoding for digital and analog
 //! circuits. `docs/file-format.md` is the reference for the schema.
 use crate::analog::{Integration, Part as AnalogPart, Settings as AnalogSettings};
+use crate::atomic_file::{self, Publish};
 use crate::bus::Splitter;
 use crate::circuit::{
     BUTTON_CYCLES, ButtonMode, Circuit, Kind, MAX_DELAY_CYCLES, MAX_RECTANGLE_STROKE,
@@ -19,7 +20,7 @@ use serde_json::{Map, Value};
 use std::{
     collections::HashMap,
     fmt::Write as _,
-    io::{Read as _, Write as _},
+    io::Read as _,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
 };
@@ -192,10 +193,7 @@ impl Circuit {
 
     /// Saves the native document, replacing `path` atomically.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let directory = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+        let directory = atomic_file::parent_directory(path);
         let canonical_directory = directory.canonicalize().ok();
         let target = path.canonicalize().ok().or_else(|| {
             canonical_directory
@@ -218,14 +216,8 @@ impl Circuit {
                 canonical_directory: canonical_directory.as_deref(),
             },
         );
-        let result = (|| {
-            let mut temp = tempfile::NamedTempFile::new_in(directory)?;
-            temp.write_all(text.as_bytes())?;
-            temp.as_file().sync_all()?;
-            temp.persist(path).map_err(|e| e.error)?;
-            Ok::<_, std::io::Error>(())
-        })();
-        result.map_err(|e| e.to_string())
+        atomic_file::write(path, text.as_bytes(), Publish::Replace)
+            .map_err(|error| error.source.to_string())
     }
 }
 
