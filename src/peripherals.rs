@@ -45,6 +45,7 @@ fn deadline_reached(deadline: Option<f64>, now: f64) -> bool {
 pub struct Peripherals {
     ports: Vec<Port>,
     tones: Vec<(usize, Tone)>,
+    network_input: Vec<u8>,
 }
 
 impl Peripherals {
@@ -92,7 +93,11 @@ impl Peripherals {
             .tone_keypads()
             .map(|index| (index, Tone::default()))
             .collect();
-        let mut rack = Self { ports, tones };
+        let mut rack = Self {
+            ports,
+            tones,
+            network_input: previous.network_input,
+        };
         rack.observe(sim, 0.0);
         rack
     }
@@ -206,14 +211,13 @@ impl Peripherals {
 
     pub fn poll_network(&mut self, sim: &mut Simulator) -> bool {
         let mut changed = false;
-        let mut data = Vec::new();
         for port in &mut self.ports {
             if let Some(telnet) = &mut port.telnet {
-                data.clear();
-                telnet.poll(&mut data);
+                self.network_input.clear();
+                telnet.poll(&mut self.network_input);
                 changed |= sim.terminal_status(port.key, telnet.status());
-                if !data.is_empty() && port.transmit_format.is_some() {
-                    changed |= port.enqueue(sim, &data);
+                if !self.network_input.is_empty() && port.transmit_format.is_some() {
+                    changed |= port.enqueue(sim, &self.network_input);
                 }
             }
         }
