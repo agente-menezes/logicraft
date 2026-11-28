@@ -6,6 +6,43 @@ The current baseline is the `release` branch at `482bca089a7e`
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
 
+## Live digital trace history
+
+Revision `512095a3b9a2` keeps the live samples in a flat ring and resolves
+channel targets when the runtime builds or edits the circuit. A published
+snapshot copies at most two signal spans. The probe filled the ring to
+2,048 rows, checked wrapped rows and timestamps, and measured recording
+separately from snapshot construction. Each build ran four times in varied
+order. A three-second macOS stack sample of repeated four-channel snapshots
+on `e11798e` showed most samples in `Engine::frame`, including the memory
+copies from the live rows into the published buffer.
+
+| Digital trace workload | Alpha 2 | `e11798e` | Flat ring and resolved channels |
+| --- | ---: | ---: | ---: |
+| Record one row, 4 channels | 17.22 ns | 17.49 ns | 11.61 ns |
+| Construct snapshot, 4 channels | 43.04 µs | 7.75 µs | 3.76 µs |
+| Record one row, 64 channels | 156.80 ns | 158.18 ns | 121.53 ns |
+| Construct snapshot, 64 channels | 141.80 µs | 64.21 µs | 59.19 µs |
+
+Changing the history storage alone increased recording time in the
+64-channel fixture. Resolving channel targets once lowered that median by
+23.2% from `e11798e`. The 64-channel snapshot medians differed by 7.8%,
+with overlapping ranges in all four rounds against `e11798e`.
+
+The full release comparison ran two alternating rounds of the 30 digital,
+10 application, 23 analog speed, and six Newton fixtures. Canvas scene
+construction took 66.5% less time than Alpha 2, nested edit rebuilds took
+16.6% less, and the 16,384-word RAM patch took 87.7% less. Deep dense
+Combinational Plan was 33.9% faster. Its untraced 6502 fixture had the
+largest slower digital median at +9.2%, with overlapping ranges in one
+round. In eight focused reruns, planned untraced 6502 took 214.05 ns on
+Alpha 2, 224.20 ns on `e11798e`, and 223.90 ns on the new build. All four
+focused 6502 medians stayed within 1.5% of `e11798e`, with overlapping
+ranges in every round. The largest analog speed and Newton increases were +3.2% for the
+traced DC source and +2.2% for the reduced 24-device MOS/Zener ladder, both
+with overlapping ranges in both rounds. Both paced analog workers stayed
+above 198,000 steps/s in every round on the new build.
+
 ## Buffered analysis exports
 
 Revision `8cb2de6cc258` writes CSV and VCD after the destination is chosen,
