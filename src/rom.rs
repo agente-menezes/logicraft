@@ -1,4 +1,5 @@
 use std::fmt::Write;
+use std::ops::Range;
 
 pub const MAX_ADDRESS_BITS: u8 = 24;
 pub(crate) const CAPACITY: u32 = 1 << MAX_ADDRESS_BITS;
@@ -44,20 +45,31 @@ impl RomImage {
     }
 
     fn copy_range(&self, target: &mut Self, start: u32, end: u32) -> Result<(), &'static str> {
-        let mut address = start;
-        let first = self.runs.partition_point(|&(end, _)| end <= address);
-        for &(stop, word) in &self.runs[first..] {
-            if address >= end {
-                break;
-            }
-            let stop = stop.min(end);
-            target.push(stop - address, word)?;
-            address = stop;
-        }
-        if address < end {
-            target.push(end - address, 0)?;
+        for (count, word) in self.runs_in(start..end) {
+            target.push(count, word)?;
         }
         Ok(())
+    }
+
+    fn runs_in(&self, range: Range<u32>) -> impl Iterator<Item = (u32, u64)> + '_ {
+        let mut address = range.start;
+        let first = self.runs.partition_point(|&(end, _)| end <= address);
+        let mut runs = self.runs[first..].iter().copied();
+        std::iter::from_fn(move || {
+            if address >= range.end {
+                return None;
+            }
+            let (stop, word) = runs.next().unwrap_or((range.end, 0));
+            let stop = stop.min(range.end);
+            let count = stop - address;
+            address = stop;
+            Some((count, word))
+        })
+    }
+
+    pub(crate) fn words_in(&self, range: Range<u32>) -> impl Iterator<Item = u64> + '_ {
+        self.runs_in(range)
+            .flat_map(|(count, word)| std::iter::repeat_n(word, count as usize))
     }
 
     pub fn from_text(text: &str) -> Result<Self, &'static str> {
@@ -144,7 +156,7 @@ impl RomImage {
 pub fn export_words(
     mut output: impl std::io::Write,
     width: u8,
-    addresses: std::ops::Range<usize>,
+    addresses: Range<usize>,
     mut read: impl FnMut(usize) -> Option<u64>,
 ) -> std::io::Result<()> {
     for address in addresses {
@@ -158,4 +170,25 @@ pub fn export_words(
         }
     }
     output.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequential_ranges_clip_runs_and_include_uninitialized_words() {
+        let image = RomImage::from_text("3*12,2*34,56").unwrap();
+        assert_eq!(
+            image.words_in(2..8).collect::<Vec<_>>(),
+            [0x12, 0x34, 0x34, 0x56, 0, 0]
+        );
+        assert_eq!(image.words_in(7..9).collect::<Vec<_>>(), [0, 0]);
+        assert_eq!(image.words_in(3..3).count(), 0);
+        let patch = RomImage::from_text("2*ff").unwrap();
+        assert_eq!(
+            image.patched(7, &patch).unwrap().to_text(),
+            "3*12,2*34,56,0,2*ff"
+        );
+    }
 }

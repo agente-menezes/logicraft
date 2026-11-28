@@ -2,6 +2,7 @@ use super::{BG, BLUE, BORDER, DIM, MINT, MINT_BG, MUTED, ORANGE, SURFACE, TEXT, 
 use crate::atomic_file::{self, Operation, Publish};
 use crate::bounded_file;
 use crate::circuit::{Kind, Node, Signal, mask};
+use crate::rom::{RomImage, export_words};
 use crate::sim::RegisterWords;
 use eframe::egui::{
     self, Align2, Context, Key, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
@@ -55,6 +56,28 @@ impl Memory<'_> {
 
     fn last_write(&self) -> Option<usize> {
         self.ram.and_then(|words| words.last_write)
+    }
+
+    fn export(
+        &self,
+        output: impl std::io::Write,
+        range: std::ops::Range<usize>,
+    ) -> std::io::Result<()> {
+        let width = self.node.bits;
+        if self.node.kind.read_only_memory() {
+            let empty = RomImage::default();
+            let image = self.node.rom.as_deref().unwrap_or(&empty);
+            let mut words = image.words_in(range.start as u32..range.end as u32);
+            let mask = mask(width);
+            export_words(output, width, range, |_| {
+                words.next().map(|word| word & mask)
+            })
+        } else {
+            export_words(output, width, range, |address| match self.read(address) {
+                Signal::Bits(word, _) => Some(word),
+                _ => None,
+            })
+        }
     }
 }
 
@@ -249,14 +272,9 @@ impl Viewer {
                         .save_file()
                 {
                     let result = atomic_file::write_with(&path, Publish::Replace, |output| {
-                        crate::rom::export_words(
+                        memory.export(
                             std::io::BufWriter::new(output),
-                            memory.node.bits,
                             self.selected..self.selected + self.export_count,
-                            |address| match memory.read(address) {
-                                Signal::Bits(word, _) => Some(word),
-                                _ => None,
-                            },
                         )
                     });
                     self.error = result.err().map(|error| match error.operation {
