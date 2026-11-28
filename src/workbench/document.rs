@@ -31,8 +31,7 @@ impl Workbench {
         self.release_control();
         self.set_analysis_mode(None);
         if self.circuit.analog.is_some() != circuit.analog.is_some() {
-            self.search.clear();
-            self.library = Library::All;
+            self.component_library.reset_filter();
         }
         self.simulation_settings = simulation_settings::Panel::default();
         self.circuit = circuit;
