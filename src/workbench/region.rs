@@ -352,16 +352,15 @@ impl Motion {
                 .range(range.clone())
                 .any(|&point| wire.contains(point) && !fixed_pins.contains(&point))
             {
-                let contacts: BTreeSet<_> = moving
+                let mut points: Vec<_> = moving
                     .range(range.clone())
                     .chain(fixed.range(range))
                     .copied()
                     .filter(|&point| wire.contains(point))
-                    .collect();
-                let mut points: Vec<_> = contacts
-                    .into_iter()
                     .map(|point| (point, moves(point)))
                     .collect();
+                points.sort_unstable_by_key(|&(point, _)| point);
+                points.dedup_by_key(|(point, _)| *point);
                 if wire.0 > wire.1 {
                     points.reverse();
                 }
@@ -422,7 +421,9 @@ impl Motion {
             }
         }
         let mut selected_wires = Vec::with_capacity(region.wires.len());
-        for (index, wire) in std::mem::take(&mut circuit.wires).into_iter().enumerate() {
+        let original_wires = std::mem::take(&mut circuit.wires);
+        circuit.wires.reserve(original_wires.len());
+        for (index, wire) in original_wires.into_iter().enumerate() {
             if region.contains(Selected::Wire(index)) {
                 selected_wires.push(circuit.wires.len());
             }
