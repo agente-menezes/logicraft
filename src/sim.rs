@@ -348,6 +348,43 @@ pub struct SignalView {
     root_nodes: Option<Vec<usize>>,
 }
 
+pub(crate) struct NetReading<'a> {
+    view: &'a SignalView,
+    pub(crate) index: usize,
+}
+
+impl NetReading<'_> {
+    pub(crate) fn signal(&self) -> Signal {
+        self.view.nets[self.index]
+    }
+
+    pub(crate) fn width(&self) -> Option<u8> {
+        let widths = self.view.connections.width_masks[self.index];
+        widths
+            .is_power_of_two()
+            .then(|| (widths.trailing_zeros() + 1) as u8)
+    }
+
+    pub(crate) fn widths(&self) -> impl Iterator<Item = u8> {
+        let mut widths = self.view.connections.width_masks[self.index];
+        std::iter::from_fn(move || {
+            if widths == 0 {
+                return None;
+            }
+            let width = widths.trailing_zeros() + 1;
+            widths &= widths - 1;
+            Some(width as u8)
+        })
+    }
+
+    pub(crate) fn issue(&self) -> Option<&'static str> {
+        self.view.connections.bias(self.index).issue().or_else(|| {
+            (self.signal() == Signal::Conflict)
+                .then_some("Connected or upstream outputs drive different values.")
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct TerminalView {
     pub screen: Arc<Screen>,
@@ -2041,8 +2078,8 @@ impl SignalView {
     }
 
     pub fn scoped_at(&self, scope: usize, point: Point) -> Signal {
-        self.scoped_net(scope, point)
-            .map_or(Signal::Z, |net| self.nets[net])
+        self.read_net(scope, point)
+            .map_or(Signal::Z, |net| net.signal())
     }
 
     pub fn width_at(&self, point: Point) -> Option<u8> {
@@ -2050,22 +2087,18 @@ impl SignalView {
     }
 
     pub fn scoped_width(&self, scope: usize, point: Point) -> Option<u8> {
-        let net = self.scoped_net(scope, point)?;
-        let widths = self.connections.width_masks[net];
-        widths
-            .is_power_of_two()
-            .then(|| (widths.trailing_zeros() + 1) as u8)
-    }
-
-    pub fn scoped_widths(&self, scope: usize, point: Point) -> impl Iterator<Item = u8> {
-        let widths = self
-            .scoped_net(scope, point)
-            .map_or(0, |net| self.connections.width_masks[net]);
-        (1..=64).filter(move |width| widths & (1 << (width - 1)) != 0)
+        self.read_net(scope, point)?.width()
     }
 
     pub fn scoped_net(&self, scope: usize, point: Point) -> Option<usize> {
         self.connections.points.get(&(scope, point)).copied()
+    }
+
+    pub(crate) fn read_net(&self, scope: usize, point: Point) -> Option<NetReading<'_>> {
+        Some(NetReading {
+            view: self,
+            index: self.scoped_net(scope, point)?,
+        })
     }
 
     pub fn visible_conflict_points(&self) -> Vec<Point> {
@@ -2093,11 +2126,7 @@ impl SignalView {
     }
 
     pub fn scoped_issue(&self, scope: usize, point: Point) -> Option<&'static str> {
-        let net = self.scoped_net(scope, point)?;
-        self.connections.bias(net).issue().or_else(|| {
-            (self.nets[net] == Signal::Conflict)
-                .then_some("Connected or upstream outputs drive different values.")
-        })
+        self.read_net(scope, point)?.issue()
     }
 
     pub fn read_node(&self, index: usize, node: &Node) -> Signal {

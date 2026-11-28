@@ -605,16 +605,15 @@ impl Workbench {
             }
             return;
         }
-        let signals = &self.sample.signals;
-        let Some(scope) = self
+        let Some(net) = self
             .view_scope()
-            .filter(|&scope| signals.scoped_net(scope, point).is_some())
+            .and_then(|scope| self.sample.signals.read_net(scope, point))
         else {
             ui.strong("Wire · Width unavailable");
             text(ui, "No simulation data for this wire.", 12.0, MUTED);
             return;
         };
-        let mut widths = signals.scoped_widths(scope, point);
+        let mut widths = net.widths();
         let first = widths.next();
         if let Some(second) = widths.next() {
             ui.strong("Wire · Width mismatch");
@@ -640,7 +639,7 @@ impl Workbench {
             ui.strong("Wire · Width unknown");
             text(ui, "No connected pin specifies a width.", 12.0, MUTED);
         }
-        let signal = signals.scoped_at(scope, point);
+        let signal = net.signal();
         match signal {
             Signal::Bits(value, 1) => {
                 text(
@@ -676,7 +675,7 @@ impl Workbench {
             Signal::Unknown => text(ui, "Unknown (X)", 13.0, signal_color(signal)),
             Signal::Conflict => text(ui, "Conflicting signal", 13.0, signal_color(signal)),
         }
-        if let Some(issue) = signals.scoped_issue(scope, point) {
+        if let Some(issue) = net.issue() {
             text(ui, issue, 12.0, ORANGE);
         }
     }

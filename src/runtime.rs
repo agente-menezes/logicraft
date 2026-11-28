@@ -642,15 +642,18 @@ impl Engine {
                     self.sim.scope(&instance)
                 };
                 if let Some(scope) = scope
-                    && let Some(net) = self.sim.scoped_net(scope, point)
+                    && let Some(net) = self.sim.read_net(scope, point)
                     && self.timing.len() < timing_indices(&self.circuit).count() + 128
                 {
-                    let target = TraceTarget::Net { scope, net };
+                    let target = TraceTarget::Net {
+                        scope,
+                        net: net.index,
+                    };
                     if !self.timing.iter().any(|channel| channel.target == target) {
                         Arc::make_mut(&mut self.timing).push(TraceChannel {
                             target,
                             label,
-                            bits: self.sim.scoped_width(scope, point).unwrap_or(1),
+                            bits: net.width().unwrap_or(1),
                             format: NumberFormat::Automatic,
                         });
                         self.reset_trace(now);
