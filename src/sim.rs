@@ -858,6 +858,17 @@ impl Simulator {
         self.view.sources[index] = value;
     }
 
+    fn runtime_index(&self, key: ScopedNode) -> Option<usize> {
+        let (scope, node) = key;
+        let start = if scope == 0 {
+            0
+        } else {
+            *self.scope_starts.get(scope - 1)?
+        };
+        let index = start.checked_add(node)?;
+        (self.nodes.get(index)?.scoped_index() == key).then_some(index)
+    }
+
     pub fn trace_cpu(&mut self, target: Option<(Vec<usize>, usize)>) {
         self.instructions = target.and_then(|(instance, node)| {
             let scope = if instance.is_empty() {
@@ -865,10 +876,9 @@ impl Simulator {
             } else {
                 self.scope(&instance)?
             };
-            let index = self.nodes.iter().position(|entry| {
-                entry.node.kind == Kind::Mos6502 && entry.scoped_index() == (scope, node)
-            })?;
-            Some((index, InstructionTrace::default()))
+            let index = self.runtime_index((scope, node))?;
+            (self.nodes[index].node.kind == Kind::Mos6502)
+                .then(|| (index, InstructionTrace::default()))
         });
     }
 
@@ -884,14 +894,10 @@ impl Simulator {
         image: &crate::rom::RomImage,
     ) {
         let key = (scope, node);
-        let Some((index, entry)) = self
-            .nodes
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| entry.scoped_index() == key)
-        else {
+        let Some(index) = self.runtime_index(key) else {
             return;
         };
+        let entry = &self.nodes[index];
         if !image.fits(start, 1 << entry.node.address_bits, mask(entry.node.bits)) {
             return;
         }

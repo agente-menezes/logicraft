@@ -2496,6 +2496,48 @@ fn memory_images_patch_ranges_and_update_live_banks_across_kernels() {
 }
 
 #[test]
+fn ram_and_cpu_commands_respect_subcircuit_scope_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Storage.logicraft");
+    let mut ram = Node::new(Kind::Sram, Point(0, 0), "RAM");
+    ram.address_bits = 4;
+    ram.bits = 8;
+    let mut child = Circuit::default();
+    child.nodes.extend([
+        ram,
+        Node::new(Kind::Mos6502, Point(200, 0), "CPU"),
+        Node::new(Kind::Input, Point(0, 200), "Input"),
+    ]);
+    child.save(&path).unwrap();
+    let module = import::module(&path).unwrap();
+    let mut parent = Circuit::default();
+    parent.nodes.extend([
+        subcircuit::component(module.clone(), Point(0, 0)),
+        subcircuit::component(module, Point(300, 0)),
+    ]);
+    let mut sim = Simulator::new(&parent);
+    let first = sim.scope(&[0]).unwrap();
+    let second = sim.scope(&[1]).unwrap();
+    let bytes = rom::RomImage::from_bytes(&[0x6d]).unwrap();
+    sim.patch_ram(first, 0, 1, &bytes);
+    sim.patch_ram(first, child.nodes.len(), 1, &bytes);
+    sim.patch_ram(second, usize::MAX, 1, &bytes);
+    assert_eq!(
+        sim.register_words(first, 0).unwrap().get(1),
+        Signal::Bits(0x6d, 8)
+    );
+    assert_eq!(
+        sim.register_words(second, 0).unwrap().get(1),
+        Signal::Bits(0, 8)
+    );
+
+    sim.trace_cpu(Some((vec![1], 1)));
+    assert!(sim.instructions().is_some());
+    sim.trace_cpu(Some((vec![0], child.nodes.len() + 1)));
+    assert!(sim.instructions().is_none());
+}
+
+#[test]
 fn boxed_pin_layouts_preserve_pin_identity_and_keep_chip_and_symbol_geometry() {
     use circuit::{GRID, PinLayout};
 
