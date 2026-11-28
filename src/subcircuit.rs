@@ -225,25 +225,8 @@ pub fn component(module: Arc<Module>, position: Point) -> Node {
     node
 }
 
+#[cfg(any(test, feature = "internals"))]
 pub fn reference_from(directory: &Path, target: &Path) -> String {
-    let Some(directory) = directory.canonicalize().ok() else {
-        return target.to_string_lossy().into_owned();
-    };
-    let mut from = directory.components().peekable();
-    let mut to = target.components().peekable();
-    let mut shared = false;
-    while from.peek().is_some() && from.peek() == to.peek() {
-        shared = true;
-        from.next();
-        to.next();
-    }
-    if !shared {
-        return target.to_string_lossy().into_owned();
-    }
-    let mut relative = PathBuf::new();
-    for _ in from {
-        relative.push("..");
-    }
-    relative.extend(to.map(|component| component.as_os_str()));
-    relative.to_string_lossy().replace('\\', "/")
+    let directory = directory.canonicalize().ok();
+    crate::format::paths::relative_reference(directory.as_deref(), target)
 }

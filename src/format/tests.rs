@@ -47,7 +47,7 @@ fn kind_identifiers_are_unique_and_pinned() {
 /// Every property of every kind at its default, one kind per line.
 fn explicit_defaults() -> Vec<String> {
     let mut writer = Writer {
-        directory: None,
+        destination: paths::Destination::Memory,
         explicit: true,
         definitions: Vec::new(),
     };
@@ -395,6 +395,50 @@ fn external_files_resolve_relative_to_the_referring_file_and_detect_cycles() {
     .unwrap();
     let cyclic = Circuit::load(&top_path).unwrap();
     assert_eq!(cyclic.unsupported(), 1);
+}
+
+#[test]
+fn native_and_digital_sd_images_resolve_from_the_document_directory() {
+    let folder = tempfile::tempdir().unwrap();
+    let directory = folder.path().canonicalize().unwrap();
+    let native = directory.join("Cards.logicraft");
+    std::fs::write(
+        &native,
+        document(
+            r#""components":[
+                {"kind":"sdCard","at":[0,0],"sdImage":"storage/card.img"},
+                {"kind":"sdCard","at":[80,0],"sdImage":""}
+            ]"#,
+        ),
+    )
+    .unwrap();
+    let digital = directory.join("Cards.dig");
+    std::fs::write(
+        &digital,
+        r#"<circuit><visualElements>
+            <visualElement><elementName>LogicraftSdCard</elementName><elementAttributes>
+                <entry><string>logicraftSdImage</string><string>storage/card.img</string></entry>
+            </elementAttributes><pos x="0" y="0"/></visualElement>
+            <visualElement><elementName>LogicraftSdCard</elementName><elementAttributes>
+                <entry><string>logicraftSdImage</string><string></string></entry>
+            </elementAttributes><pos x="80" y="0"/></visualElement>
+        </visualElements></circuit>"#,
+    )
+    .unwrap();
+    for file in [native, digital] {
+        let circuit = crate::import::open(&file).unwrap().circuit;
+        assert_eq!(
+            circuit.nodes[0].sd_card.image,
+            directory.join("storage/card.img").to_string_lossy()
+        );
+        assert!(circuit.nodes[1].sd_card.image.is_empty());
+
+        let saved = directory.join("Saved.logicraft");
+        circuit.save(&saved).unwrap();
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert!(text.contains(r#""sdImage": "storage/card.img""#), "{text}");
+        assert_eq!(Circuit::load(&saved).unwrap(), circuit);
+    }
 }
 
 #[test]

@@ -8,7 +8,7 @@ use crate::circuit::{
     MAX_RECTANGLE_STROKE, MAX_SELECTOR_BITS, Node, NumberFormat, PinLayout, Point, RECTANGLE_SIZE,
     SPEAKER_BUFFER_MS, ShiftMode, Symbol, SymbolLayout, Wire, number, parse_rgba,
 };
-use crate::format::Source;
+use crate::format::{Source, paths};
 use crate::keypad::KeypadMode;
 use crate::matrix::{MAX_MATRIX_SIZE, MatrixProtocol, MatrixSettings};
 use crate::package::{MAX_PACKAGE_PINS, parse_pin_spacing};
@@ -881,26 +881,27 @@ impl Loader {
     }
 
     fn resolve(&mut self, parent: &Path, reference: &str) -> Option<PathBuf> {
-        let normalized = reference.replace('\\', "/");
-        let candidate = parent.join(&normalized);
+        let normalized = paths::normalize_reference(reference);
+        let normalized: &str = normalized.as_ref();
+        let candidate = parent.join(normalized);
         if candidate.is_file() {
             return Some(candidate);
         }
         // A bare filename can refer to a circuit in a subfolder of the top file's library.
-        if Path::new(&normalized).components().count() != 1 {
+        if Path::new(normalized).components().count() != 1 {
             return None;
         }
         if let Some(path) = self
             .files_by_name
             .get_or_insert_with(|| index_files(&self.library))
-            .get(&normalized)
+            .get(normalized)
         {
             return path.clone();
         }
         let library = self.installed_library.as_ref()?;
         self.installed_files
             .get_or_insert_with(|| index_files(library))
-            .get(&normalized)
+            .get(normalized)
             .and_then(Clone::clone)
     }
 
@@ -924,11 +925,9 @@ impl Loader {
         self.report.merge(report);
         let parent = canonical.parent().unwrap_or(Path::new("."));
         for node in &mut circuit.nodes {
-            if node.kind == Kind::SdCard && !node.sd_card.image.is_empty() {
-                let image = Path::new(&node.sd_card.image);
-                if image.is_relative() {
-                    node.sd_card.image = parent.join(image).to_string_lossy().into_owned();
-                }
+            if node.kind == Kind::SdCard {
+                node.sd_card.image =
+                    paths::resolve_image(Some(parent), std::mem::take(&mut node.sd_card.image));
             }
             if node.kind != Kind::Subcircuit || node.module.is_some() {
                 continue;

@@ -23,7 +23,7 @@ fn rgba(color: [u8; 4]) -> Value {
 
 /// Embedded definitions gathered while a document is written.
 pub(super) struct Writer<'a> {
-    pub(super) directory: Option<&'a Path>,
+    pub(super) destination: paths::Destination<'a>,
     /// Writes every property, including those at their default.
     pub(super) explicit: bool,
     pub(super) definitions: Vec<(String, Arc<Module>)>,
@@ -149,12 +149,7 @@ impl Writer<'_> {
                     object.push(("definition", self.definition(module, original_id).into()));
                 }
                 Some(module) => {
-                    let reference = match self.directory {
-                        Some(directory) => {
-                            crate::subcircuit::reference_from(directory, &module.path)
-                        }
-                        None => original_id.clone(),
-                    };
+                    let reference = self.destination.module_reference(original_id, &module.path);
                     object.push(("file", reference.into()));
                 }
                 None => object.push(("file", original_id.clone().into())),
@@ -404,16 +399,7 @@ impl Writer<'_> {
             object.push(("ram", image.to_text().into()));
         }
         if !sd_card.image.is_empty() {
-            let image = self
-                .directory
-                .and_then(|directory| directory.canonicalize().ok())
-                .and_then(|directory| {
-                    Path::new(&sd_card.image)
-                        .strip_prefix(directory)
-                        .ok()
-                        .map(|relative| relative.to_string_lossy().replace('\\', "/"))
-                })
-                .unwrap_or_else(|| sd_card.image.clone());
+            let image = self.destination.image_reference(&sd_card.image);
             object.push(("sdImage", image.into()));
         }
         put!("sdSizeMiB", sd_card.size_mib, default.sd_card.size_mib);
@@ -570,9 +556,9 @@ fn write_body(out: &mut String, body: Body, indent: &str, trailing: bool) {
     out.push_str(if trailing { ",\n" } else { "\n" });
 }
 
-pub(super) fn write_document(circuit: &Circuit, directory: Option<&Path>) -> String {
+pub(super) fn write_document(circuit: &Circuit, destination: paths::Destination<'_>) -> String {
     let mut writer = Writer {
-        directory,
+        destination,
         explicit: false,
         definitions: Vec::new(),
     };

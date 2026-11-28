@@ -247,7 +247,7 @@ impl Scope<'_> {
         let missing = || format!("Could not find subcircuit {reference}.");
         let directory = self.directory.clone().ok_or_else(missing)?;
         let path = directory
-            .join(reference.replace('\\', "/"))
+            .join(paths::normalize_reference(reference).as_ref())
             .canonicalize()
             .map_err(|_| missing())?;
         if let Some(result) = self.files.cache.get(&path) {
@@ -669,12 +669,7 @@ impl Scope<'_> {
             }
         }
         if let Some(image) = members.text("sdImage")? {
-            node.sd_card.image = match &self.directory {
-                Some(directory) if Path::new(&image).is_relative() => {
-                    directory.join(&image).to_string_lossy().into_owned()
-                }
-                _ => image,
-            };
+            node.sd_card.image = paths::resolve_image(self.directory.as_deref(), image);
         }
         number!("sdSizeMiB", node.sd_card.size_mib, 1u32, MAX_SIZE_MIB);
         if let Some(Point(width, height)) = members.point("dimensions")? {

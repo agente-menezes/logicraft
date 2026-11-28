@@ -175,7 +175,7 @@ impl Circuit {
     /// The native document for this circuit. External subcircuit references
     /// keep the text they were loaded with.
     pub fn to_json(&self) -> String {
-        write_document(self, None)
+        write_document(self, paths::Destination::Memory)
     }
 
     /// Reads a native document. References to other files stay unresolved.
@@ -196,10 +196,10 @@ impl Circuit {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        let canonical_directory = directory.canonicalize().ok();
         let target = path.canonicalize().ok().or_else(|| {
-            directory
-                .canonicalize()
-                .ok()
+            canonical_directory
+                .as_ref()
                 .zip(path.file_name())
                 .map(|(dir, name)| dir.join(name))
         });
@@ -212,7 +212,12 @@ impl Circuit {
         {
             return Err("Saving here would make a subcircuit reference itself.".into());
         }
-        let text = write_document(self, Some(directory));
+        let text = write_document(
+            self,
+            paths::Destination::File {
+                canonical_directory: canonical_directory.as_deref(),
+            },
+        );
         let result = (|| {
             let mut temp = tempfile::NamedTempFile::new_in(directory)?;
             temp.write_all(text.as_bytes())?;
@@ -224,6 +229,7 @@ impl Circuit {
     }
 }
 
+pub(crate) mod paths;
 mod read;
 mod write;
 
