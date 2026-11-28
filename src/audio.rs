@@ -22,12 +22,10 @@ pub enum AudioStatus {
     Unavailable,
 }
 
-fn ring_samples<T>(ring: &[T], start: usize, count: usize) -> impl Iterator<Item = &T> {
+fn ring_spans<T>(ring: &[T], start: usize, count: usize) -> (&[T], &[T]) {
     let start = start % ring.len();
     let first = count.min(ring.len() - start);
-    ring[start..start + first]
-        .iter()
-        .chain(&ring[..count - first])
+    (&ring[start..start + first], &ring[..count - first])
 }
 
 struct PcmHistory {
@@ -50,8 +48,12 @@ impl PcmHistory {
     fn extend(&self, data: &[f32]) {
         let mut start = self.written.load(Ordering::Relaxed);
         for block in data.chunks(HISTORY_WRITE_BATCH) {
-            for (slot, &sample) in ring_samples(&self.samples, start, block.len()).zip(block) {
-                slot.store(pcm16(sample), Ordering::Relaxed);
+            let (first, second) = ring_spans(&self.samples, start, block.len());
+            let (prefix, suffix) = block.split_at(first.len());
+            for (slots, samples) in [(first, prefix), (second, suffix)] {
+                for (slot, &sample) in slots.iter().zip(samples) {
+                    slot.store(pcm16(sample), Ordering::Relaxed);
+                }
             }
             start += block.len();
             self.written.store(start, Ordering::Release);
@@ -62,7 +64,10 @@ impl PcmHistory {
         for _ in 0..3 {
             let end = self.written.load(Ordering::Acquire);
             let start = end.saturating_sub(HISTORY_FRAMES);
-            let samples = ring_samples(&self.samples, start, end - start)
+            let (first, second) = ring_spans(&self.samples, start, end - start);
+            let samples = first
+                .iter()
+                .chain(second)
                 .map(|slot| slot.load(Ordering::Relaxed))
                 .collect();
             if self.written.load(Ordering::Acquire) - start + HISTORY_WRITE_BATCH
