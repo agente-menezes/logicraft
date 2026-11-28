@@ -252,6 +252,14 @@ impl Kind {
         Self::NoConnect,
         Self::PowerCheck,
     ];
+
+    pub(crate) fn library_kinds() -> impl Iterator<Item = Self> {
+        [Self::IO, Self::GATES, Self::ADVANCED, Self::MORE]
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::ParallelTerminal => "Parallel terminal",

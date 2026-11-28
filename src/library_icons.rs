@@ -562,10 +562,7 @@ mod tests {
         let context = egui::Context::default();
         let center = pos2(40., 40.);
         let tile = Rect::from_center_size(center, vec2(26., 25.));
-        let digital = [Kind::IO, Kind::GATES, Kind::ADVANCED, Kind::MORE]
-            .into_iter()
-            .flatten()
-            .copied();
+        let digital = Kind::library_kinds();
         let analog = AnalogPart::ALL.iter().copied().map(Kind::Analog);
         let mut drawings = HashMap::new();
         for kind in digital.chain(analog) {

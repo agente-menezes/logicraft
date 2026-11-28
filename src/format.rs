@@ -43,12 +43,7 @@ type Object = Vec<(&'static str, Value)>;
 
 #[cfg(test)]
 pub(crate) fn all_kinds() -> impl Iterator<Item = Kind> {
-    Kind::IO
-        .iter()
-        .chain(Kind::GATES)
-        .chain(Kind::ADVANCED)
-        .chain(Kind::MORE)
-        .copied()
+    Kind::library_kinds()
         .chain([Kind::Test, Kind::Subcircuit, Kind::Other])
         .chain(AnalogPart::ALL.iter().copied().map(Kind::Analog))
 }
