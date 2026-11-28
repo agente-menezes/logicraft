@@ -1716,6 +1716,103 @@ fn analog_sampled_buffer_workloads(delay: bool) {
     }
 }
 
+fn analog_tri_state_workloads() {
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    for stages in [1, 96, 384] {
+        let mut circuit = Circuit::analog_circuit();
+        let at = |stage| Point(stage * 80, 0);
+        let make = |part, point| Node::new(Kind::Analog(part), point, "");
+        let clock = |point, frequency| {
+            let mut input = make(Part::SquareRail, point);
+            input.analog.set_frequency(frequency);
+            input.analog.set_value(Part::SquareRail, 2.5);
+            input.analog.set_extra(Part::SquareRail, 0, 2.5);
+            input
+        };
+        let mut buffer = make(Part::TriStateBuffer, Point(0, -80));
+        buffer.analog.set_geometry(
+            Part::TriStateBuffer,
+            &[Point(0, 0), Point(0, 80), Point(80, 0)],
+        );
+        buffer.analog.set_value(Part::TriStateBuffer, 100.0);
+        buffer.analog.set_extra(Part::TriStateBuffer, 0, 5000.0);
+        buffer.analog.set_extra(Part::TriStateBuffer, 1, 1000.0);
+        circuit.nodes.extend([
+            clock(Point(0, -80), 29_000.0),
+            clock(Point(80, -80), 19_000.0),
+            buffer,
+        ]);
+        for stage in 0..stages {
+            let mut resistor = make(Part::Resistor, at(stage));
+            resistor
+                .analog
+                .set_value(Part::Resistor, 1000.0 / f64::from(stages));
+            circuit.nodes.push(resistor);
+        }
+        let mut capacitor = make(Part::Capacitor, at(stages));
+        capacitor.analog.set_value(Part::Capacitor, 0.005);
+        circuit
+            .nodes
+            .extend([capacitor, make(Part::Ground, at(stages + 1))]);
+        for (integration, label) in [
+            (Integration::Trapezoidal, "trap"),
+            (Integration::ExactRcRl, "hybrid"),
+        ] {
+            let settings = analog::Settings {
+                integration,
+                ..circuit.analog.unwrap()
+            };
+            let name = format!("tri-state-{stages}-{label}");
+            let setup = || Solver::new(black_box(&circuit), settings);
+            let mut solver = setup();
+            let dt = settings.step();
+            let mut time = 0.0_f64;
+            let mut capacitor = 0.0;
+            let mut voltage_error = 0.0_f64;
+            let mut current_error = 0.0_f64;
+            for _ in 0..128 {
+                let high = |frequency: f64| (time * frequency).rem_euclid(1.0) <= 0.5;
+                let resistance = if high(19_000.0) { 100.0 } else { 5000.0 };
+                let target = if high(29_000.0) { 5.0 } else { 0.0 };
+                let equilibrium = 1000.0 * target / (1000.0 + resistance);
+                let series = 1000.0 + 1000.0 * resistance / (1000.0 + resistance);
+                capacitor = equilibrium + (capacitor - equilibrium) * (-dt / (series * 5e-9)).exp();
+                let current = (capacitor - equilibrium) / series;
+                time += dt;
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+                let sample = solver.sample_with_flow(false);
+                voltage_error =
+                    voltage_error.max((sample.voltage(at(stages)).unwrap() - capacitor).abs());
+                current_error = current_error.max((sample.currents[2].unwrap() - current).abs());
+            }
+            if integration == Integration::ExactRcRl {
+                assert!(
+                    voltage_error < 1e-10 && current_error < 1e-12,
+                    "{name}: {voltage_error} V, {current_error} A"
+                );
+            }
+            println!("{name} validation: max error {voltage_error:.3e} V, {current_error:.3e} A");
+            measure(&name, circuit.nodes.len(), setup, |solver| {
+                for _ in 0..1024 {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                black_box(solver.sample_with_flow(false));
+                1024
+            });
+        }
+    }
+}
+
 fn analog_battery_workloads() {
     use analog::{Integration, Part, Solver};
 
@@ -2275,6 +2372,10 @@ fn main() {
     }
     if std::env::args().any(|arg| arg == "--analog-delay-buffer") {
         analog_sampled_buffer_workloads(true);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-tri-state") {
+        analog_tri_state_workloads();
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-relay") {

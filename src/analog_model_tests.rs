@@ -2124,6 +2124,79 @@ fn hybrid_divider_control_resumes_after_a_threshold_ambiguous_sample() {
 }
 
 #[test]
+fn hybrid_tri_state_buffer_integrates_both_enable_regions_and_data_levels() {
+    let enable = Point(220, 0);
+    let control = Point(320, 0);
+    let drive = Point(420, 0);
+    let gate_frequency = 19_000.0;
+    let data_frequency = 29_000.0;
+    let clock = |pin, frequency| {
+        let mut source = valued(Part::SquareRail, &[pin], 2.5);
+        source.analog.set_extra(Part::SquareRail, 0, 2.5);
+        source.analog.set_frequency(frequency);
+        source
+    };
+    let mut buffer = valued(Part::TriStateBuffer, &[control, drive, enable], 100.0);
+    buffer.analog.set_extra(Part::TriStateBuffer, 0, 5000.0);
+    buffer.analog.set_extra(Part::TriStateBuffer, 1, 1000.0);
+    let mut circuit = circuit(vec![
+        clock(INPUT, data_frequency),
+        clock(enable, gate_frequency),
+        valued(Part::Resistor, &[INPUT, control], 1000.0),
+        valued(Part::Resistor, &[control, GND], 3000.0),
+        buffer,
+        valued(Part::Resistor, &[drive, OUTPUT], 1000.0),
+        valued(Part::Capacitor, &[OUTPUT, GND], 0.005),
+    ]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.exact_switched.is_some());
+    let dt = hybrid.settings.step();
+    let mut time = 0.0_f64;
+    let mut capacitor = 0.0;
+    let mut observed = [false; 4];
+    for _ in 0..128 {
+        let enabled = (gate_frequency * time).rem_euclid(1.0) <= 0.5;
+        let high = (data_frequency * time).rem_euclid(1.0) <= 0.5;
+        observed[usize::from(enabled) | (usize::from(high) << 1)] = true;
+        let resistance: f64 = if enabled { 100.0 } else { 5000.0 };
+        let output_resistance = 1.0 / (resistance.recip() + 0.001);
+        let drive = if high { 5.0 } else { 0.0 };
+        let equilibrium = drive * output_resistance / resistance;
+        let load_resistance = 1000.0 + output_resistance;
+        capacitor =
+            equilibrium + (capacitor - equilibrium) * (-dt / (5e-9 * load_resistance)).exp();
+        let current = (equilibrium - capacitor) / load_resistance;
+        time += dt;
+        let sample = step(&mut hybrid);
+        assert_eq!(sample.time, time);
+        assert!(hybrid.newton_reduction_pending);
+        near(sample.voltage(OUTPUT).unwrap(), capacitor, 2e-12);
+        near(sample.pin_currents[4][1], -current, 2e-14);
+    }
+    assert_eq!(observed, [true; 4]);
+}
+
+#[test]
+fn hybrid_tri_state_buffer_falls_back_for_storage_coupled_data() {
+    let mut circuit = circuit(vec![
+        rail(INPUT, 5.0),
+        valued(Part::Resistor, &[INPUT, OUTPUT], 100.0),
+        valued(Part::Capacitor, &[OUTPUT, GND], 0.05),
+        valued(Part::TriStateBuffer, &[OUTPUT, Point(320, 0), INPUT], 100.0),
+    ]);
+    let mut numerical = solve(&circuit);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.exact_switched.is_none());
+    for _ in 0..16 {
+        step(&mut numerical);
+        step(&mut hybrid);
+        assert_eq!(hybrid.solution, numerical.solution);
+    }
+}
+
+#[test]
 fn hybrid_delay_buffer_rejects_short_pulses_and_preserves_pending_delay_on_rebuild() {
     let drive = Point(220, 0);
     let divider = Point(320, 0);

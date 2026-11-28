@@ -2,7 +2,7 @@ use super::super::waveform::Piecewise;
 use super::super::{Branch, Part, Settings, difference, models};
 use super::ports::{Clamped, FixedCapacitor, Member, Port, winding_rates};
 use super::variable::conductance_update;
-use super::{Harmonic, harmonics, held_sample, held_voltage};
+use super::{Harmonic, harmonics, held_sample, held_voltage, sampled_control};
 use std::f64::consts::TAU;
 
 #[path = "analog_exact_forcing.rs"]
@@ -40,6 +40,9 @@ fn held_inputs(branches: &[Option<Branch>]) -> impl Iterator<Item = HeldInput> +
     branches.iter().enumerate().flat_map(|(index, branch)| {
         match branch.as_ref() {
             Some(branch) if held_voltage(branch) => [Some(HeldInput::Voltage(index)), None],
+            Some(branch) if branch.kind == Part::TriStateBuffer => {
+                [Some(HeldInput::Current(index)), None]
+            }
             Some(branch) if branch.kind == Part::TransmissionLine => [
                 Some(HeldInput::Wave {
                     line: index,
@@ -60,6 +63,7 @@ fn held_inputs(branches: &[Option<Branch>]) -> impl Iterator<Item = HeldInput> +
 #[derive(Clone, Copy)]
 enum HeldInput {
     Voltage(usize),
+    Current(usize),
     Wave { line: usize, end: usize },
 }
 
@@ -305,6 +309,9 @@ impl Network {
             } else if column >= held_start {
                 let response = match held[column - held_start] {
                     HeldInput::Voltage(index) => clamped.unit_voltage(branches[index].as_ref()?)?,
+                    HeldInput::Current(index) => {
+                        clamped.injection(branches[index].as_ref()?.terminals)?
+                    }
                     HeldInput::Wave { line, end } => {
                         clamped.line_wave(branches[line].as_ref()?, end)?
                     }
@@ -422,7 +429,7 @@ impl Network {
         input[dc] = 1.0;
         let sampled_clock = held
             .iter()
-            .any(|input| matches!(input, HeldInput::Voltage(_)));
+            .any(|input| matches!(input, HeldInput::Voltage(_) | HeldInput::Current(_)));
         Some(Self {
             ports,
             members: clamped.members,
@@ -531,6 +538,11 @@ impl Network {
         for (input, slot) in self.held.iter().zip(&mut self.input[held_start..held_end]) {
             *slot = match *input {
                 HeldInput::Voltage(index) => held_sample(branches[index].as_ref()?, time, step),
+                HeldInput::Current(index) => {
+                    let branch = branches[index].as_ref()?;
+                    let (g, drive) = branch.tristate_drive_for(sampled_control(branch));
+                    g * drive
+                }
                 HeldInput::Wave { line, end } => lines[line].as_ref()?.incident()[end],
             };
         }

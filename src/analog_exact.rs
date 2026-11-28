@@ -58,18 +58,18 @@ fn sampled_output(kind: Part) -> bool {
 fn held_sample(branch: &Branch, time: f64, step: f64) -> f64 {
     match branch.kind {
         Part::Schmitt | Part::InvertingSchmitt => {
-            branch.schmitt_output_for(sampled_control(branch), step)
+            branch.schmitt_output_for(sampled_control(branch) != 0, step)
         }
         Part::DelayBuffer => {
-            let (level, ..) = branch.delayed_level_for(sampled_control(branch), step);
+            let (level, ..) = branch.delayed_level_for(sampled_control(branch) != 0, step);
             if level { branch.extra[1] } else { 0.0 }
         }
         _ => branch.source_voltage(time),
     }
 }
 
-pub(super) fn sampled_control(branch: &Branch) -> bool {
-    branch.state[3] != 0.0
+pub(super) fn sampled_control(branch: &Branch) -> u8 {
+    branch.state[3] as u8
 }
 
 pub(super) fn storage_branches(branches: &[Option<Branch>]) -> Option<Vec<usize>> {
@@ -105,7 +105,7 @@ pub(super) fn held_switch(kind: Part) -> bool {
 pub(super) fn controlled_switch(kind: Part) -> bool {
     matches!(
         kind,
-        Part::AnalogSwitch | Part::AnalogSwitchSpdt | Part::Comparator
+        Part::AnalogSwitch | Part::AnalogSwitchSpdt | Part::Comparator | Part::TriStateBuffer
     ) || sampled_output(kind)
 }
 
@@ -214,6 +214,10 @@ enum RegionControl {
     Differential([ControlInput; 2]),
     Schmitt(ControlInput),
     Delay(ControlInput),
+    TriState {
+        enable: ControlInput,
+        data: ControlInput,
+    },
 }
 
 struct ControlReading {
@@ -298,6 +302,7 @@ impl Divider {
                 | Part::Comparator
                 | Part::Schmitt
                 | Part::InvertingSchmitt
+                | Part::TriStateBuffer
                 | Part::DelayBuffer => [None, None],
                 Part::AnalogSwitchSpdt => [branch.controls[0], None],
                 _ => branch.controls,
@@ -428,8 +433,8 @@ impl ControlInput {
 }
 
 impl RegionControl {
-    fn selected(&self, branch: &Branch, branches: &[Option<Branch>], time: f64) -> Option<bool> {
-        match self {
+    fn selected(&self, branch: &Branch, branches: &[Option<Branch>], time: f64) -> Option<u8> {
+        let selected = match self {
             Self::Single(input) => input
                 .sample(branches, time)
                 .above(branch.extra[1])
@@ -453,7 +458,15 @@ impl RegionControl {
                 reading.above(branch.extra[0])?;
                 Some(reading.voltage > branch.extra[0])
             }
-        }
+            Self::TriState { enable, data } => {
+                let threshold = branch.extra[2] * 0.5;
+                let enabled = enable.sample(branches, time).above(threshold)?;
+                let data = data.sample(branches, time);
+                data.above(threshold)?;
+                return Some(u8::from(enabled) | (u8::from(data.voltage > threshold) << 1));
+            }
+        };
+        selected.map(u8::from)
     }
 }
 
@@ -485,6 +498,10 @@ impl SwitchedPlan {
                         Some(RegionControl::Schmitt(input(branch.controls[0])?))
                     }
                     Part::DelayBuffer => Some(RegionControl::Delay(input(branch.controls[0])?)),
+                    Part::TriStateBuffer => Some(RegionControl::TriState {
+                        enable: input(branch.controls[1])?,
+                        data: input(branch.controls[0])?,
+                    }),
                     _ => None,
                 };
                 Some(RegionDevice { index, control })
@@ -518,7 +535,8 @@ impl SwitchedPlan {
                     // Keep the sampled control separate from accepted device
                     // history, since these steps can still fall back to Newton.
                     branches[device.index].as_mut().unwrap().state[3] = f64::from(selected);
-                    u64::from(changes_matrix && selected)
+                    // Bit zero selects the conductance. Tri-state data only changes the RHS.
+                    u64::from(changes_matrix && selected & 1 != 0)
                 } else {
                     resolved = false;
                     0
@@ -578,6 +596,10 @@ impl SwitchedPlan {
                             branch.terminals,
                             branch.comparator_conductance_for(selected),
                         ),
+                        Part::TriStateBuffer => {
+                            let (g, _) = branch.tristate_drive_for(u8::from(selected));
+                            matrix.conductance(branch.terminals, g);
+                        }
                         Part::Schmitt | Part::InvertingSchmitt | Part::DelayBuffer => {}
                         _ => matrix.conductance(branch.terminals, branch.conductance),
                     }

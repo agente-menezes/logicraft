@@ -556,7 +556,7 @@ impl Branch {
         solution: &[f64],
         settings: Settings,
         time: f64,
-        sampled_region: Option<bool>,
+        sampled_region: Option<u8>,
     ) -> Option<f64> {
         let dt = settings.step();
         Some(match self.kind {
@@ -644,11 +644,14 @@ impl Branch {
             Part::Comparator => {
                 sampled_region.map_or_else(
                     || self.comparator_conductance(solution),
-                    |on| self.comparator_conductance_for(on),
+                    |on| self.comparator_conductance_for(on != 0),
                 ) * voltage
             }
             Part::TriStateBuffer => {
-                let (g, drive) = self.tristate_drive(solution);
+                let (g, drive) = sampled_region.map_or_else(
+                    || self.tristate_drive(solution),
+                    |controls| self.tristate_drive_for(controls),
+                );
                 let pull = if self.extra[1] > 0.0 {
                     voltage / self.extra[1]
                 } else {
@@ -659,20 +662,21 @@ impl Branch {
             Part::DelayBuffer => {
                 let (level, input, elapsed) = sampled_region.map_or_else(
                     || self.delayed_level(solution, settings),
-                    |input| self.delayed_level_for(input, settings.step()),
+                    |input| self.delayed_level_for(input != 0, settings.step()),
                 );
                 self.state = [f64::from(level), f64::from(input), elapsed, 0.0];
                 solution[self.source.unwrap()]
             }
             Part::Schmitt | Part::InvertingSchmitt => {
-                self.state[0] =
-                    f64::from(sampled_region.unwrap_or_else(|| self.schmitt_high(solution)));
+                self.state[0] = f64::from(
+                    sampled_region.map_or_else(|| self.schmitt_high(solution), |high| high != 0),
+                );
                 solution[self.source.unwrap()]
             }
             Part::AnalogSwitchSpdt => {
                 let conductances = sampled_region.map_or_else(
                     || self.spdt_conductances(solution),
-                    |first| self.spdt_conductances_for(first),
+                    |first| self.spdt_conductances_for(first != 0),
                 );
                 self.finish_spdt(voltage, solution, conductances)
             }
@@ -860,20 +864,24 @@ impl Branch {
     }
 
     fn tristate_drive(&self, solution: &[f64]) -> (f64, f64) {
-        let high = self.extra[2];
-        let enabled = difference([self.controls[1], None], solution) >= high * 0.5;
-        let drive = if difference([self.controls[0], None], solution) > high * 0.5 {
-            high
-        } else {
-            0.0
-        };
+        let threshold = self.extra[2] * 0.5;
+        let enabled = difference([self.controls[1], None], solution) >= threshold;
+        let high = difference([self.controls[0], None], solution) > threshold;
+        self.tristate_drive_for(u8::from(enabled) | (u8::from(high) << 1))
+    }
+
+    pub(super) fn tristate_drive_for(&self, controls: u8) -> (f64, f64) {
         (
-            if enabled {
+            if controls & 1 != 0 {
                 self.value.recip()
             } else {
                 self.extra[0].recip()
             },
-            drive,
+            if controls & 2 != 0 {
+                self.extra[2]
+            } else {
+                0.0
+            },
         )
     }
 

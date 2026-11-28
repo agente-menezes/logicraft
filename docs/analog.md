@@ -604,6 +604,25 @@ silicon fell from 3.59 µs to 1.01 µs with 96 resistors and from 14.04 µs to
 12.48 µs with 384 resistors. The 384-resistor batch has 96 steps and includes
 building the analytical transition.
 
+#### Tri-state buffers
+
+Hybrid supports tri-state buffers whose data and enable inputs are imposed
+by ideal sources or isolated resistive networks. It samples both inputs at
+the start of each step. Enable selects the output resistance and its cached
+transition. Data changes the held current that drives that transition. The
+model's finite off resistance and optional pulldown both affect the load,
+and reported output current uses the same inputs as the integration.
+Controls coupled to storage and resistive inputs whose rounding could change
+the threshold decision use the numerical solver.
+
+Run `cargo bench --locked --bench execution -- --analog-tri-state` for a
+19 kHz enable signal, 29 kHz data, and a 5 nF output load. On Apple silicon,
+median Hybrid step time fell from 4.48 µs to 1.13 µs at 96 feed resistors
+and from 16.51 µs to 5.04 µs at 384. The timed batches include construction
+of both enable regions. Against a closed-form RC recurrence with the same
+sampled enable and data, peak voltage error at 384 resistors fell from
+1.30 V to 1.79 pV, and peak output-current error fell from 1.19 mA to 3.97 fA.
+
 #### Relays
 
 Hybrid integrates the coil as a series RL branch. Pull-in, drop-out and

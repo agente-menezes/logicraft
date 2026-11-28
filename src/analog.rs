@@ -1868,7 +1868,7 @@ impl Solver {
                     .main_current()
             } else if branch.kind == Part::AnalogSwitch {
                 let conductance = if exact.is_some() {
-                    branch.switch_conductance_for(exact::sampled_control(branch))
+                    branch.switch_conductance_for(exact::sampled_control(branch) != 0)
                 } else {
                     branch.switch_conductance(&self.solution)
                 };
