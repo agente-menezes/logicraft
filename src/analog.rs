@@ -554,7 +554,11 @@ impl Branch {
             )
             || (closed && value == 0.0 || kind == Part::Ammeter) && terminals[0] != terminals[1])
             .then(&mut allocate);
-        let dynamic_resistance = if kind.capacitive() || kind == Part::Inductor { series_resistance } else { 0.0 };
+        let dynamic_resistance = if kind.capacitive() || kind == Part::Inductor {
+            series_resistance
+        } else {
+            0.0
+        };
         let history_scale = 1.0 / (1.0 + companion * dynamic_resistance);
         Self {
             kind,
@@ -1428,21 +1432,24 @@ impl Solver {
             &self.solution,
         );
         let mut next = vec![0.0; self.rhs.len()];
+        let mut rhs = vec![0.0; self.rhs.len()];
+        let mut matrix = Matrix::zero(
+            reduction
+                .as_ref()
+                .map_or_else(|| self.base.size(), |plan| plan.port_count()),
+        );
         let mut try_limit = false;
         let mut limit_attempts = 0;
         for _ in 0..100 {
-            let mut rhs = self.rhs.clone();
+            rhs.copy_from_slice(&self.rhs);
             if let Some(plan) = &mut reduction {
-                let mut matrix = plan.stamp();
-                devices.stamp(&self.candidate, &mut matrix, &mut rhs, false);
-                let Some(matrix) = matrix.finish() else {
-                    return false;
-                };
-                if !plan.solve(&matrix, &rhs, &mut next) {
+                let mut stamp = plan.stamp(&mut matrix);
+                devices.stamp(&self.candidate, &mut stamp, &mut rhs, false);
+                if !stamp.is_complete() || !plan.solve(&matrix, &rhs, &mut next) {
                     return false;
                 }
             } else {
-                let mut matrix = self.base.clone();
+                matrix.copy_from(&self.base);
                 devices.stamp(&self.candidate, &mut matrix, &mut rhs, try_limit);
                 let Some(mut factor) = matrix.factor() else {
                     if !try_limit
@@ -2584,9 +2591,7 @@ mod tests {
             capacitor.analog.set_value(Part::Capacitor, 1.0);
             capacitor.analog.set_extra(Part::Capacitor, 0, initial);
             circuit.nodes.push(capacitor);
-            circuit
-                .nodes
-                .push(node(Part::Ground, point + Point(0, 80)));
+            circuit.nodes.push(node(Part::Ground, point + Point(0, 80)));
         }
         let mut solver = solve(&circuit);
         for _ in 0..128 {
@@ -2801,7 +2806,8 @@ mod tests {
         rhs[port] = 3.0;
         rhs[15] = 3.0;
         assert!(plan.prepare(&rhs));
-        let stamped = plan.stamp().finish().unwrap();
+        let mut stamped = Matrix::zero(plan.port_count());
+        assert!(plan.stamp(&mut stamped).is_complete());
         let mut solution = [0.0; 16];
         assert!(plan.solve(&stamped, &rhs, &mut solution));
         for value in &mut solution {
