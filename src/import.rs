@@ -6,6 +6,7 @@ pub mod digital_fsm;
 pub mod logisim;
 
 use crate::circuit::Circuit;
+use crate::format::Source;
 pub use crate::format::read_text;
 use crate::subcircuit::Module;
 use std::{collections::BTreeMap, path::Path, sync::Arc};
@@ -125,17 +126,17 @@ pub fn detect(path: &Path, text: &str) -> Option<Format> {
 /// Loads a circuit as a subcircuit definition. A native file stays an
 /// external reference; an imported one is embedded in the circuit using it.
 pub fn module(path: &Path) -> Result<Arc<Module>, String> {
-    let text = read_text(path)?;
-    match detect(path, &text).ok_or("The file format is not recognised.")? {
+    let source = Source::open(path)?;
+    match detect(path, &source.text).ok_or("The file format is not recognised.")? {
         Format::Native => {
-            let canonical = path.canonicalize().map_err(|e| e.to_string())?;
-            let circuit = Circuit::load(&canonical)?;
-            Module::from_circuit(canonical, circuit).map(Arc::new)
+            let circuit = source.native()?;
+            Module::from_circuit(source.path, circuit).map(Arc::new)
         }
-        Format::Digital => digital::Loader::new(path).module(path),
+        Format::Digital => digital::module_source(&source),
         Format::StateMachine => {
             let name = path.file_stem().unwrap_or_default();
-            let mut module = Module::from_circuit(name.into(), digital_fsm::compile(&text)?)?;
+            let mut module =
+                Module::from_circuit(name.into(), digital_fsm::compile(&source.text)?)?;
             module.embedded = true;
             Ok(Arc::new(module))
         }
@@ -144,7 +145,7 @@ pub fn module(path: &Path) -> Result<Arc<Module>, String> {
         }
         Format::Logisim => {
             let name = path.file_stem().unwrap_or_default();
-            let mut module = Module::from_circuit(name.into(), logisim::parse(&text)?.0)?;
+            let mut module = Module::from_circuit(name.into(), logisim::parse(&source.text)?.0)?;
             module.embedded = true;
             Ok(Arc::new(module))
         }
@@ -165,14 +166,14 @@ pub struct Opened {
 
 /// Opens a native circuit or imports a foreign one.
 pub fn open(path: &Path) -> Result<Opened, String> {
-    let text = read_text(path)?;
-    let format = detect(path, &text).ok_or("The file format is not recognised.")?;
+    let source = Source::open(path)?;
+    let format = detect(path, &source.text).ok_or("The file format is not recognised.")?;
     let (circuit, report) = match format {
-        Format::Native => (Circuit::load(path)?, Report::default()),
-        Format::Digital => digital::load(path)?,
-        Format::StateMachine => (digital_fsm::compile(&text)?, Report::default()),
-        Format::CircuitJs => circuitjs::parse(&text)?,
-        Format::Logisim => logisim::parse(&text)?,
+        Format::Native => (source.native()?, Report::default()),
+        Format::Digital => digital::load_source(&source)?,
+        Format::StateMachine => (digital_fsm::compile(&source.text)?, Report::default()),
+        Format::CircuitJs => circuitjs::parse(&source.text)?,
+        Format::Logisim => logisim::parse(&source.text)?,
     };
     Ok(Opened {
         circuit,
@@ -223,6 +224,50 @@ mod tests {
         assert!(opened.report.is_empty(), "{:?}", opened.report.lines());
         let shipped = Circuit::from_json(include_str!("../examples/analog/voltdivide.logicraft"));
         assert_eq!(opened.circuit, shipped.unwrap());
+    }
+
+    #[test]
+    fn detected_documents_decode_without_reopening_the_root_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let native = directory.path().join("root.logicraft");
+        Circuit::default().save(&native).unwrap();
+        let source = Source::open(&native).unwrap();
+        std::fs::remove_file(&native).unwrap();
+        assert_eq!(source.native().unwrap(), Circuit::default());
+
+        let leaf = directory.path().join("Leaf.dig");
+        std::fs::write(
+            &leaf,
+            r#"<circuit><visualElements>
+                <visualElement><elementName>Out</elementName><elementAttributes>
+                    <entry><string>Label</string><string>Y</string></entry>
+                </elementAttributes><pos x="0" y="0"/></visualElement>
+            </visualElements></circuit>"#,
+        )
+        .unwrap();
+        let root = directory.path().join("Root.dig");
+        std::fs::write(
+            &root,
+            r#"<circuit><visualElements>
+                <visualElement><elementName>In</elementName><elementAttributes>
+                    <entry><string>Label</string><string>A</string></entry>
+                </elementAttributes><pos x="0" y="0"/></visualElement>
+                <visualElement><elementName>Leaf.dig</elementName><pos x="80" y="0"/></visualElement>
+            </visualElements></circuit>"#,
+        )
+        .unwrap();
+        let opened = open(&root).unwrap();
+        assert_eq!(opened.format, Format::Digital);
+        let source = Source::open(&root).unwrap();
+        std::fs::remove_file(&root).unwrap();
+        let (decoded, report) = digital::load_source(&source).unwrap();
+        assert_eq!(decoded, opened.circuit);
+        assert_eq!(report, opened.report);
+        assert_eq!(
+            decoded.nodes[1].module.as_ref().unwrap().path,
+            leaf.canonicalize().unwrap()
+        );
+        assert!(digital::module_source(&source).unwrap().embedded);
     }
 
     #[test]

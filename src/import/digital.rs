@@ -8,6 +8,7 @@ use crate::circuit::{
     MAX_RECTANGLE_STROKE, MAX_SELECTOR_BITS, Node, NumberFormat, PinLayout, Point, RECTANGLE_SIZE,
     SPEAKER_BUFFER_MS, ShiftMode, Symbol, SymbolLayout, Wire, number, parse_rgba,
 };
+use crate::format::Source;
 use crate::keypad::KeypadMode;
 use crate::matrix::{MAX_MATRIX_SIZE, MatrixProtocol, MatrixSettings};
 use crate::package::{MAX_PACKAGE_PINS, parse_pin_spacing};
@@ -16,6 +17,7 @@ use crate::sdcard::{MAX_SIZE_MIB, Settings as SdSettings};
 use crate::subcircuit::Module;
 use crate::terminal::{BAUD_RANGE, COLUMNS, KeyboardMode, ROWS, TerminalSettings};
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
@@ -31,10 +33,19 @@ pub fn from_xml(xml: &str) -> Result<Circuit, String> {
 }
 
 /// Opens a Digital circuit and the subcircuit files it references.
+#[cfg(any(test, feature = "internals"))]
 pub fn load(path: &Path) -> Result<(Circuit, Report), String> {
-    let mut loader = Loader::new(path);
-    let circuit = loader.circuit(path)?;
+    load_source(&Source::open(path)?)
+}
+
+pub(super) fn load_source(source: &Source) -> Result<(Circuit, Report), String> {
+    let mut loader = Loader::for_path(&source.path);
+    let circuit = loader.read(&source.path, Some(&source.text))?;
     Ok((circuit, loader.report))
+}
+
+pub(super) fn module_source(source: &Source) -> Result<Arc<Module>, String> {
+    Loader::for_path(&source.path).read_module(&source.path, Some(&source.text))
 }
 
 /// Reads one Digital circuit document without resolving subcircuit files.
@@ -790,13 +801,14 @@ pub struct Loader {
 }
 
 impl Loader {
+    #[cfg(any(test, feature = "internals"))]
     pub fn new(path: &Path) -> Self {
         let canonical = path.canonicalize().ok();
-        let parent = canonical
-            .as_deref()
-            .unwrap_or(path)
-            .parent()
-            .unwrap_or(Path::new("."));
+        Self::for_path(canonical.as_deref().unwrap_or(path))
+    }
+
+    fn for_path(path: &Path) -> Self {
+        let parent = path.parent().unwrap_or(Path::new("."));
         if let Some(examples) = parent.ancestors().find(|folder| {
             folder.file_name().is_some_and(|name| name == "examples")
                 && folder
@@ -828,21 +840,24 @@ impl Loader {
     }
 
     pub fn circuit(&mut self, path: &Path) -> Result<Circuit, String> {
-        self.read(path).map(|(circuit, _)| circuit)
+        let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+        self.read(&canonical, None)
     }
 
     pub fn module(&mut self, path: &Path) -> Result<Arc<Module>, String> {
         let canonical = path.canonicalize().map_err(|e| e.to_string())?;
-        if let Some(module) = self.cache.get(&canonical) {
+        self.read_module(&canonical, None)
+    }
+
+    fn read_module(&mut self, canonical: &Path, text: Option<&str>) -> Result<Arc<Module>, String> {
+        if let Some(module) = self.cache.get(canonical) {
             return Ok(Arc::clone(module));
         }
-        let (circuit, _) = self.read(&canonical)?;
-        let module = Arc::new({
-            let mut module = Module::from_circuit(canonical.clone(), circuit)?;
-            module.embedded = true;
-            module
-        });
-        self.cache.insert(canonical, Arc::clone(&module));
+        let circuit = self.read(canonical, text)?;
+        let mut module = Module::from_circuit(canonical.to_owned(), circuit)?;
+        module.embedded = true;
+        let module = Arc::new(module);
+        self.cache.insert(canonical.to_owned(), Arc::clone(&module));
         Ok(module)
     }
 
@@ -870,13 +885,15 @@ impl Loader {
             .and_then(Clone::clone)
     }
 
-    fn read(&mut self, path: &Path) -> Result<(Circuit, String), String> {
-        let canonical = path.canonicalize().map_err(|e| e.to_string())?;
-        if self.active.len() >= 32 || !self.active.insert(canonical.clone()) {
+    fn read(&mut self, canonical: &Path, text: Option<&str>) -> Result<Circuit, String> {
+        if self.active.len() >= 32 || !self.active.insert(canonical.to_owned()) {
             return Err("Circular or excessively deep subcircuit reference.".into());
         }
         let result = (|| {
-            let xml = super::read_text(&canonical)?;
+            let xml = match text {
+                Some(text) => Cow::Borrowed(text),
+                None => Cow::Owned(super::read_text(canonical)?),
+            };
             let (mut circuit, report) = parse(&xml)?;
             self.report.merge(report);
             let parent = canonical.parent().unwrap_or(Path::new("."));
@@ -903,9 +920,9 @@ impl Loader {
                 }
             }
             apply_stored_roms(&mut circuit, &xml)?;
-            Ok((circuit, xml))
+            Ok(circuit)
         })();
-        self.active.remove(&canonical);
+        self.active.remove(canonical);
         result
     }
 }

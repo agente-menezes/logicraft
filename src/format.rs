@@ -19,7 +19,7 @@ use serde_json::{Map, Value};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
-    io::Write as _,
+    io::{Read as _, Write as _},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
 };
@@ -133,12 +133,40 @@ fn keypad_mode_id(mode: KeypadMode) -> &'static str {
 
 /// Reads a text file, rejecting files that are too large or not UTF-8.
 pub fn read_text(path: &Path) -> Result<String, String> {
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    let too_large = "The file is too large to be a circuit.";
     if size > MAX_FILE_BYTES {
-        return Err("The file is too large to be a circuit.".into());
+        return Err(too_large.into());
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::with_capacity((size + 1) as usize);
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(too_large.into());
+    }
     String::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text.".into())
+}
+
+/// Text and its canonical origin, kept together through detection and decoding.
+pub(crate) struct Source {
+    pub(crate) path: PathBuf,
+    pub(crate) text: String,
+}
+
+impl Source {
+    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        let text = read_text(&path)?;
+        Ok(Self { path, text })
+    }
+
+    pub(crate) fn native(&self) -> Result<Circuit, String> {
+        let mut files = Files::default();
+        files.active.insert(self.path.clone());
+        read_document(&self.text, self.path.parent(), &mut files)
+    }
 }
 
 impl Circuit {
@@ -154,11 +182,9 @@ impl Circuit {
     }
 
     /// Opens a native `.logicraft` file and the files it references.
+    #[cfg(any(test, feature = "internals"))]
     pub fn load(path: &Path) -> Result<Self, String> {
-        let canonical = path.canonicalize().map_err(|e| e.to_string())?;
-        let mut files = Files::default();
-        files.active.insert(canonical.clone());
-        read_document(&read_text(&canonical)?, canonical.parent(), &mut files)
+        Source::open(path)?.native()
     }
 
     /// Saves the native document, replacing `path` atomically.
