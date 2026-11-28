@@ -23,6 +23,7 @@ pub const CURSOR_HELP: &str = "Click to place cursor A. Shift-click to place cur
 pub trait Capture {
     const TITLE: &'static str;
     const SUPPORTS_VCD: bool;
+    const BROWSE_SIGNALS: bool = false;
     const DEFAULT_SWEEP: usize;
 
     fn event_key(&self, index: usize) -> f64;
@@ -37,6 +38,7 @@ pub trait Capture {
 
 pub enum ScopeAction {
     Close,
+    BrowseSignals,
     ExportCsv,
     ExportVcd,
     TraceDepth(usize),
@@ -85,6 +87,7 @@ impl Capture for SimulationFrame {
 impl Capture for crate::analog::Sample {
     const TITLE: &'static str = "Analog scope";
     const SUPPORTS_VCD: bool = false;
+    const BROWSE_SIGNALS: bool = true;
     const DEFAULT_SWEEP: usize = 1024;
 
     fn event_key(&self, index: usize) -> f64 {
@@ -345,6 +348,16 @@ impl<T: Capture> ScopeView<T> {
                         ui.menu_button("Decode", |ui| decode::settings(ui, &mut self.decoder, live.channels().filter(|(column, _)| live.trigger_unit(*column).is_some())));
                     }
                 });
+                if T::BROWSE_SIGNALS {
+                    let add = if ui.available_width() < 86.0 {
+                        icon_button(ui, Icon::Plus, false, true, "Add a voltage or current")
+                    } else {
+                        ui.small_button("Add signal…").on_hover_text("Browse voltages and currents")
+                    };
+                    if add.clicked() {
+                        action = Some(ScopeAction::BrowseSignals);
+                    }
+                }
                 if matches!(action, Some(ScopeAction::Close)) {
                     self.trigger_open = false;
                 }

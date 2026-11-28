@@ -422,6 +422,7 @@ pub struct Workbench {
     analog_timing_view: timing::ScopeView<crate::analog::Sample>,
     scope_expanded: bool,
     signals_tab: bool,
+    analog_signals: analog_ui::SignalList,
     inspector_pin: Option<Point>,
     conflict_cursor: Option<Point>,
     finder: Option<ComponentFinder>,
@@ -532,6 +533,7 @@ impl Workbench {
             analog_timing_view: timing::ScopeView::default(),
             scope_expanded: false,
             signals_tab: false,
+            analog_signals: analog_ui::SignalList::default(),
             inspector_pin: None,
             conflict_cursor: None,
             finder: None,
@@ -1483,7 +1485,12 @@ impl Workbench {
     }
 
     fn set_analysis(&mut self, action: Analysis) {
-        self.set_analysis_mode((self.analysis != Some(action)).then_some(action));
+        let mode = (self.analysis != Some(action)).then_some(action);
+        self.set_analysis_mode(mode);
+        if mode == Some(Analysis::Timing) && self.circuit.analog.is_some() && !self.has_selection()
+        {
+            self.show_analog_signals();
+        }
     }
 
     fn set_analysis_mode(&mut self, mode: Option<Analysis>) {
@@ -2172,11 +2179,7 @@ impl Workbench {
         });
     }
 
-    fn inspector(&mut self, ui: &mut Ui) {
-        if self.circuit.analog.is_some() {
-            self.analog_inspector(ui);
-            return;
-        }
+    fn inspector_tabs(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             for (title, signals) in [("Inspector", false), ("Signals", true)] {
                 let active = self.signals_tab == signals;
@@ -2214,6 +2217,14 @@ impl Workbench {
             }
         });
         ui.separator();
+    }
+
+    fn inspector(&mut self, ui: &mut Ui) {
+        if self.circuit.analog.is_some() {
+            self.analog_inspector(ui);
+            return;
+        }
+        self.inspector_tabs(ui);
         let conflicts = self.sample.signals.conflicts();
         if conflicts > 0 {
             ui.horizontal(|ui| {
@@ -4619,6 +4630,7 @@ impl Workbench {
         };
         match action {
             Some(ScopeAction::Close) => self.set_analysis_mode(None),
+            Some(ScopeAction::BrowseSignals) => self.show_analog_signals(),
             Some(ScopeAction::ExportCsv) if analog => self.save_analog_scope_csv(),
             Some(ScopeAction::ExportCsv) => self.save_analysis_csv(Analysis::Timing),
             Some(ScopeAction::ExportVcd) => self.save_timing_vcd(),

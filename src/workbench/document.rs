@@ -33,6 +33,8 @@ impl Workbench {
         if self.circuit.analog.is_some() != circuit.analog.is_some() {
             self.component_library.reset_filter();
         }
+        self.analog_signals = analog_ui::SignalList::default();
+        self.signals_tab = false;
         self.simulation_settings = simulation_settings::Panel::default();
         self.circuit = circuit;
         self.saved = self.circuit.clone();
