@@ -526,10 +526,6 @@ impl Junction {
     fn current(self, voltage: f64) -> (f64, f64) {
         exponential(voltage, self.saturation, self.scale)
     }
-
-    fn diffusion_charge(self, voltage: f64, transit_time: f64) -> (f64, f64) {
-        diffusion_charge(voltage, transit_time, || self.current(voltage))
-    }
 }
 
 fn diffusion_charge(
@@ -597,6 +593,12 @@ struct Bjt {
     gain_knees: Option<(f64, f64)>,
     capacitances: [f64; 2],
     transit_times: [f64; 2],
+}
+
+#[derive(Clone, Copy)]
+struct BjtBias {
+    voltage: f64,
+    exponential: Option<(f64, f64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -729,7 +731,7 @@ impl Model {
                     Evaluation::two_terminal(diode.charge_at(&bias)),
                 )
             }
-            Device::Bjt(bjt) => (bjt.dc(voltages), bjt.charge(voltages)),
+            Device::Bjt(bjt) => bjt.transient(voltages),
             Device::Mosfet(mosfet) => mosfet.transient(voltages),
         }
     }
@@ -848,22 +850,41 @@ fn depletion_charge(voltage: f64, capacitance: f64, potential: f64, grading: f64
 }
 
 impl Bjt {
+    const JUNCTION_TERMINALS: [usize; 2] = [2, 1];
+
+    fn junction_voltages(&self, voltages: [f64; 3]) -> [f64; 2] {
+        Self::JUNCTION_TERMINALS.map(|terminal| self.polarity * (voltages[0] - voltages[terminal]))
+    }
+
+    fn biases(&self, voltages: [f64; 3]) -> [BjtBias; 2] {
+        self.junction_voltages(voltages).map(|voltage| BjtBias {
+            voltage,
+            exponential: (voltage > -5.0 * self.junction.scale)
+                .then(|| self.junction.current(voltage)),
+        })
+    }
+
+    fn transient(&self, voltages: [f64; 3]) -> (Evaluation, Evaluation) {
+        let biases = self.biases(voltages);
+        (self.dc_at(biases), self.charge_at(biases))
+    }
+
     fn dc(&self, voltages: [f64; 3]) -> Evaluation {
+        self.dc_at(self.biases(voltages))
+    }
+
+    fn dc_at(&self, biases: [BjtBias; 2]) -> Evaluation {
         let p = self.polarity;
-        let junction = |terminal| {
-            let v = p * (voltages[0] - voltages[terminal]);
-            let (current, slope) = if v > -5.0 * self.junction.scale {
-                self.junction.current(v)
-            } else {
-                (-self.junction.saturation, -self.junction.saturation / v)
-            };
+        let [(forward, gf), (reverse, gr)] = biases.map(|bias| {
+            let (current, slope) = bias.exponential.unwrap_or_else(|| {
+                let saturation = self.junction.saturation;
+                (-saturation, -saturation / bias.voltage)
+            });
             (
-                v.mul_add(JUNCTION_LEAKAGE, current),
+                bias.voltage.mul_add(JUNCTION_LEAKAGE, current),
                 slope + JUNCTION_LEAKAGE,
             )
-        };
-        let (forward, gf) = junction(2);
-        let (reverse, gr) = junction(1);
+        });
         let (base_forward, base_slope) =
             if let Some((low, high)) = self.gain_knees.filter(|_| forward > 0.0) {
                 let soft_floor = (0.1 * low).max(1e-24);
@@ -888,13 +909,24 @@ impl Bjt {
     }
 
     fn charge(&self, voltages: [f64; 3]) -> Evaluation {
+        let biases = self.junction_voltages(voltages).map(|voltage| BjtBias {
+            voltage,
+            exponential: None,
+        });
+        self.charge_at(biases)
+    }
+
+    fn charge_at(&self, biases: [BjtBias; 2]) -> Evaluation {
         let mut eval = Evaluation::default();
-        for (index, terminal) in [2, 1].into_iter().enumerate() {
-            let voltage = self.polarity * (voltages[0] - voltages[terminal]);
-            let (depletion, c) = depletion_charge(voltage, self.capacitances[index], 0.75, 0.4);
-            let (diffusion, cd) = self
-                .junction
-                .diffusion_charge(voltage, self.transit_times[index]);
+        for (index, (terminal, bias)) in
+            Self::JUNCTION_TERMINALS.into_iter().zip(biases).enumerate()
+        {
+            let (depletion, c) =
+                depletion_charge(bias.voltage, self.capacitances[index], 0.75, 0.4);
+            let (diffusion, cd) = diffusion_charge(bias.voltage, self.transit_times[index], || {
+                bias.exponential
+                    .unwrap_or_else(|| self.junction.current(bias.voltage))
+            });
             eval.junction(
                 0,
                 terminal,

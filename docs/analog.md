@@ -906,6 +906,15 @@ down from 4.3 µs at `77c430d`. Trapezoidal and Hybrid each showed this
 change over two interleaved runs per revision. The sum of drain voltage
 times drain current across 4,096 steps was identical.
 
+The configurable BJT also reuses the intrinsic base–emitter and
+base–collector currents and derivatives for diffusion charge. Against
+`07b28c2` on Apple silicon, an N3904 switching a 330 Ω collector load
+from a 1 V supply took about 2.18 µs per 2 ns step in either kernel,
+down from 2.27 µs for Trapezoidal and 2.26 µs for Hybrid. The base drive
+was a 1 MHz sine at 0.7 V peak and 0.45 V offset through 470 Ω.
+Across three interleaved runs per revision, the digest of the 4,096 base
+voltage, collector voltage, and collector current samples matched.
+
 Run `cargo bench --locked --bench execution -- --analog-semiconductor`
 for an RC ladder with all three configurable families and terminal charge
 enabled. On the 384-stage fixture, the median step time on Apple silicon
