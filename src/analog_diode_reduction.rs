@@ -91,8 +91,11 @@ impl Reduction {
             return false;
         }
         let branch = branches[self.diode].as_ref().unwrap();
-        let evaluate = |voltage| match self.model {
-            Some(index) => devices[index].diode_port(voltage, settings),
+        let model = self
+            .model
+            .map(|index| devices[index].diode_evaluator(settings));
+        let evaluate = |voltage| match &model {
+            Some(diode) => diode(voltage),
             None => diode_at(branch, voltage),
         };
         let allow_roundoff = matches!(branch.kind, Part::Zener | Part::ConfigurableDiode);
