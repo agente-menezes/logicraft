@@ -1,4 +1,4 @@
-use super::{Branch, Lu, Matrix, Stamp, check_row};
+use super::{Branch, Lu, Matrix, ResidualRows, Stamp};
 
 const MAX_PORTS: usize = 24;
 const MIN_ELIMINATED: usize = 8;
@@ -13,7 +13,7 @@ pub(super) struct Reduction {
     port_rows: Vec<Vec<(usize, f64)>>,
     // Port rows hold only their linear columns. The full port block is
     // restamped for each Newton iteration.
-    static_rows: Vec<Vec<(usize, f64)>>,
+    static_rows: ResidualRows,
     linear_factor: Lu,
     linear_rhs: Vec<f64>,
     linear_bias: Vec<f64>,
@@ -184,25 +184,15 @@ impl Reduction {
                 row[index] = value;
             }
         }
-        let static_rows: Vec<Vec<_>> = matrix
-            .cells
-            .chunks_exact(matrix.size)
-            .enumerate()
-            .map(|(row, entries)| {
-                entries
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .filter(|&(column, value)| value != 0.0 && !(retained[row] && retained[column]))
-                    .collect()
-            })
-            .collect();
+        let static_rows =
+            ResidualRows::from_matrix(matrix, |row, column| !(retained[row] && retained[column]));
         let mut base_port = Matrix::zero(count);
         let mut feedback = vec![0.0; count * count];
         let port_rows: Vec<Vec<_>> = ports
             .iter()
             .map(|&row| {
-                static_rows[row]
+                static_rows
+                    .row(row)
                     .iter()
                     .map(|&(column, value)| (linear_lookup[column], value))
                     .collect()
@@ -388,26 +378,17 @@ impl Reduction {
     }
 
     fn check(&self, port: &Matrix, rhs: &[f64], solution: &[f64], residual: &mut [f64]) -> bool {
-        let mut accurate = true;
-        for (index, output) in residual.iter_mut().enumerate() {
-            let entries = self.static_rows[index].iter().copied();
-            accurate &= if let Some(local) = self.lookup[index] {
-                let added = self
-                    .ports
+        self.static_rows
+            .check_with(rhs, solution, residual, |index| {
+                let coefficients = self.lookup[index].map_or(&[][..], |row| {
+                    &port.cells[row * port.size..(row + 1) * port.size]
+                });
+                self.ports
                     .iter()
                     .copied()
-                    .zip(
-                        port.cells[local * port.size..(local + 1) * port.size]
-                            .iter()
-                            .copied(),
-                    )
-                    .filter(|&(_, value)| value != 0.0);
-                check_row(rhs[index], solution, entries.chain(added), output)
-            } else {
-                check_row(rhs[index], solution, entries, output)
-            };
-        }
-        accurate
+                    .zip(coefficients.iter().copied())
+                    .filter(|&(_, value)| value != 0.0)
+            })
     }
 }
 

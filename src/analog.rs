@@ -777,7 +777,8 @@ impl Matrix {
             });
         }
 
-        let (scales, residual) = ResidualRows::new(self)?;
+        let residual = ResidualRows::from_matrix(self, |_, _| true);
+        let scales = residual.maxima()?;
         #[cfg(target_os = "macos")]
         if let Some(factor) = accelerate::Factor::new(&residual, &scales) {
             return Some(Lu {
@@ -877,37 +878,55 @@ struct ResidualRows {
 }
 
 impl ResidualRows {
-    fn new(matrix: &Matrix) -> Option<(Vec<f64>, Self)> {
-        let mut scales = Vec::with_capacity(matrix.size);
+    fn from_matrix(matrix: &Matrix, keep: impl Fn(usize, usize) -> bool) -> Self {
         let mut offsets = Vec::with_capacity(matrix.size + 1);
         let mut entries = Vec::with_capacity(matrix.size * 4);
-        for row in matrix.cells.chunks(matrix.size.max(1)) {
+        for (row, coefficients) in matrix.cells.chunks(matrix.size.max(1)).enumerate() {
             offsets.push(entries.len());
-            let mut max = 0.0_f64;
-            for (column, &a) in row.iter().enumerate() {
-                if a != 0.0 {
-                    if !a.is_finite() {
-                        return None;
-                    }
-                    max = max.max(a.abs());
-                    entries.push((column, a));
-                }
-            }
-            if max == 0.0 {
-                return None;
-            }
-            scales.push(max);
+            entries.extend(
+                coefficients
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|&(column, value)| value != 0.0 && keep(row, column)),
+            );
         }
         offsets.push(entries.len());
-        Some((scales, Self { offsets, entries }))
+        Self { offsets, entries }
+    }
+
+    fn row(&self, index: usize) -> &[(usize, f64)] {
+        &self.entries[self.offsets[index]..self.offsets[index + 1]]
+    }
+
+    fn maxima(&self) -> Option<Vec<f64>> {
+        self.offsets
+            .windows(2)
+            .map(|bounds| {
+                let maximum = self.entries[bounds[0]..bounds[1]]
+                    .iter()
+                    .try_fold(0.0_f64, |max, &(_, value)| {
+                        value.is_finite().then(|| max.max(value.abs()))
+                    })?;
+                (maximum > 0.0).then_some(maximum)
+            })
+            .collect()
     }
 
     fn check(&self, rhs: &[f64], x: &[f64], out: &mut [f64]) -> bool {
+        self.check_with(rhs, x, out, |_| std::iter::empty())
+    }
+
+    fn check_with<I: Iterator<Item = (usize, f64)>>(
+        &self,
+        rhs: &[f64],
+        x: &[f64],
+        out: &mut [f64],
+        extra_entries: impl Fn(usize) -> I,
+    ) -> bool {
         let mut accurate = true;
         for (i, correction) in out.iter_mut().enumerate() {
-            let entries = self.entries[self.offsets[i]..self.offsets[i + 1]]
-                .iter()
-                .copied();
+            let entries = self.row(i).iter().copied().chain(extra_entries(i));
             accurate &= check_row(rhs[i], x, entries, correction);
         }
         accurate
@@ -2351,7 +2370,7 @@ mod tests {
             cells: vec![large, 1.0, -large, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
         };
         let mut correction = [0.0; 3];
-        let (_, residual) = ResidualRows::new(&matrix).unwrap();
+        let residual = ResidualRows::from_matrix(&matrix, |_, _| true);
         assert!(residual.check(&[1.0; 3], &[1.0; 3], &mut correction));
         assert_eq!(correction, [0.0; 3]);
     }

@@ -47,7 +47,7 @@ impl Factor {
             .collect();
         let mut columns = vec![0.0; size * size];
         for (row, &scale) in row_scales.iter().enumerate() {
-            for &(column, a) in &rows.entries[rows.offsets[row]..rows.offsets[row + 1]] {
+            for &(column, a) in rows.row(row) {
                 columns[column * size + row] = a / scale;
             }
         }
