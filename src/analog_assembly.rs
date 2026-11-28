@@ -142,21 +142,18 @@ fn stamp_branch(branch: &Branch, stamp: &mut Stamping<'_>, settings: Settings, c
         stamp.vccs(branch.terminals, branch.controls, branch.value);
     }
     branch.stamp_model(stamp, settings, clamp);
-    if branch.kind.junction()
-        || branch.kind == Part::AnalogSwitch
-        || branch.kind.transistor()
-        || branch.kind.semiconductor_family().is_some()
-    {
-        if branch.kind.bipolar() || branch.kind == Part::ConfigurableBjt {
-            stamp.join([branch.controls[0], branch.terminals[0]]);
-        } else if matches!(branch.kind, Part::Njfet | Part::Pjfet | Part::Triode) {
-            stamp.join([branch.controls[0], branch.terminals[1]]);
+    if let Some(layout) = branch.kind.junction_layout() {
+        if let Some(terminal) = layout.control_connection() {
+            stamp.join([branch.controls[0], branch.terminals[terminal]]);
         }
         stamp.join(branch.terminals);
     }
-    if branch.kind == Part::AnalogSwitch && branch.extra[3] != 0.0 {
-        for pin in branch.terminals {
-            stamp.conductance([pin, None], branch.extra[0].recip());
+    if branch.kind == Part::AnalogSwitch {
+        stamp.join(branch.terminals);
+        if branch.extra[3] != 0.0 {
+            for pin in branch.terminals {
+                stamp.conductance([pin, None], branch.extra[0].recip());
+            }
         }
     }
 }

@@ -579,11 +579,7 @@ fn analog_body_bounds(node: &Node, part: AnalogPart) -> (Point, Point) {
         let margin = vec2(4.0, 4.0);
         (min.to_vec2() - margin, max.to_vec2() + margin)
     } else {
-        let center = if part.transistor()
-            || matches!(
-                part,
-                AnalogPart::ConfigurableBjt | AnalogPart::ConfigurableMosfet
-            ) {
+        let center = if part.has_transistor_layout() {
             a + ((b + pins[2]) * 0.5 - a) * 0.52
         } else {
             pins.iter().fold(Vec2::ZERO, |sum, pin| sum + *pin) / pins.len() as f32

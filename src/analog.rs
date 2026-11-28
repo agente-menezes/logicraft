@@ -477,9 +477,7 @@ impl Branch {
                 controls = [pins[0], pins[1]];
                 0.0
             }
-            part if part.transistor()
-                || matches!(part, Part::ConfigurableBjt | Part::ConfigurableMosfet) =>
-            {
+            part if part.has_transistor_layout() => {
                 terminals = [pins[1], pins[2]];
                 controls = [pins[0], None];
                 0.0
@@ -655,9 +653,7 @@ impl Branch {
         }
     }
     fn nonlinear(&self) -> bool {
-        self.kind.junction()
-            || self.kind.transistor()
-            || self.kind.semiconductor_family().is_some()
+        self.kind.junction_layout().is_some()
             || matches!(self.kind, Part::OpAmp | Part::AnalogSwitch)
             || self
                 .op_amp

@@ -85,7 +85,7 @@ fn compact_terminals(part: Part, old: &[Point], position: f64) -> Vec<Point> {
         return vec![a, b, new_center + (wiper - old_center)];
     }
 
-    let limit = if part.transistor() {
+    let limit = if part.has_transistor_layout() {
         3 * GRID
     } else {
         4 * GRID

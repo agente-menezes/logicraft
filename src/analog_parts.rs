@@ -1,5 +1,29 @@
 use crate::circuit::{GRID, Point};
 
+/// Connectivity to use when a nonlinear device has no base-matrix stamp.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum JunctionLayout {
+    TwoTerminal,
+    ControlToFirst,
+    ControlToSecond,
+    IsolatedControl,
+}
+
+impl JunctionLayout {
+    fn has_control(self) -> bool {
+        self != Self::TwoTerminal
+    }
+
+    /// Index into the branch terminals, which exclude the separate control pin.
+    pub(super) fn control_connection(self) -> Option<usize> {
+        match self {
+            Self::ControlToFirst => Some(0),
+            Self::ControlToSecond => Some(1),
+            Self::TwoTerminal | Self::IsolatedControl => None,
+        }
+    }
+}
+
 macro_rules! catalog {
     ($( $part:ident => ($name:literal, $symbol:literal) ),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -815,22 +839,43 @@ impl Part {
         }
     }
     pub fn junction(self) -> bool {
-        matches!(
-            self,
-            Self::Diode | Self::Led | Self::Zener | Self::TunnelDiode | Self::Varactor
-        )
+        self.legacy_junction_layout() == Some(JunctionLayout::TwoTerminal)
     }
 
     pub fn bipolar(self) -> bool {
-        matches!(self, Self::Npn | Self::Pnp)
+        self.legacy_junction_layout() == Some(JunctionLayout::ControlToFirst)
     }
 
     pub fn transistor(self) -> bool {
-        self.bipolar()
-            || matches!(
-                self,
-                Self::Nmos | Self::Pmos | Self::Njfet | Self::Pjfet | Self::Triode
-            )
+        self.legacy_junction_layout()
+            .is_some_and(JunctionLayout::has_control)
+    }
+
+    fn legacy_junction_layout(self) -> Option<JunctionLayout> {
+        Some(match self {
+            Self::Diode | Self::Led | Self::Zener | Self::TunnelDiode | Self::Varactor => {
+                JunctionLayout::TwoTerminal
+            }
+            Self::Npn | Self::Pnp => JunctionLayout::ControlToFirst,
+            Self::Njfet | Self::Pjfet | Self::Triode => JunctionLayout::ControlToSecond,
+            Self::Nmos | Self::Pmos => JunctionLayout::IsolatedControl,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn junction_layout(self) -> Option<JunctionLayout> {
+        use super::semiconductor::Family;
+        match self.semiconductor_family() {
+            Some(Family::Diode) => Some(JunctionLayout::TwoTerminal),
+            Some(Family::Bjt) => Some(JunctionLayout::ControlToFirst),
+            Some(Family::Mosfet) => Some(JunctionLayout::IsolatedControl),
+            None => self.legacy_junction_layout(),
+        }
+    }
+
+    pub(crate) fn has_transistor_layout(self) -> bool {
+        self.junction_layout()
+            .is_some_and(JunctionLayout::has_control)
     }
 
     pub fn compound_current_pin(self) -> Option<usize> {

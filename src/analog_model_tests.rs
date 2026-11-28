@@ -2922,6 +2922,26 @@ fn hybrid_series_memristor_and_inductor_use_a_finite_reference_resistance() {
 }
 
 #[test]
+fn transistor_floating_diagnostics_follow_the_control_junction() {
+    for (part, floating) in [
+        (Part::Npn, 0),
+        (Part::ConfigurableBjt, 0),
+        (Part::Njfet, 0),
+        (Part::Triode, 0),
+        (Part::Nmos, 1),
+        (Part::ConfigurableMosfet, 1),
+    ] {
+        let circuit = circuit(vec![
+            component(part, &[INPUT, OUTPUT, GND]),
+            rail(OUTPUT, 1.0),
+        ]);
+        let sample = solve(&circuit).sample();
+        assert!(sample.error.is_none(), "{part:?}: {:?}", sample.error);
+        assert_eq!(sample.floating, floating, "{part:?}");
+    }
+}
+
+#[test]
 fn configurable_semiconductor_generic_dc_matches_legacy_terminal_currents() {
     use super::semiconductor::Settings;
     let drain = Point(80, 40);
