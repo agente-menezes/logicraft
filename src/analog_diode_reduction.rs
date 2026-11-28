@@ -83,7 +83,7 @@ impl Reduction {
         correction: &mut [f64],
     ) -> bool {
         candidate.copy_from_slice(rhs);
-        if !self.factor.kernel.solve(candidate) {
+        if !self.factor.solve_in_place(candidate) {
             return false;
         }
         let branch = branches[self.diode].as_ref().unwrap();
@@ -174,7 +174,7 @@ impl Reduction {
                         .check_residual(matrix, &self.loaded_rhs, candidate, correction);
                 }
             }
-            if attempt == 2 || !self.factor.kernel.solve(correction) {
+            if attempt == 2 || !self.factor.solve_in_place(correction) {
                 return false;
             }
             // Newton's Jacobian differs from the base matrix by one conductance.

@@ -1,0 +1,557 @@
+//! Matrix assembly, LU factorization, and residual certification.
+
+#[cfg(target_os = "macos")]
+#[path = "analog_accelerate.rs"]
+mod accelerate;
+#[path = "analog_sparse_lu.rs"]
+mod sparse_lu;
+
+// Below this size, the portable factorization avoids LAPACK setup overhead.
+pub(super) const DENSE_KERNEL_MIN_SIZE: usize = 24;
+
+#[derive(Clone)]
+pub(super) struct Matrix {
+    pub(super) size: usize,
+    pub(super) cells: Vec<f64>,
+}
+
+pub(super) trait Stamp {
+    fn add(&mut self, row: Option<usize>, column: Option<usize>, value: f64);
+
+    fn conductance(&mut self, [a, b]: [Option<usize>; 2], g: f64) {
+        if a == b {
+            return;
+        }
+        self.add(a, a, g);
+        self.add(b, b, g);
+        self.add(a, b, -g);
+        self.add(b, a, -g);
+    }
+
+    fn voltage_source(&mut self, [a, b]: [Option<usize>; 2], source: usize) {
+        if a == b {
+            return;
+        }
+        self.add(a, Some(source), 1.0);
+        self.add(b, Some(source), -1.0);
+        self.add(Some(source), a, 1.0);
+        self.add(Some(source), b, -1.0);
+    }
+
+    fn vccs(&mut self, [a, b]: [Option<usize>; 2], [p, n]: [Option<usize>; 2], g: f64) {
+        if a == b || p == n {
+            return;
+        }
+        self.add(a, p, g);
+        self.add(a, n, -g);
+        self.add(b, p, -g);
+        self.add(b, n, g);
+    }
+
+    fn cccs(&mut self, [a, b]: [Option<usize>; 2], sense: Option<usize>, gain: f64) {
+        if a != b {
+            self.add(a, sense, gain);
+            self.add(b, sense, -gain);
+        }
+    }
+}
+
+impl Stamp for Matrix {
+    fn add(&mut self, row: Option<usize>, column: Option<usize>, value: f64) {
+        if let (Some(row), Some(column)) = (row, column) {
+            self.cells[row * self.size + column] += value;
+        }
+    }
+}
+
+impl Matrix {
+    pub(super) fn zero(size: usize) -> Self {
+        Self {
+            size,
+            cells: vec![0.0; size * size],
+        }
+    }
+
+    pub(super) fn factor(&self) -> Option<Lu> {
+        if self.size < DENSE_KERNEL_MIN_SIZE {
+            let kernel = self.factor_portable(self.row_maxima()?)?;
+            return Some(Lu {
+                kernel,
+                residual: None,
+            });
+        }
+
+        let residual = ResidualRows::from_matrix(self, |_, _| true);
+        let scales = residual.maxima()?;
+        #[cfg(target_os = "macos")]
+        if let Some(factor) = accelerate::Factor::new(&residual, &scales) {
+            return Some(Lu {
+                kernel: LuKernel::Accelerate(factor),
+                residual: Some(residual),
+            });
+        }
+        let kernel = self.factor_portable(scales)?;
+        Some(Lu {
+            kernel,
+            residual: Some(residual),
+        })
+    }
+
+    pub(super) fn factor_cached(&self) -> Option<Lu> {
+        let mut factor = self.factor()?;
+        if self.size >= DENSE_KERNEL_MIN_SIZE {
+            let sparse = match &factor.kernel {
+                LuKernel::Portable { matrix, swaps } => {
+                    sparse_lu::Factor::new(swaps, &[], |row, column| {
+                        matrix.cells[row * matrix.size + column]
+                    })
+                }
+                #[cfg(target_os = "macos")]
+                LuKernel::Accelerate(kernel) => kernel.sparse(),
+                LuKernel::Sparse(_) => unreachable!(),
+            };
+            if let Some(sparse) = sparse {
+                factor.kernel = LuKernel::Sparse(sparse);
+            }
+        }
+        Some(factor)
+    }
+
+    fn row_maxima(&self) -> Option<Vec<f64>> {
+        if self.cells.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        self.cells
+            .chunks(self.size.max(1))
+            .map(|row| {
+                let max = row.iter().fold(0.0_f64, |max, v| max.max(v.abs()));
+                (max > 0.0).then_some(max)
+            })
+            .collect()
+    }
+
+    fn check_residual(&self, rhs: &[f64], x: &[f64], out: &mut [f64]) -> bool {
+        let mut accurate = true;
+        for ((row, &rhs), correction) in self.cells.chunks(self.size.max(1)).zip(rhs).zip(out) {
+            let entries = row.iter().copied().enumerate().filter(|&(_, a)| a != 0.0);
+            accurate &= check_row(rhs, x, entries, correction);
+        }
+        accurate
+    }
+
+    fn factor_portable(&self, mut scales: Vec<f64>) -> Option<LuKernel> {
+        let n = self.size;
+        let mut matrix = self.clone();
+        let mut swaps = Vec::with_capacity(n);
+        for k in 0..n {
+            let pivot = (k..n).max_by(|&a, &b| {
+                let score = |row: usize| matrix.cells[row * n + k].abs() / scales[row];
+                score(a).total_cmp(&score(b))
+            })?;
+            let diagonal = matrix.cells[pivot * n + k];
+            if !diagonal.is_finite() || diagonal.abs() / scales[pivot] <= f64::EPSILON {
+                return None;
+            }
+            swaps.push(pivot);
+            if pivot != k {
+                scales.swap(k, pivot);
+                for j in 0..n {
+                    matrix.cells.swap(k * n + j, pivot * n + j);
+                }
+            }
+            for i in k + 1..n {
+                let index = i * n + k;
+                if matrix.cells[index] == 0.0 {
+                    continue;
+                }
+                matrix.cells[index] /= diagonal;
+                let scale = matrix.cells[index];
+                for j in k + 1..n {
+                    matrix.cells[i * n + j] =
+                        (-scale).mul_add(matrix.cells[k * n + j], matrix.cells[i * n + j]);
+                }
+            }
+        }
+        Some(LuKernel::Portable { matrix, swaps })
+    }
+}
+
+pub(super) struct ResidualRows {
+    offsets: Vec<usize>,
+    entries: Vec<(usize, f64)>,
+}
+
+impl ResidualRows {
+    pub(super) fn from_matrix(matrix: &Matrix, keep: impl Fn(usize, usize) -> bool) -> Self {
+        let mut offsets = Vec::with_capacity(matrix.size + 1);
+        let mut entries = Vec::with_capacity(matrix.size * 4);
+        for (row, coefficients) in matrix.cells.chunks(matrix.size.max(1)).enumerate() {
+            offsets.push(entries.len());
+            entries.extend(
+                coefficients
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|&(column, value)| value != 0.0 && keep(row, column)),
+            );
+        }
+        offsets.push(entries.len());
+        Self { offsets, entries }
+    }
+
+    pub(super) fn row(&self, index: usize) -> &[(usize, f64)] {
+        &self.entries[self.offsets[index]..self.offsets[index + 1]]
+    }
+
+    fn maxima(&self) -> Option<Vec<f64>> {
+        self.offsets
+            .windows(2)
+            .map(|bounds| {
+                let maximum = self.entries[bounds[0]..bounds[1]]
+                    .iter()
+                    .try_fold(0.0_f64, |max, &(_, value)| {
+                        value.is_finite().then(|| max.max(value.abs()))
+                    })?;
+                (maximum > 0.0).then_some(maximum)
+            })
+            .collect()
+    }
+
+    fn check(&self, rhs: &[f64], x: &[f64], out: &mut [f64]) -> bool {
+        self.check_with(rhs, x, out, |_| std::iter::empty())
+    }
+
+    pub(super) fn check_with<I: Iterator<Item = (usize, f64)>>(
+        &self,
+        rhs: &[f64],
+        x: &[f64],
+        out: &mut [f64],
+        extra_entries: impl Fn(usize) -> I,
+    ) -> bool {
+        let mut accurate = true;
+        for (i, correction) in out.iter_mut().enumerate() {
+            let entries = self.row(i).iter().copied().chain(extra_entries(i));
+            accurate &= check_row(rhs[i], x, entries, correction);
+        }
+        accurate
+    }
+}
+
+fn check_row(
+    rhs: f64,
+    x: &[f64],
+    entries: impl Iterator<Item = (usize, f64)>,
+    correction: &mut f64,
+) -> bool {
+    let mut sum = rhs;
+    let mut rounding = 0.0;
+    let mut magnitude = sum.abs();
+    for (column, a) in entries {
+        let value = x[column];
+        let term = -a * value;
+        let next = sum + term;
+        rounding += if sum.abs() >= term.abs() {
+            (sum - next) + term
+        } else {
+            (term - next) + sum
+        };
+        rounding += (-a).mul_add(value, -term);
+        magnitude += term.abs();
+        sum = next;
+    }
+    *correction = sum + rounding;
+    correction.is_finite()
+        && magnitude.is_finite()
+        && correction.abs() <= 16.0 * f64::EPSILON * magnitude
+}
+
+/// Certify a candidate, solving the residual equation at most twice.
+/// A successful result records whether any correction was applied. The check
+/// returns `None` when the candidate must be rejected without a correction.
+pub(super) fn refine_residual<C>(
+    context: &mut C,
+    solution: &mut [f64],
+    residual: &mut [f64],
+    mut check: impl FnMut(&mut C, &[f64], &mut [f64]) -> Option<bool>,
+    mut solve_correction: impl FnMut(&mut C, &mut [f64]) -> bool,
+) -> Option<bool> {
+    const MAX_CORRECTIONS: usize = 2;
+    for attempt in 0..=MAX_CORRECTIONS {
+        if check(context, solution, residual)? {
+            return Some(attempt != 0);
+        }
+        if attempt == MAX_CORRECTIONS || !solve_correction(context, residual) {
+            return None;
+        }
+        for (value, &delta) in solution.iter_mut().zip(residual.iter()) {
+            *value += delta;
+        }
+    }
+    None
+}
+
+pub(super) struct Lu {
+    kernel: LuKernel,
+    residual: Option<ResidualRows>,
+}
+
+enum LuKernel {
+    Portable {
+        matrix: Matrix,
+        swaps: Vec<usize>,
+    },
+    #[cfg(target_os = "macos")]
+    Accelerate(accelerate::Factor),
+    Sparse(sparse_lu::Factor),
+}
+
+impl Lu {
+    // The caller certifies the final solution after using the factored system.
+    pub(super) fn solve_in_place(&self, x: &mut [f64]) -> bool {
+        self.kernel.solve(x)
+    }
+
+    pub(super) fn check_residual(
+        &self,
+        matrix: &Matrix,
+        rhs: &[f64],
+        x: &[f64],
+        out: &mut [f64],
+    ) -> bool {
+        match &self.residual {
+            Some(rows) => rows.check(rhs, x, out),
+            None => matrix.check_residual(rhs, x, out),
+        }
+    }
+
+    pub(super) fn solve_checked(
+        &mut self,
+        matrix: &Matrix,
+        rhs: &[f64],
+        x: &mut [f64],
+        correction: &mut [f64],
+    ) -> bool {
+        if self.refine(matrix, rhs, x, correction) {
+            return true;
+        }
+        let use_portable = match self.kernel {
+            LuKernel::Portable { .. } => false,
+            #[cfg(target_os = "macos")]
+            LuKernel::Accelerate(_) => true,
+            LuKernel::Sparse(_) => true,
+        };
+        if use_portable
+            && let Some(kernel) = matrix
+                .row_maxima()
+                .and_then(|scales| matrix.factor_portable(scales))
+        {
+            self.kernel = kernel;
+            return self.refine(matrix, rhs, x, correction);
+        }
+        false
+    }
+
+    fn refine(
+        &mut self,
+        matrix: &Matrix,
+        rhs: &[f64],
+        x: &mut [f64],
+        correction: &mut [f64],
+    ) -> bool {
+        x.copy_from_slice(rhs);
+        if !self.kernel.solve(x) {
+            return false;
+        }
+        refine_residual(
+            self,
+            x,
+            correction,
+            |factor, x, residual| {
+                x.iter()
+                    .all(|value| value.is_finite())
+                    .then(|| factor.check_residual(matrix, rhs, x, residual))
+            },
+            |factor, residual| factor.kernel.solve(residual),
+        )
+        .is_some()
+    }
+}
+
+impl LuKernel {
+    fn solve(&self, x: &mut [f64]) -> bool {
+        let (matrix, swaps) = match self {
+            Self::Portable { matrix, swaps } => (matrix, swaps),
+            #[cfg(target_os = "macos")]
+            Self::Accelerate(factor) => return factor.solve(x),
+            Self::Sparse(factor) => return factor.solve(x),
+        };
+        let n = matrix.size;
+        for (k, &pivot) in swaps.iter().enumerate() {
+            x.swap(k, pivot);
+        }
+        for i in 0..n {
+            for j in 0..i {
+                x[i] = (-matrix.cells[i * n + j]).mul_add(x[j], x[i]);
+            }
+        }
+        for i in (0..n).rev() {
+            for j in i + 1..n {
+                x[i] = (-matrix.cells[i * n + j]).mul_add(x[j], x[i]);
+            }
+            x[i] /= matrix.cells[i * n + i];
+        }
+        true
+    }
+}
+
+pub(super) fn stamp_current(rhs: &mut [f64], [a, b]: [Option<usize>; 2], current: f64) {
+    if a == b {
+        return;
+    }
+    if let Some(a) = a {
+        rhs[a] -= current;
+    }
+    if let Some(b) = b {
+        rhs[b] += current;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx(actual: f64, expected: f64, tolerance: f64) {
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "{actual} != {expected}"
+        );
+    }
+
+    #[test]
+    fn matrix_checks_each_equation_at_its_own_scale() {
+        let mut matrix = Matrix::zero(2);
+        matrix.cells = vec![1e-28, 0.0, 0.0, 1e24];
+        let rhs = [2e-28, -3e24];
+        let mut x = [0.0; 2];
+        let mut correction = [0.0; 2];
+        let mut factor = matrix.factor().unwrap();
+        assert!(factor.solve_checked(&matrix, &rhs, &mut x, &mut correction));
+        approx(x[0], 2.0, 1e-15);
+        approx(x[1], -3.0, 1e-15);
+        assert!(!matrix.check_residual(&rhs, &[0.0, -3.0], &mut correction));
+
+        matrix.cells = vec![1.0, 2.0, 3.0, 6.0];
+        assert!(matrix.factor().is_none());
+
+        let large = 2.0_f64.powi(53);
+        let matrix = Matrix {
+            size: 3,
+            cells: vec![large, 1.0, -large, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        };
+        let mut correction = [0.0; 3];
+        let residual = ResidualRows::from_matrix(&matrix, |_, _| true);
+        assert!(residual.check(&[1.0; 3], &[1.0; 3], &mut correction));
+        assert_eq!(correction, [0.0; 3]);
+    }
+
+    fn scaled_cyclic_matrix() -> (Matrix, [f64; 64], [f64; 64]) {
+        const N: usize = 64;
+        let mut matrix = Matrix::zero(N);
+        let expected: [f64; N] = std::array::from_fn(|i| (i % 7) as f64 - 3.0);
+        let rhs: [f64; N] = std::array::from_fn(|i| {
+            let column = (i + 1) % N;
+            let scale = 2.0_f64.powi(i as i32 - 32);
+            matrix.add(Some(i), Some(i), scale);
+            matrix.add(Some(i), Some(column), 8.0 * scale);
+            scale * (expected[i] + 8.0 * expected[column])
+        });
+        (matrix, rhs, expected)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn lapack_solves_unsymmetric_equations_and_refines_with_the_same_scales() {
+        let (matrix, rhs, expected) = scaled_cyclic_matrix();
+        const N: usize = 64;
+        let mut factor = matrix.factor().unwrap();
+        assert!(matches!(factor.kernel, LuKernel::Accelerate(_)));
+        let mut solution = [0.0; N];
+        let mut correction = [0.0; N];
+        assert!(factor.solve_checked(&matrix, &rhs, &mut solution, &mut correction));
+        assert!(matches!(factor.kernel, LuKernel::Accelerate(_)));
+        for (actual, expected) in solution.into_iter().zip(expected) {
+            approx(actual, expected, 1e-14);
+        }
+        // Correction solves use original row numbers even after LAPACK pivots.
+        solution[0] += 0.125;
+        assert!(
+            !factor
+                .residual
+                .as_ref()
+                .unwrap()
+                .check(&rhs, &solution, &mut correction)
+        );
+        assert!(factor.kernel.solve(&mut correction));
+        approx(correction[0], -0.125, 1e-14);
+        assert!(correction[1..].iter().all(|v| v.abs() < 1e-14));
+    }
+
+    #[test]
+    fn cached_sparse_lu_keeps_pivots_row_scales_and_checked_residuals() {
+        let (mut matrix, rhs, expected) = scaled_cyclic_matrix();
+        const N: usize = 64;
+        let LuKernel::Portable {
+            matrix: portable,
+            swaps,
+        } = matrix
+            .factor_portable(matrix.row_maxima().unwrap())
+            .unwrap()
+        else {
+            unreachable!();
+        };
+        let sparse =
+            sparse_lu::Factor::new(&swaps, &[], |row, column| portable.cells[row * N + column])
+                .unwrap();
+        let mut solution = rhs;
+        assert!(sparse.solve(&mut solution));
+        for (actual, expected) in solution.into_iter().zip(expected) {
+            approx(actual, expected, 1e-14);
+        }
+
+        let mut cached = matrix.factor_cached().unwrap();
+        assert!(matches!(cached.kernel, LuKernel::Sparse(_)));
+        let mut solution = [0.0; N];
+        let mut correction = [0.0; N];
+        assert!(cached.solve_checked(&matrix, &rhs, &mut solution, &mut correction));
+        assert!(matches!(cached.kernel, LuKernel::Sparse(_)));
+        for (actual, expected) in solution.into_iter().zip(expected) {
+            approx(actual, expected, 1e-14);
+        }
+        solution[N - 1] -= 0.125;
+        assert!(!cached.check_residual(&matrix, &rhs, &solution, &mut correction));
+        assert!(cached.kernel.solve(&mut correction));
+        approx(correction[N - 1], 0.125, 1e-14);
+        assert!(correction[..N - 1].iter().all(|v| v.abs() < 1e-14));
+
+        matrix.cells.fill(1.0);
+        for i in 0..N {
+            matrix.add(Some(i), Some(i), 2.0);
+        }
+        assert!(!matches!(
+            matrix.factor_cached().unwrap().kernel,
+            LuKernel::Sparse(_)
+        ));
+    }
+
+    #[test]
+    fn shorted_passive_branches_do_not_erase_weaker_stamps() {
+        let pin = Some(0);
+        let mut matrix = Matrix::zero(1);
+        matrix.conductance([pin, None], 1e-12);
+        matrix.conductance([pin, pin], 1e12);
+        let mut rhs = [1e-12];
+        stamp_current(&mut rhs, [pin, pin], 1e12);
+        assert_eq!(matrix.cells, [1e-12]);
+        assert_eq!(rhs, [1e-12]);
+    }
+}

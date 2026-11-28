@@ -234,7 +234,7 @@ impl Reduction {
             *value = rhs[index];
         }
         self.linear_bias.copy_from_slice(&self.linear_rhs);
-        self.linear_factor.kernel.solve(&mut self.linear_bias)
+        self.linear_factor.solve_in_place(&mut self.linear_bias)
     }
 
     pub(super) fn stamp(&self) -> PortStamp<'_> {
@@ -327,7 +327,7 @@ impl Reduction {
                 for (value, &node) in plan.linear_bias.iter_mut().zip(&plan.linear) {
                     *value = residual[node];
                 }
-                let repaired = plan.linear_factor.kernel.solve(&mut plan.linear_bias)
+                let repaired = plan.linear_factor.solve_in_place(&mut plan.linear_bias)
                     && plan.recover(&cached.reduced, &mut cached.factor, residual, &mut delta);
                 std::mem::swap(&mut plan.linear_bias, &mut plan.repair_bias);
                 if repaired {
