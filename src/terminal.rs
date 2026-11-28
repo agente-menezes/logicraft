@@ -140,12 +140,12 @@ impl Screen {
         if self.row == edge {
             let blank = self.blank();
             let rows = &mut self.cells[first * self.columns..(last + 1) * self.columns];
+            let tail = rows.len() - self.columns;
             if reverse {
-                rows.rotate_right(self.columns);
+                rows.copy_within(..tail, self.columns);
                 rows[..self.columns].fill(blank);
             } else {
-                let tail = rows.len() - self.columns;
-                rows.rotate_left(self.columns);
+                rows.copy_within(self.columns.., 0);
                 rows[tail..].fill(blank);
             }
         } else if reverse {
@@ -543,6 +543,32 @@ impl Telnet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linefeed_moves_only_the_scroll_region_and_fills_the_exposed_row() {
+        for (reverse, expected) in [(false, b"11113333    4444"), (true, b"1111    22224444")] {
+            let mut screen = Screen::new(TerminalSettings {
+                columns: 4,
+                rows: 4,
+                ..TerminalSettings::default()
+            });
+            screen.scroll = (1, 2);
+            screen.row = if reverse { 1 } else { 2 };
+            screen.style.fg = 2;
+            for (cell, &byte) in screen.cells.iter_mut().zip(b"1111222233334444") {
+                cell.byte = byte;
+            }
+            screen.linefeed(reverse);
+            assert!(
+                screen
+                    .cells
+                    .iter()
+                    .map(|cell| cell.byte)
+                    .eq(expected.iter().copied())
+            );
+            assert_eq!(screen.cells[screen.row * screen.columns].fg, 2);
+        }
+    }
 
     #[test]
     fn telnet_negotiation_and_cr_handling_work_across_reads() {
