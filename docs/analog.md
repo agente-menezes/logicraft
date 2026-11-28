@@ -190,6 +190,14 @@ silicon, a diode with 1 MΩ series resistance and reverse bias from
 1N4148 sweep from −0.8 to 0.8 V stayed near 48 ns. Current checksums
 matched in both fixtures.
 
+The scalar load-line solve reuses the previous voltage's current, slope,
+and residual from bracket construction in its first Newton iteration.
+Against `01e7af4` on Apple silicon, two interleaved runs per revision put
+the Hybrid step time at about 0.81 µs with one feed resistor and 3.09 µs
+with 96, down from 0.94 and 3.24 µs. The 384-resistor case went from
+11.91 to 11.72 µs. Reported peak waveform errors matched across all six
+Trapezoidal and Hybrid configurations.
+
 #### Reduced Newton systems
 
 For several nonlinear ports, Hybrid factors the unchanged linear block once.

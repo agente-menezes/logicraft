@@ -250,22 +250,27 @@ fn port_current(
     // A charge companion can draw current even at zero voltage. The loaded
     // residual has slope at least one, so its value at the previous voltage
     // bounds the distance to the root. The ordinary junctions bracket by sign.
-    let (mut low, mut high) = if configurable {
-        let previous = branch.last_voltage;
-        let residual = resistance.mul_add(evaluate(previous).0, previous - open_voltage);
-        let bound = previous - residual;
-        if !bound.is_finite() || !previous.is_finite() {
+    let (mut low, mut high) = (open_voltage.min(0.0), open_voltage.max(0.0));
+    let mut voltage = if configurable {
+        if !branch.last_voltage.is_finite() {
             return None;
         }
-        (previous.min(bound), previous.max(bound))
+        branch.last_voltage
     } else {
-        (open_voltage.min(0.0), open_voltage.max(0.0))
+        branch.last_voltage.clamp(low, high)
     };
-    let mut voltage = branch.last_voltage.clamp(low, high);
+    let mut point = evaluate(voltage);
+    let mut residual = resistance.mul_add(point.0, voltage - open_voltage);
+    if configurable {
+        let bound = voltage - residual;
+        if !bound.is_finite() {
+            return None;
+        }
+        (low, high) = (voltage.min(bound), voltage.max(bound));
+    }
     for _ in 0..128 {
-        let (current, slope) = evaluate(voltage);
+        let (current, slope) = point;
         let drop = resistance * current;
-        let residual = resistance.mul_add(current, voltage - open_voltage);
         let scale = open_voltage.abs().max(voltage.abs()).max(drop.abs());
         let derivative = resistance.mul_add(slope, 1.0);
         if residual.is_finite() && scale.is_finite() && residual.abs() <= 4.0 * f64::EPSILON * scale
@@ -294,6 +299,8 @@ fn port_current(
         if voltage == low || voltage == high {
             return None;
         }
+        point = evaluate(voltage);
+        residual = resistance.mul_add(point.0, voltage - open_voltage);
     }
     None
 }
