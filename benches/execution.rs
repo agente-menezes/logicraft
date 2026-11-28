@@ -2127,7 +2127,7 @@ fn analog_line_workloads() {
     }
 }
 
-fn analog_transformer_workloads(drive_kind: analog::Part, frequency: f64) {
+fn analog_transformer_workloads(drive_kind: analog::Part, frequency: f64, memristor: bool) {
     use analog::{Integration, Part, Solver};
 
     print_columns();
@@ -2136,7 +2136,8 @@ fn analog_transformer_workloads(drive_kind: analog::Part, frequency: f64) {
     for stages in [1, 48, 192] {
         let mut circuit = Circuit::analog_circuit();
         let make = |part, point| Node::new(Kind::Analog(part), point, "");
-        let mut drive = make(drive_kind, Point(0, 0));
+        let input = Point(if memristor { -80 } else { 0 }, 0);
+        let mut drive = make(drive_kind, input);
         if saturating {
             drive.analog.set_value(drive_kind, 0.3);
             drive.analog.set_extra(drive_kind, 0, 0.1);
@@ -2146,7 +2147,16 @@ fn analog_transformer_workloads(drive_kind: analog::Part, frequency: f64) {
             drive
                 .analog
                 .set_geometry(drive_kind, &[Point(0, 0), Point(0, -80)]);
-            circuit.nodes.push(make(Part::Ground, Point(0, -80)));
+            circuit
+                .nodes
+                .push(make(Part::Ground, input.add(Point(0, -80))));
+        }
+        if memristor {
+            let mut device = make(Part::Memristor, input);
+            device.analog.set_value(Part::Memristor, 0.2);
+            device.analog.set_extra(Part::Memristor, 0, 2.0);
+            device.analog.set_extra(Part::Memristor, 2, 1.0);
+            circuit.nodes.push(device);
         }
         let transformer_index = circuit.nodes.len() + 1;
         circuit.nodes.push(drive);
@@ -2184,7 +2194,9 @@ fn analog_transformer_workloads(drive_kind: analog::Part, frequency: f64) {
         ] {
             let mut settings = circuit.analog.unwrap();
             settings.integration = integration;
-            let prefix = if triangular && frequency > 25_000.0 {
+            let prefix = if memristor {
+                "transformer-memristor"
+            } else if triangular && frequency > 25_000.0 {
                 "fast-triangle-transformer"
             } else if triangular {
                 "triangle-transformer"
@@ -2199,6 +2211,7 @@ fn analog_transformer_workloads(drive_kind: analog::Part, frequency: f64) {
             let mut voltage_error = 0.0_f64;
             let mut current_error = 0.0_f64;
             let mut reference = [0.0; 2];
+            let mut fraction = 0.0_f64;
             for index in 0..64 {
                 assert!(
                     solver.advance(),
@@ -2207,10 +2220,17 @@ fn analog_transformer_workloads(drive_kind: analog::Part, frequency: f64) {
                 );
                 let sample = solver.sample_with_flow(false);
                 let (expected_voltage, expected_current) = if saturating {
+                    let mut primary_resistance = 1.0;
+                    if memristor {
+                        primary_resistance += 2.0 - 1.8 * fraction;
+                        fraction =
+                            (fraction + 2000.0 * settings.step() * reference[0]).clamp(0.0, 1.0);
+                    }
                     reference = saturating_transformer_reference(
                         reference,
                         f64::from(index) * settings.step(),
                         settings.step(),
+                        primary_resistance,
                         |time| {
                             let phase = (frequency * time).rem_euclid(1.0);
                             if triangular {
@@ -2254,13 +2274,14 @@ fn saturating_transformer_reference(
     mut current: [f64; 2],
     time: f64,
     step: f64,
+    primary_resistance: f64,
     input: impl Fn(f64) -> f64,
 ) -> [f64; 2] {
     let [primary, secondary] = current.map(|i| 2e-6 / (1.0 + (i / 0.2).powi(2)));
     let mutual = 0.5 * (primary * secondary).sqrt();
     let determinant = primary * secondary - mutual * mutual;
     let rate = |t: f64, [ip, is]: [f64; 2]| {
-        let vp = 0.1 + 0.3 * input(t) - ip;
+        let vp = 0.1 + 0.3 * input(t) - primary_resistance * ip;
         let vs = 0.15 - is;
         [
             (secondary * vp - mutual * vs) / determinant,
@@ -2527,19 +2548,23 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-transformer") {
-        analog_transformer_workloads(analog::Part::DcRail, 0.0);
+        analog_transformer_workloads(analog::Part::DcRail, 0.0, false);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-saturating-transformer") {
-        analog_transformer_workloads(analog::Part::AcRail, 19_000.0);
+        analog_transformer_workloads(analog::Part::AcRail, 19_000.0, false);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-triangle-transformer") {
-        analog_transformer_workloads(analog::Part::TriangleVoltage, 25_000.0);
+        analog_transformer_workloads(analog::Part::TriangleVoltage, 25_000.0, false);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-fast-triangle-transformer") {
-        analog_transformer_workloads(analog::Part::TriangleVoltage, 800_000.0);
+        analog_transformer_workloads(analog::Part::TriangleVoltage, 800_000.0, false);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-transformer-memristor") {
+        analog_transformer_workloads(analog::Part::TriangleVoltage, 25_000.0, true);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-crystal") {

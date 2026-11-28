@@ -3189,7 +3189,11 @@ fn hybrid_relay_integrates_coil_and_both_contact_loads_across_pull_in_and_releas
 
 #[test]
 fn hybrid_saturating_transformer_matches_frozen_inductance_reference() {
-    for drive in [Part::AcRail, Part::TriangleVoltage] {
+    for (drive, variable) in [
+        (Part::AcRail, false),
+        (Part::TriangleVoltage, false),
+        (Part::TriangleVoltage, true),
+    ] {
         let secondary = Point(0, 200);
         let primary = Point(80, 0);
         let mut source = if drive == Part::AcRail {
@@ -3205,20 +3209,39 @@ fn hybrid_saturating_transformer_matches_frozen_inductance_reference() {
                 .analog
                 .set_extra(Part::Transformer, field, value);
         }
+        let feed = if variable {
+            let mut device = valued(Part::Memristor, &[INPUT, primary], 0.5);
+            device.analog.set_extra(Part::Memristor, 0, 2.5);
+            device.analog.set_extra(Part::Memristor, 2, 1.0);
+            device
+        } else {
+            valued(Part::Resistor, &[INPUT, primary], 2.5)
+        };
         let mut circuit = circuit(vec![
             source,
-            valued(Part::Resistor, &[INPUT, primary], 2.5),
+            feed,
             transformer,
             valued(Part::Resistor, &[secondary, GND], 3.0),
             valued(Part::Capacitor, &[secondary, GND], 0.004),
         ]);
         circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
         let mut solver = solve(&circuit);
-        assert!(solver.exact.is_some());
+        if variable {
+            assert!(solver.exact_variable.is_some());
+        } else {
+            assert!(solver.exact.is_some());
+        }
         let dt = solver.settings.step();
         let mut reference: [f64; 3] = [0.0; 3];
         let mut initial_time = 0.0;
+        let mut fraction = 0.0_f64;
+        let mut max_fraction = 0.0_f64;
         for _ in 0..56 {
+            let feed_resistance = 2.5 - 2.0 * fraction;
+            if variable {
+                fraction = (fraction + dt * 5000.0 * reference[0]).clamp(0.0, 1.0);
+                max_fraction = max_fraction.max(fraction);
+            }
             let lp = 20e-6 / (1.0 + (reference[0] / 0.12).powi(2));
             let ls = 20e-6 * 1.4_f64.powi(2) / (1.0 + (reference[1] / (0.12 * 1.4)).powi(2));
             let mutual = -0.65 * (lp * ls).sqrt();
@@ -3230,7 +3253,7 @@ fn hybrid_saturating_transformer_matches_frozen_inductance_reference() {
                 } else {
                     1.0 - 4.0 * (phase - 0.5).abs()
                 };
-                let vp = 0.08 + 0.4 * amplitude - 2.5 * ip;
+                let vp = 0.08 + 0.4 * amplitude - feed_resistance * ip;
                 [
                     (ls * vp - mutual * vs) / determinant,
                     (lp * vs - mutual * vp) / determinant,
@@ -3257,7 +3280,16 @@ fn hybrid_saturating_transformer_matches_frozen_inductance_reference() {
             near(sample.currents[2].unwrap(), reference[0], 2e-10);
             near(sample.pin_currents[2][2], reference[1], 2e-10);
             near(sample.voltage(secondary).unwrap(), reference[2], 2e-9);
+            if variable {
+                near(sample.currents[1].unwrap(), reference[0], 2e-10);
+                near(
+                    solver.branches[1].as_ref().unwrap().state[0],
+                    fraction,
+                    2e-9,
+                );
+            }
         }
+        assert!(!variable || max_fraction > 0.01);
     }
 }
 

@@ -752,10 +752,16 @@ responses without refactoring the circuit. A DC-driven circuit with one free
 storage state uses a scalar exponential. Coupled storage and supported sine,
 AM, sampled, or piecewise periodic drives use the updated network transition.
 The conductance update also adjusts the effect of each piecewise waveform
-segment and any complete periods within the step. Hybrid can
-resume from the accepted storage and source phase after a numerical step.
-Ill-conditioned updates, multiple changing resistances, and saturating
-windings in the same circuit use the numerical path.
+segment and any complete periods within the step. In a circuit with a
+saturating transformer, Hybrid samples the winding inductance for the same
+interval. It updates the winding response to the physical drives and to the
+resistor's current-injection basis before applying the rank-one conductance
+correction, then integrates the combined system. If removing the resistor
+for the reference solve would open a winding, Hybrid uses the resistor's
+initial conductance as its reference. Hybrid can resume from the
+accepted storage and source phase after a numerical step. Ill-conditioned
+updates, multiple changing resistances, and open saturating windings use the
+numerical path.
 
 Run `cargo bench --locked --bench execution -- --analog-memristor` for a
 30 nF capacitor and a 100 Ω parallel load fed through a memristor and
@@ -797,6 +803,21 @@ sampled memristor resistance.
 At 384 resistors, peak capacitor-voltage error fell from 429 mV to 0.18 pV,
 and peak memristor-current error fell from 3.72 mA to 1.02 fA. The
 table gives median step times over nine Apple silicon runs.
+
+Run `cargo bench --locked --bench execution -- --analog-transformer-memristor`
+for a 25 kHz triangular drive through a memristor into a saturating
+transformer. The reference freezes both device values at each 5 µs step
+and integrates the coupled winding currents with 1,024 RK4 substeps.
+These are median step times over nine Apple silicon runs.
+
+| Resistors across both winding paths | Previous Hybrid (µs/step) | Combined analytical step (µs/step) |
+| --- | ---: | ---: |
+| 2 | 1.07 | 2.65 |
+| 96 | 3.50 | 3.41 |
+| 384 | 14.30 | 5.85 |
+
+At 384 resistors, peak secondary-voltage error fell from 34.2 mV to
+4.86 fV, and peak primary-current error fell from 60.7 mA to 7.41 fA.
 
 #### Controlled sources and ohmmeters
 

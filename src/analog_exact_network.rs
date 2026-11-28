@@ -116,6 +116,7 @@ enum PeriodicDrive {
 
 struct VariableConductance {
     device: usize,
+    windings: WindingUpdates,
     terminals: [Option<usize>; 2],
     reference: f64,
     resistance: f64,
@@ -158,9 +159,20 @@ impl VariableConductance {
 struct AdaptiveWindings {
     generator: Vec<f64>,
     ramp_drives: Vec<Vec<f64>>,
+    windings: WindingUpdates,
+    exponential: Exponential,
+}
+
+struct WindingUpdates {
     settings: Settings,
     blocks: Vec<WindingBlock>,
-    exponential: Exponential,
+}
+
+struct WindingColumns<'a> {
+    width: usize,
+    generator: &'a mut [f64],
+    ramp_drives: &'a mut [Vec<f64>],
+    injection: &'a mut [f64],
 }
 
 struct WindingBlock {
@@ -168,15 +180,20 @@ struct WindingBlock {
     inverse: [[f64; 3]; 3],
 }
 
-impl AdaptiveWindings {
+impl WindingUpdates {
     fn update(
         &mut self,
         ports: &[Storage],
         branches: &[Option<Branch>],
         rates: &[Projection],
-        transition: &mut [Transition],
-    ) -> Option<()> {
-        let width = transition.first()?.coefficients.len();
+        columns: WindingColumns<'_>,
+    ) -> Option<bool> {
+        let WindingColumns {
+            width,
+            generator,
+            ramp_drives,
+            injection,
+        } = columns;
         let mut changed = false;
         for block in &mut self.blocks {
             let start = block.start;
@@ -189,10 +206,13 @@ impl AdaptiveWindings {
             changed = true;
             for local in 0..2 {
                 let index = start + local;
-                let row = &mut self.generator[index * width..(index + 1) * width];
+                let row = &mut generator[index * width..(index + 1) * width];
                 row.fill(0.0);
-                for drive in &mut self.ramp_drives {
+                for drive in &mut *ramp_drives {
                     drive[index] = 0.0;
+                }
+                if let Some(value) = injection.get_mut(index) {
+                    *value = 0.0;
                 }
                 for (projection, coefficient) in rates[start..start + 2].iter().zip(inverse[local])
                 {
@@ -200,19 +220,17 @@ impl AdaptiveWindings {
                     for &(column, drive) in &projection.0 {
                         let entry = if column < width {
                             &mut row[column]
+                        } else if let Some(ramp) = ramp_drives.get_mut(column - width) {
+                            &mut ramp[index]
                         } else {
-                            &mut self.ramp_drives[column - width][index]
+                            injection.get_mut(index)?
                         };
                         *entry = weight.mul_add(drive, *entry);
                     }
                 }
             }
         }
-        if changed {
-            self.exponential.compute(&self.generator, width)?;
-            self.exponential.update(transition, width);
-        }
-        Some(())
+        Some(changed)
     }
 }
 
@@ -293,8 +311,7 @@ impl Network {
             }
         }
         let count = ports.len();
-        if variable.is_some()
-            && (!blocks.is_empty() || ports.iter().any(|storage| storage.port.open))
+        if variable.is_some() && ports.iter().any(|storage| storage.port.open)
             || !fits(branches, count)
         {
             return None;
@@ -436,6 +453,7 @@ impl Network {
             }
             Some(Adaptive::Conductance(VariableConductance {
                 device,
+                windings: WindingUpdates { settings, blocks },
                 terminals,
                 reference,
                 resistance,
@@ -453,8 +471,7 @@ impl Network {
             Some(Adaptive::Windings(AdaptiveWindings {
                 generator,
                 ramp_drives,
-                settings,
-                blocks,
+                windings: WindingUpdates { settings, blocks },
                 exponential,
             }))
         } else {
@@ -530,17 +547,46 @@ impl Network {
         let held_start = count + 2 * self.oscillators.len();
         let held_end = held_start + self.held.len();
         let phase_start = held_end + 1;
+        let rates = &self.projection[candidate.len()..];
         let (variable, windings) = match &mut self.adaptive {
             Some(Adaptive::Windings(adaptive)) => {
-                adaptive.update(
+                if adaptive.windings.update(
                     &self.ports,
                     branches,
-                    &self.projection[candidate.len()..],
-                    &mut self.transition,
-                )?;
+                    rates,
+                    WindingColumns {
+                        width: phase_start,
+                        generator: &mut adaptive.generator,
+                        ramp_drives: &mut adaptive.ramp_drives,
+                        injection: &mut [],
+                    },
+                )? {
+                    adaptive
+                        .exponential
+                        .compute(&adaptive.generator, phase_start)?;
+                    adaptive
+                        .exponential
+                        .update(&mut self.transition, phase_start);
+                }
                 (None, Some(adaptive))
             }
             Some(Adaptive::Conductance(adaptive)) => {
+                if !adaptive.windings.blocks.is_empty() {
+                    let was_valid = adaptive.update_valid;
+                    adaptive.update_valid = false;
+                    let changed = adaptive.windings.update(
+                        &self.ports,
+                        branches,
+                        rates,
+                        WindingColumns {
+                            width: phase_start,
+                            generator: &mut adaptive.generator,
+                            ramp_drives: &mut adaptive.ramp_drives,
+                            injection: &mut adaptive.state_drive,
+                        },
+                    )?;
+                    adaptive.update_valid = was_valid && !changed;
+                }
                 adaptive.update(
                     branches[adaptive.device].as_ref()?.conductance,
                     &mut self.transition,
@@ -896,6 +942,10 @@ mod tests {
     fn rejected_conductance_exponential_rebuilds_the_previous_dynamics() {
         let mut variable = VariableConductance {
             device: 0,
+            windings: WindingUpdates {
+                settings: Settings::default(),
+                blocks: Vec::new(),
+            },
             terminals: [Some(0), None],
             reference: 0.0,
             resistance: 1.0,

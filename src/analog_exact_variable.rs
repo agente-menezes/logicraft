@@ -69,10 +69,10 @@ impl VariablePlan {
         debug_assert!(held_resistance(branch.kind));
         let terminals = branch.terminals;
         // Prefer an open reference port. If opening it leaves a floating
-        // net in the clamped system, use the device's initial resistance.
+        // net or opens a winding, use the device's initial resistance.
         let (clamped, reference) = match ports::Clamped::new(matrix, branches, indices, settings) {
-            Some(clamped) => (clamped, 0.0),
-            None => {
+            Some(clamped) if clamped.ports.iter().all(|port| !port.open) => (clamped, 0.0),
+            _ => {
                 branch.prepare_model(settings);
                 let mut reference_matrix = matrix.clone();
                 reference_matrix.conductance(terminals, branch.conductance);
