@@ -9,7 +9,7 @@ use crate::sdcard::Card;
 use crate::terminal::{KeyboardMode, Screen, TelnetStatus, TerminalSettings};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, RandomState};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[path = "sim/dirty.rs"]
 mod dirty;
@@ -2249,6 +2249,7 @@ pub struct TruthTable {
     pub inputs: Vec<String>,
     pub outputs: Vec<String>,
     pub rows: Vec<(Vec<Signal>, Vec<Signal>)>,
+    display_chars: OnceLock<Vec<usize>>,
 }
 
 impl TruthTable {
@@ -2310,7 +2311,32 @@ impl TruthTable {
                 .map(|(_, n)| n.display_label().into())
                 .collect(),
             rows,
+            display_chars: OnceLock::new(),
         })
+    }
+
+    pub(crate) fn display_chars(&self) -> &[usize] {
+        self.display_chars.get_or_init(|| {
+            let mut widths = vec![1; self.inputs.len() + self.outputs.len()];
+            for (inputs, outputs) in &self.rows {
+                for (width, &signal) in widths.iter_mut().zip(inputs.iter().chain(outputs)) {
+                    *width = (*width).max(truth_cell_chars(signal));
+                }
+            }
+            widths
+        })
+    }
+}
+
+fn truth_cell_chars(signal: Signal) -> usize {
+    match signal {
+        Signal::Bits(value, 1) => value.checked_ilog10().map_or(1, |log| log as usize + 1),
+        Signal::Bits(value, width) => {
+            let bits = u32::from(width).max(u64::BITS - value.leading_zeros());
+            2 + bits.div_ceil(4).max(1) as usize
+        }
+        Signal::PartialBus { width, .. } => 2 + usize::from(width),
+        Signal::Z | Signal::Unknown | Signal::Conflict => 1,
     }
 }
 
