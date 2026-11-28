@@ -1682,9 +1682,13 @@ impl Solver {
         } else {
             let hybrid = self.settings.integration == Integration::ExactRcRl;
             if self.reduce_diode || hybrid {
-                self.diode_reduction =
-                    diode_reduction::Reduction::new(&matrix, &self.branches, &mut self.correction)
-                        .map(Box::new);
+                self.diode_reduction = diode_reduction::Reduction::new(
+                    &matrix,
+                    &self.branches,
+                    &self.semiconductor_devices,
+                    &mut self.correction,
+                )
+                .map(Box::new);
             }
             if hybrid && self.diode_reduction.is_none() {
                 if self.exact.is_some()
@@ -1982,6 +1986,8 @@ impl Solver {
             reduction.solve(
                 &self.base,
                 &self.branches,
+                &self.semiconductor_devices,
+                self.settings,
                 &self.rhs,
                 &mut self.candidate,
                 &mut self.correction,

@@ -713,6 +713,19 @@ impl Model {
             }
         }
     }
+
+    pub(super) fn diode_port(&self, terminal_voltage: f64) -> Option<((f64, f64), (f64, f64))> {
+        let Device::Diode(diode) = &self.inner else {
+            return None;
+        };
+        let (voltage, current, slope) = diode.junction_voltage(terminal_voltage);
+        let denominator = diode.resistance.mul_add(slope, 1.0);
+        let (charge, capacitance) = diode.junction_charge(voltage);
+        Some((
+            (current, slope / denominator),
+            (charge, capacitance / denominator),
+        ))
+    }
 }
 
 // The internal voltage of a monotone current law in series with a resistance.
@@ -783,21 +796,23 @@ impl Diode {
             return eval;
         }
         let (voltage, _, slope) = self.junction_voltage(terminal_voltage);
+        let (charge, capacitance) = self.junction_charge(voltage);
+        eval.junction(
+            0,
+            1,
+            (charge, capacitance / self.resistance.mul_add(slope, 1.0)),
+        );
+        eval
+    }
+
+    fn junction_charge(&self, voltage: f64) -> (f64, f64) {
         let (diffusion, diffusion_slope) =
             self.junction.diffusion_charge(voltage, self.transit_time);
         let (depletion, depletion_slope) =
             self.depletion.map_or((0.0, 0.0), |(c, potential, m)| {
                 depletion_charge(voltage, c, potential, m)
             });
-        eval.junction(
-            0,
-            1,
-            (
-                diffusion + depletion,
-                (diffusion_slope + depletion_slope) / self.resistance.mul_add(slope, 1.0),
-            ),
-        );
-        eval
+        (diffusion + depletion, diffusion_slope + depletion_slope)
     }
 }
 

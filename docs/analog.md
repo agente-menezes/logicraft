@@ -138,6 +138,23 @@ At 384 resistors, peak varactor-voltage error fell from 1.35 nV to 0.80 pV
 and current error fell from 27.8 pA to 1.71 fA. Setup took 0.15 ms and
 0.86 ms, respectively. These errors are against the same time discretization.
 
+#### Configurable diode load line
+
+A single configurable diode can use the scalar load-line solve with its
+enabled junction effects. The scalar evaluation recovers the internal
+junction voltage once for both conduction and charge. The existing accepted
+charge and displacement current supply the backward Euler or trapezoidal
+companion. The solver brackets the residual around the preceding voltage,
+including cases where stored charge moves the loaded voltage across zero.
+Full circuit residual checks and the numerical fallback still apply.
+
+Run `cargo bench --locked --bench execution -- --analog-configurable-diode`
+for the 1N4148 preset with charge enabled, driven by an 850 kHz sine through
+a 150 Ω feed. At 384 feed resistors, median Hybrid step time on Apple silicon
+fell from 23.10 µs with reduced Newton to 12.27 µs with the scalar solve.
+Against independent bisection of the same charge companion, peak error fell
+from 1.43 nV to 0.80 pV in voltage and from 16.48 pA to 1.93 fA in current.
+
 #### Reduced Newton systems
 
 For several nonlinear ports, Hybrid factors the unchanged linear block once.

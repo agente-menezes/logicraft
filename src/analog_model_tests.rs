@@ -2933,6 +2933,70 @@ fn configurable_semiconductor_generic_dc_matches_legacy_terminal_currents() {
 }
 
 #[test]
+fn configurable_diode_load_line_preserves_charge_history_in_both_companions() {
+    use super::semiconductor::{Family, Preset, Settings};
+    let mut input = valued(Part::AcRail, &[INPUT], 1.2);
+    input.analog.set_frequency(850_000.0);
+    input.analog.set_extra(Part::AcRail, 0, -0.35);
+    let mut device = component(Part::ConfigurableDiode, &[OUTPUT, GND]);
+    device
+        .set_semiconductor_settings(Settings::from_preset(Family::Diode, Preset::N4148).unwrap())
+        .unwrap();
+    let circuit = circuit(vec![
+        input,
+        valued(Part::Resistor, &[INPUT, OUTPUT], 150.0),
+        device,
+    ]);
+    for integration in [Integration::Trapezoidal, Integration::BackwardEuler] {
+        let settings = super::Settings {
+            integration,
+            step_ns: 5,
+        };
+        let mut reference = Solver::new(&circuit, settings);
+        let mut hybrid = if integration == Integration::Trapezoidal {
+            Solver::new(
+                &circuit,
+                super::Settings {
+                    integration: Integration::ExactRcRl,
+                    ..settings
+                },
+            )
+        } else {
+            Solver::experimental_diode_reduction(&circuit, settings)
+        };
+        assert!(hybrid.diode_reduction.is_some());
+        for index in 0..512 {
+            if index == 96 {
+                hybrid = hybrid.after_switch(&circuit);
+                reference = reference.after_switch(&circuit);
+            }
+            let source = hybrid.branches[0].as_ref().unwrap();
+            hybrid.rhs[source.source.unwrap()] = source.source_voltage(hybrid.time);
+            assert!(
+                hybrid.solve_reduced_diode(),
+                "{integration:?}, sample {index}"
+            );
+            let expected = step(&mut reference);
+            let actual = step(&mut hybrid);
+            let voltage = actual.voltage(OUTPUT).unwrap();
+            let current = actual.currents[2].unwrap();
+            near(voltage, expected.voltage(OUTPUT).unwrap(), 4e-9);
+            near(current, expected.currents[2].unwrap(), 4e-10);
+            near(
+                current,
+                (actual.voltage(INPUT).unwrap() - voltage) / 150.0,
+                2e-14,
+            );
+            near(
+                actual.pin_currents[2][0] + actual.pin_currents[2][1],
+                0.0,
+                1e-18,
+            );
+        }
+    }
+}
+
+#[test]
 fn configurable_semiconductor_charge_is_conservative_across_solver_rebuilds() {
     use super::semiconductor::{Effect, Model, Settings};
     let drain = Point(80, 40);

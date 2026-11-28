@@ -1,9 +1,11 @@
 use super::{
-    Branch, Lu, Matrix, Part, THERMAL_VOLTAGE, difference, exponential, models, stamp_current,
+    Branch, Lu, Matrix, Part, Settings, THERMAL_VOLTAGE, difference, exponential, models,
+    semiconductor_solver, stamp_current,
 };
 
 pub(super) struct Reduction {
     diode: usize,
+    model: Option<usize>,
     factor: Lu,
     response: Vec<f64>,
     resistance: f64,
@@ -14,6 +16,7 @@ impl Reduction {
     pub(super) fn new(
         matrix: &Matrix,
         branches: &[Option<Branch>],
+        devices: &[semiconductor_solver::Device],
         correction: &mut [f64],
     ) -> Option<Self> {
         let mut nonlinear = branches
@@ -24,12 +27,26 @@ impl Reduction {
         let (diode, branch) = nonlinear.next()?;
         if !matches!(
             branch.kind,
-            Part::Diode | Part::Led | Part::Varactor | Part::Zener | Part::TunnelDiode
+            Part::Diode
+                | Part::Led
+                | Part::Varactor
+                | Part::Zener
+                | Part::TunnelDiode
+                | Part::ConfigurableDiode
         ) || nonlinear.next().is_some()
             || branch.terminals[0] == branch.terminals[1]
         {
             return None;
         }
+        let model = if branch.kind == Part::ConfigurableDiode {
+            Some(
+                devices
+                    .binary_search_by_key(&diode, |device| device.index)
+                    .ok()?,
+            )
+        } else {
+            None
+        };
 
         let mut factor = matrix.factor_cached()?;
         let mut response = vec![0.0; matrix.size];
@@ -47,6 +64,7 @@ impl Reduction {
         }
         Some(Self {
             diode,
+            model,
             factor,
             response,
             resistance,
@@ -58,6 +76,8 @@ impl Reduction {
         &mut self,
         matrix: &Matrix,
         branches: &[Option<Branch>],
+        devices: &[semiconductor_solver::Device],
+        settings: Settings,
         rhs: &[f64],
         candidate: &mut [f64],
         correction: &mut [f64],
@@ -67,6 +87,11 @@ impl Reduction {
             return false;
         }
         let branch = branches[self.diode].as_ref().unwrap();
+        let evaluate = |voltage| match self.model {
+            Some(index) => devices[index].diode_port(voltage, settings),
+            None => diode_at(branch, voltage),
+        };
+        let allow_roundoff = matches!(branch.kind, Part::Zener | Part::ConfigurableDiode);
         let open_voltage = difference(branch.terminals, candidate);
         let conductance = if branch.kind == Part::Varactor {
             branch.conductance
@@ -81,7 +106,13 @@ impl Reduction {
         }
         let loaded_voltage = open_voltage / denominator;
         let loaded_resistance = self.resistance / denominator;
-        let Some(junction_current) = port_current(branch, loaded_voltage, loaded_resistance) else {
+        let Some(junction_current) = port_current(
+            branch,
+            loaded_voltage,
+            loaded_resistance,
+            evaluate,
+            allow_roundoff,
+        ) else {
             return false;
         };
         let expected_voltage = (-loaded_resistance).mul_add(junction_current, loaded_voltage);
@@ -92,7 +123,7 @@ impl Reduction {
 
         for attempt in 0..=2 {
             let voltage = difference(branch.terminals, candidate);
-            let (current, slope) = diode_at(branch, voltage);
+            let (current, slope) = evaluate(voltage);
             let current = conductance.mul_add(voltage, current);
             let slope = conductance + slope;
             self.loaded_rhs.copy_from_slice(rhs);
@@ -107,8 +138,8 @@ impl Reduction {
                     || (voltage - expected_voltage).abs()
                         <= 1e-12 * (1.0 + expected_voltage.abs());
             }
-            if branch.kind == Part::Zener && attempt == 0 {
-                // A steep breakdown slope can make adjacent representable
+            if allow_roundoff && attempt == 0 {
+                // A steep current slope can make adjacent representable
                 // voltages straddle the required current. Check the linear
                 // equations with the load-line current plus a separate
                 // roundoff bound on the junction equation.
@@ -187,12 +218,19 @@ fn diode_at(branch: &Branch, voltage: f64) -> (f64, f64) {
     (current, slope)
 }
 
-fn port_current(branch: &Branch, open_voltage: f64, resistance: f64) -> Option<f64> {
+fn port_current(
+    branch: &Branch,
+    open_voltage: f64,
+    resistance: f64,
+    evaluate: impl Fn(f64) -> (f64, f64),
+    allow_roundoff: bool,
+) -> Option<f64> {
     if !open_voltage.is_finite() {
         return None;
     }
-    if open_voltage == 0.0 || resistance == 0.0 {
-        return Some(branch.diode(open_voltage).0);
+    let configurable = branch.kind == Part::ConfigurableDiode;
+    if resistance == 0.0 || (open_voltage == 0.0 && !configurable) {
+        return Some(evaluate(open_voltage).0);
     }
     if branch.kind == Part::Zener
         && open_voltage < 0.0
@@ -202,13 +240,23 @@ fn port_current(branch: &Branch, open_voltage: f64, resistance: f64) -> Option<f
         // limit. This interval has no root of the implemented load line.
         return None;
     }
-    // Each law has the sign of its voltage, so the root lies between zero
-    // and the open-circuit voltage. Newton stays inside this bracket.
-    let mut low = open_voltage.min(0.0);
-    let mut high = open_voltage.max(0.0);
+    // A charge companion can draw current even at zero voltage. The loaded
+    // residual has slope at least one, so its value at the previous voltage
+    // bounds the distance to the root. The ordinary junctions bracket by sign.
+    let (mut low, mut high) = if configurable {
+        let previous = branch.last_voltage;
+        let residual = resistance.mul_add(evaluate(previous).0, previous - open_voltage);
+        let bound = previous - residual;
+        if !bound.is_finite() || !previous.is_finite() {
+            return None;
+        }
+        (previous.min(bound), previous.max(bound))
+    } else {
+        (open_voltage.min(0.0), open_voltage.max(0.0))
+    };
     let mut voltage = branch.last_voltage.clamp(low, high);
     for _ in 0..128 {
-        let (current, slope) = diode_at(branch, voltage);
+        let (current, slope) = evaluate(voltage);
         let drop = resistance * current;
         let residual = resistance.mul_add(current, voltage - open_voltage);
         let scale = open_voltage.abs().max(voltage.abs()).max(drop.abs());
@@ -217,7 +265,7 @@ fn port_current(branch: &Branch, open_voltage: f64, resistance: f64) -> Option<f
         {
             return Some(current);
         }
-        if branch.kind == Part::Zener
+        if allow_roundoff
             && residual.is_finite()
             && scale.is_finite()
             && derivative.is_finite()

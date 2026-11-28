@@ -546,6 +546,7 @@ fn analog_workloads(compare_diode_reduction: bool) {
 }
 
 fn analog_junction_workloads(part: analog::Part) {
+    use analog::semiconductor::{Family, Model, Preset, Settings};
     use analog::{Integration, Part, Solver};
     use std::f64::consts::TAU;
 
@@ -553,11 +554,15 @@ fn analog_junction_workloads(part: analog::Part) {
     let (family, feed, amplitude, offset) = match part {
         Part::Zener => ("zener", 150.0, 8.0, -0.5),
         Part::TunnelDiode => ("tunnel-diode", 25.0, 0.35, 0.12),
+        Part::ConfigurableDiode => ("configurable-diode", 150.0, 1.2, -0.35),
         _ => ("varactor", 150.0, 1.2, -0.35),
     };
     let leakage = 1.7e-7;
     let junction = 0.8058;
     let capacitance = 30.0;
+    let configured = (part == Part::ConfigurableDiode)
+        .then(|| Settings::from_preset(Family::Diode, Preset::N4148).unwrap());
+    let model = configured.as_ref().map(Model::new);
     print_columns();
     for (stages, steps) in [(1, 4096), (96, 512), (384, 96)] {
         let mut circuit = Circuit::analog_circuit();
@@ -580,7 +585,9 @@ fn analog_junction_workloads(part: analog::Part) {
             device.analog.set_value(part, capacitance);
             device.analog.set_extra(part, 2, junction);
         }
-        if part != Part::TunnelDiode {
+        if let Some(configured) = configured {
+            device.set_semiconductor_settings(configured).unwrap();
+        } else if part != Part::TunnelDiode {
             device.analog.set_extra(part, 0, leakage);
             device.analog.set_extra(part, 1, 2.0);
         }
@@ -607,7 +614,9 @@ fn analog_junction_workloads(part: analog::Part) {
             for index in 0..512 {
                 let drive = offset + amplitude * (TAU * frequency * (dt * f64::from(index))).sin();
                 let diode = |v: f64| {
-                    if part == Part::TunnelDiode {
+                    if let Some(model) = &model {
+                        model.dc([v, 0.0, 0.0]).values[0]
+                    } else if part == Part::TunnelDiode {
                         4.7e-3 * (-0.525_f64 / 0.026).exp() * (v / 0.026).exp_m1()
                             + 0.047 * v * (1.0 - v / 0.1).exp()
                             + 370e-6 * (-0.37_f64).exp() * v.exp_m1()
@@ -625,13 +634,22 @@ fn analog_junction_workloads(part: analog::Part) {
                 } else {
                     0.0
                 };
+                let charge = |v| {
+                    model
+                        .as_ref()
+                        .map_or(0.0, |model| model.charge([v, 0.0, 0.0]).values[0])
+                };
+                let previous_charge = charge(voltage);
+                let companion = |v| {
+                    g * (v - voltage) + (charge(v) - previous_charge) * (2.0 / dt) - displacement
+                };
                 let span = amplitude + offset.abs();
                 let mut low: f64 = -span;
                 let mut high = span;
                 // Independent bisection of KCL at the sampled trapezoidal companion.
                 for _ in 0..56 {
                     let v = low.midpoint(high);
-                    let drawn = diode(v) + g * (v - voltage) - displacement;
+                    let drawn = diode(v) + companion(v);
                     if drawn > (drive - v) / feed {
                         high = v;
                     } else {
@@ -639,7 +657,7 @@ fn analog_junction_workloads(part: analog::Part) {
                     }
                 }
                 let next = low.midpoint(high);
-                displacement = g * (next - voltage) - displacement;
+                displacement = companion(next);
                 voltage = next;
                 assert!(
                     solver.advance(),
@@ -2350,6 +2368,10 @@ fn main() {
     if std::env::args().any(|arg| arg == "--analog-junction-load-line") {
         analog_junction_workloads(analog::Part::Zener);
         analog_junction_workloads(analog::Part::TunnelDiode);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-configurable-diode") {
+        analog_junction_workloads(analog::Part::ConfigurableDiode);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-newton-reduction") {

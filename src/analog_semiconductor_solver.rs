@@ -118,6 +118,22 @@ impl Device {
         })
     }
 
+    pub(super) fn diode_port(&self, voltage: f64, settings: super::Settings) -> (f64, f64) {
+        let ((current, slope), (charge, capacitance)) = self.model.diode_port(voltage).unwrap();
+        if !self.model.has_charge() {
+            return (current, slope);
+        }
+        let trapezoidal = settings.trapezoidal();
+        let scale = if trapezoidal { 2.0 } else { 1.0 } / settings.step();
+        let displacement = (charge - self.charge[0]) * scale
+            - if trapezoidal {
+                self.displacement[0]
+            } else {
+                0.0
+            };
+        (current + displacement, slope + scale * capacitance)
+    }
+
     fn linearization(&self, voltages: [f64; 3], settings: super::Settings) -> Linearization {
         let mut dc = self.model.dc(voltages);
         if self.model.has_charge() {
