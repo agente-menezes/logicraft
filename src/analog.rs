@@ -306,6 +306,18 @@ impl TraceTarget {
             _ => self == other,
         }
     }
+
+    fn measure(
+        self,
+        voltage: impl Fn(Point) -> Option<f64>,
+        current: impl Fn(usize) -> Option<f64>,
+    ) -> Option<f64> {
+        match self {
+            Self::Voltage(point) => voltage(point),
+            Self::VoltageBetween(a, b) => Some(voltage(a)? - voltage(b)?),
+            Self::Current(index) => current(index),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,6 +332,68 @@ pub type TraceChannels = [Option<TraceChannel>; TRACE_CHANNELS];
 pub struct TraceRow {
     pub time: f64,
     pub values: [Option<f64>; TRACE_CHANNELS],
+}
+
+#[derive(Clone)]
+struct TraceHistory {
+    channels: TraceChannels,
+    rows: VecDeque<TraceRow>,
+    stride: u32,
+    steps: u32,
+}
+
+impl TraceHistory {
+    fn new(step: f64) -> Self {
+        Self {
+            channels: TraceChannels::default(),
+            rows: VecDeque::new(),
+            stride: (20e-6 / step).ceil().max(1.0) as u32,
+            steps: 0,
+        }
+    }
+
+    fn ready(&mut self, time_dependent: bool) -> bool {
+        self.steps += 1;
+        // A quiescent circuit may only take one step after a switch or manual step.
+        if time_dependent && self.steps < self.stride {
+            return false;
+        }
+        self.steps = 0;
+        true
+    }
+
+    fn remove(&mut self, slot: usize) {
+        let Some(channel) = self.channels.get_mut(slot) else {
+            return;
+        };
+        *channel = None;
+        if self.channels.iter().all(Option::is_none) {
+            self.rows.clear();
+        } else {
+            for row in &mut self.rows {
+                row.values[slot] = None;
+            }
+        }
+    }
+
+    fn replace(&mut self, channels: TraceChannels) {
+        self.channels = channels;
+        self.rows.clear();
+        self.steps = 0;
+    }
+
+    fn record(&mut self, time: f64, values: [Option<f64>; TRACE_CHANNELS]) {
+        if let Some(row) = self.rows.back_mut()
+            && row.time == time
+        {
+            row.values = values;
+            return;
+        }
+        if self.rows.len() == TRACE_SAMPLES {
+            self.rows.pop_front();
+        }
+        self.rows.push_back(TraceRow { time, values });
+    }
 }
 
 #[derive(Clone, Default)]
@@ -357,11 +431,10 @@ impl Sample {
     }
 
     pub fn measurement(&self, target: TraceTarget) -> Option<f64> {
-        match target {
-            TraceTarget::Voltage(point) => self.voltage(point),
-            TraceTarget::VoltageBetween(a, b) => Some(self.voltage(a)? - self.voltage(b)?),
-            TraceTarget::Current(index) => self.currents.get(index).copied().flatten(),
-        }
+        target.measure(
+            |point| self.voltage(point),
+            |index| self.currents.get(index).copied().flatten(),
+        )
     }
 
     pub fn wire_current(&self, wire: Wire, coordinate: f32) -> Option<f64> {
@@ -947,10 +1020,7 @@ pub struct Solver {
     time: f64,
     error: Option<&'static str>,
     floating: usize,
-    trace_channels: TraceChannels,
-    trace: VecDeque<TraceRow>,
-    trace_stride: u32,
-    trace_count: u32,
+    trace_history: TraceHistory,
 }
 
 impl Solver {
@@ -991,10 +1061,7 @@ impl Solver {
             time: 0.0,
             error: None,
             floating: 0,
-            trace_channels: TraceChannels::default(),
-            trace: VecDeque::new(),
-            trace_stride: (20e-6 / settings.step()).ceil().max(1.0) as u32,
-            trace_count: 0,
+            trace_history: TraceHistory::new(settings.step()),
         };
         solver.error = solver.compile(circuit).err();
         solver.time_dependent = solver
@@ -1174,9 +1241,7 @@ impl Solver {
             }
         }
         next.time = self.time;
-        next.trace_channels.clone_from(&self.trace_channels);
-        next.trace.clone_from(&self.trace);
-        next.trace_count = self.trace_count;
+        next.trace_history.clone_from(&self.trace_history);
         next
     }
 
@@ -1357,10 +1422,7 @@ impl Solver {
             branch.last_voltage = branch.voltage(&self.solution);
         }
         self.time = exact.unwrap_or(self.time + time_step);
-        self.trace_count += 1;
-        // A quiescent circuit may only take one step after a switch or manual step.
-        if !self.time_dependent || self.trace_count >= self.trace_stride {
-            self.trace_count = 0;
+        if self.trace_history.ready(self.time_dependent) {
             self.record();
         }
         true
@@ -1535,29 +1597,26 @@ impl Solver {
     }
 
     pub fn trace_channels(&self) -> &TraceChannels {
-        &self.trace_channels
+        &self.trace_history.channels
     }
 
     pub fn add_trace(&mut self, channel: TraceChannel) {
-        if !self.accepts_trace(channel.target, &self.trace_channels) {
+        if !self.accepts_trace(channel.target, &self.trace_history.channels) {
             return;
         }
-        if let Some(slot) = self.trace_channels.iter_mut().find(|slot| slot.is_none()) {
+        if let Some(slot) = self
+            .trace_history
+            .channels
+            .iter_mut()
+            .find(|slot| slot.is_none())
+        {
             *slot = Some(channel);
             self.record();
         }
     }
 
     pub fn remove_trace(&mut self, slot: usize) {
-        if let Some(channel) = self.trace_channels.get_mut(slot) {
-            *channel = None;
-            for row in &mut self.trace {
-                row.values[slot] = None;
-            }
-            if self.trace_channels.iter().all(Option::is_none) {
-                self.trace.clear();
-            }
-        }
+        self.trace_history.remove(slot);
     }
 
     pub fn set_traces(&mut self, channels: TraceChannels) {
@@ -1566,9 +1625,7 @@ impl Solver {
             accepted[index] =
                 channel.filter(|channel| self.accepts_trace(channel.target, &accepted));
         }
-        self.trace_channels = accepted;
-        self.trace.clear();
-        self.trace_count = 0;
+        self.trace_history.replace(accepted);
         self.record();
     }
 
@@ -1625,28 +1682,15 @@ impl Solver {
     }
 
     fn record(&mut self) {
-        if self.error.is_some() || self.trace_channels.iter().all(Option::is_none) {
+        if self.error.is_some() || self.trace_history.channels.iter().all(Option::is_none) {
             return;
         }
         let voltage = |point| node_voltage(&self.points, &self.solution, point);
-        let values = std::array::from_fn(|i| match self.trace_channels[i].as_ref()?.target {
-            TraceTarget::Voltage(point) => voltage(point),
-            TraceTarget::VoltageBetween(a, b) => Some(voltage(a)? - voltage(b)?),
-            TraceTarget::Current(index) => self.branch_current(index),
+        let values = std::array::from_fn(|index| {
+            let target = self.trace_history.channels[index].as_ref()?.target;
+            target.measure(voltage, |index| self.branch_current(index))
         });
-        if let Some(row) = self.trace.back_mut()
-            && row.time == self.time
-        {
-            row.values = values;
-        } else {
-            if self.trace.len() == TRACE_SAMPLES {
-                self.trace.pop_front();
-            }
-            self.trace.push_back(TraceRow {
-                time: self.time,
-                values,
-            });
-        }
+        self.trace_history.record(self.time, values);
     }
 
     #[cfg(test)]
@@ -1699,8 +1743,8 @@ impl Solver {
                 .collect(),
             error: self.error,
             floating: self.floating,
-            trace_channels: self.trace_channels.clone(),
-            trace: self.trace.clone(),
+            trace_channels: self.trace_history.channels.clone(),
+            trace: self.trace_history.rows.clone(),
         }
     }
 }
