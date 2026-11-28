@@ -1,5 +1,6 @@
 //! File-backed SPI-mode SDHC card. Images are raw 512-byte sectors.
 
+use crate::atomic_file::{self, Operation, Publish};
 use crate::spi::Mode0;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions, symlink_metadata};
@@ -350,15 +351,17 @@ fn open_image(path: &Path, capacity: u64) -> io::Result<File> {
     }
     match symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let image = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-            lock_image(image.as_file())?;
-            // ftruncate on Unix leaves freshly extended space as a sparse hole.
-            image.as_file().set_len(capacity)?;
-            image.as_file().sync_data()?;
-            match image.persist_noclobber(path) {
+            match atomic_file::write_with(path, Publish::Create, |image| {
+                lock_image(image)?;
+                // ftruncate on Unix leaves freshly extended space as a sparse hole.
+                image.set_len(capacity)?;
+                image.sync_data()
+            }) {
                 Ok(file) => return Ok(file),
-                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.error),
+                Err(error)
+                    if matches!(error.operation, Operation::Publish)
+                        && error.source.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.source),
             }
         }
         Err(error) => return Err(error),

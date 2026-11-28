@@ -7056,20 +7056,14 @@ impl Workbench {
         } else {
             path
         };
-        let result = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            let directory = path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-                .unwrap_or_else(|| std::path::Path::new("."));
-            let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-            temporary.write_all(contents.as_ref())?;
-            temporary.persist(&path).map_err(|error| error.error)?;
-            Ok(())
-        })();
+        let result =
+            crate::atomic_file::write_with(&path, crate::atomic_file::Publish::Replace, |file| {
+                use std::io::Write;
+                file.write_all(contents.as_ref())
+            });
         self.notice = Some(match result {
-            Ok(()) => format!("{} exported.", extension.to_ascii_uppercase()),
-            Err(error) => format!("Could not export {label}. {error}"),
+            Ok(_) => format!("{} exported.", extension.to_ascii_uppercase()),
+            Err(error) => format!("Could not export {label}. {}", error.source),
         });
     }
 

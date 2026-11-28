@@ -1,4 +1,5 @@
 use super::{BG, BLUE, BORDER, DIM, MINT, MINT_BG, MUTED, ORANGE, SURFACE, TEXT, mono, text};
+use crate::atomic_file::{self, Operation, Publish};
 use crate::circuit::{Kind, Node, Signal, mask};
 use crate::sim::RegisterWords;
 use eframe::egui::{
@@ -245,13 +246,9 @@ impl Viewer {
                         })
                         .save_file()
                 {
-                    let result = (|| -> Result<(), String> {
-                        let parent = path.parent().ok_or("Choose an output directory.")?;
-                        let mut output =
-                            tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-                        let buffer = std::io::BufWriter::new(output.as_file_mut());
+                    let result = atomic_file::write_with(&path, Publish::Replace, |output| {
                         crate::rom::export_words(
-                            buffer,
+                            std::io::BufWriter::new(output),
                             memory.node.bits,
                             self.selected..self.selected + self.export_count,
                             |address| match memory.read(address) {
@@ -259,11 +256,13 @@ impl Viewer {
                                 _ => None,
                             },
                         )
-                        .map_err(|e| e.to_string())?;
-                        output.persist(path).map_err(|e| e.to_string())?;
-                        Ok(())
-                    })();
-                    self.error = result.err();
+                    });
+                    self.error = result.err().map(|error| match error.operation {
+                        Operation::Publish => {
+                            format!("failed to persist temporary file: {}", error.source)
+                        }
+                        _ => error.source.to_string(),
+                    });
                 }
             });
             if let Some(error) = &self.error {
