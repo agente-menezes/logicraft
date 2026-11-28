@@ -2193,21 +2193,41 @@ fn apply_pull(net: &mut Signal, pull: Signal) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum GateFold {
+    And,
+    Or,
+    Xor,
+}
+
+impl GateFold {
+    fn of(kind: Kind) -> Self {
+        match kind {
+            Kind::And | Kind::Nand => Self::And,
+            Kind::Or | Kind::Nor => Self::Or,
+            _ => Self::Xor,
+        }
+    }
+
+    fn combine(self, left: u64, right: u64) -> u64 {
+        match self {
+            Self::And => left & right,
+            Self::Or => left | right,
+            Self::Xor => left ^ right,
+        }
+    }
+}
+
 fn gate(kind: Kind, width: u8, values: impl Iterator<Item = Signal>) -> Signal {
     let all = mask(width);
-    let and = matches!(kind, Kind::And | Kind::Nand);
-    let or = matches!(kind, Kind::Or | Kind::Nor);
+    let fold = GateFold::of(kind);
+    let and = matches!(fold, GateFold::And);
+    let or = matches!(fold, GateFold::Or);
     let mut result = if and { all } else { 0 };
     let mut uncertain = false;
     for value in values {
         if let Signal::Bits(value, _) = value {
-            if and {
-                result &= value;
-            } else if or {
-                result |= value;
-            } else {
-                result ^= value;
-            }
+            result = fold.combine(result, value);
         } else {
             uncertain = true;
         }

@@ -1,10 +1,10 @@
 use super::{
-    OSCILLATION_LIMIT, Simulator,
+    GateFold, OSCILLATION_LIMIT, Signal, Simulator,
     dirty::{Net, Pending},
     gate,
 };
 use crate::circuit::connections::NetGroups;
-use crate::circuit::{Kind, OSCILLATION_GRACE};
+use crate::circuit::{Kind, OSCILLATION_GRACE, mask};
 
 struct Operation {
     node: usize,
@@ -12,6 +12,9 @@ struct Operation {
     output: usize,
     kind: Kind,
     width: u8,
+    fold: GateFold,
+    inverted: bool,
+    mask: u64,
 }
 
 impl Operation {
@@ -19,16 +22,26 @@ impl Operation {
         &self.inputs[..if self.kind == Kind::Not { 1 } else { 2 }]
     }
 
-    fn run(&self, sim: &mut Simulator) {
-        let left = sim.view.nets[self.inputs[0]];
-        let value = match self.kind {
-            Kind::Not => gate(Kind::Not, self.width, std::iter::once(left)),
-            kind => gate(
-                kind,
-                self.width,
-                [left, sim.view.nets[self.inputs[1]]].into_iter(),
-            ),
+    fn evaluate(&self, nets: &[Signal]) -> Signal {
+        let left = nets[self.inputs[0]];
+        let result = if self.kind == Kind::Not {
+            let Signal::Bits(value, _) = left else {
+                return Signal::Unknown;
+            };
+            value
+        } else {
+            let right = nets[self.inputs[1]];
+            let (Signal::Bits(left_value, _), Signal::Bits(right_value, _)) = (left, right) else {
+                return gate(self.kind, self.width, [left, right].into_iter());
+            };
+            self.fold.combine(left_value, right_value)
         };
+        let result = if self.inverted { !result } else { result };
+        Signal::Bits(result & self.mask, self.width)
+    }
+
+    fn run(&self, sim: &mut Simulator) {
+        let value = self.evaluate(&sim.view.nets);
         sim.view.nets[self.output] = value;
         sim.outputs[self.node][0] = value;
     }
@@ -77,6 +90,9 @@ impl Plan {
                     output,
                     kind: node.kind,
                     width: node.bits,
+                    fold: GateFold::of(node.kind),
+                    inverted: node.kind.inverted(),
+                    mask: mask(node.bits),
                 })
             })
             .collect();
@@ -199,7 +215,6 @@ impl Plan {
         }
     }
 
-    #[inline(always)]
     pub(super) fn run(&mut self, sim: &mut Simulator) {
         for region in self.pending.drain() {
             for operation in &self.regions[region] {
@@ -211,4 +226,51 @@ impl Plan {
 
 fn direct_source(kind: Kind) -> bool {
     kind.live_source() || matches!(kind, Kind::Constant | Kind::Ground | Kind::Power)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planned_gate_matches_the_reference_for_known_and_indeterminate_inputs() {
+        for width in [1, 8, 64] {
+            let mask = mask(width);
+            let states = [
+                Signal::Bits(0, width),
+                Signal::Bits(mask, width),
+                Signal::Bits(u64::MAX, 64),
+                Signal::PartialBus {
+                    value: 1,
+                    driven: 1,
+                    width: 8,
+                },
+                Signal::Z,
+                Signal::Unknown,
+                Signal::Conflict,
+            ];
+            for &kind in Kind::GATES {
+                let op = Operation {
+                    node: 0,
+                    inputs: [0, 1],
+                    output: 2,
+                    kind,
+                    width,
+                    fold: GateFold::of(kind),
+                    inverted: kind.inverted(),
+                    mask,
+                };
+                for left in states {
+                    for right in states {
+                        let inputs = [left, right];
+                        assert_eq!(
+                            op.evaluate(&inputs),
+                            gate(kind, width, op.inputs().iter().map(|&index| inputs[index])),
+                            "{kind:?} with {inputs:?} at width {width}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
