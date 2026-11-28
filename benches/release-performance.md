@@ -6,6 +6,51 @@ The current baseline is the `release` branch at `482bca089a7e`
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
 
+## Fifth profile-guided checkpoint
+
+The five-milestone revision is `0d6c159be9cc`. The optimized revision is
+`60e61882bf6c`. A four-second macOS stack sample at 1 ms intervals of a wide
+VCD export identified the per-channel scan for observed signal widths.
+The exporter now finds widths in one pass over the sample rows and formats
+each channel identifier once.
+
+The standalone VCD benchmark exported 2,048 rows with 64 channels in eight
+alternating pairs. Both implementations produced identical output on each
+fixture. The baseline in this table is the five-milestone revision.
+
+| VCD fixture | Before | Optimized | Time change |
+| --- | ---: | ---: | ---: |
+| Sparse signal changes | 309.9 µs | 258.4 µs | −16.6% |
+| Dense signal changes | 5.406 ms | 4.869 ms | −9.9% |
+
+The application harness ran three times per revision in varied order. All
+six application medians stayed within 0.9% of the five-milestone revision.
+
+| Application fixture | Release | Optimized | Time change |
+| --- | ---: | ---: | ---: |
+| Native decode | 649.66 µs | 473.33 µs | −27.1% |
+| Native encode | 356.66 µs | 294.67 µs | −17.4% |
+| Legacy circuit import | 57.95 µs | 57.42 µs | −0.9% |
+| Canvas scene construction | 301.86 µs | 163.93 µs | −45.7% |
+| Canvas candidate query | 299.9 ns | 297.9 ns | −0.7% |
+| Patch 16,384 RAM words | 182.07 µs | 22.53 µs | −87.6% |
+
+The digital suite ran in two alternating pairs. The largest slower median
+was Combinational Plan's wide-logic fixture at 7.1% above release. Its sample
+ranges overlapped in one pair.
+
+| Digital fixture | Release | Optimized | Time change |
+| --- | ---: | ---: | ---: |
+| Combinational Plan, deep dense | 2.153 µs | 1.460 µs | −32.2% |
+| Full Scan, UART loopback | 46.35 ns | 42.45 ns | −8.4% |
+| Combinational Plan, wide logic | 2.321 µs | 2.486 µs | +7.1% |
+
+The analog speed suite ran in three alternating pairs and Newton ran in two.
+All five wire-flow medians stayed within 0.8% of release, and all six Newton
+medians stayed within 0.5%. The largest raw analog speed change was a 2.5%
+increase for the DC resistor with tracing. Both paced workers stayed above
+198,000 steps/s against a 200,000 steps/s target.
+
 ## Digital trace snapshot packing
 
 Published digital traces store samples in one contiguous buffer. The
