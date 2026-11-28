@@ -5,7 +5,6 @@ use crate::ui::{inspector_card, inspector_row, quantity_drag};
 #[path = "analog_signals.rs"]
 mod analog_signals;
 pub(super) use analog_signals::SignalList;
-use analog_signals::same_signal;
 #[path = "model_libraries.rs"]
 pub(super) mod model_libraries;
 #[path = "op_amp_inspector.rs"]
@@ -184,17 +183,22 @@ impl Workbench {
 
     pub(super) fn trace_analog(&mut self, target: TraceTarget, label: String) {
         self.set_analysis_mode(Some(Analysis::Timing));
-        if self.sample.analog.as_ref().is_some_and(|sample| {
-            sample
-                .trace_channels
-                .iter()
-                .flatten()
-                .any(|channel| same_signal(Some(sample), channel.target, target))
-        }) {
+        if self.analog_trace_slot(target).is_some() {
             return;
         }
         self.analog_timing_view.channels_changed();
         self.command(Command::AddAnalogTrace(TraceChannel { target, label }));
+    }
+
+    fn analog_trace_slot(&self, target: TraceTarget) -> Option<usize> {
+        let sample = self.sample.analog.as_ref()?;
+        sample.trace_channels.iter().position(|channel| {
+            channel.as_ref().is_some_and(|channel| {
+                channel
+                    .target
+                    .same_signal(target, Some(sample.voltage_nodes.as_ref()))
+            })
+        })
     }
 
     fn measurement_row(
@@ -250,20 +254,13 @@ impl Workbench {
         target: TraceTarget,
         name: &str,
     ) {
-        let traces = self
-            .sample
-            .analog
-            .as_ref()
-            .map(|sample| &sample.trace_channels);
-        let channel = traces.and_then(|channels| {
-            channels.iter().position(|channel| {
-                channel.as_ref().is_some_and(|channel| {
-                    same_signal(self.sample.analog.as_deref(), channel.target, target)
-                })
-            })
-        });
+        let channel = self.analog_trace_slot(target);
         let enabled = channel.is_some()
-            || !traces.is_some_and(|channels| channels.iter().all(Option::is_some));
+            || !self
+                .sample
+                .analog
+                .as_ref()
+                .is_some_and(|sample| sample.trace_channels.iter().all(Option::is_some));
         let response = ui.interact(
             rect,
             id,

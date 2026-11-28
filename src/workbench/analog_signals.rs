@@ -1,26 +1,6 @@
 use super::*;
 
-type NetMap = HashMap<Point, Option<usize>>;
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum VoltageKey {
-    Net(Option<usize>),
-    Point(Point),
-}
-
-fn voltage_key(nets: Option<&NetMap>, point: Point) -> VoltageKey {
-    nets.and_then(|nets| nets.get(&point))
-        .map_or(VoltageKey::Point(point), |&net| VoltageKey::Net(net))
-}
-
-pub(super) fn same_signal(sample: Option<&Sample>, a: TraceTarget, b: TraceTarget) -> bool {
-    if let (TraceTarget::Voltage(a), TraceTarget::Voltage(b)) = (a, b) {
-        let nets = sample.map(|sample| sample.voltage_nodes.as_ref());
-        voltage_key(nets, a) == voltage_key(nets, b)
-    } else {
-        a == b
-    }
-}
+use crate::analog::{VoltageKey, VoltageNodes};
 
 struct Entry {
     target: TraceTarget,
@@ -37,12 +17,12 @@ pub(in crate::workbench) struct SignalList {
 
 struct Catalog {
     revision: u64,
-    nets: Option<Arc<NetMap>>,
+    nets: Option<Arc<VoltageNodes>>,
     entries: Arc<[Entry]>,
 }
 
 impl Catalog {
-    fn new(revision: u64, nets: Option<Arc<NetMap>>, circuit: &Circuit) -> Self {
+    fn new(revision: u64, nets: Option<Arc<VoltageNodes>>, circuit: &Circuit) -> Self {
         let mut entries = Vec::new();
         let mut voltages = HashMap::new();
         for (index, node) in circuit.nodes.iter().enumerate() {
@@ -64,7 +44,7 @@ impl Catalog {
                 let title = format!("{label} {}", pin.name);
                 let search =
                     format!("{part_name} {title} voltage", part_name = part.name()).to_lowercase();
-                let key = voltage_key(nets.as_deref(), point);
+                let key = VoltageKey::at(nets.as_deref(), point);
                 match voltages.entry(key) {
                     std::collections::hash_map::Entry::Vacant(slot) => {
                         slot.insert(entries.len());
@@ -111,7 +91,7 @@ impl Catalog {
 
         for wire in &circuit.wires {
             let point = wire.0;
-            let key = voltage_key(nets.as_deref(), point);
+            let key = VoltageKey::at(nets.as_deref(), point);
             if let std::collections::hash_map::Entry::Vacant(slot) = voltages.entry(key) {
                 slot.insert(entries.len());
                 let label = format!("Wire {}, {}", point.0, point.1);
@@ -132,7 +112,7 @@ impl Catalog {
         }
     }
 
-    fn matches(&self, revision: u64, nets: Option<&Arc<NetMap>>) -> bool {
+    fn matches(&self, revision: u64, nets: Option<&Arc<VoltageNodes>>) -> bool {
         self.revision == revision
             && match (self.nets.as_ref(), nets) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -324,10 +304,9 @@ mod tests {
             live.trace_channels[0].as_ref().unwrap().target,
             TraceTarget::Voltage(Point(340, 220))
         );
-        assert!(same_signal(
-            Some(live),
-            TraceTarget::Voltage(Point(260, 220)),
-            TraceTarget::Voltage(Point(340, 220))
+        assert!(TraceTarget::Voltage(Point(260, 220)).same_signal(
+            TraceTarget::Voltage(Point(340, 220)),
+            Some(live.voltage_nodes.as_ref()),
         ));
         let current = pos2(232.0, locate(&frame, "Q1 current").y);
         click(&mut editor, false, current);

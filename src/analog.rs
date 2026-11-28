@@ -275,11 +275,35 @@ pub enum TraceTarget {
     Current(usize),
 }
 
+pub(crate) type VoltageNodes = HashMap<Point, Option<usize>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum VoltageKey {
+    Net(Option<usize>),
+    Point(Point),
+}
+
+impl VoltageKey {
+    pub(crate) fn at(nets: Option<&VoltageNodes>, point: Point) -> Self {
+        nets.and_then(|nets| nets.get(&point))
+            .map_or(Self::Point(point), |&net| Self::Net(net))
+    }
+}
+
 impl TraceTarget {
     pub fn unit(self) -> &'static str {
         match self {
             Self::Voltage(_) | Self::VoltageBetween(_, _) => "V",
             Self::Current(_) => "A",
+        }
+    }
+
+    pub(crate) fn same_signal(self, other: Self, nets: Option<&VoltageNodes>) -> bool {
+        match (self, other) {
+            (Self::Voltage(a), Self::Voltage(b)) => {
+                VoltageKey::at(nets, a) == VoltageKey::at(nets, b)
+            }
+            _ => self == other,
         }
     }
 }
@@ -303,7 +327,7 @@ pub struct Sample {
     pub time: f64,
     pub active: bool,
     pub switches: Vec<Option<u64>>,
-    pub(crate) voltage_nodes: Arc<HashMap<Point, Option<usize>>>,
+    pub(crate) voltage_nodes: Arc<VoltageNodes>,
     pub(crate) node_values: Vec<f64>,
     pub currents: Vec<Option<f64>>,
     pub error: Option<&'static str>,
@@ -904,7 +928,7 @@ pub struct Solver {
     semiconductor_devices: Vec<semiconductor_solver::Device>,
     compounds: Vec<Option<compounds::Compound>>,
     lines: Vec<Option<models::Line>>,
-    points: Arc<HashMap<Point, Option<usize>>>,
+    points: Arc<VoltageNodes>,
     base: Matrix,
     factor: Option<Lu>,
     exact: Option<exact::StoragePlan>,
@@ -1515,13 +1539,7 @@ impl Solver {
     }
 
     pub fn add_trace(&mut self, channel: TraceChannel) {
-        if !self.traceable(channel.target)
-            || self
-                .trace_channels
-                .iter()
-                .flatten()
-                .any(|existing| existing.target == channel.target)
-        {
+        if !self.accepts_trace(channel.target, &self.trace_channels) {
             return;
         }
         if let Some(slot) = self.trace_channels.iter_mut().find(|slot| slot.is_none()) {
@@ -1543,11 +1561,24 @@ impl Solver {
     }
 
     pub fn set_traces(&mut self, channels: TraceChannels) {
-        self.trace_channels =
-            channels.map(|channel| channel.filter(|channel| self.traceable(channel.target)));
+        let mut accepted = TraceChannels::default();
+        for (index, channel) in channels.into_iter().enumerate() {
+            accepted[index] =
+                channel.filter(|channel| self.accepts_trace(channel.target, &accepted));
+        }
+        self.trace_channels = accepted;
         self.trace.clear();
         self.trace_count = 0;
         self.record();
+    }
+
+    fn accepts_trace(&self, target: TraceTarget, channels: &TraceChannels) -> bool {
+        self.traceable(target)
+            && !channels.iter().flatten().any(|existing| {
+                existing
+                    .target
+                    .same_signal(target, Some(self.points.as_ref()))
+            })
     }
 
     fn traceable(&self, target: TraceTarget) -> bool {
@@ -2982,6 +3013,33 @@ mod tests {
         let bounded = solver.sample();
         assert_eq!(bounded.trace.len(), TRACE_SAMPLES);
         assert!(bounded.trace[1].time > bounded.trace[0].time);
+    }
+
+    #[test]
+    fn ground_aliases_share_one_trace_slot_when_added_or_restored() {
+        let circuit = series(Part::DcVoltage, Part::Resistor);
+        let mut solver = solve(&circuit);
+        let channel = |point, label: &str| TraceChannel {
+            target: TraceTarget::Voltage(point),
+            label: label.into(),
+        };
+        let first = channel(C, "load ground");
+        let alias = channel(Point(0, 80), "source ground");
+        let signal = channel(B, "load voltage");
+
+        solver.add_trace(first.clone());
+        solver.add_trace(alias.clone());
+        solver.add_trace(signal.clone());
+        assert_eq!(
+            solver.trace_channels(),
+            &[Some(first.clone()), Some(signal.clone()), None, None]
+        );
+
+        solver.set_traces([Some(first.clone()), Some(alias), None, Some(signal.clone())]);
+        assert_eq!(
+            solver.trace_channels(),
+            &[Some(first), None, None, Some(signal)]
+        );
     }
 
     #[test]
