@@ -472,6 +472,7 @@ use super::{THERMAL_VOLTAGE, exponential};
 
 const JUNCTION_LEAKAGE: f64 = 1e-12;
 const CHANNEL_LEAKAGE: f64 = 1e-8;
+const MOSFET_GATE_CHARGE_SMOOTHING: f64 = 0.25;
 
 /// Signed current or charge into each terminal and its derivatives with respect to terminal voltage.
 #[derive(Clone, Copy, Debug, Default)]
@@ -611,6 +612,7 @@ struct Mosfet {
     drain_resistance: f64,
     capacitances: [f64; 3],
     gate_source_off: f64,
+    gate_source_ramp_zero: f64,
     miller_voltage: f64,
     body: Option<Junction>,
     body_resistance: f64,
@@ -678,22 +680,32 @@ impl Model {
             }),
             Family::Mosfet => {
                 let resistance_scale = delta.mul_add(value(ResistanceTempco), 1.0).max(0.05);
+                let threshold = delta
+                    .mul_add(value(ThresholdTempco), value(Threshold))
+                    .max(0.01);
+                let capacitances = [
+                    GateSourceCapacitance,
+                    GateDrainCapacitance,
+                    DrainSourceCapacitance,
+                ]
+                .map(|field| active(Capacitance, field));
+                let gate_source_off = active(Capacitance, GateSourceOffCapacitance);
+                let gate_source_ramp_zero = if capacitances[0] == gate_source_off {
+                    0.0
+                } else {
+                    let offset = -(threshold + 1.0);
+                    0.5 * (offset + offset.hypot(MOSFET_GATE_CHARGE_SMOOTHING))
+                };
                 Device::Mosfet(Mosfet {
                     polarity,
                     coefficient: value(ChannelCoefficient) / resistance_scale,
-                    threshold: delta
-                        .mul_add(value(ThresholdTempco), value(Threshold))
-                        .max(0.01),
+                    threshold,
                     modulation: value(ChannelLengthModulation),
                     compression: active(FittedChannel, VelocityFactor),
                     drain_resistance: active(FittedChannel, DrainResistance) * resistance_scale,
-                    capacitances: [
-                        GateSourceCapacitance,
-                        GateDrainCapacitance,
-                        DrainSourceCapacitance,
-                    ]
-                    .map(|field| active(Capacitance, field)),
-                    gate_source_off: active(Capacitance, GateSourceOffCapacitance),
+                    capacitances,
+                    gate_source_off,
+                    gate_source_ramp_zero,
                     miller_voltage: value(MillerVoltage),
                     body: enabled(BodyDiode).then(|| junction(value(Ideality))),
                     body_resistance: value(BodyResistance),
@@ -842,6 +854,9 @@ impl Diode {
 }
 
 fn depletion_charge(voltage: f64, capacitance: f64, potential: f64, grading: f64) -> (f64, f64) {
+    if capacitance == 0.0 {
+        return (0.0, 0.0);
+    }
     let junction_voltage = voltage.min(0.5 * potential);
     let exponent = (-junction_voltage / potential).ln_1p();
     let slope = capacitance * (-grading * exponent).exp();
@@ -1044,16 +1059,17 @@ impl Mosfet {
     ) -> Evaluation {
         let [cgs, cgd, cds] = self.capacitances;
         let mut eval = Evaluation::default();
-        let gate = voltages[0] - voltages[2];
-        let gate_voltage = gate.abs();
-        let knee = self.threshold + 1.0;
-        let ramp = |v: f64| 0.5 * (v + v.hypot(0.25));
-        let offset = gate_voltage - knee;
-        let delta = cgs - self.gate_source_off;
-        let charge = self.gate_source_off * gate_voltage + delta * (ramp(offset) - ramp(-knee));
-        let slope = self.gate_source_off + 0.5 * delta * (1.0 + offset / offset.hypot(0.25));
-        eval.junction(0, 2, (charge.copysign(gate), slope));
+        if cgs != 0.0 || self.gate_source_off != 0.0 {
+            eval.junction(
+                0,
+                2,
+                self.gate_source_charge(voltages[0] - voltages[2], cgs),
+            );
+        }
         for ([from, to], capacitance) in [([0, 1], cgd), ([1, 2], cds)] {
+            if capacitance == 0.0 {
+                continue;
+            }
             let voltage = voltages[from] - voltages[to];
             let scale = (1.0 + voltage.abs() / self.miller_voltage).sqrt();
             eval.junction(
@@ -1072,6 +1088,21 @@ impl Mosfet {
             eval.junction(*anode, *cathode, (charge, derivative / bias.divisor));
         }
         eval
+    }
+
+    fn gate_source_charge(&self, gate: f64, on_capacitance: f64) -> (f64, f64) {
+        let off = self.gate_source_off;
+        let delta = on_capacitance - off;
+        if delta == 0.0 {
+            return (off * gate, off);
+        }
+        let gate_voltage = gate.abs();
+        let offset = gate_voltage - (self.threshold + 1.0);
+        let norm = offset.hypot(MOSFET_GATE_CHARGE_SMOOTHING);
+        let ramp = 0.5 * (offset + norm);
+        let charge = off * gate_voltage + delta * (ramp - self.gate_source_ramp_zero);
+        let slope = off + 0.5 * delta * (1.0 + offset / norm);
+        (charge.copysign(gate), slope)
     }
 }
 
@@ -1173,6 +1204,51 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn zero_capacitance_leaves_only_stored_charge() {
+        use Parameter::*;
+        for (family, preset, bias, capacitances) in [
+            (
+                Family::Diode,
+                Preset::N4148,
+                [0.65, 0.0, 0.0],
+                &[JunctionCapacitance][..],
+            ),
+            (
+                Family::Bjt,
+                Preset::N3904,
+                [0.8, 0.1, 0.0],
+                &[BaseEmitterCapacitance, BaseCollectorCapacitance],
+            ),
+            (
+                Family::Mosfet,
+                Preset::Irlz44n,
+                [0.0, -0.7, 0.0],
+                &[
+                    GateSourceCapacitance,
+                    GateSourceOffCapacitance,
+                    GateDrainCapacitance,
+                    DrainSourceCapacitance,
+                ],
+            ),
+        ] {
+            let mut disabled = Settings::from_preset(family, preset).unwrap();
+            let mut zero = disabled;
+            disabled.set_enabled(Effect::Capacitance, false);
+            for &parameter in capacitances {
+                zero.set_value(parameter, 0.0).unwrap();
+            }
+            let disabled = Model::new(&disabled);
+            let zero = Model::new(&zero);
+            assert!(disabled.has_charge() && zero.has_charge(), "{family:?}");
+            let expected = disabled.charge(bias);
+            let actual = zero.transient(bias).1;
+            assert!(expected.values.iter().any(|&value| value != 0.0));
+            assert_eq!(actual.values, expected.values, "{family:?}");
+            assert_eq!(actual.jacobian, expected.jacobian, "{family:?}");
         }
     }
 
