@@ -613,7 +613,11 @@ fn analog_junction_workloads(part: analog::Part, isolated_loads: bool) {
                 integration,
                 ..circuit.analog.unwrap()
             };
-            let suffix = if isolated_loads { "-isolated-loads" } else { "" };
+            let suffix = if isolated_loads {
+                "-isolated-loads"
+            } else {
+                ""
+            };
             let name = format!("{family}-{stages}-{label}{suffix}");
             let setup = || Solver::new(black_box(&circuit), settings);
             let mut solver = setup();
@@ -2315,6 +2319,44 @@ fn saturating_transformer_reference(
     current
 }
 
+fn circuitjs_throughput() {
+    use analog::{Integration, Solver};
+
+    const STEPS: usize = 131_072;
+
+    print_columns();
+    for id in ["amp-invert", "rectify", "fullrectf", "bandpass"] {
+        let example = analog::examples::Example::GROUPS
+            .iter()
+            .flat_map(|(_, group)| *group)
+            .find(|example| example.id == id)
+            .unwrap();
+        let circuit = example.circuit().unwrap();
+        for (name, integration) in [
+            ("trapezoidal", Integration::Trapezoidal),
+            ("hybrid", Integration::ExactRcRl),
+        ] {
+            let mut settings = circuit.analog.unwrap();
+            settings.integration = integration;
+            measure(
+                &format!("{id}/{name}"),
+                circuit.nodes.len(),
+                || Solver::new(&circuit, settings),
+                |solver| {
+                    for _ in 0..STEPS {
+                        assert!(solver.advance(), "{id}/{name} failed to solve");
+                    }
+                    let sample = solver.sample_with_flow(false);
+                    let expected_time = STEPS as f64 * settings.step();
+                    assert!((sample.time - expected_time).abs() < 1e-9, "{id}/{name}");
+                    black_box(sample);
+                    STEPS
+                },
+            );
+        }
+    }
+}
+
 fn analog_speed() {
     use analog::{Part, Solver, TraceChannel, TraceTarget};
     use runtime::Runtime;
@@ -2487,6 +2529,10 @@ fn main() {
     println!("{} · {SAMPLES} samples per fixture", std::env::consts::ARCH);
     if std::env::args().any(|arg| arg == "--crazy-small-cpu") {
         crazy_small_cpu();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--circuitjs-throughput") {
+        circuitjs_throughput();
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-speed") {

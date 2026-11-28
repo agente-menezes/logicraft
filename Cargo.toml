@@ -1,6 +1,6 @@
 [package]
 name = "logic-workbench"
-version = "0.1.0"
+version = "0.1.0-alpha.2"
 edition = "2024"
 description = "Desktop schematic editor and simulator for digital and analog circuits"
 # The source package bundles GPL-covered CircuitJS1 material.
@@ -12,6 +12,10 @@ internals = []
 
 [[bench]]
 name = "execution"
+harness = false
+
+[[bench]]
+name = "release_application"
 harness = false
 
 [dependencies]

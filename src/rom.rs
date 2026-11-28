@@ -77,10 +77,7 @@ impl RomImage {
                 ),
                 None => (1, word),
             };
-            let hex = word
-                .strip_prefix("0x")
-                .or_else(|| word.strip_prefix("0X"))
-                .unwrap_or(word);
+            let hex = crate::numeric::hex_digits(word).unwrap_or(word);
             let value = u64::from_str_radix(hex, 16)
                 .map_err(|_| "Enter hexadecimal words up to 64 bits.")?;
             image.push(count, value)?;
@@ -116,6 +113,15 @@ impl RomImage {
         self.runs
             .get(self.runs.partition_point(|&(end, _)| end <= address))
             .map_or(0, |&(_, word)| word)
+    }
+
+    pub(crate) fn words(&self) -> impl Iterator<Item = u64> + '_ {
+        let mut start = 0;
+        self.runs.iter().flat_map(move |&(end, word)| {
+            let count = end - start;
+            start = end;
+            std::iter::repeat_n(word, count as usize)
+        })
     }
 
     pub fn to_text(&self) -> String {

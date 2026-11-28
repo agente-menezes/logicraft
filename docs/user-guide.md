@@ -34,7 +34,7 @@ Open **File → Browse examples → Digital → Displays → UART keyboard and t
 ## Measure an analog circuit
 
 1. Open **File → Browse examples → Analog → RC filter with live scope**. The scope opens with input voltage **Vin** and output voltage **Vout**. Observe the output's attenuation and phase lag.
-2. Select the capacitor to inspect its capacitance, terminal voltages, and branch current. Use the plot control next to a measurement to add it to the scope, or right-click a wire and choose **Plot voltage in scope**.
+2. Use **Add signal…** in the scope toolbar to browse and plot voltages or currents without selecting a component. You can also plot a measurement from the component Inspector or right-click a wire to plot its voltage.
 3. Pause or freeze the scope to examine a waveform. Use the scope menu to configure a trigger, display measurements, or export the recording as CSV.
 
 For solver settings, analog signal display, and model coverage, see [Analog simulation](analog.md). For configurable device presets and their measurement conditions, see [Op-amp and semiconductor models](op-amp-models.md).

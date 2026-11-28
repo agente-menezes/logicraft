@@ -575,7 +575,7 @@ impl SpeakerOutput {
         let level: f32 = self
             .taps
             .iter()
-            .map(|tap| match sim.speaker_signal(tap.net) {
+            .map(|tap| match sim.net_signal(tap.net) {
                 Signal::Bits(1, 1) => tap.gain,
                 Signal::Bits(0, 1) => -tap.gain,
                 _ => 0.0,

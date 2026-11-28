@@ -60,9 +60,7 @@ impl Memory<'_> {
 
 fn address(text: &str, len: usize) -> Option<usize> {
     let text = text.trim();
-    let digits = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))
+    let digits = crate::numeric::hex_digits(text)
         .or_else(|| text.strip_prefix('$'))
         .unwrap_or(text);
     usize::from_str_radix(digits, 16)

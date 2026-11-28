@@ -21,7 +21,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 const PIN_SPACING_KEY: &str = "logicraftPinSpacing";
@@ -119,29 +119,34 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
 
 /// The component kind that a Digital element name stands for.
 fn kind_of(id: &str) -> Kind {
-    if let Some(part) = AnalogPart::ALL.iter().copied().find(|part| part.id() == id) {
-        return Kind::Analog(part);
-    }
-    match id {
-        "DipSwitch" => return Kind::DipSwitch,
-        "DriverInvSel" => return Kind::Driver,
-        _ => {}
-    }
-    Kind::IO
-        .iter()
-        .chain(Kind::GATES)
-        .chain(Kind::ADVANCED)
-        .chain(Kind::MORE)
-        .copied()
-        .chain([Kind::Test])
-        .find(|kind| kind.id() == id)
-        .unwrap_or_else(|| {
-            if id.to_ascii_lowercase().ends_with(".dig") {
-                Kind::Subcircuit
-            } else {
-                Kind::Other
-            }
-        })
+    static KINDS: LazyLock<HashMap<&str, Kind>> = LazyLock::new(|| {
+        let mut kinds = HashMap::from([
+            ("DipSwitch", Kind::DipSwitch),
+            ("DriverInvSel", Kind::Driver),
+        ]);
+        for kind in AnalogPart::ALL
+            .iter()
+            .copied()
+            .map(Kind::Analog)
+            .chain(Kind::library_kinds())
+            .chain([Kind::Test])
+        {
+            // Keep the first match when legacy identifiers have more than one meaning.
+            kinds.entry(kind.id()).or_insert(kind);
+        }
+        kinds
+    });
+    KINDS.get(id).copied().unwrap_or_else(|| {
+        if id
+            .as_bytes()
+            .last_chunk::<4>()
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".dig"))
+        {
+            Kind::Subcircuit
+        } else {
+            Kind::Other
+        }
+    })
 }
 
 fn number_format(name: &str) -> Option<NumberFormat> {
@@ -1062,4 +1067,27 @@ fn point(node: Option<roxmltree::Node<'_, '_>>) -> Result<Point, String> {
             .ok_or("Invalid circuit coordinates.".to_string())
     };
     Ok(Point(coord("x")?, coord("y")?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_element_lookup_preserves_aliases_and_subcircuit_suffixes() {
+        for (id, kind) in [
+            ("DipSwitch", Kind::DipSwitch),
+            ("DriverInvSel", Kind::Driver),
+            ("Terminal", Kind::ParallelTerminal),
+            ("LogicraftVt100", Kind::Terminal),
+            ("PriorityEncoder", Kind::PinPriorityEncoder),
+            ("AnalogResistor", Kind::Analog(AnalogPart::Resistor)),
+            ("Parts/adder.DIG", Kind::Subcircuit),
+            (".dig", Kind::Subcircuit),
+            ("adder.dig/", Kind::Other),
+            ("terminal", Kind::Other),
+        ] {
+            assert_eq!(kind_of(id), kind, "{id}");
+        }
+    }
 }

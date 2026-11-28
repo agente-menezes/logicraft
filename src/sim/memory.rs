@@ -1,6 +1,9 @@
 use super::{Node, Signal, bits};
 use crate::rom::RomImage;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    sync::Arc,
+};
 
 const BANK_PAGE_WORDS: usize = 64;
 
@@ -47,38 +50,43 @@ impl RegisterWords {
             return;
         }
         self.last_write = Some(address);
-        if self.get(address) == value {
-            return;
-        }
         let index = address / BANK_PAGE_WORDS;
-        let page = if let Some(page) = self.pages.get_mut(&index) {
-            page
-        } else {
-            let initial =
-                std::array::from_fn(|offset| self.initial_at(index * BANK_PAGE_WORDS + offset));
-            self.pages.entry(index).or_insert_with(|| Arc::new(initial))
-        };
-        Arc::make_mut(page)[address % BANK_PAGE_WORDS] = value;
+        let offset = address % BANK_PAGE_WORDS;
+        let initial = self.initial.as_deref();
+        let width = self.width;
+        match self.pages.entry(index) {
+            Entry::Occupied(mut entry) => {
+                if entry.get()[offset] != value {
+                    Arc::make_mut(entry.get_mut())[offset] = value;
+                }
+            }
+            Entry::Vacant(entry) => {
+                if initial_word(initial, width, address) != value {
+                    let mut page = std::array::from_fn(|offset| {
+                        initial_word(initial, width, index * BANK_PAGE_WORDS + offset)
+                    });
+                    page[offset] = value;
+                    entry.insert(Arc::new(page));
+                }
+            }
+        }
     }
 
     fn initial_at(&self, address: usize) -> Signal {
-        let word = self
-            .initial
-            .as_ref()
-            .map_or(0, |image| image.word(address as u32));
-        bits(word, self.width)
+        initial_word(self.initial.as_deref(), self.width, address)
     }
 
     pub(super) fn patch(&mut self, start: usize, image: &RomImage) {
         let last_write = self.last_write;
-        for address in 0..image.len() {
-            self.write(
-                start + address as usize,
-                bits(image.word(address), self.width),
-            );
+        for (offset, word) in image.words().enumerate() {
+            self.write(start + offset, bits(word, self.width));
         }
         self.last_write = last_write;
     }
+}
+
+fn initial_word(image: Option<&RomImage>, width: u8, address: usize) -> Signal {
+    bits(image.map_or(0, |image| image.word(address as u32)), width)
 }
 
 #[derive(Default)]

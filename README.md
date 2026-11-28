@@ -4,7 +4,7 @@ Logicraft is a desktop schematic editor and simulator for learning, prototyping,
 
 Logicraft is built for fast simulation. On two published analog fixtures, its Hybrid solver cut step time by **179–183×** while keeping peak voltage error below **1 pV** against the fixture references. The digital engine skips unchanged logic so you can run and inspect larger circuits without repeatedly evaluating the entire design. [Benchmark results and methodology](docs/performance.md)
 
-> **First public alpha.** Expect bugs, gaps in the component library, and changes to the UI and file format. Keep copies of original designs and verify imported circuits before relying on their results. Each circuit is digital or analog. Mixed-signal co-simulation is outside the alpha's scope.
+> **Public alpha.** Expect bugs, gaps in the component library, and changes to the UI and file format. Keep copies of original designs and verify imported circuits before relying on their results. Each circuit is digital or analog. Mixed-signal co-simulation is outside the alpha's scope.
 
 > **AI development disclosure.** I use AI coding agents to develop Logicraft. I respect anyone who chooses to avoid software developed this way, and I want you to know how Logicraft was built before you decide whether to use it.
 

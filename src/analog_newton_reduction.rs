@@ -227,10 +227,15 @@ impl Reduction {
         self.linear_factor.solve_in_place(&mut self.linear_bias)
     }
 
-    pub(super) fn stamp(&self) -> PortStamp<'_> {
+    pub(super) fn port_count(&self) -> usize {
+        self.ports.len()
+    }
+
+    pub(super) fn stamp<'a>(&'a self, block: &'a mut Matrix) -> PortStamp<'a> {
+        block.copy_from(&self.base_port);
         PortStamp {
             lookup: &self.lookup,
-            block: self.base_port.clone(),
+            block,
             complete: true,
         }
     }
@@ -373,13 +378,13 @@ impl Reduction {
 
 pub(super) struct PortStamp<'a> {
     lookup: &'a [Option<usize>],
-    block: Matrix,
+    block: &'a mut Matrix,
     complete: bool,
 }
 
 impl PortStamp<'_> {
-    pub(super) fn finish(self) -> Option<Matrix> {
-        self.complete.then_some(self.block)
+    pub(super) fn is_complete(&self) -> bool {
+        self.complete
     }
 }
 

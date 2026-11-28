@@ -37,18 +37,23 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 type Object = Vec<(&'static str, Value)>;
 
+/// Fields shared by the two versioned device-model payloads.
+struct ModelHeader<Effects> {
+    source: u32,
+    revision: u16,
+    effects: Effects,
+    custom: bool,
+}
+
+const MODEL_VERSION: u64 = 1;
+
 // ---------------------------------------------------------------------------
 // Kind identifiers
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
 pub(crate) fn all_kinds() -> impl Iterator<Item = Kind> {
-    Kind::IO
-        .iter()
-        .chain(Kind::GATES)
-        .chain(Kind::ADVANCED)
-        .chain(Kind::MORE)
-        .copied()
+    Kind::library_kinds()
         .chain([Kind::Test, Kind::Subcircuit, Kind::Other])
         .chain(AnalogPart::ALL.iter().copied().map(Kind::Analog))
 }

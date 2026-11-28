@@ -1,3 +1,4 @@
+pub use crate::numeric::number;
 #[path = "circuit_connections.rs"]
 pub(crate) mod connections;
 #[path = "circuit_ram.rs"]
@@ -252,6 +253,14 @@ impl Kind {
         Self::NoConnect,
         Self::PowerCheck,
     ];
+
+    pub(crate) fn library_kinds() -> impl Iterator<Item = Self> {
+        [Self::IO, Self::GATES, Self::ADVANCED, Self::MORE]
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::ParallelTerminal => "Parallel terminal",
@@ -481,6 +490,9 @@ impl Kind {
     }
     pub fn live_source(self) -> bool {
         matches!(self, Self::Input | Self::DipSwitch | Self::Clock)
+    }
+    pub(crate) fn shows_live_signal(self) -> bool {
+        self.live_source() || self.sink() && self != Self::MatrixDisplay
     }
     pub fn button(self) -> bool {
         matches!(self, Self::Button | Self::ResetButton)
@@ -2297,6 +2309,75 @@ pub(crate) struct CircuitEdit {
     analog: Option<Option<AnalogSettings>>,
 }
 
+/// Unchanged ends of a contiguous sequence edit. Same-length edits keep
+/// positional identity; callers can check the content of each mapped item.
+pub(crate) struct EditPositions {
+    before: usize,
+    after: usize,
+    prefix: usize,
+    suffix: usize,
+}
+
+impl EditPositions {
+    fn identity(len: usize) -> Self {
+        Self {
+            before: len,
+            after: len,
+            prefix: len,
+            suffix: 0,
+        }
+    }
+
+    pub(crate) fn for_reuse<T: PartialEq>(before: &[T], after: &[T]) -> Self {
+        if before.len() == after.len() {
+            Self::identity(before.len())
+        } else {
+            Self::between(before, after)
+        }
+    }
+
+    pub(crate) fn between<T: PartialEq>(before: &[T], after: &[T]) -> Self {
+        let prefix = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+        let suffix = before[prefix..]
+            .iter()
+            .rev()
+            .zip(after[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        Self {
+            before: before.len(),
+            after: after.len(),
+            prefix,
+            suffix,
+        }
+    }
+
+    pub(crate) fn changes_count(&self) -> bool {
+        self.before != self.after
+    }
+
+    pub(crate) fn after_index(&self, before_index: usize) -> Option<usize> {
+        self.remap(before_index, self.before, self.after)
+    }
+
+    pub(crate) fn before_index(&self, after_index: usize) -> Option<usize> {
+        self.remap(after_index, self.after, self.before)
+    }
+
+    fn remap(&self, index: usize, from: usize, to: usize) -> Option<usize> {
+        if index >= from {
+            return None;
+        }
+        if from == to || index < self.prefix {
+            Some(index)
+        } else if index >= from - self.suffix {
+            Some(to - (from - index))
+        } else {
+            None
+        }
+    }
+}
+
 struct Splice<T> {
     start: usize,
     replaced: usize,
@@ -2305,26 +2386,17 @@ struct Splice<T> {
 
 impl<T: PartialEq> Splice<T> {
     fn between(mut previous: Vec<T>, current: &[T]) -> Option<Self> {
-        let start = previous
-            .iter()
-            .zip(current)
-            .take_while(|(a, b)| a == b)
-            .count();
-        if start == previous.len() && start == current.len() {
+        let positions = EditPositions::between(&previous, current);
+        let start = positions.prefix;
+        if start == positions.before && start == positions.after {
             return None;
         }
-        let suffix = previous[start..]
-            .iter()
-            .rev()
-            .zip(current[start..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let end = previous.len() - suffix;
+        let end = positions.before - positions.suffix;
         let mut values = Vec::with_capacity(end - start);
         values.extend(previous.drain(start..end));
         Some(Self {
             start,
-            replaced: current.len() - suffix - start,
+            replaced: positions.after - positions.suffix - start,
             values,
         })
     }
@@ -2384,14 +2456,16 @@ impl CircuitEdit {
         }
     }
 
-    pub(crate) fn node_positions(&self, len: usize) -> (usize, usize, usize) {
-        match &self.nodes {
-            Some(change) if change.replaced != change.values.len() => (
-                len - change.replaced + change.values.len(),
-                change.start,
-                len - change.start - change.replaced,
-            ),
-            _ => (len, len, 0),
+    pub(crate) fn node_positions(&self, len: usize) -> EditPositions {
+        if let Some(change) = &self.nodes {
+            EditPositions {
+                before: len - change.replaced + change.values.len(),
+                after: len,
+                prefix: change.start,
+                suffix: len - change.start - change.replaced,
+            }
+        } else {
+            EditPositions::identity(len)
         }
     }
 
@@ -2460,7 +2534,7 @@ impl Circuit {
         }
     }
 
-    pub fn set_node(&mut self, index: usize, replacement: Node) {
+    fn node_wire_remap(&self, index: usize, replacement: &Node) -> HashMap<Point, Point> {
         let old = &self.nodes[index];
         let new_pins = replacement.pins();
         let mut remap = HashMap::new();
@@ -2488,6 +2562,15 @@ impl Circuit {
                 remap.insert(old_point, old.transform(pin.offset + Point(-GRID, 0)));
             }
         }
+        remap
+    }
+
+    fn replace_node(
+        &mut self,
+        index: usize,
+        replacement: Node,
+        remap: &HashMap<Point, Point>,
+    ) -> Node {
         if !remap.is_empty() {
             for Wire(a, b) in &mut self.wires {
                 *a = remap.get(a).copied().unwrap_or(*a);
@@ -2495,7 +2578,29 @@ impl Circuit {
             }
             self.wires.retain(|w| w.0 != w.1);
         }
-        self.nodes[index] = replacement;
+        std::mem::replace(&mut self.nodes[index], replacement)
+    }
+
+    pub fn set_node(&mut self, index: usize, replacement: Node) {
+        let remap = self.node_wire_remap(index, &replacement);
+        self.replace_node(index, replacement, &remap);
+    }
+
+    pub(crate) fn set_node_recorded(
+        &mut self,
+        index: usize,
+        replacement: Node,
+    ) -> Option<CircuitEdit> {
+        if self.nodes[index] == replacement {
+            return None;
+        }
+        let remap = self.node_wire_remap(index, &replacement);
+        let wires = (!remap.is_empty()).then(|| self.wires.clone());
+        let previous = self.replace_node(index, replacement, &remap);
+        Some(CircuitEdit {
+            wires: wires.and_then(|wires| Splice::between(wires, &self.wires)),
+            ..CircuitEdit::node(index, previous)
+        })
     }
 
     pub fn move_node(&mut self, index: usize, pos: Point, rotation: u8) {
@@ -2578,17 +2683,22 @@ impl Circuit {
     }
 }
 
-pub fn number(text: &str) -> Option<u64> {
-    let text = text.trim();
-    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        u64::from_str_radix(hex, 16).ok()
-    } else if let Some(binary) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
-        u64::from_str_radix(binary, 2).ok()
-    } else if let Some(octal) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
-        u64::from_str_radix(octal, 8).ok()
-    } else {
-        text.parse()
-            .ok()
-            .or_else(|| text.parse::<i64>().ok().map(|v| v as u64))
+#[cfg(test)]
+mod edit_position_tests {
+    use super::EditPositions;
+
+    #[test]
+    fn remaps_unchanged_ends_and_rejects_the_replaced_span() {
+        let positions = EditPositions::between(&[1, 2, 3, 4, 5], &[1, 8, 2, 9, 4, 5]);
+        assert!(positions.changes_count());
+        let forward = (0..=5).map(|index| positions.after_index(index));
+        let backward = (0..=6).map(|index| positions.before_index(index));
+        assert!(forward.eq([Some(0), None, None, Some(4), Some(5), None]));
+        assert!(backward.eq([Some(0), None, None, None, Some(3), Some(4), None]));
+
+        let positions = EditPositions::between(&[1, 2], &[1, 3]);
+        assert!(!positions.changes_count());
+        assert_eq!(positions.after_index(1), Some(1));
+        assert_eq!(positions.before_index(1), Some(1));
     }
 }

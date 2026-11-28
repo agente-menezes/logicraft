@@ -67,9 +67,7 @@ impl Scene {
             .iter()
             .enumerate()
             .map(|(index, node)| {
-                let monitored =
-                    node.kind.sink() && node.kind != Kind::MatrixDisplay || node.kind.live_source();
-                if monitored {
+                if node.kind.shows_live_signal() {
                     signals.push(index);
                 }
                 let body = paint::node_rect(&View::WORLD, node);

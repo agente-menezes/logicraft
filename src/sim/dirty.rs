@@ -52,6 +52,8 @@ pub(super) struct Net {
     pub(super) readers: Vec<usize>,
     pub(super) drivers: Vec<(usize, usize)>,
     bias: NetBias,
+    // With no pull or width conflict, the sole driver's value is already resolved.
+    single_driver: Option<(usize, usize)>,
 }
 
 impl Net {
@@ -76,6 +78,7 @@ impl DirtyScheduler {
                 readers: Vec::new(),
                 drivers: Vec::new(),
                 bias: NetBias::NONE,
+                single_driver: None,
             })
             .collect();
         for &(net, bias) in &connections.biases {
@@ -99,6 +102,13 @@ impl DirtyScheduler {
             // Conflict and Unknown make the existing driver fold order-sensitive.
             for (output, &net) in outputs.iter().enumerate() {
                 nets[net].drivers.push((index, output));
+            }
+        }
+        for net in &mut nets {
+            if let [driver] = net.drivers.as_slice()
+                && net.direct()
+            {
+                net.single_driver = Some(*driver);
             }
         }
         let plan =
@@ -139,19 +149,26 @@ impl DirtyScheduler {
                 evaluator.evaluate(node, &nodes[node], &mut outputs[node]);
                 let connections = &evaluator.view.connections;
                 let output_nets = connections.pins[node].outputs();
-                for &net in output_nets {
-                    self.resolve.insert(net);
+                for (&net, &value) in output_nets.iter().zip(&outputs[node]) {
+                    if self.nets[net].single_driver.is_none() || evaluator.view.nets[net] != value {
+                        self.resolve.insert(net);
+                    }
                 }
             }
             // All evaluations above sampled the previous delta. Net resolution
             // depends only on driver outputs, so publishing here is safe.
             for index in self.resolve.drain() {
                 let net = &self.nets[index];
-                let mut value = net.bias.seed();
-                for &(node, output) in &net.drivers {
-                    drive(&mut value, sim.outputs[node][output]);
-                }
-                net.bias.finish(&mut value);
+                let value = if let Some((node, output)) = net.single_driver {
+                    sim.outputs[node][output]
+                } else {
+                    let mut value = net.bias.seed();
+                    for &(node, output) in &net.drivers {
+                        drive(&mut value, sim.outputs[node][output]);
+                    }
+                    net.bias.finish(&mut value);
+                    value
+                };
                 if sim.view.nets[index] != value {
                     if delta == limit {
                         sim.view.nets[index] = Signal::Unknown;

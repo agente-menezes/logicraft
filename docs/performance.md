@@ -44,3 +44,53 @@ DIGITAL_EXAMPLES=/Applications/Digital/examples cargo bench --locked --bench exe
 ```
 
 The analog ratios compare Logicraft’s own solver modes. The same-circuit comparison with Digital covers the CPU replay above.
+
+## Head-to-head development measurements
+
+The following runs used Apple M1 Pro, macOS 27.2.1, and Rust 1.99.0. The Logicraft development baseline is `fc58d35`. Comparisons time engine work without drawing or wall-clock pacing.
+
+### Digital vs. Logicraft
+
+The Dirty scheduler now resolves ordinary single-driver nets directly. Matching-width nets without pulls can take the sole driver's value as-is, and unchanged values skip scheduling a resolution. Publication still occurs after all evaluations for the delta. Shared buses, pulls, and width conflicts retain their general resolution rules.
+
+| Circuit and measured work | Digital | Logicraft baseline | Logicraft with direct net resolution |
+| --- | ---: | ---: | ---: |
+| Crazy Small CPU, settled edge | 1.166 µs | 1.412 µs (Dirty) | 1.061 µs (Dirty) |
+| 16 chains of 31 inverters, all inputs toggle | 9.001 µs | — | 2.903 µs (Planned) |
+| 16 chains of 31 inverters, one input toggles | 0.697 µs | — | 0.648 µs (Planned) |
+| 176 independent inverters, all inputs toggle | 2.970 µs | — | 10.384 µs (Planned) |
+
+Crazy Small CPU times are the median of three run medians, each based on nine replays. The Java runner uses Digital `5e3e6e4` and OpenJDK 27.0.1.1. Both replay the original example’s 729 clock cycles and check the terminal result `6765`. A separate set of three paired runs against Digital v0.31 used the byte-identical example and measured 1.231 µs per edge for Digital and 1.103 µs for Logicraft Dirty. [Digital v0.31](https://github.com/hneemann/Digital/releases/tag/v0.31)
+
+The chain tests check every output against the expected Boolean result before timing. Both engines change the same inputs, settle, and read every output for 4,096 updates per run. Digital uses prebound output values. Logicraft’s existing benchmark looks up each output by schematic coordinate, so this test includes that lookup cost. Logicraft Planned is selected under **View options → Execution kernel**. [Benchmark harness](../benches/execution.rs)
+
+```sh
+DIGITAL_EXAMPLES=/Applications/Digital/examples cargo bench --locked --bench execution -- --crazy-small-cpu
+cargo bench --locked --bench execution
+
+bench_classes=$(mktemp -d)
+digital_jar=/Applications/Digital/Digital.jar
+javac -cp "$digital_jar" -d "$bench_classes" benches/DigitalCpuBench.java benches/DigitalGateBench.java
+java -Djava.awt.headless=true -cp "$digital_jar:$bench_classes" DigitalCpuBench /Applications/Digital/examples/74xx/CrazySmallCPU.dig
+java -Djava.awt.headless=true -cp "$digital_jar:$bench_classes" DigitalGateBench
+```
+
+### CircuitJS1 vs. Logicraft
+
+These fixtures use the original CircuitJS1 example and its shipped Logicraft port. Both engines advance the fixture’s own fixed timestep for 131,072 accepted steps per sample. CircuitJS1 runs through its upstream headless harness with adaptive stepping disabled, using 2,048-step batches and computing wire currents once per batch. Logicraft advances its solver without recording scope traces or computing wire-current overlays. The median of nine timed samples excludes setup, loading, and terminal output. The comparison uses the pinned TypeScript engine under Node 26.13.1. [Upstream headless harness](https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/cxx/tools/simtrace.ts) · [CircuitJS1 waveform verification](analog.md#component-library-and-example-verification)
+
+| Matched circuit | CircuitJS1 | Logicraft Trapezoidal | Logicraft Hybrid | CircuitJS1 time / Hybrid time |
+| --- | ---: | ---: | ---: | ---: |
+| Inverting amplifier | 1,613 ns/step | 584 ns/step | 584 ns/step | 2.8× |
+| Half-wave rectifier | 967 ns/step | 514 ns/step | 328 ns/step | 2.9× |
+| Bridge rectifier with filter | 3,425 ns/step | 994 ns/step | 999 ns/step | 3.4× |
+| RLC band-pass filter | 1,264 ns/step | 158 ns/step | 115 ns/step | 11.0× |
+
+Use a writable CircuitJS1 checkout at `602b43ac2c3b17ca7afcd6a2649ead84bec6054f`.
+
+```sh
+circuitjs_checkout=/path/to/circuitjs1
+(cd "$circuitjs_checkout" && npm install --no-save --ignore-scripts tsx@4.22.3 @xmldom/xmldom lz-string)
+python3 benches/circuitjs-throughput.py "$circuitjs_checkout"
+cargo bench --locked --bench execution -- --circuitjs-throughput
+```

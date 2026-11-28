@@ -1,6 +1,20 @@
 //! Writes a circuit as a native document.
 use super::*;
 
+impl<Effects: Into<Value>> ModelHeader<Effects> {
+    fn write(self, values: Value) -> Value {
+        let effects: Value = self.effects.into();
+        serde_json::json!({
+            "version": MODEL_VERSION,
+            "source": self.source,
+            "revision": self.revision,
+            "effects": effects,
+            "custom": self.custom,
+            "values": values,
+        })
+    }
+}
+
 fn integer(value: u64) -> Value {
     if value > MAX_SAFE_INTEGER {
         Value::from(format!("0x{value:x}"))
@@ -186,14 +200,13 @@ impl Writer<'_> {
                 && (explicit || analog.op_amp() != fresh.op_amp())
             {
                 let encoding = analog.op_amp().encoding();
-                let mut model = serde_json::json!({
-                    "version": 1,
-                    "source": encoding.source,
-                    "revision": encoding.revision,
-                    "effects": encoding.effects,
-                    "custom": encoding.custom,
-                    "values": encoding.values,
-                });
+                let mut model = ModelHeader {
+                    source: encoding.source,
+                    revision: encoding.revision,
+                    effects: encoding.effects,
+                    custom: encoding.custom,
+                }
+                .write(serde_json::json!(encoding.values));
                 if let Some(headroom) = encoding.common_mode_headroom {
                     model["commonModeHeadroom"] = serde_json::json!(headroom);
                 }
@@ -206,18 +219,15 @@ impl Writer<'_> {
                 && (explicit || node.semiconductor.is_some())
             {
                 let encoding = settings.encoding();
-                object.push((
-                    "semiconductor",
-                    serde_json::json!({
-                        "version": 1,
-                        "source": encoding.source,
-                        "revision": encoding.revision,
-                        "effects": encoding.effects,
-                        "custom": encoding.custom,
-                        "negative": encoding.negative,
-                        "values": encoding.values,
-                    }),
-                ));
+                let mut model = ModelHeader {
+                    source: encoding.source,
+                    revision: encoding.revision,
+                    effects: encoding.effects,
+                    custom: encoding.custom,
+                }
+                .write(serde_json::json!(encoding.values));
+                model["negative"] = encoding.negative.into();
+                object.push(("semiconductor", model));
             }
             if explicit && part == AnalogPart::Spdt || analog.throw_count() != fresh.throw_count() {
                 object.push(("throws", analog.throw_count().into()));

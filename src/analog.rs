@@ -275,11 +275,75 @@ pub enum TraceTarget {
     Current(usize),
 }
 
+pub(crate) type VoltageNodes = HashMap<Point, Option<usize>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum VoltageKey {
+    Net(Option<usize>),
+    Point(Point),
+}
+
+impl VoltageKey {
+    pub(crate) fn at(nets: Option<&VoltageNodes>, point: Point) -> Self {
+        nets.and_then(|nets| nets.get(&point))
+            .map_or(Self::Point(point), |&net| Self::Net(net))
+    }
+}
+
 impl TraceTarget {
     pub fn unit(self) -> &'static str {
         match self {
             Self::Voltage(_) | Self::VoltageBetween(_, _) => "V",
             Self::Current(_) => "A",
+        }
+    }
+
+    pub(crate) fn same_signal(self, other: Self, nets: Option<&VoltageNodes>) -> bool {
+        match (self, other) {
+            (Self::Voltage(a), Self::Voltage(b)) => {
+                VoltageKey::at(nets, a) == VoltageKey::at(nets, b)
+            }
+            _ => self == other,
+        }
+    }
+
+    fn measure(
+        self,
+        voltage: impl Fn(Point) -> Option<f64>,
+        current: impl Fn(usize) -> Option<f64>,
+    ) -> Option<f64> {
+        match self {
+            Self::Voltage(point) => voltage(point),
+            Self::VoltageBetween(a, b) => Some(voltage(a)? - voltage(b)?),
+            Self::Current(index) => current(index),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ResolvedTrace {
+    Voltage(Option<usize>),
+    VoltageBetween(Option<usize>, Option<usize>),
+    Current(usize),
+}
+
+impl ResolvedTrace {
+    fn new(target: TraceTarget, points: &VoltageNodes) -> Option<Self> {
+        Some(match target {
+            TraceTarget::Voltage(point) => Self::Voltage(*points.get(&point)?),
+            TraceTarget::VoltageBetween(a, b) => {
+                Self::VoltageBetween(*points.get(&a)?, *points.get(&b)?)
+            }
+            TraceTarget::Current(index) => Self::Current(index),
+        })
+    }
+
+    fn measure(self, values: &[f64], current: impl Fn(usize) -> Option<f64>) -> Option<f64> {
+        let voltage = |index: Option<usize>| index.map_or(0.0, |index| values[index]);
+        match self {
+            Self::Voltage(index) => Some(voltage(index)),
+            Self::VoltageBetween(a, b) => Some(voltage(a) - voltage(b)),
+            Self::Current(index) => current(index),
         }
     }
 }
@@ -298,12 +362,94 @@ pub struct TraceRow {
     pub values: [Option<f64>; TRACE_CHANNELS],
 }
 
+#[derive(Clone)]
+struct TraceHistory {
+    channels: TraceChannels,
+    resolved: Option<Box<[Option<ResolvedTrace>; TRACE_CHANNELS]>>,
+    rows: VecDeque<TraceRow>,
+    stride: u32,
+    steps: u32,
+}
+
+impl TraceHistory {
+    fn new(step: f64) -> Self {
+        Self {
+            channels: TraceChannels::default(),
+            resolved: None,
+            rows: VecDeque::new(),
+            stride: (20e-6 / step).ceil().max(1.0) as u32,
+            steps: 0,
+        }
+    }
+
+    fn ready(&mut self, time_dependent: bool) -> bool {
+        self.steps += 1;
+        // A quiescent circuit may only take one step after a switch or manual step.
+        if time_dependent && self.steps < self.stride {
+            return false;
+        }
+        self.steps = 0;
+        true
+    }
+
+    fn remove(&mut self, slot: usize) {
+        let Some(channel) = self.channels.get_mut(slot) else {
+            return;
+        };
+        *channel = None;
+        if self.channels.iter().all(Option::is_none) {
+            self.resolved = None;
+            self.rows.clear();
+        } else {
+            if let Some(resolved) = &mut self.resolved {
+                resolved[slot] = None;
+            }
+            for row in &mut self.rows {
+                row.values[slot] = None;
+            }
+        }
+    }
+
+    fn replace(&mut self, channels: TraceChannels, points: &VoltageNodes) {
+        self.channels = channels;
+        self.resolve(points);
+        self.rows.clear();
+        self.steps = 0;
+    }
+
+    fn resolve(&mut self, points: &VoltageNodes) {
+        if self.channels.iter().all(Option::is_none) {
+            self.resolved = None;
+        } else {
+            let resolved = self
+                .resolved
+                .get_or_insert_with(|| Box::new([None; TRACE_CHANNELS]));
+            **resolved = std::array::from_fn(|slot| {
+                ResolvedTrace::new(self.channels[slot].as_ref()?.target, points)
+            });
+        }
+    }
+
+    fn record(&mut self, time: f64, values: [Option<f64>; TRACE_CHANNELS]) {
+        if let Some(row) = self.rows.back_mut()
+            && row.time == time
+        {
+            row.values = values;
+            return;
+        }
+        if self.rows.len() == TRACE_SAMPLES {
+            self.rows.pop_front();
+        }
+        self.rows.push_back(TraceRow { time, values });
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Sample {
     pub time: f64,
     pub active: bool,
     pub switches: Vec<Option<u64>>,
-    pub(crate) voltage_nodes: Arc<HashMap<Point, Option<usize>>>,
+    pub(crate) voltage_nodes: Arc<VoltageNodes>,
     pub(crate) node_values: Vec<f64>,
     pub currents: Vec<Option<f64>>,
     pub error: Option<&'static str>,
@@ -333,11 +479,10 @@ impl Sample {
     }
 
     pub fn measurement(&self, target: TraceTarget) -> Option<f64> {
-        match target {
-            TraceTarget::Voltage(point) => self.voltage(point),
-            TraceTarget::VoltageBetween(a, b) => Some(self.voltage(a)? - self.voltage(b)?),
-            TraceTarget::Current(index) => self.currents.get(index).copied().flatten(),
-        }
+        target.measure(
+            |point| self.voltage(point),
+            |index| self.currents.get(index).copied().flatten(),
+        )
     }
 
     pub fn wire_current(&self, wire: Wire, coordinate: f32) -> Option<f64> {
@@ -554,7 +699,11 @@ impl Branch {
             )
             || (closed && value == 0.0 || kind == Part::Ammeter) && terminals[0] != terminals[1])
             .then(&mut allocate);
-        let dynamic_resistance = if kind.capacitive() || kind == Part::Inductor { series_resistance } else { 0.0 };
+        let dynamic_resistance = if kind.capacitive() || kind == Part::Inductor {
+            series_resistance
+        } else {
+            0.0
+        };
         let history_scale = 1.0 / (1.0 + companion * dynamic_resistance);
         Self {
             kind,
@@ -900,7 +1049,7 @@ pub struct Solver {
     semiconductor_devices: Vec<semiconductor_solver::Device>,
     compounds: Vec<Option<compounds::Compound>>,
     lines: Vec<Option<models::Line>>,
-    points: Arc<HashMap<Point, Option<usize>>>,
+    points: Arc<VoltageNodes>,
     base: Matrix,
     factor: Option<Lu>,
     exact: Option<exact::StoragePlan>,
@@ -919,10 +1068,7 @@ pub struct Solver {
     time: f64,
     error: Option<&'static str>,
     floating: usize,
-    trace_channels: TraceChannels,
-    trace: VecDeque<TraceRow>,
-    trace_stride: u32,
-    trace_count: u32,
+    trace_history: TraceHistory,
 }
 
 impl Solver {
@@ -963,10 +1109,7 @@ impl Solver {
             time: 0.0,
             error: None,
             floating: 0,
-            trace_channels: TraceChannels::default(),
-            trace: VecDeque::new(),
-            trace_stride: (20e-6 / settings.step()).ceil().max(1.0) as u32,
-            trace_count: 0,
+            trace_history: TraceHistory::new(settings.step()),
         };
         solver.error = solver.compile(circuit).err();
         solver.time_dependent = solver
@@ -1146,9 +1289,8 @@ impl Solver {
             }
         }
         next.time = self.time;
-        next.trace_channels.clone_from(&self.trace_channels);
-        next.trace.clone_from(&self.trace);
-        next.trace_count = self.trace_count;
+        next.trace_history.clone_from(&self.trace_history);
+        next.trace_history.resolve(&next.points);
         next
     }
 
@@ -1329,10 +1471,7 @@ impl Solver {
             branch.last_voltage = branch.voltage(&self.solution);
         }
         self.time = exact.unwrap_or(self.time + time_step);
-        self.trace_count += 1;
-        // A quiescent circuit may only take one step after a switch or manual step.
-        if !self.time_dependent || self.trace_count >= self.trace_stride {
-            self.trace_count = 0;
+        if self.trace_history.ready(self.time_dependent) {
             self.record();
         }
         true
@@ -1428,21 +1567,24 @@ impl Solver {
             &self.solution,
         );
         let mut next = vec![0.0; self.rhs.len()];
+        let mut rhs = vec![0.0; self.rhs.len()];
+        let mut matrix = Matrix::zero(
+            reduction
+                .as_ref()
+                .map_or_else(|| self.base.size(), |plan| plan.port_count()),
+        );
         let mut try_limit = false;
         let mut limit_attempts = 0;
         for _ in 0..100 {
-            let mut rhs = self.rhs.clone();
+            rhs.copy_from_slice(&self.rhs);
             if let Some(plan) = &mut reduction {
-                let mut matrix = plan.stamp();
-                devices.stamp(&self.candidate, &mut matrix, &mut rhs, false);
-                let Some(matrix) = matrix.finish() else {
-                    return false;
-                };
-                if !plan.solve(&matrix, &rhs, &mut next) {
+                let mut stamp = plan.stamp(&mut matrix);
+                devices.stamp(&self.candidate, &mut stamp, &mut rhs, false);
+                if !stamp.is_complete() || !plan.solve(&matrix, &rhs, &mut next) {
                     return false;
                 }
             } else {
-                let mut matrix = self.base.clone();
+                matrix.copy_from(&self.base);
                 devices.stamp(&self.candidate, &mut matrix, &mut rhs, try_limit);
                 let Some(mut factor) = matrix.factor() else {
                     if !try_limit
@@ -1504,43 +1646,46 @@ impl Solver {
     }
 
     pub fn trace_channels(&self) -> &TraceChannels {
-        &self.trace_channels
+        &self.trace_history.channels
     }
 
     pub fn add_trace(&mut self, channel: TraceChannel) {
-        if !self.traceable(channel.target)
-            || self
-                .trace_channels
-                .iter()
-                .flatten()
-                .any(|existing| existing.target == channel.target)
-        {
+        if !self.accepts_trace(channel.target, &self.trace_history.channels) {
             return;
         }
-        if let Some(slot) = self.trace_channels.iter_mut().find(|slot| slot.is_none()) {
+        if let Some(slot) = self
+            .trace_history
+            .channels
+            .iter_mut()
+            .find(|slot| slot.is_none())
+        {
             *slot = Some(channel);
+            self.trace_history.resolve(&self.points);
             self.record();
         }
     }
 
     pub fn remove_trace(&mut self, slot: usize) {
-        if let Some(channel) = self.trace_channels.get_mut(slot) {
-            *channel = None;
-            for row in &mut self.trace {
-                row.values[slot] = None;
-            }
-            if self.trace_channels.iter().all(Option::is_none) {
-                self.trace.clear();
-            }
-        }
+        self.trace_history.remove(slot);
     }
 
     pub fn set_traces(&mut self, channels: TraceChannels) {
-        self.trace_channels =
-            channels.map(|channel| channel.filter(|channel| self.traceable(channel.target)));
-        self.trace.clear();
-        self.trace_count = 0;
+        let mut accepted = TraceChannels::default();
+        for (index, channel) in channels.into_iter().enumerate() {
+            accepted[index] =
+                channel.filter(|channel| self.accepts_trace(channel.target, &accepted));
+        }
+        self.trace_history.replace(accepted, &self.points);
         self.record();
+    }
+
+    fn accepts_trace(&self, target: TraceTarget, channels: &TraceChannels) -> bool {
+        self.traceable(target)
+            && !channels.iter().flatten().any(|existing| {
+                existing
+                    .target
+                    .same_signal(target, Some(self.points.as_ref()))
+            })
     }
 
     fn traceable(&self, target: TraceTarget) -> bool {
@@ -1587,28 +1732,16 @@ impl Solver {
     }
 
     fn record(&mut self) {
-        if self.error.is_some() || self.trace_channels.iter().all(Option::is_none) {
+        if self.error.is_some() {
             return;
         }
-        let voltage = |point| node_voltage(&self.points, &self.solution, point);
-        let values = std::array::from_fn(|i| match self.trace_channels[i].as_ref()?.target {
-            TraceTarget::Voltage(point) => voltage(point),
-            TraceTarget::VoltageBetween(a, b) => Some(voltage(a)? - voltage(b)?),
-            TraceTarget::Current(index) => self.branch_current(index),
+        let Some(resolved) = &self.trace_history.resolved else {
+            return;
+        };
+        let values = std::array::from_fn(|index| {
+            resolved[index]?.measure(&self.solution, |index| self.branch_current(index))
         });
-        if let Some(row) = self.trace.back_mut()
-            && row.time == self.time
-        {
-            row.values = values;
-        } else {
-            if self.trace.len() == TRACE_SAMPLES {
-                self.trace.pop_front();
-            }
-            self.trace.push_back(TraceRow {
-                time: self.time,
-                values,
-            });
-        }
+        self.trace_history.record(self.time, values);
     }
 
     #[cfg(test)]
@@ -1661,8 +1794,8 @@ impl Solver {
                 .collect(),
             error: self.error,
             floating: self.floating,
-            trace_channels: self.trace_channels.clone(),
-            trace: self.trace.clone(),
+            trace_channels: self.trace_history.channels.clone(),
+            trace: self.trace_history.rows.clone(),
         }
     }
 }
@@ -2584,9 +2717,7 @@ mod tests {
             capacitor.analog.set_value(Part::Capacitor, 1.0);
             capacitor.analog.set_extra(Part::Capacitor, 0, initial);
             circuit.nodes.push(capacitor);
-            circuit
-                .nodes
-                .push(node(Part::Ground, point + Point(0, 80)));
+            circuit.nodes.push(node(Part::Ground, point + Point(0, 80)));
         }
         let mut solver = solve(&circuit);
         for _ in 0..128 {
@@ -2801,7 +2932,8 @@ mod tests {
         rhs[port] = 3.0;
         rhs[15] = 3.0;
         assert!(plan.prepare(&rhs));
-        let stamped = plan.stamp().finish().unwrap();
+        let mut stamped = Matrix::zero(plan.port_count());
+        assert!(plan.stamp(&mut stamped).is_complete());
         let mut solution = [0.0; 16];
         assert!(plan.solve(&stamped, &rhs, &mut solution));
         for value in &mut solution {
@@ -2976,6 +3108,33 @@ mod tests {
         let bounded = solver.sample();
         assert_eq!(bounded.trace.len(), TRACE_SAMPLES);
         assert!(bounded.trace[1].time > bounded.trace[0].time);
+    }
+
+    #[test]
+    fn ground_aliases_share_one_trace_slot_when_added_or_restored() {
+        let circuit = series(Part::DcVoltage, Part::Resistor);
+        let mut solver = solve(&circuit);
+        let channel = |point, label: &str| TraceChannel {
+            target: TraceTarget::Voltage(point),
+            label: label.into(),
+        };
+        let first = channel(C, "load ground");
+        let alias = channel(Point(0, 80), "source ground");
+        let signal = channel(B, "load voltage");
+
+        solver.add_trace(first.clone());
+        solver.add_trace(alias.clone());
+        solver.add_trace(signal.clone());
+        assert_eq!(
+            solver.trace_channels(),
+            &[Some(first.clone()), Some(signal.clone()), None, None]
+        );
+
+        solver.set_traces([Some(first.clone()), Some(alias), None, Some(signal.clone())]);
+        assert_eq!(
+            solver.trace_channels(),
+            &[Some(first), None, None, Some(signal)]
+        );
     }
 
     #[test]

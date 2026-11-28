@@ -2,6 +2,9 @@ use super::*;
 use crate::analog::{MAX_SWITCH_THROWS, Sample, TRACE_CHANNELS, TraceChannel, TraceTarget};
 use crate::model_library::Model;
 use crate::ui::{inspector_card, inspector_row, quantity_drag};
+#[path = "analog_signals.rs"]
+mod analog_signals;
+pub(super) use analog_signals::SignalList;
 #[path = "model_libraries.rs"]
 pub(super) mod model_libraries;
 #[path = "op_amp_inspector.rs"]
@@ -180,8 +183,22 @@ impl Workbench {
 
     pub(super) fn trace_analog(&mut self, target: TraceTarget, label: String) {
         self.set_analysis_mode(Some(Analysis::Timing));
+        if self.analog_trace_slot(target).is_some() {
+            return;
+        }
         self.analog_timing_view.channels_changed();
         self.command(Command::AddAnalogTrace(TraceChannel { target, label }));
+    }
+
+    fn analog_trace_slot(&self, target: TraceTarget) -> Option<usize> {
+        let sample = self.sample.analog.as_ref()?;
+        sample.trace_channels.iter().position(|channel| {
+            channel.as_ref().is_some_and(|channel| {
+                channel
+                    .target
+                    .same_signal(target, Some(sample.voltage_nodes.as_ref()))
+            })
+        })
     }
 
     fn measurement_row(
@@ -237,20 +254,13 @@ impl Workbench {
         target: TraceTarget,
         name: &str,
     ) {
-        let traces = self
-            .sample
-            .analog
-            .as_ref()
-            .map(|sample| &sample.trace_channels);
-        let channel = traces.and_then(|channels| {
-            channels.iter().position(|channel| {
-                channel
-                    .as_ref()
-                    .is_some_and(|channel| channel.target == target)
-            })
-        });
+        let channel = self.analog_trace_slot(target);
         let enabled = channel.is_some()
-            || !traces.is_some_and(|channels| channels.iter().all(Option::is_some));
+            || !self
+                .sample
+                .analog
+                .as_ref()
+                .is_some_and(|sample| sample.trace_channels.iter().all(Option::is_some));
         let response = ui.interact(
             rect,
             id,
@@ -302,16 +312,11 @@ impl Workbench {
     }
 
     pub(super) fn analog_inspector(&mut self, ui: &mut Ui) {
-        ui.add(
-            egui::Label::new(RichText::new("Inspector").size(16.0).strong()).sense(Sense::click()),
-        )
-        .context_menu(|ui| {
-            if ui.button("Hide inspector").clicked() {
-                self.panels.inspector = false;
-                ui.close();
-            }
-        });
-        ui.separator();
+        self.inspector_tabs(ui);
+        if self.signals_tab {
+            self.analog_signal_list(ui);
+            return;
+        }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -347,7 +352,7 @@ impl Workbench {
                         section(ui, "LIVE MEASUREMENTS");
                         inspector_card(ui, |ui| self.node_measurements(ui, index, &draft, part));
                         if draft != self.circuit.nodes[index] {
-                            self.edit(|circuit| circuit.set_node(index, draft));
+                            self.edit_node(index, draft);
                         }
                     }
                     Some(Selected::Wire(index)) => {
@@ -397,7 +402,6 @@ impl Workbench {
             )
             .on_hover_text("Component label");
         });
-
     }
 
     fn configurable_model(&mut self, ui: &mut Ui, draft: &mut Node, original: Model) {
@@ -654,14 +658,18 @@ impl Workbench {
     }
 
     pub(super) fn analog_scope(&mut self, ui: &mut Ui) {
-        let Some(live) = &self.sample.analog else {
+        let Some(live) = self
+            .sample
+            .analog
+            .as_ref()
+            .filter(|live| live.trace_channels.iter().any(Option::is_some))
+        else {
+            if ui.button("Browse signals…").clicked() {
+                self.show_analog_signals();
+            }
             return;
         };
         let sample = Arc::clone(self.analog_timing_view.frame(live));
-        if sample.trace_channels.iter().all(Option::is_none) {
-            ui.label("Use the scope icon in the Inspector or right-click a wire to add a signal.");
-            return;
-        }
         if self.analog_timing_view.waiting_for_trigger() {
             ui.label("Waiting for a trigger and a complete sweep…");
             return;
