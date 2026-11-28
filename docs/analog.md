@@ -198,6 +198,13 @@ with 96, down from 0.94 and 3.24 µs. The 384-resistor case went from
 11.91 to 11.72 µs. Reported peak waveform errors matched across all six
 Trapezoidal and Hybrid configurations.
 
+Circuit residual validation also reuses the converged model current and
+slope when the reconstructed port voltage has the same bit pattern.
+Against `80583ba` on Apple silicon, this moved the one-resistor Hybrid
+fixture from about 0.81 to 0.75 µs per step. The 96- and 384-resistor
+fixtures had overlapping timing ranges. Reported peak waveform errors
+matched in all six configurations.
+
 #### Reduced Newton systems
 
 For several nonlinear ports, Hybrid factors the unchanged linear block once.

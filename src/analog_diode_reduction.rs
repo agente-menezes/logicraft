@@ -113,7 +113,7 @@ impl Reduction {
         }
         let loaded_voltage = open_voltage / denominator;
         let loaded_resistance = self.resistance / denominator;
-        let Some(junction_current) = port_current(
+        let Some(port) = solve_port(
             branch,
             loaded_voltage,
             loaded_resistance,
@@ -122,6 +122,7 @@ impl Reduction {
         ) else {
             return false;
         };
+        let junction_current = port.load_current;
         let expected_voltage = (-loaded_resistance).mul_add(junction_current, loaded_voltage);
         let current = conductance.mul_add(expected_voltage, junction_current);
         for (value, &response) in candidate.iter_mut().zip(&self.response) {
@@ -130,7 +131,13 @@ impl Reduction {
 
         for attempt in 0..=2 {
             let voltage = difference(branch.terminals, candidate);
-            let (current, slope) = evaluate(voltage);
+            // The reconstructed voltage can differ by roundoff from the
+            // scalar solution. Reuse the model evaluation only at its own voltage.
+            let (current, slope) = if voltage.to_bits() == port.voltage.to_bits() {
+                (port.model_current, port.slope)
+            } else {
+                evaluate(voltage)
+            };
             let current = conductance.mul_add(voltage, current);
             let slope = conductance + slope;
             self.loaded_rhs.copy_from_slice(rhs);
@@ -225,19 +232,32 @@ fn diode_at(branch: &Branch, voltage: f64) -> (f64, f64) {
     (current, slope)
 }
 
-fn port_current(
+struct PortPoint {
+    voltage: f64,
+    model_current: f64,
+    slope: f64,
+    load_current: f64,
+}
+
+fn solve_port(
     branch: &Branch,
     open_voltage: f64,
     resistance: f64,
     evaluate: impl Fn(f64) -> (f64, f64),
     allow_roundoff: bool,
-) -> Option<f64> {
+) -> Option<PortPoint> {
     if !open_voltage.is_finite() {
         return None;
     }
     let configurable = branch.kind == Part::ConfigurableDiode;
     if resistance == 0.0 || (open_voltage == 0.0 && !configurable) {
-        return Some(evaluate(open_voltage).0);
+        let (current, slope) = evaluate(open_voltage);
+        return Some(PortPoint {
+            voltage: open_voltage,
+            model_current: current,
+            slope,
+            load_current: current,
+        });
     }
     if branch.kind == Part::Zener
         && open_voltage < 0.0
@@ -275,7 +295,12 @@ fn port_current(
         let derivative = resistance.mul_add(slope, 1.0);
         if residual.is_finite() && scale.is_finite() && residual.abs() <= 4.0 * f64::EPSILON * scale
         {
-            return Some(current);
+            return Some(PortPoint {
+                voltage,
+                model_current: current,
+                slope,
+                load_current: current,
+            });
         }
         if allow_roundoff
             && residual.is_finite()
@@ -283,7 +308,12 @@ fn port_current(
             && derivative.is_finite()
             && residual.abs() <= 4.0 * f64::EPSILON * (scale + derivative.abs() * voltage.abs())
         {
-            return Some((open_voltage - voltage) / resistance);
+            return Some(PortPoint {
+                voltage,
+                model_current: current,
+                slope,
+                load_current: (open_voltage - voltage) / resistance,
+            });
         }
         if residual > 0.0 {
             high = voltage;
