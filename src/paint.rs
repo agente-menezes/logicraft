@@ -1505,8 +1505,9 @@ pub fn node(
             TEXT,
         );
     } else if kind.button() {
-        let active =
-            matches!(signal, Signal::Bits(value, 1) if (value != 0) ^ node.button.active_low);
+        let active = signal
+            .logic_level()
+            .is_some_and(|level| level ^ node.button.active_low);
         let face = button_face(view, node);
         painter.rect(bbox, 5.0, gate_fill, outline, StrokeKind::Inside);
         painter.line_segment([map(-8, 0), map(0, 0)], outline);

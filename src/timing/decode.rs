@@ -1,5 +1,5 @@
 use super::{Capture, DigitalAxis, waveform_rect};
-use crate::{analog::format_quantity, circuit::Signal, paint, runtime::SimulationFrame};
+use crate::{analog::format_quantity, paint, runtime::SimulationFrame};
 use eframe::egui::{self, Align2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::sync::{Arc, Weak};
 
@@ -162,10 +162,7 @@ impl Cache {
 }
 
 fn bit(frame: &SimulationFrame, index: usize, column: usize) -> Option<bool> {
-    match frame.trace.get(index)?.get(column)? {
-        Signal::Bits(value, 1) => Some(*value != 0),
-        _ => None,
-    }
+    frame.trace.get(index)?.get(column)?.logic_level()
 }
 
 fn uart(frame: &SimulationFrame, config: Decoder) -> Vec<Event> {
@@ -453,6 +450,7 @@ pub(super) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::circuit::Signal;
 
     fn push(frame: &mut SimulationFrame, time: f64, bits: &[bool]) {
         frame.trace_times.push_back(time);

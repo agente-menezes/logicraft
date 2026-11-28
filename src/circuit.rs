@@ -878,6 +878,14 @@ impl NumberFormat {
 
 impl Signal {
     #[inline]
+    pub(crate) fn logic_level(self) -> Option<bool> {
+        match self {
+            Self::Bits(value, 1) => Some(value != 0),
+            _ => None,
+        }
+    }
+
+    #[inline]
     pub(crate) fn driven_lanes(self) -> Option<DrivenLanes> {
         match self {
             Self::Bits(value, width) => Some(DrivenLanes {
