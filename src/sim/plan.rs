@@ -199,6 +199,7 @@ impl Plan {
         }
     }
 
+    #[inline(always)]
     pub(super) fn run(&mut self, sim: &mut Simulator) {
         for region in self.pending.drain() {
             for operation in &self.regions[region] {
