@@ -320,6 +320,34 @@ impl TraceTarget {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ResolvedTrace {
+    Voltage(Option<usize>),
+    VoltageBetween(Option<usize>, Option<usize>),
+    Current(usize),
+}
+
+impl ResolvedTrace {
+    fn new(target: TraceTarget, points: &VoltageNodes) -> Option<Self> {
+        Some(match target {
+            TraceTarget::Voltage(point) => Self::Voltage(*points.get(&point)?),
+            TraceTarget::VoltageBetween(a, b) => {
+                Self::VoltageBetween(*points.get(&a)?, *points.get(&b)?)
+            }
+            TraceTarget::Current(index) => Self::Current(index),
+        })
+    }
+
+    fn measure(self, values: &[f64], current: impl Fn(usize) -> Option<f64>) -> Option<f64> {
+        let voltage = |index: Option<usize>| index.map_or(0.0, |index| values[index]);
+        match self {
+            Self::Voltage(index) => Some(voltage(index)),
+            Self::VoltageBetween(a, b) => Some(voltage(a) - voltage(b)),
+            Self::Current(index) => current(index),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TraceChannel {
     pub target: TraceTarget,
@@ -337,6 +365,7 @@ pub struct TraceRow {
 #[derive(Clone)]
 struct TraceHistory {
     channels: TraceChannels,
+    resolved: Option<Box<[Option<ResolvedTrace>; TRACE_CHANNELS]>>,
     rows: VecDeque<TraceRow>,
     stride: u32,
     steps: u32,
@@ -346,6 +375,7 @@ impl TraceHistory {
     fn new(step: f64) -> Self {
         Self {
             channels: TraceChannels::default(),
+            resolved: None,
             rows: VecDeque::new(),
             stride: (20e-6 / step).ceil().max(1.0) as u32,
             steps: 0,
@@ -368,18 +398,36 @@ impl TraceHistory {
         };
         *channel = None;
         if self.channels.iter().all(Option::is_none) {
+            self.resolved = None;
             self.rows.clear();
         } else {
+            if let Some(resolved) = &mut self.resolved {
+                resolved[slot] = None;
+            }
             for row in &mut self.rows {
                 row.values[slot] = None;
             }
         }
     }
 
-    fn replace(&mut self, channels: TraceChannels) {
+    fn replace(&mut self, channels: TraceChannels, points: &VoltageNodes) {
         self.channels = channels;
+        self.resolve(points);
         self.rows.clear();
         self.steps = 0;
+    }
+
+    fn resolve(&mut self, points: &VoltageNodes) {
+        if self.channels.iter().all(Option::is_none) {
+            self.resolved = None;
+        } else {
+            let resolved = self
+                .resolved
+                .get_or_insert_with(|| Box::new([None; TRACE_CHANNELS]));
+            **resolved = std::array::from_fn(|slot| {
+                ResolvedTrace::new(self.channels[slot].as_ref()?.target, points)
+            });
+        }
     }
 
     fn record(&mut self, time: f64, values: [Option<f64>; TRACE_CHANNELS]) {
@@ -1242,6 +1290,7 @@ impl Solver {
         }
         next.time = self.time;
         next.trace_history.clone_from(&self.trace_history);
+        next.trace_history.resolve(&next.points);
         next
     }
 
@@ -1611,6 +1660,7 @@ impl Solver {
             .find(|slot| slot.is_none())
         {
             *slot = Some(channel);
+            self.trace_history.resolve(&self.points);
             self.record();
         }
     }
@@ -1625,7 +1675,7 @@ impl Solver {
             accepted[index] =
                 channel.filter(|channel| self.accepts_trace(channel.target, &accepted));
         }
-        self.trace_history.replace(accepted);
+        self.trace_history.replace(accepted, &self.points);
         self.record();
     }
 
@@ -1682,13 +1732,14 @@ impl Solver {
     }
 
     fn record(&mut self) {
-        if self.error.is_some() || self.trace_history.channels.iter().all(Option::is_none) {
+        if self.error.is_some() {
             return;
         }
-        let voltage = |point| node_voltage(&self.points, &self.solution, point);
+        let Some(resolved) = &self.trace_history.resolved else {
+            return;
+        };
         let values = std::array::from_fn(|index| {
-            let target = self.trace_history.channels[index].as_ref()?.target;
-            target.measure(voltage, |index| self.branch_current(index))
+            resolved[index]?.measure(&self.solution, |index| self.branch_current(index))
         });
         self.trace_history.record(self.time, values);
     }
