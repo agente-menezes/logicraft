@@ -613,7 +613,11 @@ fn analog_junction_workloads(part: analog::Part, isolated_loads: bool) {
                 integration,
                 ..circuit.analog.unwrap()
             };
-            let suffix = if isolated_loads { "-isolated-loads" } else { "" };
+            let suffix = if isolated_loads {
+                "-isolated-loads"
+            } else {
+                ""
+            };
             let name = format!("{family}-{stages}-{label}{suffix}");
             let setup = || Solver::new(black_box(&circuit), settings);
             let mut solver = setup();

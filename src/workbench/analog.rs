@@ -397,7 +397,6 @@ impl Workbench {
             )
             .on_hover_text("Component label");
         });
-
     }
 
     fn configurable_model(&mut self, ui: &mut Ui, draft: &mut Node, original: Model) {
