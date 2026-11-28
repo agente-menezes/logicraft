@@ -170,6 +170,7 @@ impl Workbench {
     fn hit_wire(&self, view: &View, pos: Pos2) -> Option<usize> {
         let point = view.world(pos);
         let radius = 8.0 / view.zoom;
+        let radius_sq = radius * radius;
         let circuit = self.visible_circuit();
         let scene = self.visible_scene();
         scene
@@ -177,12 +178,12 @@ impl Workbench {
             .filter(|&index| scene.wires[index].expand(radius).contains(point))
             .map(|index| {
                 let wire = circuit.wires[index];
-                (
-                    index,
-                    paint::segment_distance(point, world_pos(wire.0), world_pos(wire.1)),
-                )
+                let start = world_pos(wire.0);
+                let axis = world_pos(wire.1) - start;
+                let nearest = start + axis * paint::segment_fraction(point, start, axis);
+                (index, point.distance_sq(nearest))
             })
-            .filter(|(_, distance)| *distance <= radius)
+            .filter(|(_, distance)| *distance <= radius_sq)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(index, _)| index)
     }
@@ -199,8 +200,7 @@ impl Workbench {
             }
             let a = view.at(wire.0);
             let b = view.at(wire.1);
-            let vector = b - a;
-            let t = ((pos - a).dot(vector) / vector.length_sq()).clamp(0.0, 1.0);
+            let t = paint::segment_fraction(pos, a, b - a);
             let Point(dx, dy) = wire.1 - wire.0;
             let mut step_count = dx.abs();
             let mut rest = dy.abs();

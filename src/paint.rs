@@ -2829,14 +2829,13 @@ pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
     }
 }
 
-pub fn segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let d = b - a;
-    let t = if d == Vec2::ZERO {
+pub(crate) fn segment_fraction(point: Pos2, start: Pos2, axis: Vec2) -> f32 {
+    let length_sq = axis.length_sq();
+    if length_sq == 0.0 {
         0.0
     } else {
-        ((p - a).dot(d) / d.length_sq()).clamp(0.0, 1.0)
-    };
-    p.distance(a + d * t)
+        ((point - start).dot(axis) / length_sq).clamp(0.0, 1.0)
+    }
 }
 
 #[cfg(test)]

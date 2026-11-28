@@ -545,11 +545,7 @@ impl Workbench {
             let start = world_pos(wire.0);
             let end = world_pos(wire.1);
             let axis = end - start;
-            let t = if axis.length_sq() > 0.0 {
-                ((view.world(pointer) - start).dot(axis) / axis.length_sq()).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+            let t = paint::segment_fraction(view.world(pointer), start, axis);
             let target = start + axis * t;
             let coordinate = if axis.x.abs() >= axis.y.abs() {
                 target.x
