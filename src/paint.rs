@@ -51,6 +51,18 @@ pub struct View {
 }
 
 impl View {
+    pub const WORLD: Self = Self {
+        origin: Pos2::ZERO,
+        zoom: 1.0,
+    };
+
+    fn component_rect(&self, node: &Node, first: Point, second: Point) -> Rect {
+        Rect::from_two_pos(
+            self.at(node.transform(first)),
+            self.at(node.transform(second)),
+        )
+    }
+
     pub fn at(&self, point: Point) -> Pos2 {
         to_screen(self.origin, self.zoom, point)
     }
@@ -594,17 +606,12 @@ fn analog_body_bounds(node: &Node, part: AnalogPart) -> (Point, Point) {
 }
 
 pub fn node_rect(view: &View, node: &Node) -> Rect {
-    let (Point(x1, y1), Point(x2, y2)) = local_bounds(node);
-    let first = view.at(node.transform(Point(x1, y1)));
-    let second = view.at(node.transform(Point(x2, y2)));
-    Rect::from_two_pos(first, second)
+    let (first, second) = local_bounds(node);
+    view.component_rect(node, first, second)
 }
 
 pub fn button_face(view: &View, node: &Node) -> Rect {
-    Rect::from_two_pos(
-        view.at(node.transform(Point(-46, -11))),
-        view.at(node.transform(Point(-14, 11))),
-    )
+    view.component_rect(node, Point(-46, -11), Point(-14, 11))
 }
 
 fn keypad_key(view: &View, node: &Node, digit: usize) -> Rect {
@@ -612,9 +619,10 @@ fn keypad_key(view: &View, node: &Node, digit: usize) -> Rect {
     let x = 26 + column as i32 * 28;
     let y = -42 + row as i32 * 28;
     let radius = 12;
-    Rect::from_two_pos(
-        view.at(node.transform(Point(x - radius, y - radius))),
-        view.at(node.transform(Point(x + radius, y + radius))),
+    view.component_rect(
+        node,
+        Point(x - radius, y - radius),
+        Point(x + radius, y + radius),
     )
 }
 
@@ -626,10 +634,7 @@ pub fn keypad_digit_at(view: &View, node: &Node, pointer: Pos2) -> Option<u8> {
 
 fn terminal_rect(view: &View, node: &Node) -> Rect {
     let Point(right, bottom) = node.terminal_box_size();
-    Rect::from_two_pos(
-        view.at(node.transform(Point(38, -5))),
-        view.at(node.transform(Point(right - 7, bottom - 7))),
-    )
+    view.component_rect(node, Point(38, -5), Point(right - 7, bottom - 7))
 }
 
 pub fn terminal_content(
@@ -803,11 +808,8 @@ pub fn register_badge(painter: &Painter, view: &View, node: &Node, value: &str) 
 pub fn dip_bit_at(view: &View, node: &Node, pointer: Pos2) -> Option<u8> {
     (0..node.bits).find(|&bit| {
         let x = bank_cell_x(node, bit);
-        Rect::from_two_pos(
-            view.at(node.transform(Point(x - 10, -18))),
-            view.at(node.transform(Point(x + 10, 18))),
-        )
-        .contains(pointer)
+        view.component_rect(node, Point(x - 10, -18), Point(x + 10, 18))
+            .contains(pointer)
     })
 }
 

@@ -18,10 +18,7 @@ pub struct PartGeometry {
 impl PartGeometry {
     pub fn visible(&self, view: &View, clip: Rect, offset: Vec2, detailed: bool) -> bool {
         let margin = if detailed {
-            // Symbols and pin leads use world bounds. Captions use screen-space font sizes.
-            let label_width =
-                (self.label_chars as f32 * (17.0 * view.zoom).clamp(12.0, 45.0)).max(84.0);
-            vec2(label_width, 44.0)
+            caption_margin(self.label_chars, view.zoom)
         } else {
             vec2(3.0, 3.0)
         };
@@ -30,6 +27,14 @@ impl PartGeometry {
                 .expand2(margin),
         )
     }
+}
+
+fn caption_margin(label_chars: usize, zoom: f32) -> Vec2 {
+    // Symbols and pin leads use world bounds. Captions use screen-space font sizes.
+    vec2(
+        (label_chars as f32 * (17.0 * zoom).clamp(12.0, 45.0)).max(84.0),
+        44.0,
+    )
 }
 
 pub struct Scene {
@@ -54,10 +59,6 @@ struct MapMesh {
 
 impl Scene {
     pub fn new(circuit: &Circuit) -> Self {
-        let unit = View {
-            origin: Pos2::ZERO,
-            zoom: 1.0,
-        };
         let mut bounds = Rect::NOTHING;
         let mut signals = Vec::new();
         let timing = crate::runtime::timing_indices(circuit).collect();
@@ -71,7 +72,7 @@ impl Scene {
                 if monitored {
                     signals.push(index);
                 }
-                let body = paint::node_rect(&unit, node);
+                let body = paint::node_rect(&View::WORLD, node);
                 bounds = bounds.union(body);
                 let mut extent = body;
                 let pins: Vec<_> = node
@@ -132,23 +133,20 @@ impl Scene {
     }
 
     pub fn parts_in(&self, area: Rect) -> Candidates {
-        self.part_index.candidates(area, self.parts.len())
+        self.part_index.candidates(area)
     }
 
     pub fn drawn_parts(&self, area: Rect, zoom: f32) -> Candidates {
-        let margin = vec2(
-            (self.max_label_chars as f32 * (17.0 * zoom).clamp(12.0, 45.0)).max(84.0),
-            44.0,
-        );
+        let margin = caption_margin(self.max_label_chars, zoom);
         self.parts_in(area.expand2(margin / zoom))
     }
 
     pub fn wires_in(&self, area: Rect) -> Candidates {
-        self.wire_index.candidates(area, self.wires.len())
+        self.wire_index.candidates(area)
     }
 
     pub fn junctions_in(&self, area: Rect) -> Candidates {
-        self.junction_index.candidates(area, self.junctions.len())
+        self.junction_index.candidates(area)
     }
 
     pub fn map_mesh(&self, painter: &Painter, circuit: &Circuit, view: &View) -> Arc<Mesh> {
@@ -224,21 +222,29 @@ fn map_symbols<'a>(
     let ctx = painter.ctx();
     let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("map symbol capture"));
     let capture = Painter::new(ctx.clone(), layer, Rect::EVERYTHING);
-    let unit = View {
-        origin: Pos2::ZERO,
-        zoom: 1.0,
-    };
     // Render at unit scale, then project the finished shapes. Drawing directly
     // at map zoom would apply the canvas's minimum sizes for strokes and pins.
     for node in nodes {
         if matches!(node.kind, Kind::Analog(_)) {
-            paint::analog_node(&capture, &unit, node, false, node.initial, None, |_, _| {
-                (paint::MUTED, None)
-            });
+            paint::analog_node(
+                &capture,
+                &View::WORLD,
+                node,
+                false,
+                node.initial,
+                None,
+                |_, _| (paint::MUTED, None),
+            );
         } else {
-            paint::node(&capture, &unit, node, Signal::Z, false, false, |_| {
-                Signal::Z
-            });
+            paint::node(
+                &capture,
+                &View::WORLD,
+                node,
+                Signal::Z,
+                false,
+                false,
+                |_| Signal::Z,
+            );
         }
     }
     let list = ctx.graphics_mut(|layers| std::mem::take(layers.entry(layer)));
@@ -268,6 +274,7 @@ const LEAF_SIZE: usize = 12;
 
 #[derive(Default)]
 struct BoundsIndex {
+    length: usize,
     order: Vec<usize>,
     branches: Vec<BoundsBranch>,
 }
@@ -281,12 +288,19 @@ struct BoundsBranch {
 impl BoundsIndex {
     fn new(length: usize, bounds: impl Fn(usize) -> Rect) -> Self {
         if length < INDEX_THRESHOLD {
-            return Self::default();
+            return Self {
+                length,
+                ..Self::default()
+            };
         }
         let mut order: Vec<_> = (0..length).collect();
         let mut branches = Vec::new();
         Self::build(&mut branches, &mut order, 0, &bounds);
-        Self { order, branches }
+        Self {
+            length,
+            order,
+            branches,
+        }
     }
 
     fn build(
@@ -323,13 +337,13 @@ impl BoundsIndex {
         branches[index].escape = branches.len();
     }
 
-    fn candidates(&self, area: Rect, length: usize) -> Candidates {
+    fn candidates(&self, area: Rect) -> Candidates {
         if self
             .branches
             .first()
             .is_none_or(|root| area.contains_rect(root.bounds))
         {
-            return Candidates::All(0..length);
+            return Candidates::All(0..self.length);
         }
         let mut found = Vec::new();
         let mut index = 0;
@@ -454,7 +468,7 @@ mod tests {
             .filter(|&index| rectangles[index].intersects(query))
             .collect();
         let index = BoundsIndex::new(rectangles.len(), |index| rectangles[index]);
-        let candidates: Vec<_> = index.candidates(query, rectangles.len()).collect();
+        let candidates: Vec<_> = index.candidates(query).collect();
         assert!(candidates.len() < rectangles.len() / 4);
         assert_eq!(
             candidates
@@ -463,9 +477,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             expected
         );
-        assert_eq!(
-            index.candidates(Rect::EVERYTHING, rectangles.len()).count(),
-            rectangles.len()
-        );
+        assert_eq!(index.candidates(Rect::EVERYTHING).count(), rectangles.len());
     }
 }
