@@ -6,6 +6,25 @@ The current baseline is the `release` branch at `482bca089a7e`
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
 
+## Truth-table rendering
+
+Revision `a1051a2299fb` lays out visible truth-table rows and columns and
+caches the column sizes on the first render. CSV export uses the complete
+table. A headless egui probe generated all 1,024 rows of a 17-column table and
+rendered the panel in a 740 × 420 point viewport. Each build ran four times in
+varied order. Frame timings begin after the first render and include the
+panel controls.
+
+| Truth-table workload | Alpha 2 | `de6b1cd` | Visible cells |
+| --- | ---: | ---: | ---: |
+| Table generation | 180.24 µs | 172.68 µs | 173.08 µs |
+| Steady panel frame | 8.567 ms | 8.515 ms | 0.170 ms |
+
+The frame median fell 98.0% from both references. The first variant computed
+column sizes during generation and increased that median by 13.1% from
+`de6b1cd`. With sizes computed on first render, the generation median was
+within 0.3% of `de6b1cd`, with overlapping ranges in all four rounds.
+
 ## Shared buses and native saves
 
 A macOS sample of the shared ROM workload showed most time in the dirty
