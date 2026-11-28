@@ -1,5 +1,6 @@
 //! Document lifecycle, save confirmation, and the File menu.
 use super::*;
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 #[derive(Clone, Copy)]
@@ -257,10 +258,10 @@ impl Workbench {
 
     pub(super) fn save_analysis_file(
         &mut self,
-        contents: impl AsRef<[u8]>,
         label: &str,
         filter: &str,
         extension: &str,
+        prepare: impl FnOnce(&Self, &mut dyn Write) -> io::Result<()>,
     ) {
         let name = format!("{} - {label}", self.title);
         let Some(path) = pick_save_path(&name, filter, extension) else {
@@ -268,8 +269,9 @@ impl Workbench {
         };
         let result =
             crate::atomic_file::write_with(&path, crate::atomic_file::Publish::Replace, |file| {
-                use std::io::Write;
-                file.write_all(contents.as_ref())
+                let mut output = BufWriter::new(file);
+                prepare(self, &mut output)?;
+                output.flush()
             });
         self.notice = Some(match result {
             Ok(_) => format!("{} exported.", extension.to_ascii_uppercase()),

@@ -10,7 +10,8 @@ use crate::ui::icon_button;
 use acquisition::{Acquisition, Mode, Persistence, Sweep};
 use eframe::egui::{self, Align2, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::HashSet;
-use std::fmt::Write;
+use std::fmt::Write as _;
+use std::io::{self, Write};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -1111,12 +1112,20 @@ fn draw_bus(
     }
 }
 
-pub fn vcd(frame: &SimulationFrame, range: Range<usize>) -> Option<String> {
+pub fn write_vcd(
+    destination: &mut dyn Write,
+    frame: &SimulationFrame,
+    range: Range<usize>,
+) -> io::Result<()> {
     let channels = &frame.trace_channels;
-    let first = frame.trace.get(range.start)?;
-    if channels.is_empty() || range.is_empty() {
-        return None;
+    if channels.is_empty() || range.is_empty() || range.end > frame.trace.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The VCD capture range is empty or invalid.",
+        ));
     }
+    let first = &frame.trace[range.start];
+    const CHUNK_BYTES: usize = 8 * 1024;
     let timed = frame.trace_times.len() == frame.trace.len();
     let origin = frame.trace_times.get(range.start).copied().unwrap_or(0.0);
     let basis = if timed {
@@ -1171,6 +1180,10 @@ pub fn vcd(frame: &SimulationFrame, range: Range<usize>) -> Option<String> {
     }
     output.push_str("$end\n");
     for row in range.start + 1..range.end {
+        if output.len() >= CHUNK_BYTES {
+            destination.write_all(output.as_bytes())?;
+            output.clear();
+        }
         let tick = if timed {
             ((frame.trace_times[row] - origin).max(0.0) * 1e9).round() as u64
         } else {
@@ -1188,12 +1201,30 @@ pub fn vcd(frame: &SimulationFrame, range: Range<usize>) -> Option<String> {
             }
         }
     }
-    Some(output)
+    destination.write_all(output.as_bytes())
 }
 
 fn vcd_value(output: &mut String, width: u8, identifier: &str, signal: Signal) {
     let (prefix, separator) = if width == 1 { ("", "") } else { ("b", " ") };
     match signal {
+        Signal::Bits(value, _) if width <= 64 => {
+            const BINARY: [&str; 16] = [
+                "0000", "0001", "0010", "0011", "0100", "0101", "0110", "0111", "1000", "1001",
+                "1010", "1011", "1100", "1101", "1110", "1111",
+            ];
+            let bits = usize::from(width).max((u64::BITS - value.leading_zeros()).max(1) as usize);
+            let first_width = (bits - 1) % 4 + 1;
+            let remaining = bits - first_width;
+            let leading = BINARY[((value >> remaining) & 0xf) as usize];
+            output.push_str(prefix);
+            output.push_str(&leading[4 - first_width..]);
+            for shift in (0..remaining).step_by(4).rev() {
+                output.push_str(BINARY[((value >> shift) & 0xf) as usize]);
+            }
+            output.push_str(separator);
+            output.push_str(identifier);
+            output.push('\n');
+        }
         Signal::Bits(value, _) => {
             let _ = writeln!(
                 output,
@@ -1212,6 +1243,13 @@ fn vcd_value(output: &mut String, width: u8, identifier: &str, signal: Signal) {
             let _ = writeln!(output, "{prefix}x{separator}{identifier}");
         }
     }
+}
+
+#[cfg(test)]
+fn vcd(frame: &SimulationFrame, range: Range<usize>) -> Option<String> {
+    let mut bytes = Vec::new();
+    write_vcd(&mut bytes, frame, range).ok()?;
+    String::from_utf8(bytes).ok()
 }
 
 #[cfg(test)]
@@ -1362,6 +1400,14 @@ mod tests {
         assert!(text.ends_with("#0\n$dumpvars\n0s0\nbz s1\n$end\n#1\n1s0\nb1010 s1\n#2\nbx s1\n"));
         let floating = vcd(&frame, 0..1).unwrap();
         assert!(floating.contains("$var wire 8 s1 data_bus_1 $end"));
+        let mut short_output = [0; 32];
+        let error = write_vcd(
+            &mut short_output.as_mut_slice(),
+            &frame,
+            0..frame.trace.len(),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
 
         // Optionally check the generated dump with GTKWave's command-line reader.
         if let Some(reader) = std::env::var_os("GTK_WAVE_VCD_READER") {

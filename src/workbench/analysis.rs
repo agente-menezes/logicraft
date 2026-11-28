@@ -1,5 +1,6 @@
 //! Workbench analysis modes, scope and truth-table panels, and data encoding.
 use super::*;
+use std::io::{self, Write};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Analysis {
@@ -36,64 +37,77 @@ impl Workbench {
         self.analysis = mode;
     }
 
-    fn analysis_csv(&self, analysis: Analysis) -> Option<String> {
-        let mut csv = String::new();
+    fn write_analysis_csv(&self, analysis: Analysis, csv: &mut dyn Write) -> io::Result<()> {
         match analysis {
             Analysis::Truth => {
-                let table = self.table.as_ref()?.as_ref().ok()?;
-                csv_row(&mut csv, table.inputs.iter().chain(&table.outputs));
+                let table = self
+                    .table
+                    .as_ref()
+                    .and_then(|table| table.as_ref().ok())
+                    .ok_or_else(|| io::Error::other("The truth table is unavailable."))?;
+                csv_row(csv, table.inputs.iter().chain(&table.outputs))?;
                 for (inputs, outputs) in &table.rows {
                     csv_row(
-                        &mut csv,
+                        csv,
                         inputs.iter().chain(outputs).map(|signal| signal.display()),
-                    );
+                    )?;
                 }
             }
             Analysis::Timing => {
                 let frame = self.timing_view.frame(&self.sample);
                 if frame.trace_channels.is_empty() || frame.trace.is_empty() {
-                    return None;
+                    return Err(io::Error::other("The timing capture is empty."));
                 }
                 csv_row(
-                    &mut csv,
+                    csv,
                     std::iter::once("Update").chain(
                         frame
                             .trace_channels
                             .iter()
                             .map(|channel| channel.label.as_str()),
                     ),
-                );
+                )?;
                 let range = self.timing_view.export_range(frame.trace.len());
                 let first_update = timing::first_update(frame) + range.start as u64;
                 for (row, sample) in frame.trace.range(range).enumerate() {
                     csv_row(
-                        &mut csv,
+                        csv,
                         std::iter::once((first_update + row as u64).to_string())
                             .chain(sample.iter().map(|signal| signal.display())),
-                    );
+                    )?;
                 }
             }
         }
-        Some(csv)
+        Ok(())
     }
 
     fn save_analysis_csv(&mut self, analysis: Analysis) {
-        let Some(csv) = self.analysis_csv(analysis) else {
-            return;
+        let label = match analysis {
+            Analysis::Truth if self.table.as_ref().is_some_and(Result::is_ok) => "truth table",
+            Analysis::Timing => {
+                let frame = self.timing_view.frame(&self.sample);
+                if frame.trace_channels.is_empty() || frame.trace.is_empty() {
+                    return;
+                }
+                "timing"
+            }
+            Analysis::Truth => return,
         };
-        let label = if analysis == Analysis::Truth {
-            "truth table"
-        } else {
-            "timing"
-        };
-        self.save_analysis_file(csv, label, "CSV spreadsheet", "csv");
+        self.save_analysis_file(label, "CSV spreadsheet", "csv", |editor, output| {
+            editor.write_analysis_csv(analysis, output)
+        });
     }
 
     fn save_timing_vcd(&mut self) {
         let frame = self.timing_view.frame(&self.sample);
         let range = self.timing_view.export_range(frame.trace.len());
-        if let Some(contents) = timing::vcd(frame, range) {
-            self.save_analysis_file(contents, "timing", "VCD waveform", "vcd");
+        if !range.is_empty()
+            && frame.trace.get(range.start).is_some()
+            && !frame.trace_channels.is_empty()
+        {
+            self.save_analysis_file("timing", "VCD waveform", "vcd", |editor, output| {
+                timing::write_vcd(output, editor.timing_view.frame(&editor.sample), range)
+            });
         }
     }
 
@@ -272,21 +286,29 @@ fn truth_rows(ui: &mut Ui, table: &TruthTable) {
         });
 }
 
-pub(super) fn csv_row(csv: &mut String, cells: impl IntoIterator<Item = impl AsRef<str>>) {
+pub(super) fn csv_row(
+    csv: &mut dyn Write,
+    cells: impl IntoIterator<Item = impl AsRef<str>>,
+) -> io::Result<()> {
     for (index, cell) in cells.into_iter().enumerate() {
         if index != 0 {
-            csv.push(',');
+            csv.write_all(b",")?;
         }
         let cell = cell.as_ref();
         if cell.contains([',', '"', '\r', '\n']) {
-            csv.push('"');
-            csv.push_str(&cell.replace('"', "\"\""));
-            csv.push('"');
+            csv.write_all(b"\"")?;
+            for (index, part) in cell.split('"').enumerate() {
+                if index != 0 {
+                    csv.write_all(b"\"\"")?;
+                }
+                csv.write_all(part.as_bytes())?;
+            }
+            csv.write_all(b"\"")?;
         } else {
-            csv.push_str(cell);
+            csv.write_all(cell.as_bytes())?;
         }
     }
-    csv.push_str("\r\n");
+    csv.write_all(b"\r\n")
 }
 
 #[cfg(test)]
@@ -356,11 +378,17 @@ mod tests {
         circuit.nodes[0].label = r#"A,"left""#.into();
         editor.load(circuit, "CSV test".into(), None);
         editor.table = Some(TruthTable::analyze(&editor.circuit));
-        let mut header = String::new();
-        csv_row(&mut header, [r#"A,"left""#, "B", "SUM", "CARRY"]);
+        let capture = |editor: &Workbench, analysis| {
+            let mut bytes = Vec::new();
+            editor.write_analysis_csv(analysis, &mut bytes).unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
+        let mut header = Vec::new();
+        csv_row(&mut header, [r#"A,"left""#, "B", "SUM", "CARRY"]).unwrap();
+        let header = String::from_utf8(header).unwrap();
         assert_eq!(header, concat!(r#""A,""left""",B,SUM,CARRY"#, "\r\n"));
         assert_eq!(
-            editor.analysis_csv(Analysis::Truth).unwrap(),
+            capture(&editor, Analysis::Truth),
             format!("{header}0,0,0,0\r\n0,1,1,0\r\n1,0,1,0\r\n1,1,0,1\r\n")
         );
 
@@ -368,7 +396,7 @@ mod tests {
         for _ in 0..98 {
             editor.command(Command::SetInput(1, Signal::Bits(1, 1)));
         }
-        let timing = editor.analysis_csv(Analysis::Timing).unwrap();
+        let timing = capture(&editor, Analysis::Timing);
         assert!(timing.starts_with(&format!("Update,{header}3,1,1,0,1\r\n")));
         assert!(timing.ends_with("98,1,1,0,1\r\n"));
         assert_eq!(timing.lines().count(), 97);

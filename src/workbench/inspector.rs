@@ -1137,7 +1137,9 @@ impl Workbench {
             draft.initial = value;
         }
         if save_speaker_audio && let Some(wav) = self.runtime.audio_monitor().recent_wav() {
-            self.save_analysis_file(wav, "speaker audio", "WAV audio", "wav");
+            self.save_analysis_file("speaker audio", "WAV audio", "wav", |_, output| {
+                output.write_all(&wav)
+            });
         }
         if draft != original {
             if draft.kind == Kind::Rectangle {

@@ -2,6 +2,7 @@ use super::*;
 use crate::analog::{MAX_SWITCH_THROWS, Sample, TRACE_CHANNELS, TraceChannel, TraceTarget};
 use crate::model_library::Model;
 use crate::ui::{inspector_card, inspector_row, quantity_drag};
+use std::io::{self, Write};
 #[path = "analog_signals.rs"]
 mod analog_signals;
 pub(super) use analog_signals::SignalList;
@@ -645,14 +646,18 @@ impl Workbench {
     }
 
     pub(super) fn save_analog_scope_csv(&mut self) {
-        if let Some(live) = &self.sample.analog {
-            let capture = self.analog_timing_view.frame(live);
-            let range = self.analog_timing_view.export_range(capture.trace.len());
+        if self.sample.analog.is_some() {
             self.save_analysis_file(
-                scope_csv(capture, range),
                 "analog scope",
                 "CSV spreadsheet",
                 "csv",
+                |editor, output| {
+                    let capture = editor
+                        .analog_timing_view
+                        .frame(editor.sample.analog.as_ref().unwrap());
+                    let range = editor.analog_timing_view.export_range(capture.trace.len());
+                    scope_csv(output, capture, range)
+                },
             );
         }
     }
@@ -1009,8 +1014,11 @@ fn paint_scope_line(painter: &Painter, line: Vec<Pos2>, stroke: Stroke) {
     }
 }
 
-fn scope_csv(sample: &Sample, range: std::ops::Range<usize>) -> String {
-    let mut csv = String::new();
+fn scope_csv(
+    csv: &mut dyn Write,
+    sample: &Sample,
+    range: std::ops::Range<usize>,
+) -> io::Result<()> {
     let channels = sample
         .trace_channels
         .iter()
@@ -1018,24 +1026,24 @@ fn scope_csv(sample: &Sample, range: std::ops::Range<usize>) -> String {
         .filter_map(|(slot, channel)| channel.as_ref().map(|channel| (slot, channel)))
         .collect::<Vec<_>>();
     csv_row(
-        &mut csv,
+        csv,
         std::iter::once("Time (s)".to_owned()).chain(channels.iter().map(|(_, channel)| {
             let unit = channel.target.unit();
             let name = if unit == "V" { "Voltage" } else { "Current" };
             format!("{name} {} ({unit})", channel.label)
         })),
-    );
+    )?;
     for row in sample.trace.range(range) {
-        csv_row(
-            &mut csv,
-            std::iter::once(row.time.to_string()).chain(channels.iter().map(|&(slot, _)| {
-                row.values[slot]
-                    .map(|value| value.to_string())
-                    .unwrap_or_default()
-            })),
-        );
+        write!(csv, "{}", row.time)?;
+        for &(slot, _) in &channels {
+            csv.write_all(b",")?;
+            if let Some(value) = row.values[slot] {
+                write!(csv, "{value}")?;
+            }
+        }
+        csv.write_all(b"\r\n")?;
     }
-    csv
+    Ok(())
 }
 
 pub(super) fn voltage_color(voltage: f64) -> Color32 {
@@ -1869,7 +1877,9 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(scope_slots(&channels, "V"), [0, 1]);
         assert_eq!(scope_slots(&channels, "A"), [2]);
-        let csv = scope_csv(sample, 0..sample.trace.len());
+        let mut csv = Vec::new();
+        scope_csv(&mut csv, sample, 0..sample.trace.len()).unwrap();
+        let csv = String::from_utf8(csv).unwrap();
         assert_eq!(
             csv.lines().next(),
             Some("Time (s),Voltage Vin (V),Voltage Vout (V),Current R1 (A)")
