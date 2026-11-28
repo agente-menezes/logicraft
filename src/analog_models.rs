@@ -662,7 +662,8 @@ impl Branch {
                 solution[self.source.unwrap()]
             }
             Part::Schmitt | Part::InvertingSchmitt => {
-                self.state[0] = f64::from(self.schmitt_high(solution));
+                self.state[0] =
+                    f64::from(sampled_region.unwrap_or_else(|| self.schmitt_high(solution)));
                 solution[self.source.unwrap()]
             }
             Part::AnalogSwitchSpdt => {
@@ -909,20 +910,32 @@ impl Branch {
     }
 
     fn schmitt_high(&self, solution: &[f64]) -> bool {
-        let input = difference(self.controls, solution);
-        let (low, high) = (
-            self.extra[0].min(self.extra[1]),
-            self.extra[0].max(self.extra[1]),
-        );
+        self.schmitt_high_for(difference(self.controls, solution))
+    }
+
+    pub(super) fn schmitt_threshold(&self) -> f64 {
         if self.state[0] != 0.0 {
-            input <= high
+            self.extra[0].max(self.extra[1])
         } else {
-            input < low
+            self.extra[0].min(self.extra[1])
+        }
+    }
+
+    pub(super) fn schmitt_high_for(&self, input: f64) -> bool {
+        let threshold = self.schmitt_threshold();
+        if self.state[0] != 0.0 {
+            input <= threshold
+        } else {
+            input < threshold
         }
     }
 
     fn schmitt_output(&self, solution: &[f64], settings: Settings) -> f64 {
-        let high = self.schmitt_high(solution) ^ (self.kind == Part::Schmitt);
+        self.schmitt_output_for(self.schmitt_high(solution), settings)
+    }
+
+    pub(super) fn schmitt_output_for(&self, high: bool, settings: Settings) -> f64 {
+        let high = high ^ (self.kind == Part::Schmitt);
         let target = if high { self.extra[2] } else { self.extra[3] };
         let step = self.value * settings.step() * 1e9;
         target.clamp(self.last_voltage - step, self.last_voltage + step)

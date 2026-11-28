@@ -2,7 +2,7 @@ use super::super::waveform::Piecewise;
 use super::super::{Branch, Part, Settings, difference, models};
 use super::ports::{Clamped, FixedCapacitor, Member, Port, winding_rates};
 use super::variable::conductance_update;
-use super::{Harmonic, harmonics, held_voltage};
+use super::{Harmonic, harmonics, held_sample, held_voltage};
 use std::f64::consts::TAU;
 
 #[path = "analog_exact_forcing.rs"]
@@ -530,7 +530,7 @@ impl Network {
         }
         for (input, slot) in self.held.iter().zip(&mut self.input[held_start..held_end]) {
             *slot = match *input {
-                HeldInput::Voltage(index) => branches[index].as_ref()?.source_voltage(time),
+                HeldInput::Voltage(index) => held_sample(branches[index].as_ref()?, time),
                 HeldInput::Wave { line, end } => lines[line].as_ref()?.incident()[end],
             };
         }

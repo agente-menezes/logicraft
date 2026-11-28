@@ -553,6 +553,35 @@ with the same sampled collector conductance, peak voltage error fell from
 0.60 fA. The regression suite also exercises two resistive inputs, including
 a divider that shares the output pull-up rail.
 
+#### Schmitt triggers
+
+Hybrid supports inverting and noninverting Schmitt triggers driven by an
+ideal source or an isolated resistive input network. It applies the existing
+hysteresis thresholds to the sampled input and limits the output change
+using the configured slew rate. The resulting output is held for the
+interval while Hybrid integrates the load analytically. One transition can
+handle both output states and intermediate slew levels. The trigger commits
+its new hysteresis state only after an accepted step.
+
+Inputs coupled to storage, resistive inputs near a threshold, and
+capacitors whose voltage the trigger directly imposes use the numerical
+companion.
+
+Run `cargo bench --locked --bench execution -- --analog-schmitt` for a
+19 kHz triangle input, a 0.12 V/µs slew limit, and a 5 nF load. A closed-form
+RC recurrence uses the same sampled trigger output. These are median times
+over nine Apple silicon runs. Timed batches include the first construction
+of the analytical transition.
+
+| Feed resistors | Steps per run | Previous Hybrid (µs/step) | Analytical Hybrid (µs/step) |
+| --- | ---: | ---: | ---: |
+| 1 | 4,096 | 0.646 | 0.174 |
+| 96 | 512 | 3.84 | 1.04 |
+| 384 | 96 | 14.86 | 13.17 |
+
+At 384 resistors, peak load-voltage error fell from 251 mV to 1.30 pV and
+the sampled trigger output agreed with the reference throughout the run.
+
 #### Relays
 
 Hybrid integrates the coil as a series RL branch. Pull-in, drop-out and

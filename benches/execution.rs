@@ -1593,6 +1593,105 @@ fn analog_protection_workloads(protection: Protection) {
     }
 }
 
+fn analog_schmitt_workloads() {
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    let frequency = 19_000.0;
+    for (stages, steps) in [(1, 4096), (96, 512), (384, 96)] {
+        let mut circuit = Circuit::analog_circuit();
+        let at = |stage| Point(stage * 80, 0);
+        let make = |part, point| Node::new(Kind::Analog(part), point, "");
+        let mut input = make(Part::TriangleVoltage, Point(0, -80));
+        input.analog.set_frequency(frequency);
+        input.analog.set_value(Part::TriangleVoltage, 2.5);
+        input.analog.set_extra(Part::TriangleVoltage, 0, 2.5);
+        let mut trigger = make(Part::Schmitt, Point(0, -80));
+        trigger
+            .analog
+            .set_geometry(Part::Schmitt, &[Point(0, 0), Point(0, 80)]);
+        trigger.analog.set_value(Part::Schmitt, 0.00012);
+        circuit
+            .nodes
+            .extend([input, trigger, make(Part::Ground, Point(80, -80))]);
+        for stage in 0..stages {
+            let mut resistor = make(Part::Resistor, at(stage));
+            resistor
+                .analog
+                .set_value(Part::Resistor, 1000.0 / f64::from(stages));
+            circuit.nodes.push(resistor);
+        }
+        let mut capacitor = make(Part::Capacitor, at(stages));
+        capacitor.analog.set_value(Part::Capacitor, 0.005);
+        circuit
+            .nodes
+            .extend([capacitor, make(Part::Ground, at(stages + 1))]);
+        for (integration, label) in [
+            (Integration::Trapezoidal, "trap"),
+            (Integration::ExactRcRl, "hybrid"),
+        ] {
+            let settings = analog::Settings {
+                integration,
+                ..circuit.analog.unwrap()
+            };
+            let name = format!("schmitt-{stages}-{label}");
+            let setup = || Solver::new(black_box(&circuit), settings);
+            let mut solver = setup();
+            let dt = settings.step();
+            let decay = (-dt / 5e-6).exp();
+            let mut time = 0.0_f64;
+            let mut output = 0.0_f64;
+            let mut capacitor = 0.0;
+            let mut high = false;
+            let mut voltage_error = 0.0_f64;
+            let mut drive_error = 0.0_f64;
+            for _ in 0..128 {
+                let phase = (frequency * time).rem_euclid(1.0);
+                let gate = 5.0 - 10.0 * (phase - 0.5).abs();
+                if gate < 1.66 {
+                    high = false;
+                } else if gate > 3.33 {
+                    high = true;
+                }
+                let target: f64 = if high { 5.0 } else { 0.0 };
+                let slew_limit = 120_000.0 * dt;
+                output = target.clamp(output - slew_limit, output + slew_limit);
+                capacitor = output + (capacitor - output) * decay;
+                time += dt;
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+                let sample = solver.sample_with_flow(false);
+                voltage_error =
+                    voltage_error.max((sample.voltage(at(stages)).unwrap() - capacitor).abs());
+                drive_error = drive_error.max((sample.voltage(at(0)).unwrap() - output).abs());
+            }
+            if integration == Integration::ExactRcRl {
+                assert!(
+                    voltage_error < 1e-10 && drive_error < 1e-12,
+                    "{name}: {voltage_error} V, {drive_error} V drive"
+                );
+            }
+            println!(
+                "{name} validation: max error {voltage_error:.3e} V load, {drive_error:.3e} V drive"
+            );
+            measure(&name, circuit.nodes.len(), setup, |solver| {
+                for _ in 0..steps {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                black_box(solver.sample_with_flow(false));
+                steps
+            });
+        }
+    }
+}
+
 fn analog_battery_workloads() {
     use analog::{Integration, Part, Solver};
 
@@ -2144,6 +2243,10 @@ fn main() {
     }
     if std::env::args().any(|arg| arg == "--analog-comparator") {
         analog_protection_workloads(Protection::Comparator);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-schmitt") {
+        analog_schmitt_workloads();
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-relay") {

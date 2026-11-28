@@ -2124,6 +2124,76 @@ fn hybrid_divider_control_resumes_after_a_threshold_ambiguous_sample() {
 }
 
 #[test]
+fn hybrid_schmitt_preserves_hysteresis_and_slew_in_a_loaded_output() {
+    let drive = Point(220, 0);
+    let frequency = 19_000.0;
+    for kind in [Part::Schmitt, Part::InvertingSchmitt] {
+        let mut input = valued(Part::TriangleVoltage, &[INPUT, GND], 2.5);
+        input.analog.set_frequency(frequency);
+        input.analog.set_extra(Part::TriangleVoltage, 0, 2.5);
+        let mut circuit = circuit(vec![
+            input,
+            valued(kind, &[INPUT, drive], 0.00012),
+            valued(Part::Resistor, &[drive, OUTPUT], 100.0),
+            valued(Part::Capacitor, &[OUTPUT, GND], 0.05),
+        ]);
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        let mut solver = solve(&circuit);
+        assert!(solver.exact_switched.is_some());
+        let dt = solver.settings.step();
+        let mut time = 0.0_f64;
+        let mut latch = false;
+        let mut levels_in_band = [false; 2];
+        let mut voltage = 0.0;
+        let mut output = 0.0_f64;
+        for _ in 0..128 {
+            let phase = (frequency * time).rem_euclid(1.0);
+            let input = 5.0 - 10.0 * (phase - 0.5).abs();
+            latch = if latch { input <= 3.33 } else { input < 1.66 };
+            if (1.66..3.33).contains(&input) {
+                levels_in_band[usize::from(latch)] = true;
+            }
+            let target: f64 = if latch ^ (kind == Part::Schmitt) {
+                5.0
+            } else {
+                0.0
+            };
+            let step_limit = 0.00012 * dt * 1e9;
+            output = target.clamp(output - step_limit, output + step_limit);
+            voltage = output + (voltage - output) * (-dt / 5e-6).exp();
+            time += dt;
+            let sample = step(&mut solver);
+            assert_eq!(sample.time, time);
+            assert!(solver.newton_reduction_pending);
+            assert_eq!(solver.branches[1].as_ref().unwrap().state[0] != 0.0, latch);
+            near(sample.voltage(drive).unwrap(), output, 1e-13);
+            near(sample.voltage(OUTPUT).unwrap(), voltage, 2e-12);
+            near(sample.pin_currents[1][1], (voltage - output) / 100.0, 2e-14);
+        }
+        assert_eq!(levels_in_band, [true, true]);
+    }
+}
+
+#[test]
+fn hybrid_schmitt_uses_the_numerical_companion_for_an_imposed_capacitor_voltage() {
+    let mut circuit = circuit(vec![
+        rail(INPUT, 5.0),
+        valued(Part::Schmitt, &[INPUT, OUTPUT], 0.00012),
+        valued(Part::Capacitor, &[OUTPUT, GND], 0.05),
+    ]);
+    let mut reference = solve(&circuit);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.exact_switched.is_some());
+    for _ in 0..16 {
+        step(&mut reference);
+        step(&mut hybrid);
+        assert_eq!(hybrid.solution, reference.solution);
+    }
+    assert!(!hybrid.newton_reduction_pending);
+}
+
+#[test]
 fn hybrid_open_collector_comparator_integrates_the_sampled_differential_region() {
     let clock = Point(220, 0);
     let positive = Point(320, 0);
