@@ -182,6 +182,14 @@ within 4e-15 relative error. Against `c6030a8`, the one-resistor 1N4148
 Hybrid fixture went from 2.65 to 2.48 µs per step. The reported peak
 current error fell from 0.288 to 0.284 fA.
 
+The series solve can take a long first Newton step when the result is
+inside the bracket. It computes a small junction voltage from the
+tangent intercept to avoid cancellation. Against `f6e3203` on Apple
+silicon, a diode with 1 MΩ series resistance and reverse bias from
+−1 to −0.5 pV went from about 170 to 58 ns per DC evaluation. The
+1N4148 sweep from −0.8 to 0.8 V stayed near 48 ns. Current checksums
+matched in both fixtures.
+
 #### Reduced Newton systems
 
 For several nonlinear ports, Hybrid factors the unchanged linear block once.

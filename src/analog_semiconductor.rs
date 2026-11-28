@@ -887,7 +887,7 @@ fn solve_series<T>(
     // The residual is a voltage drop. A one-volt floor can hide the entire
     // drop in a low-bias circuit with appreciable series resistance.
     let tolerance = 8.0 * f64::EPSILON * voltage.abs();
-    for _ in 0..80 {
+    for iteration in 0..80 {
         let inner = point.voltage;
         let residual = resistance.mul_add(point.current, inner - voltage);
         if residual.abs() <= tolerance {
@@ -898,10 +898,23 @@ fn solve_series<T>(
         } else {
             low = inner;
         }
-        let next = inner - residual / resistance.mul_add(point.slope, 1.0);
-        let midpoint = low.midpoint(high);
-        let guarded = next > low && next < high && (next - inner).abs() < 0.75 * (high - low);
-        let next = if guarded { next } else { midpoint };
+        let divisor = resistance.mul_add(point.slope, 1.0);
+        let step = residual / divisor;
+        let short_step = step.abs() < 0.75 * (high - low);
+        let next = if iteration == 0 && !short_step {
+            // The tangent can cross almost the whole bracket for a stiff,
+            // nearly linear junction. Solve for its intercept directly so a
+            // small result does not come from subtracting two large voltages.
+            let intercept = inner.mul_add(point.slope, -point.current);
+            resistance.mul_add(intercept, voltage) / divisor
+        } else {
+            inner - step
+        };
+        let next = if (short_step || iteration == 0) && next > low && next < high {
+            next
+        } else {
+            low.midpoint(high)
+        };
         if next == inner {
             break;
         }
@@ -1468,10 +1481,15 @@ mod tests {
     #[test]
     fn series_resistance_resolves_voltage_drops_at_tiny_bias() {
         for voltage in [-1e-300_f64, 1e-300] {
-            let point = solve_series(voltage, 1e6, voltage, |inner| (0.01 * inner, 0.01, ()));
+            let evaluations = std::cell::Cell::new(0);
+            let point = solve_series(voltage, 1e6, voltage, |inner| {
+                evaluations.set(evaluations.get() + 1);
+                (0.01 * inner, 0.01, ())
+            });
             let expected = voltage / 10_001.0;
             assert!((point.voltage / expected - 1.0).abs() < 4e-15);
             assert_eq!(point.current, 0.01 * point.voltage);
+            assert!(evaluations.get() <= 3);
         }
 
         use Parameter::*;
