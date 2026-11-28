@@ -1593,16 +1593,25 @@ fn analog_protection_workloads(protection: Protection) {
     }
 }
 
-fn analog_sampled_buffer_workloads(delay: bool) {
+enum BufferWorkload {
+    Schmitt,
+    Delay,
+    Chain,
+}
+
+fn analog_sampled_buffer_workloads(workload: BufferWorkload) {
     use analog::{Integration, Part, Solver};
 
     print_columns();
-    let (part, family, frequency, value) = if delay {
-        (Part::DelayBuffer, "delay-buffer", 17_321.0, 20.0)
-    } else {
-        (Part::Schmitt, "schmitt", 19_000.0, 0.00012)
+    let delay = !matches!(workload, BufferWorkload::Schmitt);
+    let chain = matches!(workload, BufferWorkload::Chain);
+    let (part, family, frequency, value) = match workload {
+        BufferWorkload::Schmitt => (Part::Schmitt, "schmitt", 19_000.0, 0.00012),
+        BufferWorkload::Delay => (Part::DelayBuffer, "delay-buffer", 17_321.0, 20.0),
+        BufferWorkload::Chain => (Part::DelayBuffer, "buffer-chain", 12_321.0, 20.0),
     };
     for (stages, steps) in [(1, 4096), (96, 512), (384, 96)] {
+        let steps = if chain { 1024 } else { steps };
         let mut circuit = Circuit::analog_circuit();
         let at = |stage| Point(stage * 80, 0);
         let make = |part, point| Node::new(Kind::Analog(part), point, "");
@@ -1610,14 +1619,23 @@ fn analog_sampled_buffer_workloads(delay: bool) {
         input.analog.set_frequency(frequency);
         input.analog.set_value(Part::TriangleVoltage, 2.5);
         input.analog.set_extra(Part::TriangleVoltage, 0, 2.5);
-        let mut trigger = make(part, Point(0, -80));
+        let height = if chain { 160 } else { 80 };
+        let mut trigger = make(part, Point(0, -height));
         trigger
             .analog
-            .set_geometry(part, &[Point(0, 0), Point(0, 80)]);
+            .set_geometry(part, &[Point(0, 0), Point(0, height)]);
         trigger.analog.set_value(part, value);
         circuit
             .nodes
             .extend([input, trigger, make(Part::Ground, Point(80, -80))]);
+        if chain {
+            let mut schmitt = make(Part::Schmitt, Point(0, -80));
+            schmitt
+                .analog
+                .set_geometry(Part::Schmitt, &[Point(0, 0), Point(0, -80)]);
+            schmitt.analog.set_value(Part::Schmitt, 0.0004);
+            circuit.nodes.push(schmitt);
+        }
         for stage in 0..stages {
             let mut resistor = make(Part::Resistor, at(stage));
             resistor
@@ -1648,11 +1666,24 @@ fn analog_sampled_buffer_workloads(delay: bool) {
             let mut capacitor = 0.0;
             let mut high = false;
             let mut consecutive = 0;
+            let mut schmitt_high = false;
+            let mut schmitt_output = 0.0_f64;
             let mut voltage_error = 0.0_f64;
             let mut drive_error = 0.0_f64;
             for _ in 0..128 {
                 let phase = (frequency * time).rem_euclid(1.0);
-                let gate = 5.0 - 10.0 * (phase - 0.5).abs();
+                let mut gate = 5.0 - 10.0 * (phase - 0.5).abs();
+                if chain {
+                    if gate < 1.66 {
+                        schmitt_high = false;
+                    } else if gate > 3.33 {
+                        schmitt_high = true;
+                    }
+                    let target: f64 = if schmitt_high { 5.0 } else { 0.0 };
+                    let limit = 400_000.0 * dt;
+                    schmitt_output = target.clamp(schmitt_output - limit, schmitt_output + limit);
+                    gate = schmitt_output;
+                }
                 if delay {
                     let next = gate > 2.5;
                     if next == high {
@@ -2367,11 +2398,15 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-schmitt") {
-        analog_sampled_buffer_workloads(false);
+        analog_sampled_buffer_workloads(BufferWorkload::Schmitt);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-delay-buffer") {
-        analog_sampled_buffer_workloads(true);
+        analog_sampled_buffer_workloads(BufferWorkload::Delay);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-buffer-chain") {
+        analog_sampled_buffer_workloads(BufferWorkload::Chain);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-tri-state") {

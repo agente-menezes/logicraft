@@ -254,7 +254,9 @@ impl ControlSource {
     }
 
     fn boundary(index: usize, source: &Branch) -> Option<(usize, Self)> {
-        if !source.kind.is_voltage_source() || source.kind == Part::Battery {
+        if (!source.kind.is_voltage_source() && !sampled_output(source.kind))
+            || source.kind == Part::Battery
+        {
             return None;
         }
         source.source?;
@@ -266,8 +268,8 @@ impl ControlSource {
         Some((node, Self { index, sign }))
     }
 
-    fn voltage(self, branches: &[Option<Branch>], time: f64) -> f64 {
-        self.sign * branches[self.index].as_ref().unwrap().source_voltage(time)
+    fn voltage(self, branches: &[Option<Branch>], time: f64, step: f64) -> f64 {
+        self.sign * held_sample(branches[self.index].as_ref().unwrap(), time, step)
     }
 }
 
@@ -392,11 +394,11 @@ impl Divider {
         Some(Self { inputs, error_gain })
     }
 
-    fn sample(&self, branches: &[Option<Branch>], time: f64) -> ControlReading {
+    fn sample(&self, branches: &[Option<Branch>], time: f64, step: f64) -> ControlReading {
         let mut voltage = 0.0;
         let mut scale = 1.0_f64;
         for &(source, weight) in &self.inputs {
-            let value = source.voltage(branches, time);
+            let value = source.voltage(branches, time, step);
             scale = scale.max(value.abs());
             voltage = weight.mul_add(value, voltage);
         }
@@ -419,11 +421,19 @@ impl ControlInput {
         }
     }
 
-    fn sample(&self, branches: &[Option<Branch>], time: f64) -> ControlReading {
+    fn sources_ready(&self, ready: &[bool]) -> bool {
+        match self {
+            Self::Ground => true,
+            Self::Source(source) => ready[source.index],
+            Self::Divider(divider) => divider.inputs.iter().all(|(source, _)| ready[source.index]),
+        }
+    }
+
+    fn sample(&self, branches: &[Option<Branch>], time: f64, step: f64) -> ControlReading {
         let voltage = match self {
             Self::Ground => 0.0,
-            Self::Source(source) => source.voltage(branches, time),
-            Self::Divider(divider) => return divider.sample(branches, time),
+            Self::Source(source) => source.voltage(branches, time, step),
+            Self::Divider(divider) => return divider.sample(branches, time, step),
         };
         ControlReading {
             voltage,
@@ -433,15 +443,33 @@ impl ControlInput {
 }
 
 impl RegionControl {
-    fn selected(&self, branch: &Branch, branches: &[Option<Branch>], time: f64) -> Option<u8> {
+    fn sources_ready(&self, ready: &[bool]) -> bool {
+        match self {
+            Self::Single(input) | Self::Schmitt(input) | Self::Delay(input) => {
+                input.sources_ready(ready)
+            }
+            Self::Differential(inputs) => inputs.iter().all(|input| input.sources_ready(ready)),
+            Self::TriState { enable, data } => {
+                enable.sources_ready(ready) && data.sources_ready(ready)
+            }
+        }
+    }
+
+    fn selected(
+        &self,
+        branch: &Branch,
+        branches: &[Option<Branch>],
+        time: f64,
+        step: f64,
+    ) -> Option<u8> {
         let selected = match self {
             Self::Single(input) => input
-                .sample(branches, time)
+                .sample(branches, time, step)
                 .above(branch.extra[1])
                 .map(|high| high ^ (branch.extra[2] != 0.0)),
             Self::Differential([positive, negative]) => {
-                let positive = positive.sample(branches, time);
-                let negative = negative.sample(branches, time);
+                let positive = positive.sample(branches, time, step);
+                let negative = negative.sample(branches, time, step);
                 ControlReading {
                     voltage: positive.voltage - negative.voltage,
                     error: positive.error + negative.error,
@@ -449,19 +477,19 @@ impl RegionControl {
                 .above(Branch::COMPARATOR_THRESHOLD)
             }
             Self::Schmitt(input) => {
-                let reading = input.sample(branches, time);
+                let reading = input.sample(branches, time, step);
                 reading.above(branch.schmitt_threshold())?;
                 Some(branch.schmitt_high_for(reading.voltage))
             }
             Self::Delay(input) => {
-                let reading = input.sample(branches, time);
+                let reading = input.sample(branches, time, step);
                 reading.above(branch.extra[0])?;
                 Some(reading.voltage > branch.extra[0])
             }
             Self::TriState { enable, data } => {
                 let threshold = branch.extra[2] * 0.5;
-                let enabled = enable.sample(branches, time).above(threshold)?;
-                let data = data.sample(branches, time);
+                let enabled = enable.sample(branches, time, step).above(threshold)?;
+                let data = data.sample(branches, time, step);
                 data.above(threshold)?;
                 return Some(u8::from(enabled) | (u8::from(data.voltage > threshold) << 1));
             }
@@ -480,7 +508,7 @@ impl SwitchedPlan {
         if devices.len() > u128::BITS as usize / 2 {
             return None;
         }
-        let devices: Vec<_> = devices
+        let mut waiting: Vec<_> = devices
             .into_iter()
             .map(|index| {
                 let branch = branches[index].as_ref()?;
@@ -507,6 +535,28 @@ impl SwitchedPlan {
                 Some(RegionDevice { index, control })
             })
             .collect::<Option<_>>()?;
+        // Sample each device only after the ideal outputs that feed it have
+        // been determined. A feedback cycle has no such order.
+        let mut ready: Vec<_> = branches
+            .iter()
+            .map(|branch| {
+                branch
+                    .as_ref()
+                    .is_none_or(|branch| !sampled_output(branch.kind))
+            })
+            .collect();
+        let mut devices = Vec::with_capacity(waiting.len());
+        while !waiting.is_empty() {
+            let next = waiting.iter().position(|device| {
+                device
+                    .control
+                    .as_ref()
+                    .is_none_or(|control| control.sources_ready(&ready))
+            })?;
+            let device = waiting.remove(next);
+            ready[device.index] = true;
+            devices.push(device);
+        }
         let sampled_controls = devices.iter().any(|device| device.control.is_some());
         Some(Self {
             matrix: matrix.clone(),
@@ -530,7 +580,10 @@ impl SwitchedPlan {
         for (slot, device) in self.devices.iter().enumerate() {
             let region = if let Some(control) = &device.control {
                 let branch = branches[device.index].as_ref().unwrap();
-                if let Some(selected) = control.selected(branch, branches, time) {
+                if resolved
+                    && let Some(selected) =
+                        control.selected(branch, branches, time, settings.step())
+                {
                     let changes_matrix = !sampled_output(branch.kind);
                     // Keep the sampled control separate from accepted device
                     // history, since these steps can still fall back to Newton.

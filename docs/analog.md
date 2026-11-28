@@ -623,6 +623,24 @@ of both enable regions. Against a closed-form RC recurrence with the same
 sampled enable and data, peak voltage error at 384 resistors fell from
 1.30 V to 1.79 pV, and peak output-current error fell from 1.19 mA to 3.97 fA.
 
+#### Feed-forward buffer chains
+
+An ideal output from a Schmitt trigger or delay buffer can feed another
+sampled control directly or through an isolated resistive network. Hybrid
+orders the control dependencies when it builds the solver and evaluates
+upstream outputs before downstream inputs at each step. The output comes
+from the same sampled drive used to integrate the load. Feedback cycles and
+controls whose voltage depends on storage or switched loads use Newton.
+
+Run `cargo bench --locked --bench execution -- --analog-buffer-chain`
+for a Schmitt trigger feeding a 20 µs delay buffer and a 5 nF load. An
+independent sampled trigger and delay calculation supplies the drive for
+the closed-form RC reference. On the 384-feed-resistor fixture, peak load
+error fell from 1.49 V to 2.15 pV. The delay buffer's output matched the
+reference at every sample. Median Hybrid step time on Apple silicon fell
+from 4.17 µs to 0.96 µs at 96 resistors and from 15.26 µs to 4.69 µs at 384.
+The 1,024-step batches include construction of the analytical transition.
+
 #### Relays
 
 Hybrid integrates the coil as a series RL branch. Pull-in, drop-out and

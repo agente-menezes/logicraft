@@ -2197,6 +2197,86 @@ fn hybrid_tri_state_buffer_falls_back_for_storage_coupled_data() {
 }
 
 #[test]
+fn hybrid_feed_forward_buffers_match_delay_history_and_closed_form_load() {
+    let trigger_output = Point(220, 0);
+    let divider = Point(320, 0);
+    let drive = Point(420, 0);
+    for resistive_link in [false, true] {
+        let mut clock = valued(Part::SquareRail, &[INPUT], 2.5);
+        clock.analog.set_extra(Part::SquareRail, 0, 2.5);
+        clock.analog.set_frequency(12_000.0);
+        let delay_input = if resistive_link {
+            divider
+        } else {
+            trigger_output
+        };
+        let mut circuit = circuit(vec![
+            clock,
+            // Deliberately put the consumer before its driver in the netlist.
+            valued(Part::DelayBuffer, &[delay_input, drive], 20.0),
+            valued(Part::Schmitt, &[INPUT, trigger_output], 0.0004),
+            valued(Part::Resistor, &[drive, OUTPUT], 1000.0),
+            valued(Part::Capacitor, &[OUTPUT, GND], 0.005),
+        ]);
+        if resistive_link {
+            circuit.nodes.extend([
+                valued(Part::Resistor, &[trigger_output, divider], 1000.0),
+                valued(Part::Resistor, &[divider, GND], 3000.0),
+            ]);
+        }
+        let mut numerical = solve(&circuit);
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        let mut hybrid = solve(&circuit);
+        assert!(hybrid.exact_switched.is_some());
+        let decay = (-hybrid.settings.step() / 5e-6).exp();
+        let mut load = 0.0;
+        let mut levels = [false; 2];
+        for _ in 0..96 {
+            let expected = step(&mut numerical);
+            let actual = step(&mut hybrid);
+            let output = expected.voltage(drive).unwrap();
+            load = output + (load - output) * decay;
+            levels[usize::from(output > 0.0)] = true;
+            assert!(hybrid.newton_reduction_pending);
+            assert_eq!(actual.time, expected.time);
+            near(
+                actual.voltage(trigger_output).unwrap(),
+                expected.voltage(trigger_output).unwrap(),
+                1e-13,
+            );
+            near(actual.voltage(drive).unwrap(), output, 1e-13);
+            near(actual.voltage(OUTPUT).unwrap(), load, 2e-12);
+            assert_eq!(
+                hybrid.branches[1].as_ref().unwrap().state[..3],
+                numerical.branches[1].as_ref().unwrap().state[..3]
+            );
+        }
+        assert_eq!(levels, [true; 2]);
+    }
+}
+
+#[test]
+fn hybrid_sampled_control_cycle_stays_on_the_numerical_solver() {
+    let drive = Point(220, 0);
+    let feedback = Point(320, 0);
+    let mut circuit = circuit(vec![
+        valued(Part::DelayBuffer, &[drive, feedback], 20.0),
+        valued(Part::Schmitt, &[feedback, drive], 0.0004),
+        valued(Part::Resistor, &[drive, OUTPUT], 1000.0),
+        valued(Part::Capacitor, &[OUTPUT, GND], 0.005),
+    ]);
+    let mut numerical = solve(&circuit);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.exact_switched.is_none());
+    for _ in 0..16 {
+        step(&mut numerical);
+        step(&mut hybrid);
+        assert_eq!(hybrid.solution, numerical.solution);
+    }
+}
+
+#[test]
 fn hybrid_delay_buffer_rejects_short_pulses_and_preserves_pending_delay_on_rebuild() {
     let drive = Point(220, 0);
     let divider = Point(320, 0);
