@@ -239,6 +239,14 @@ This path retains at most 24 unknowns and eliminates at least eight. It keeps
 ideal source constraints with their port variables where needed. Switches that
 change circuit topology rebuild the reduction.
 
+Setup reads the linear-to-port coupling from the matrix's sparse rows and
+skips response solves for uncoupled port columns. Recovery uses the same
+sparse-row storage when it takes less memory than a dense response. On
+Apple silicon, the 24-stage `--analog-semiconductor` Hybrid fixture's
+median setup took about 55 µs, down from 67 µs at `c9ee8d9`. Step timings
+overlapped and the reported dense-versus-reduced waveform errors matched
+at all three sizes.
+
 Hybrid reuses the reduced factorization when the next Newton stamp has the
 same coefficients. A change in the right-hand side alone can reuse the
 factorization. Sparse recovery maps store just the nonzero responses, and

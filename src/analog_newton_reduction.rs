@@ -1,4 +1,4 @@
-use super::{Branch, Lu, Matrix, ResidualRows, Stamp, refine_residual};
+use super::{Branch, Lu, Matrix, SparseRows, Stamp, refine_residual};
 
 const MAX_PORTS: usize = 24;
 const MIN_ELIMINATED: usize = 8;
@@ -13,7 +13,7 @@ pub(super) struct Reduction {
     port_rows: Vec<Vec<(usize, f64)>>,
     // Port rows hold only their linear columns. The full port block is
     // restamped for each Newton iteration.
-    static_rows: ResidualRows,
+    static_rows: SparseRows,
     linear_factor: Lu,
     linear_rhs: Vec<f64>,
     linear_bias: Vec<f64>,
@@ -34,30 +34,23 @@ struct PortFactor {
 
 enum Response {
     Dense(Vec<f64>),
-    Sparse {
-        offsets: Vec<usize>,
-        entries: Vec<(usize, f64)>,
-    },
+    Sparse(SparseRows),
 }
 
 impl Response {
     fn new(values: Vec<f64>, width: usize) -> Self {
-        if values.iter().filter(|&&value| value != 0.0).count() > values.len() / 2 {
+        let nonzero = values.iter().filter(|&&value| value != 0.0).count();
+        let row_count = values.len() / width;
+        let sparse_bytes =
+            nonzero * size_of::<(usize, f64)>() + (row_count + 1) * size_of::<usize>();
+        if sparse_bytes >= values.len() * size_of::<f64>() {
             return Self::Dense(values);
         }
-        let mut offsets = Vec::with_capacity(values.len() / width + 1);
-        let mut entries = Vec::new();
-        for row in values.chunks_exact(width) {
-            offsets.push(entries.len());
-            entries.extend(
-                row.iter()
-                    .copied()
-                    .enumerate()
-                    .filter(|&(_, value)| value != 0.0),
-            );
-        }
-        offsets.push(entries.len());
-        Self::Sparse { offsets, entries }
+        Self::Sparse(SparseRows::from_dense_rows(
+            values.chunks_exact(width),
+            nonzero,
+            |_, _| true,
+        ))
     }
 
     fn recover(&self, linear: &[usize], bias: &[f64], ports: &[f64], solution: &mut [f64]) {
@@ -74,9 +67,9 @@ impl Response {
                         .fold(bias, |sum, (&a, &b)| a.mul_add(b, sum));
                 }
             }
-            Self::Sparse { offsets, entries } => {
-                for ((&node, &bias), range) in linear.iter().zip(bias).zip(offsets.windows(2)) {
-                    solution[node] = entries[range[0]..range[1]]
+            Self::Sparse(rows) => {
+                for ((&node, &bias), row) in linear.iter().zip(bias).zip(rows.rows()) {
+                    solution[node] = row
                         .iter()
                         .fold(bias, |sum, &(port, a)| a.mul_add(ports[port], sum));
                 }
@@ -154,13 +147,28 @@ impl Reduction {
         let mut linear_rhs = vec![0.0; linear.len()];
         let mut linear_bias = vec![0.0; linear.len()];
         let mut correction = vec![0.0; linear.len()];
+        let static_rows =
+            SparseRows::from_matrix(matrix, |row, column| !(retained[row] && retained[column]));
+        let mut port_columns = vec![Vec::new(); count];
+        for (index, &node) in linear.iter().enumerate() {
+            for &(column, coefficient) in static_rows.row(node) {
+                if let Some(port) = lookup[column] {
+                    port_columns[port].push((index, -coefficient));
+                }
+            }
+        }
         // Each column gives the eliminated variables produced by an imposed
         // unit port voltage/current. Its sign includes moving the port term
         // to the right of the linear equations.
         let mut response = vec![0.0; count * linear.len()];
-        for (index, &port) in ports.iter().enumerate() {
-            for (entry, &node) in linear_rhs.iter_mut().zip(&linear) {
-                *entry = -matrix.coefficient(node, port);
+        for (index, column) in port_columns.into_iter().enumerate() {
+            // An uncoupled port has a zero response in the factored linear block.
+            if column.is_empty() {
+                continue;
+            }
+            linear_rhs.fill(0.0);
+            for (row, coefficient) in column {
+                linear_rhs[row] = coefficient;
             }
             if !linear_factor.solve_checked(
                 &linear_block,
@@ -174,8 +182,6 @@ impl Reduction {
                 row[index] = value;
             }
         }
-        let static_rows =
-            ResidualRows::from_matrix(matrix, |row, column| !(retained[row] && retained[column]));
         let base_port = matrix.principal(&ports);
         let port_rows: Vec<Vec<_>> = ports
             .iter()

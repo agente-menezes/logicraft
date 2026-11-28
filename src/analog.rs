@@ -26,7 +26,7 @@ pub mod examples;
 pub(crate) mod geometry;
 #[path = "analog_matrix.rs"]
 mod matrix;
-use matrix::{Lu, Matrix, ResidualRows, Stamp, refine_residual, stamp_current};
+use matrix::{Lu, Matrix, SparseRows, Stamp, refine_residual, stamp_current};
 #[cfg(test)]
 #[path = "analog_model_tests.rs"]
 mod model_tests;

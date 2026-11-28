@@ -1,6 +1,6 @@
 //! Apple's LP64 LAPACK interface, including support for macOS versions before 13.3.
 
-use super::{ResidualRows, sparse_lu};
+use super::{SparseRows, sparse_lu};
 use std::ffi::c_char;
 
 #[link(name = "Accelerate", kind = "framework")]
@@ -34,7 +34,7 @@ pub(super) struct Factor {
 }
 
 impl Factor {
-    pub(super) fn new(rows: &ResidualRows, maxima: &[f64]) -> Option<Self> {
+    pub(super) fn new(rows: &SparseRows, maxima: &[f64]) -> Option<Self> {
         let size = maxima.len();
         let n = i32::try_from(size).ok()?;
         assert!(n > 0 && rows.offsets.len() == size + 1);

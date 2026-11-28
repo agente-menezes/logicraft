@@ -138,7 +138,7 @@ impl Matrix {
             });
         }
 
-        let residual = ResidualRows::from_matrix(self, |_, _| true);
+        let residual = SparseRows::from_matrix(self, |_, _| true);
         let scales = residual.maxima()?;
         #[cfg(target_os = "macos")]
         if let Some(factor) = accelerate::Factor::new(&residual, &scales) {
@@ -232,16 +232,24 @@ impl Matrix {
     }
 }
 
-pub(super) struct ResidualRows {
+pub(super) struct SparseRows {
     offsets: Vec<usize>,
     entries: Vec<(usize, f64)>,
 }
 
-impl ResidualRows {
+impl SparseRows {
     pub(super) fn from_matrix(matrix: &Matrix, keep: impl Fn(usize, usize) -> bool) -> Self {
-        let mut offsets = Vec::with_capacity(matrix.size + 1);
-        let mut entries = Vec::with_capacity(matrix.size * 4);
-        for (row, coefficients) in matrix.rows().enumerate() {
+        Self::from_dense_rows(matrix.rows(), matrix.size * 4, keep)
+    }
+
+    pub(super) fn from_dense_rows(
+        rows: std::slice::ChunksExact<'_, f64>,
+        entry_capacity: usize,
+        keep: impl Fn(usize, usize) -> bool,
+    ) -> Self {
+        let mut offsets = Vec::with_capacity(rows.len() + 1);
+        let mut entries = Vec::with_capacity(entry_capacity);
+        for (row, coefficients) in rows.enumerate() {
             offsets.push(entries.len());
             entries.extend(
                 coefficients
@@ -259,15 +267,18 @@ impl ResidualRows {
         &self.entries[self.offsets[index]..self.offsets[index + 1]]
     }
 
-    fn maxima(&self) -> Option<Vec<f64>> {
+    pub(super) fn rows(&self) -> impl Iterator<Item = &[(usize, f64)]> {
         self.offsets
             .windows(2)
-            .map(|bounds| {
-                let maximum = self.entries[bounds[0]..bounds[1]]
-                    .iter()
-                    .try_fold(0.0_f64, |max, &(_, value)| {
-                        value.is_finite().then(|| max.max(value.abs()))
-                    })?;
+            .map(|bounds| &self.entries[bounds[0]..bounds[1]])
+    }
+
+    fn maxima(&self) -> Option<Vec<f64>> {
+        self.rows()
+            .map(|row| {
+                let maximum = row.iter().try_fold(0.0_f64, |max, &(_, value)| {
+                    value.is_finite().then(|| max.max(value.abs()))
+                })?;
                 (maximum > 0.0).then_some(maximum)
             })
             .collect()
@@ -348,7 +359,7 @@ pub(super) fn refine_residual<C>(
 
 pub(super) struct Lu {
     kernel: LuKernel,
-    residual: Option<ResidualRows>,
+    residual: Option<SparseRows>,
 }
 
 enum LuKernel {
@@ -505,7 +516,7 @@ mod tests {
             cells: vec![large, 1.0, -large, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
         };
         let mut correction = [0.0; 3];
-        let residual = ResidualRows::from_matrix(&matrix, |_, _| true);
+        let residual = SparseRows::from_matrix(&matrix, |_, _| true);
         assert!(residual.check(&[1.0; 3], &[1.0; 3], &mut correction));
         assert_eq!(correction, [0.0; 3]);
     }
