@@ -559,6 +559,18 @@ mod tests {
         assert!(forward_error < 0.005, "{forward_error} V");
         assert!(reverse_error < 0.18, "{reverse_error}");
         assert!(model.charge([0.0; 3]).jacobian[0][0] <= 4.0e-12);
+        for (temperature, expected) in [(75.0, 0.65), (150.0, 0.535)] {
+            let mut settings = diode;
+            settings
+                .set_value(Parameter::JunctionTemperature, temperature)
+                .unwrap();
+            let model = Model::new(&settings);
+            let voltage = solve_monotone(0.0, 1.2, 0.01, |v| model.dc([v, 0.0, 0.0]).values[0]);
+            assert!(
+                (voltage - expected).abs() < 0.025,
+                "{temperature} °C: {voltage} V"
+            );
+        }
 
         let bjt = Settings::from_preset(Family::Bjt, Preset::N3904).unwrap();
         let model = Model::new(&bjt);
@@ -603,6 +615,22 @@ mod tests {
                 drain / current <= maximum,
                 "{gate} V: {} Ω",
                 drain / current
+            );
+        }
+        let rds_at = |temperature| {
+            let mut settings = mos;
+            settings
+                .set_value(Parameter::JunctionTemperature, temperature)
+                .unwrap();
+            let model = Model::new(&settings);
+            solve_monotone(0.0, 4.0, 41.0, |v| model.dc([10.0, v, 0.0]).values[1]) / 41.0
+        };
+        let rds_25 = rds_at(25.0);
+        for (temperature, expected) in [(100.0, 1.54), (175.0, 2.22)] {
+            let normalized = rds_at(temperature) / rds_25;
+            assert!(
+                (normalized - expected).abs() < 0.15,
+                "{temperature} °C: {normalized}"
             );
         }
         let plotted = Plot::GateCharge.evaluate(mos, Plot::GateCharge.defaults());
@@ -682,11 +710,41 @@ mod tests {
             "storage time {stored}"
         );
         assert!(off - stored <= 50e-9 + 2e-9, "fall time {}", off - stored);
+        let mos = Settings::from_preset(Family::Mosfet, Preset::Irlz44n).unwrap();
+        let recovery = Plot::BodyRecovery.evaluate(mos, Plot::BodyRecovery.defaults());
+        let points = &recovery.series[0].points;
+        let (mos_peak_index, mos_peak) = points
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a[1].total_cmp(&b[1]))
+            .unwrap();
+        let mos_end = points[mos_peak_index..]
+            .iter()
+            .find(|sample| sample[1] > 0.25 * mos_peak[1])
+            .unwrap()[0];
+        let recovered_charge = points
+            .windows(2)
+            .filter(|pair| pair[0][0] >= 0.0)
+            .map(|pair| {
+                let [[t0, i0], [t1, i1]] = [pair[0], pair[1]];
+                -0.5 * (i0.min(0.0) + i1.min(0.0)) * (t1 - t0)
+            })
+            .sum::<f64>();
+        assert!(
+            (55e-9..=120e-9).contains(&mos_end),
+            "MOSFET body recovery {mos_end} s"
+        );
+        assert!(
+            (150e-9..=270e-9).contains(&recovered_charge),
+            "MOSFET recovery charge {recovered_charge} C"
+        );
         println!(
-            "switching measurement: diode recovery {:.1} ns; BJT storage {:.1} ns, fall {:.1} ns",
+            "switching measurement: diode recovery {:.1} ns; BJT storage {:.1} ns, fall {:.1} ns; MOSFET recovery {:.1} ns and {:.1} nC",
             (end[0] - peak[0]) * 1e9,
             stored * 1e9,
-            (off - stored) * 1e9
+            (off - stored) * 1e9,
+            mos_end * 1e9,
+            recovered_charge * 1e9,
         );
     }
 }

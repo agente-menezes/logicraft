@@ -50,6 +50,8 @@ impl Family {
     }
 
     fn all_parameters(self) -> impl Iterator<Item = Parameter> {
+        // Encode the two later MOSFET parameters at the end of the payload,
+        // even though the Inspector groups them with their original effects.
         self.base_parameters()
             .iter()
             .copied()

@@ -2,7 +2,7 @@
 
 This specification adds configurable device models to Logicraft, starting with op-amps and extending to diodes, BJTs, and MOSFETs. A part preset supplies a set of electrical parameters and enabled effects. Each instance can use the preset as supplied or override individual effects and parameters in the right-hand Inspector. Plots show the response of the configured model under stated test conditions.
 
-The configurable op-amp provides Ideal and Generic presets, finite gain, rail-relative output swing, independent source and sink current limits, common-mode range diagnostics, small-signal bandwidth, and slew-rate limiting. The Inspector displays output swing and full-power response. The Generic model uses fixed headroom and current limits. Fitted presets and discrete semiconductor models remain subsequent stages.
+The configurable op-amp provides Ideal and Generic presets, finite gain, rail-relative output swing, independent source and sink current limits, common-mode range diagnostics, small-signal bandwidth, and slew-rate limiting. The Inspector displays output swing and full-power response. The Generic model uses fixed headroom and current limits. The configurable discrete parts provide Generic and datasheet-based presets with independent effects and fixture plots.
 
 ## Components and presets
 
@@ -81,6 +81,18 @@ Reuse the preset, effect toggle, persistence, and plot controls for configurable
 Each effect has its own switch except where the same physical state produces multiple observables. Model MOSFET capacitance and the Miller plateau through a shared terminal-charge law. The gate-charge plot evaluates that law in its test circuit. Likewise, diode and BJT recovery follow from stored charge and the test circuit. Disabling charge storage removes that contribution while enabled depletion capacitance remains active. Body-diode reverse recovery requires body-diode conduction. Temperature dependence uses the instance's configured junction temperature. Self-heating requires a separate thermal model.
 
 Fit static curves with evaluable functions or piecewise interpolation and validate them over the stated bias and temperature range. Use circuit terminal charge to compute displacement currents and conserve charge across terminals. The same equations drive the simulator and preview fixtures. Fixture controls include the relevant bias, temperature, drive waveform, and load. Label datasheet reference curves with their conditions and distinguish typical data from guaranteed limits. Apply the analytical solver eligibility and fallback rules above to these devices as well.
+
+### Implemented preset fits
+
+Select **Configurable diode**, **Configurable BJT**, or **Configurable MOSFET** in the analog library. Set a **Model preset** in the Inspector and expand **Characteristic curves**. The **Plot conditions** apply to the isolated fixture. The datasheet overlay appears as an option when the selected test conditions match the recorded reference points. The BJT and MOSFET also support PNP and P-channel polarity in custom models.
+
+| Preset | Model and reference checks |
+| --- | --- |
+| **1N4148** | At 25 °C, maximum forward-voltage error was 1.8 mV over 2 µA to 80 mA. Maximum reverse-leakage error was 9.2% over 2 V to 95 V. The 10 mA forward-voltage curve is checked at 75 °C and 150 °C. The 1 ns commutation fixture measured 2 ns recovery with 10 mA forward drive, a 6 V reverse drive, and 100 Ω. [Vishay 1N4148, page 2](https://www.vishay.com/docs/81857/1n4148.pdf#page=2) |
+| **2N3904** | Maximum current-gain error was 3.4% over 0.1 mA to 100 mA at 5 V and 25 °C. Gain at 1 mA is checked at −40 °C and 125 °C. The 3 V switching fixture at approximately 10 mA collector current and ±1 mA base drive measured 136 ns storage and 10 ns fall time with 2 ns steps. [onsemi 2N3904, pages 2–3](https://www.onsemi.com/download/data-sheet/pdf/2n3904-d.pdf#page=2) |
+| **IRLZ44N** | Maximum transfer-current error was 18.8% over 2.35 V to 6.2 V gate drive at 25 V drain bias and 25 °C. The three published on-resistance test points and normalized resistance at 100 °C and 175 °C are checked. Maximum gate-voltage error was 0.081 V on the 28 V, 25 A gate-charge curve. The clamped, current-ramp body-diode fixture at 25 A and 100 A/µs measured 67 ns and 217 nC with 1 ns steps. [Infineon IRLZ44N, pages 2–4](https://www.infineon.com/assets/row/public/documents/24/49/infineon-irlz44n-datasheet-en.pdf#page=2) |
+
+The point errors describe the compact fits against digitized typical curves. The switching results depend on the stated fixtures and sampling intervals. Thermal behavior uses the configured junction temperature and covers the reference conditions above. Device ratings and guaranteed production limits remain datasheet specifications.
 
 ## Delivery and acceptance
 
