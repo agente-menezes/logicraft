@@ -115,6 +115,15 @@ impl RomImage {
             .map_or(0, |&(_, word)| word)
     }
 
+    pub(crate) fn words(&self) -> impl Iterator<Item = u64> + '_ {
+        let mut start = 0;
+        self.runs.iter().flat_map(move |&(end, word)| {
+            let count = end - start;
+            start = end;
+            std::iter::repeat_n(word, count as usize)
+        })
+    }
+
     pub fn to_text(&self) -> String {
         let mut text = String::new();
         let mut start = 0;
