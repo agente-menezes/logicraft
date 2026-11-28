@@ -273,6 +273,25 @@ impl SparseRows {
             .map(|bounds| &self.entries[bounds[0]..bounds[1]])
     }
 
+    pub(super) fn retain(&mut self, keep: impl Fn(usize, usize) -> bool) {
+        let mut start = 0;
+        let mut write = 0;
+        for row in 0..self.offsets.len() - 1 {
+            let end = self.offsets[row + 1];
+            self.offsets[row] = write;
+            for index in start..end {
+                let entry = self.entries[index];
+                if keep(row, entry.0) {
+                    self.entries[write] = entry;
+                    write += 1;
+                }
+            }
+            start = end;
+        }
+        *self.offsets.last_mut().unwrap() = write;
+        self.entries.truncate(write);
+    }
+
     fn maxima(&self) -> Option<Vec<f64>> {
         self.rows()
             .map(|row| {
@@ -491,6 +510,19 @@ mod tests {
         assert!(
             (actual - expected).abs() <= tolerance,
             "{actual} != {expected}"
+        );
+    }
+
+    #[test]
+    fn sparse_row_filter_preserves_order_and_empty_rows() {
+        let matrix = Matrix::from_fn(4, |row, column| (row * 4 + column) as f64);
+        let keep = |row, column| row != 1 && row != 3 && (row + column) % 2 == 0;
+        let expected = SparseRows::from_matrix(&matrix, keep);
+        let mut filtered = SparseRows::from_matrix(&matrix, |_, _| true);
+        filtered.retain(keep);
+        assert_eq!(
+            filtered.rows().collect::<Vec<_>>(),
+            expected.rows().collect::<Vec<_>>()
         );
     }
 

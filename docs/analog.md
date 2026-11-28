@@ -247,6 +247,12 @@ median setup took about 55 µs, down from 67 µs at `c9ee8d9`. Step timings
 overlapped and the reported dense-versus-reduced waveform errors matched
 at all three sizes.
 
+Port discovery, coupling extraction, and linear-block assembly reuse
+one sparse scan of the base matrix. Against `2adfb1d` on Apple silicon,
+the 384-stage Hybrid fixture's setup fell from about 1.32 to 1.15 ms.
+Per-step timings overlapped and the reported waveform errors matched
+at all three sizes.
+
 Hybrid reuses the reduced factorization when the next Newton stamp has the
 same coefficients. A change in the right-hand side alone can reuse the
 factorization. Sparse recovery maps store just the nonzero responses, and

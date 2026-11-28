@@ -107,15 +107,11 @@ impl Reduction {
         if count == 0 || count > MAX_PORTS || matrix.size() - count < MIN_ELIMINATED {
             return None;
         }
+        let mut static_rows = SparseRows::from_matrix(matrix, |_, _| true);
         loop {
             let previous = count;
-            for (index, row) in matrix.rows().enumerate() {
-                if !retained[index]
-                    && !row
-                        .iter()
-                        .zip(&retained)
-                        .any(|(&value, &keep)| value != 0.0 && !keep)
-                {
+            for (index, row) in static_rows.rows().enumerate() {
+                if !retained[index] && !row.iter().any(|&(column, _)| !retained[column]) {
                     // Keep a constraint with its port variables, for example
                     // an ideal source that directly biases a transistor pin.
                     retained[index] = true;
@@ -142,21 +138,22 @@ impl Reduction {
         for (index, &node) in linear.iter().enumerate() {
             linear_lookup[node] = index;
         }
-        let linear_block = matrix.principal(&linear);
-        let mut linear_factor = linear_block.factor_cached()?;
-        let mut linear_rhs = vec![0.0; linear.len()];
-        let mut linear_bias = vec![0.0; linear.len()];
-        let mut correction = vec![0.0; linear.len()];
-        let static_rows =
-            SparseRows::from_matrix(matrix, |row, column| !(retained[row] && retained[column]));
+        static_rows.retain(|row, column| !(retained[row] && retained[column]));
+        let mut linear_block = Matrix::zero(linear.len());
         let mut port_columns = vec![Vec::new(); count];
         for (index, &node) in linear.iter().enumerate() {
             for &(column, coefficient) in static_rows.row(node) {
                 if let Some(port) = lookup[column] {
                     port_columns[port].push((index, -coefficient));
+                } else {
+                    linear_block.add(Some(index), Some(linear_lookup[column]), coefficient);
                 }
             }
         }
+        let mut linear_factor = linear_block.factor_cached()?;
+        let mut linear_rhs = vec![0.0; linear.len()];
+        let mut linear_bias = vec![0.0; linear.len()];
+        let mut correction = vec![0.0; linear.len()];
         // Each column gives the eliminated variables produced by an imposed
         // unit port voltage/current. Its sign includes moving the port term
         // to the right of the linear equations.
