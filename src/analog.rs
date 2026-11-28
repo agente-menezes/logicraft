@@ -396,15 +396,219 @@ struct Branch {
     value: f64,
     frequency: f64,
     extra: [f64; parts::EXTRA_FIELDS],
-    sweep_phase: f64,
-    sweep_frequency: f64,
-    sweep_direction: f64,
+    sweep: waveform::Sweep,
     last_voltage: f64,
     last_current: f64,
     state: [f64; 4],
 }
 
 impl Branch {
+    fn from_primitive(
+        primitive: compounds::Primitive,
+        branch_index: usize,
+        settings: Settings,
+        next_index: &mut usize,
+    ) -> Self {
+        let compounds::Primitive {
+            kind,
+            analog,
+            initial,
+            pins,
+            optical_transfer,
+        } = primitive;
+        let mut allocate = || {
+            let index = *next_index;
+            *next_index += 1;
+            index
+        };
+        let extra = std::array::from_fn(|i| analog.extra(i));
+        let value = analog.value();
+        let dt = settings.step();
+        let integration = if settings.trapezoidal() { 2.0 } else { 1.0 };
+        let series_resistance = analog.series_resistance();
+        let mut terminals = [pins[0], pins[1]];
+        let mut controls = [None; 2];
+        let op_amp = (kind == Part::ConfigurableOpAmp).then(|| analog.op_amp());
+        let op_amp_drive = op_amp
+            .filter(|model| model.is_dynamic())
+            .map(|_| allocate());
+        let op_amp_rails = if op_amp.is_some() {
+            [pins[3], pins[4]]
+        } else {
+            [None; 2]
+        };
+        let mut secondary = None;
+        let mut internal = None;
+        let position = kind.mechanical().then_some(initial);
+        let closed = match kind {
+            Part::Spdt => initial < u64::from(analog.throw_count()),
+            Part::PushSwitch | Part::Switch => initial != 0,
+            _ => false,
+        };
+        let companion = match kind {
+            Part::Resistor => 1.0 / value,
+            part if part.capacitive() => integration * value * 1e-6 / dt,
+            Part::Inductor => dt / (integration * value),
+            Part::Photoresistor => 1.0 / ((10001.0 - value) * 10.0).round().max(1.0),
+            Part::Thermistor => {
+                let [r25, r50, ..]: [f64; parts::EXTRA_FIELDS] = extra;
+                let k25 = 298.15_f64.recip();
+                let beta = (r25.ln() - r50.ln()) / (k25 - 323.15_f64.recip());
+                (r25 * (beta * ((273.15 + value).recip() - k25)).exp())
+                    .round()
+                    .max(1.0)
+                    .recip()
+            }
+            Part::DifferentialProbe if value > 0.0 => value.recip(),
+            Part::Potentiometer => {
+                let position = extra[0] / 100.0;
+                terminals = [pins[0], pins[2]];
+                secondary = Some(([pins[1], pins[2]], (value * (1.0 - position)).recip()));
+                (value * position).recip()
+            }
+            Part::AnalogSwitch => {
+                controls = [pins[2], None];
+                0.0
+            }
+            Part::Vcvs | Part::Vccs | Part::Ccvs | Part::Cccs => {
+                terminals = [pins[2], pins[3]];
+                controls = [pins[0], pins[1]];
+                0.0
+            }
+            part if part.transistor()
+                || matches!(part, Part::ConfigurableBjt | Part::ConfigurableMosfet) =>
+            {
+                terminals = [pins[1], pins[2]];
+                controls = [pins[0], None];
+                0.0
+            }
+            Part::OpAmp | Part::ConfigurableOpAmp | Part::Comparator => {
+                terminals = [pins[2], None];
+                controls = [pins[1], pins[0]];
+                0.0
+            }
+            Part::Schmitt | Part::InvertingSchmitt | Part::DelayBuffer | Part::TriStateBuffer => {
+                terminals = [pins[1], None];
+                controls = [pins[0], pins[2]];
+                0.0
+            }
+            Part::CciiPlus | Part::CciiMinus => {
+                terminals = [pins[0], None];
+                controls = [pins[1], pins[2]];
+                0.0
+            }
+            Part::AnalogSwitchSpdt => {
+                controls = [pins[2], pins[3]];
+                0.0
+            }
+            Part::Transformer | Part::Gyrator | Part::TransmissionLine => {
+                controls = [pins[2], pins[3]];
+                if kind == Part::TransmissionLine {
+                    value.recip()
+                } else {
+                    0.0
+                }
+            }
+            Part::TappedTransformer | Part::Relay => {
+                controls = [pins[2], pins[3]];
+                secondary = Some(([pins[3], pins[4]], 0.0));
+                if kind == Part::Relay {
+                    (value / dt + extra[0]).recip()
+                } else {
+                    0.0
+                }
+            }
+            Part::Crystal => models::crystal_conductance(value, extra, dt, settings.trapezoidal()),
+            part if part.mechanical() => {
+                if kind == Part::Spdt && closed {
+                    terminals[1] = pins[1 + initial as usize];
+                }
+                if closed && value > 0.0 {
+                    value.recip()
+                } else {
+                    0.0
+                }
+            }
+            part if part.junction() && part != Part::Varactor && series_resistance > 0.0 => {
+                let pin = Some(allocate());
+                internal = Some(([pin, terminals[1]], series_resistance.recip()));
+                terminals[1] = pin;
+                0.0
+            }
+            _ => 0.0,
+        };
+        let sense_source = (matches!(kind, Part::Ccvs | Part::Cccs) && controls[0] != controls[1])
+            .then(&mut allocate);
+        let source = (kind.is_voltage_source()
+            || matches!(
+                kind,
+                Part::Vcvs
+                    | Part::OpAmp
+                    | Part::ConfigurableOpAmp
+                    | Part::Ccvs
+                    | Part::CciiPlus
+                    | Part::CciiMinus
+                    | Part::Schmitt
+                    | Part::InvertingSchmitt
+                    | Part::DelayBuffer
+            )
+            || (closed && value == 0.0 || kind == Part::Ammeter) && terminals[0] != terminals[1])
+            .then(&mut allocate);
+        let dynamic_resistance = (kind.capacitive() || kind == Part::Inductor)
+            .then_some(series_resistance)
+            .unwrap_or(0.0);
+        let history_scale = 1.0 / (1.0 + companion * dynamic_resistance);
+        Self {
+            kind,
+            terminals,
+            controls,
+            source,
+            sense_source,
+            optical_transfer,
+            op_amp,
+            op_amp_rails,
+            op_amp_drive,
+            step_model: kind.has_step_model(),
+            conductance: companion * history_scale,
+            secondary,
+            internal,
+            series_resistance: dynamic_resistance,
+            history_scale,
+            position,
+            closed,
+            value,
+            extra,
+            frequency: analog.frequency(),
+            sweep: waveform::Sweep::new(extra[0]),
+            last_voltage: if kind.capacitive() { extra[0] } else { 0.0 },
+            state: match kind {
+                Part::Battery => [extra[3] / 100.0, 0.0, 0.0, 0.0],
+                Part::Lamp => [300.0, 0.0, 0.0, 0.0],
+                Part::Noise => [branch_index as f64 + 1.0, 0.0, 0.0, 0.0],
+                _ => [0.0; 4],
+            },
+            last_current: if kind == Part::Inductor {
+                extra[0]
+            } else {
+                0.0
+            },
+        }
+    }
+
+    fn inherit_history(&mut self, old: &Self) {
+        self.last_current = old.last_current;
+        self.last_voltage = old.last_voltage;
+        self.sweep = old.sweep;
+        self.state = old.state;
+        if self.op_amp_drive.is_some() && old.op_amp_drive.is_none() {
+            self.state[0] = old.last_voltage;
+        }
+        if exact::held_switch(old.kind) {
+            self.closed = old.closed;
+            self.position = old.position;
+        }
+    }
+
     fn reverse_voltage_fault(&self) -> bool {
         self.kind == Part::PolarCapacitor && self.last_voltage < -self.extra[1]
     }
@@ -545,7 +749,7 @@ impl Branch {
             return voltage;
         }
         if self.kind == Part::Sweep {
-            return self.value * self.sweep_phase.sin();
+            return self.value * self.sweep.value();
         }
         if !self.kind.periodic() {
             return self.value;
@@ -567,30 +771,6 @@ impl Branch {
             self.extra[2] / 100.0,
             self.extra[3] * 1e-6 * self.frequency,
         )
-    }
-
-    fn advance_sweep(&mut self, dt: f64) {
-        let [start, end, duration, logarithmic, bidirectional] = self.extra;
-        self.sweep_phase = (self.sweep_phase + std::f64::consts::TAU * self.sweep_frequency * dt)
-            .rem_euclid(std::f64::consts::TAU);
-        if start >= end {
-            return;
-        }
-        let fraction = self.sweep_direction * dt / duration;
-        self.sweep_frequency = if logarithmic == 0.0 {
-            self.sweep_frequency + (end - start) * fraction
-        } else {
-            self.sweep_frequency * (end / start).powf(fraction)
-        };
-        if self.sweep_direction > 0.0 && self.sweep_frequency >= end {
-            if bidirectional != 0.0 {
-                self.sweep_direction = -1.0;
-            } else {
-                self.sweep_frequency = start;
-            }
-        } else if self.sweep_direction < 0.0 && self.sweep_frequency <= start {
-            self.sweep_direction = 1.0;
-        }
     }
 
     fn diode(&self, voltage: f64) -> (f64, f64) {
@@ -934,28 +1114,11 @@ impl Solver {
         let physical_count = next_index;
         let mut branches = Vec::with_capacity(components.len());
         for (index, component) in components.into_iter().enumerate() {
-            let Some(compounds::Primitive {
-                kind,
-                analog,
-                initial,
-                pins,
-                optical_transfer,
-            }) = component
-            else {
+            let Some(component) = component else {
                 branches.push(None);
                 continue;
             };
-            let extra = std::array::from_fn(|i| analog.extra(i));
-            let value = analog.value();
-            let dt = self.settings.step();
-            let integration = if self.settings.trapezoidal() {
-                2.0
-            } else {
-                1.0
-            };
-            let series_resistance = analog.series_resistance();
-            let mut terminals = [pins[0], pins[1]];
-            let mut controls = [None; 2];
+            let compounds::Primitive { kind, pins, .. } = component;
             if let Some(family) = kind.semiconductor_family() {
                 let model = circuit
                     .nodes
@@ -969,191 +1132,12 @@ impl Solver {
                         [pins[0], pins[1], pins[2]],
                     ));
             }
-            let op_amp = (kind == Part::ConfigurableOpAmp).then(|| analog.op_amp());
-            let op_amp_drive = op_amp.filter(|model| model.is_dynamic()).map(|_| {
-                let index = next_index;
-                next_index += 1;
-                index
-            });
-            let op_amp_rails = if op_amp.is_some() {
-                [pins[3], pins[4]]
-            } else {
-                [None; 2]
-            };
-            let mut secondary = None;
-            let mut internal = None;
-            let position = kind.mechanical().then_some(initial);
-            let closed = match kind {
-                Part::Spdt => initial < u64::from(analog.throw_count()),
-                Part::PushSwitch | Part::Switch => initial != 0,
-                _ => false,
-            };
-            let companion = match kind {
-                Part::Resistor => 1.0 / value,
-                part if part.capacitive() => integration * value * 1e-6 / dt,
-                Part::Inductor => dt / (integration * value),
-                Part::Photoresistor => 1.0 / ((10001.0 - value) * 10.0).round().max(1.0),
-                Part::Thermistor => {
-                    let [r25, r50, ..]: [f64; parts::EXTRA_FIELDS] = extra;
-                    let k25 = 298.15_f64.recip();
-                    let beta = (r25.ln() - r50.ln()) / (k25 - 323.15_f64.recip());
-                    (r25 * (beta * ((273.15 + value).recip() - k25)).exp())
-                        .round()
-                        .max(1.0)
-                        .recip()
-                }
-                Part::DifferentialProbe if value > 0.0 => value.recip(),
-                Part::Potentiometer => {
-                    let position = extra[0] / 100.0;
-                    terminals = [pins[0], pins[2]];
-                    secondary = Some(([pins[1], pins[2]], (value * (1.0 - position)).recip()));
-                    (value * position).recip()
-                }
-                Part::AnalogSwitch => {
-                    controls = [pins[2], None];
-                    0.0
-                }
-                Part::Vcvs | Part::Vccs | Part::Ccvs | Part::Cccs => {
-                    terminals = [pins[2], pins[3]];
-                    controls = [pins[0], pins[1]];
-                    0.0
-                }
-                part if part.transistor()
-                    || matches!(part, Part::ConfigurableBjt | Part::ConfigurableMosfet) =>
-                {
-                    terminals = [pins[1], pins[2]];
-                    controls = [pins[0], None];
-                    0.0
-                }
-                Part::OpAmp | Part::ConfigurableOpAmp | Part::Comparator => {
-                    terminals = [pins[2], None];
-                    controls = [pins[1], pins[0]];
-                    0.0
-                }
-                Part::Schmitt
-                | Part::InvertingSchmitt
-                | Part::DelayBuffer
-                | Part::TriStateBuffer => {
-                    terminals = [pins[1], None];
-                    controls = [pins[0], pins[2]];
-                    0.0
-                }
-                Part::CciiPlus | Part::CciiMinus => {
-                    terminals = [pins[0], None];
-                    controls = [pins[1], pins[2]];
-                    0.0
-                }
-                Part::AnalogSwitchSpdt => {
-                    controls = [pins[2], pins[3]];
-                    0.0
-                }
-                Part::Transformer | Part::Gyrator | Part::TransmissionLine => {
-                    controls = [pins[2], pins[3]];
-                    if kind == Part::TransmissionLine {
-                        value.recip()
-                    } else {
-                        0.0
-                    }
-                }
-                Part::TappedTransformer | Part::Relay => {
-                    controls = [pins[2], pins[3]];
-                    secondary = Some(([pins[3], pins[4]], 0.0));
-                    if kind == Part::Relay {
-                        (value / dt + extra[0]).recip()
-                    } else {
-                        0.0
-                    }
-                }
-                Part::Crystal => {
-                    models::crystal_conductance(value, extra, dt, self.settings.trapezoidal())
-                }
-                part if part.mechanical() => {
-                    if kind == Part::Spdt && closed {
-                        terminals[1] = pins[1 + initial as usize];
-                    }
-                    if closed && value > 0.0 {
-                        value.recip()
-                    } else {
-                        0.0
-                    }
-                }
-                part if part.junction() && part != Part::Varactor && series_resistance > 0.0 => {
-                    let pin = Some(next_index);
-                    next_index += 1;
-                    internal = Some(([pin, terminals[1]], series_resistance.recip()));
-                    terminals[1] = pin;
-                    0.0
-                }
-                _ => 0.0,
-            };
-            let sense_source = (matches!(kind, Part::Ccvs | Part::Cccs)
-                && controls[0] != controls[1])
-                .then(|| {
-                    let index = next_index;
-                    next_index += 1;
-                    index
-                });
-            let source = (kind.is_voltage_source()
-                || matches!(
-                    kind,
-                    Part::Vcvs
-                        | Part::OpAmp
-                        | Part::ConfigurableOpAmp
-                        | Part::Ccvs
-                        | Part::CciiPlus
-                        | Part::CciiMinus
-                        | Part::Schmitt
-                        | Part::InvertingSchmitt
-                        | Part::DelayBuffer
-                )
-                || (closed && value == 0.0 || kind == Part::Ammeter)
-                    && terminals[0] != terminals[1])
-                .then(|| {
-                    let index = next_index;
-                    next_index += 1;
-                    index
-                });
-            let dynamic_resistance = (kind.capacitive() || kind == Part::Inductor)
-                .then_some(series_resistance)
-                .unwrap_or(0.0);
-            let history_scale = 1.0 / (1.0 + companion * dynamic_resistance);
-            branches.push(Some(Branch {
-                kind,
-                terminals,
-                controls,
-                source,
-                sense_source,
-                optical_transfer,
-                op_amp,
-                op_amp_rails,
-                op_amp_drive,
-                step_model: kind.has_step_model(),
-                conductance: companion * history_scale,
-                secondary,
-                internal,
-                series_resistance: dynamic_resistance,
-                history_scale,
-                position,
-                closed,
-                value,
-                extra,
-                frequency: analog.frequency(),
-                sweep_phase: 0.0,
-                sweep_frequency: extra[0],
-                sweep_direction: 1.0,
-                last_voltage: if kind.capacitive() { extra[0] } else { 0.0 },
-                state: match kind {
-                    Part::Battery => [extra[3] / 100.0, 0.0, 0.0, 0.0],
-                    Part::Lamp => [300.0, 0.0, 0.0, 0.0],
-                    Part::Noise => [branches.len() as f64 + 1.0, 0.0, 0.0, 0.0],
-                    _ => [0.0; 4],
-                },
-                last_current: if kind == Part::Inductor {
-                    extra[0]
-                } else {
-                    0.0
-                },
-            }));
+            branches.push(Some(Branch::from_primitive(
+                component,
+                index,
+                self.settings,
+                &mut next_index,
+            )));
         }
         let size = next_index;
         if size > MAX_UNKNOWNS {
@@ -1326,19 +1310,7 @@ impl Solver {
         let mut next = Self::with_diode_reduction(circuit, self.settings, self.reduce_diode);
         for (old, new) in self.branches.iter().zip(&mut next.branches) {
             if let (Some(old), Some(new)) = (old, new) {
-                new.last_current = old.last_current;
-                new.last_voltage = old.last_voltage;
-                new.sweep_phase = old.sweep_phase;
-                new.sweep_frequency = old.sweep_frequency;
-                new.sweep_direction = old.sweep_direction;
-                new.state = old.state;
-                if new.op_amp_drive.is_some() && old.op_amp_drive.is_none() {
-                    new.state[0] = old.last_voltage;
-                }
-                if matches!(old.kind, Part::Fuse | Part::SparkGap | Part::Relay) {
-                    new.closed = old.closed;
-                    new.position = old.position;
-                }
+                new.inherit_history(old);
             }
         }
         for (old, new) in self.lines.iter().zip(&mut next.lines) {
@@ -1518,7 +1490,7 @@ impl Solver {
                 branch.advance_battery_charge(branch.last_current, time_step);
             }
             if branch.kind == Part::Sweep {
-                branch.advance_sweep(self.settings.step());
+                branch.sweep.advance(branch.extra, self.settings.step());
             }
         }
         for device in &mut self.semiconductor_devices {

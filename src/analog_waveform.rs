@@ -1,4 +1,49 @@
 use super::Part;
+use std::f64::consts::TAU;
+
+#[derive(Clone, Copy)]
+pub(super) struct Sweep {
+    phase: f64,
+    frequency: f64,
+    direction: f64,
+}
+
+impl Sweep {
+    pub(super) fn new(start: f64) -> Self {
+        Self {
+            phase: 0.0,
+            frequency: start,
+            direction: 1.0,
+        }
+    }
+
+    pub(super) fn value(self) -> f64 {
+        self.phase.sin()
+    }
+
+    pub(super) fn advance(&mut self, settings: [f64; 5], dt: f64) {
+        let [start, end, duration, logarithmic, bidirectional] = settings;
+        self.phase = (self.phase + TAU * self.frequency * dt).rem_euclid(TAU);
+        if start >= end {
+            return;
+        }
+        let fraction = self.direction * dt / duration;
+        self.frequency = if logarithmic == 0.0 {
+            self.frequency + (end - start) * fraction
+        } else {
+            self.frequency * (end / start).powf(fraction)
+        };
+        if self.direction > 0.0 && self.frequency >= end {
+            if bidirectional != 0.0 {
+                self.direction = -1.0;
+            } else {
+                self.frequency = start;
+            }
+        } else if self.direction < 0.0 && self.frequency <= start {
+            self.direction = 1.0;
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Piecewise {
