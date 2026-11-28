@@ -39,6 +39,7 @@ internal! {
     keycapture;
     keypad;
     matrix;
+    model_library;
     package;
     paint;
     peripherals;

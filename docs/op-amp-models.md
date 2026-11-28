@@ -53,6 +53,16 @@ Offer a **Datasheet reference** overlay when the source has a curve for the same
 
 The first reference overlay uses digitized points from the 25 °C curve in TI Figure 11 at ±15 V. The datasheet plots magnitudes on both axes, so the Inspector mirrors the reference curve for the two polarities. Previewing different rails hides the overlay. [TI current-limiting curves](https://www.ti.com/lit/ds/symlink/lm101a-n.pdf#page=6)
 
+## Model libraries
+
+Open **Model libraries…** from the analog component library or from a configurable component's Inspector. Create a library, copy a bundled preset, or use **Save component as preset** to start from the selected component's settings. Edit a preset's name, effects, and parameters in the library window. Apply a saved preset through **Model preset** in the Inspector.
+
+Logicraft bundles the factory presets in [op-amps.json](../model-libraries/op-amps.json) and [discrete.json](../model-libraries/discrete.json). User libraries are separate JSON files under `~/Library/Application Support/Logicraft/Model Libraries` on macOS, `%APPDATA%\Logicraft\Model Libraries` on Windows, and `$XDG_DATA_HOME/logicraft/Model Libraries` on Linux (default `~/.local/share`). Use **Import JSON** and **Export JSON** to share user libraries, and **Reload JSON** after editing the files on disk.
+
+Each library has `format` set to `logicraft-model-library`, `version` set to `1`, a `name`, and a `presets` array. A preset stores a positive `revision`, a stable numeric `id`, a `name`, a `family` (`opAmp`, `diode`, `bjt`, or `mosfet`), an array of `enabledEffects`, and a `parameters` object with case-sensitive names and numeric values in the Inspector units. `negative` is optional for PNP and P-channel models. IDs below 256 are reserved for bundled presets. Keep the ID stable and increase the revision when editing a preset externally.
+
+Each circuit saves its applied values and the preset's provenance. Library edits affect future applications of the preset. To update a component that uses an earlier revision, explicitly apply the current preset in the Inspector. Circuits with missing libraries still use their saved settings.
+
 ## Solver and file format
 
 - Store the enabled effects and effective values in a typed, optional configuration on the new analog kind. Record the source preset identifier and revision as provenance. A saved circuit must reproduce its settings after a preset revision and work offline. A missing or retired preset only removes the reset target or overlay when the effective values are present.

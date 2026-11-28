@@ -567,13 +567,14 @@ fn configurable_op_amp_native_round_trip_preserves_effective_settings() {
     // A future or retired preset reference keeps its effective settings.
     let mut document: Value = serde_json::from_str(&circuit.to_json()).unwrap();
     let model = document["components"][0]["opAmp"].as_object_mut().unwrap();
-    model.insert("source".into(), 65535.into());
+    model.insert("source".into(), 0xf012_3456u32.into());
     model.insert("revision".into(), 8.into());
     let retired = Circuit::from_json(&document.to_string()).unwrap();
     let retired = reread(&retired).nodes[0].analog.op_amp();
     assert_eq!(retired.source_preset(), None);
     assert_eq!(retired.value(Parameter::SourceLimit), 0.042);
     assert_eq!(retired.encoding().revision, 8);
+    assert_eq!(retired.encoding().source, 0xf012_3456);
 
     let mut malformed = document.clone();
     malformed["components"][0]["opAmp"]["dynamics"][2] = 0.into();
@@ -599,6 +600,7 @@ fn configurable_semiconductors_round_trip_settings_and_reject_incompatible_paylo
         let mut settings = Settings::new(family);
         settings.set_enabled(Effect::Capacitance, true);
         settings.set_negative(family != Family::Diode);
+        settings = settings.with_library_preset(0xf012_3456, 8);
         assert!(node.set_semiconductor_settings(settings).is_ok());
         circuit.nodes.push(node);
     }

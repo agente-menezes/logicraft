@@ -49,7 +49,7 @@ impl Family {
         }
     }
 
-    fn all_parameters(self) -> impl Iterator<Item = Parameter> {
+    pub(crate) fn all_parameters(self) -> impl Iterator<Item = Parameter> {
         // Encode the two later MOSFET parameters at the end of the payload,
         // even though the Inspector groups them with their original effects.
         self.base_parameters()
@@ -91,6 +91,7 @@ pub enum Preset {
     Irlz44n,
 }
 
+#[cfg(any(test, feature = "internals"))]
 impl Preset {
     pub fn label(self) -> &'static str {
         match self {
@@ -119,7 +120,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    fn mask(self) -> u16 {
+    pub(crate) fn mask(self) -> u16 {
         1 << self as u8
     }
 
@@ -231,7 +232,7 @@ pub struct Settings {
     family: Family,
     values: [u64; PARAMETER_CAPACITY],
     effects: u16,
-    source: u8,
+    source: u32,
     revision: u16,
     custom: bool,
     negative: bool,
@@ -239,7 +240,7 @@ pub struct Settings {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Encoding {
-    pub source: u8,
+    pub source: u32,
     pub revision: u16,
     pub effects: u16,
     pub custom: bool,
@@ -256,11 +257,20 @@ impl Settings {
         if !family.presets().contains(&preset) {
             return None;
         }
+        let crate::model_library::Model::Semiconductor(model) =
+            crate::model_library::builtin(family.into(), preset as u32)
+        else {
+            unreachable!()
+        };
+        Some(model)
+    }
+
+    fn blank(family: Family) -> Self {
         let mut settings = Self {
             family,
             values: [0; PARAMETER_CAPACITY],
             effects: 0,
-            source: preset as u8,
+            source: 0,
             revision: 1,
             custom: false,
             negative: false,
@@ -268,79 +278,22 @@ impl Settings {
         for (slot, parameter) in settings.values.iter_mut().zip(family.all_parameters()) {
             *slot = parameter.default_value().to_bits();
         }
-        use Effect::*;
-        use Parameter::*;
-        if family == Family::Bjt {
-            settings.set_value(SaturationCurrent, 1e-13).unwrap();
-        }
-        if family == Family::Mosfet {
-            settings.set_enabled(BodyDiode, true);
-        }
-        let (effects, edits): (&[Effect], &[(Parameter, f64)]) = match preset {
-            Preset::Generic => (&[], &[]),
-            Preset::N4148 => (
-                &[
-                    SeriesResistance,
-                    Breakdown,
-                    Capacitance,
-                    Storage,
-                    Temperature,
-                    ReverseLeakage,
-                ],
-                &[
-                    (SaturationCurrent, 5.35e-9),
-                    (Ideality, 1.936),
-                    (Resistance, 0.345),
-                    (BreakdownVoltage, 100.0),
-                    (BreakdownCurrent, 100e-6),
-                    (TemperatureActivation, 1.0),
-                    (ReverseLeakageAt20, 4.15e-9),
-                    (TransitTime, 4e-9),
-                ],
-            ),
-            Preset::Zener5V6 => (&[Breakdown], &[]),
-            Preset::N3904 => (
-                &[GainRollOff, Capacitance, Storage, Temperature],
-                &[
-                    (SaturationCurrent, 6.7e-15),
-                    (ForwardGain, 232.0),
-                    (ReverseGain, 4.0),
-                    (LowGainKnee, 0.3e-6),
-                    (HighGainKnee, 0.205),
-                    (GainTempco, 0.0063),
-                    (BaseEmitterCapacitance, 4.7e-12),
-                    (BaseCollectorCapacitance, 3.5e-12),
-                    (TransitTime, 350e-12),
-                    (ReverseTransitTime, 55e-9),
-                ],
-            ),
-            Preset::Irlz44n => (
-                &[FittedChannel, Capacitance, BodyRecovery, Temperature],
-                &[
-                    (ChannelCoefficient, 48.12),
-                    (Threshold, 2.0),
-                    (VelocityFactor, 0.4115),
-                    (DrainResistance, 0.0173),
-                    (GateSourceCapacitance, 4.98e-9),
-                    (GateSourceOffCapacitance, 1.39e-9),
-                    (GateDrainCapacitance, 0.973e-9),
-                    (MillerVoltage, 2.82),
-                    (SaturationCurrent, 10.7e-6),
-                    (Ideality, 2.22),
-                    (BodyResistance, 0.00661),
-                    (ResistanceTempco, 0.008),
-                    (TransitTime, 65e-9),
-                ],
-            ),
-        };
-        for &(parameter, value) in edits {
-            settings.set_value(parameter, value).unwrap();
-        }
-        for &effect in effects {
-            settings.set_enabled(effect, true);
-        }
-        settings.custom = false;
-        Some(settings)
+        settings
+    }
+
+    pub(crate) fn library_id(self) -> u32 {
+        self.source
+    }
+
+    pub(crate) fn library_revision(self) -> u16 {
+        self.revision
+    }
+
+    pub(crate) fn with_library_preset(mut self, id: u32, revision: u16) -> Self {
+        self.source = id;
+        self.revision = revision;
+        self.custom = false;
+        self
     }
 
     pub fn family(self) -> Family {
@@ -352,14 +305,16 @@ impl Settings {
             .presets()
             .iter()
             .copied()
-            .find(|preset| *preset as u8 == self.source)
+            .find(|preset| *preset as u32 == self.source)
     }
 
+    #[cfg(any(test, feature = "internals"))]
     pub fn preset(self) -> Option<Preset> {
         self.source_preset()
             .filter(|&preset| !self.custom && Self::from_preset(self.family, preset) == Some(self))
     }
 
+    #[cfg(any(test, feature = "internals"))]
     pub fn reset_preset(&mut self) -> bool {
         if let Some(settings) = self
             .source_preset()
@@ -475,7 +430,7 @@ impl Settings {
         {
             return None;
         }
-        let mut settings = Self::new(family);
+        let mut settings = Self::blank(family);
         let previous_mosfet = family == Family::Mosfet && encoding.values.len() == legacy_count;
         for (parameter, value) in family.all_parameters().zip(encoding.values) {
             settings.set_value(parameter, value).ok()?;

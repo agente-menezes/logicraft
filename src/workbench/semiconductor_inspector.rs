@@ -1,33 +1,9 @@
 use super::*;
 use crate::analog::semiconductor::preview::{Curve, Plot, Reference};
-use crate::analog::semiconductor::{Effect, Family, Parameter, Preset, Settings};
+use crate::analog::semiconductor::{Effect, Family, Parameter, Settings};
 
-pub(super) fn properties(ui: &mut Ui, settings: &mut Settings) {
+pub(super) fn base_fields(ui: &mut Ui, settings: &mut Settings) {
     let family = settings.family();
-    ui.label(RichText::new("Model preset").size(12.5).color(MUTED));
-    egui::ComboBox::from_id_salt("semiconductor preset")
-        .width((ui.available_width() - 8.0).max(1.0))
-        .selected_text(settings.preset().map_or("Custom", Preset::label))
-        .show_ui(ui, |ui| {
-            for &preset in family.presets() {
-                if ui
-                    .selectable_label(settings.preset() == Some(preset), preset.label())
-                    .clicked()
-                {
-                    *settings = Settings::from_preset(family, preset).unwrap();
-                }
-            }
-        });
-    if settings.preset().is_none()
-        && let Some(preset) = settings.source_preset()
-    {
-        if ui
-            .small_button(format!("Reset to {}", preset.label()))
-            .clicked()
-        {
-            settings.reset_preset();
-        }
-    }
     if family != Family::Diode {
         let labels = if family == Family::Bjt {
             ["NPN", "PNP"]
@@ -47,6 +23,10 @@ pub(super) fn properties(ui: &mut Ui, settings: &mut Settings) {
         settings.set_negative(negative);
     }
     parameter_group(ui, settings, family.base_parameters());
+}
+
+pub(super) fn effects(ui: &mut Ui, settings: &mut Settings) {
+    let family = settings.family();
     let any_enabled = family
         .effects()
         .iter()

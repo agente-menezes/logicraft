@@ -2,7 +2,10 @@ use super::*;
 use crate::analog::{
     Integration, MAX_SWITCH_THROWS, Sample, Settings, TRACE_CHANNELS, TraceChannel, TraceTarget,
 };
+use crate::model_library::Model;
 use crate::ui::{inspector_card, inspector_row, quantity_drag};
+#[path = "model_libraries.rs"]
+pub(super) mod model_libraries;
 #[path = "op_amp_inspector.rs"]
 mod op_amp_inspector;
 #[path = "semiconductor_inspector.rs"]
@@ -430,18 +433,36 @@ impl Workbench {
 
         if part == AnalogPart::ConfigurableOpAmp {
             let original = draft.analog.op_amp();
-            let mut settings = original;
-            ui.push_id(index, |ui| op_amp_inspector::properties(ui, &mut settings));
+            let settings = ui
+                .push_id(index, |ui| {
+                    let Model::OpAmp(mut settings) =
+                        self.model_libraries.controls(ui, Model::OpAmp(original))
+                    else {
+                        unreachable!()
+                    };
+                    op_amp_inspector::effects(ui, &mut settings);
+                    settings
+                })
+                .inner;
             if settings != original {
                 draft.analog.set_op_amp(settings);
             }
         }
 
         if let Some(original) = draft.semiconductor_settings() {
-            let mut settings = original;
-            ui.push_id(index, |ui| {
-                semiconductor_inspector::properties(ui, &mut settings)
-            });
+            let settings = ui
+                .push_id(index, |ui| {
+                    let Model::Semiconductor(mut settings) = self
+                        .model_libraries
+                        .controls(ui, Model::Semiconductor(original))
+                    else {
+                        unreachable!()
+                    };
+                    semiconductor_inspector::base_fields(ui, &mut settings);
+                    semiconductor_inspector::effects(ui, &mut settings);
+                    settings
+                })
+                .inner;
             if settings != original
                 && let Err(message) = draft.set_semiconductor_settings(settings)
             {

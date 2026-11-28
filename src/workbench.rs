@@ -710,6 +710,7 @@ pub struct Workbench {
     chip_editor: Option<ChipEditor>,
     allow_close: bool,
     clocks_open: bool,
+    model_libraries: analog_ui::model_libraries::Panel,
     shot: Option<Snapshot>,
 }
 
@@ -822,6 +823,7 @@ impl Workbench {
             chip_editor: None,
             allow_close: false,
             clocks_open: false,
+            model_libraries: analog_ui::model_libraries::Panel::default(),
             shot: screenshot.map(|path| Snapshot {
                 path,
                 frames: 0,
@@ -2057,6 +2059,7 @@ impl eframe::App for Workbench {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.draw(ui);
+        self.model_libraries.show(ui.ctx());
         self.capture_frame(ui.ctx(), frame);
     }
 }
@@ -2956,6 +2959,9 @@ impl Workbench {
             });
         });
         ui.add_space(3.0);
+        if analog && ui.small_button("Model libraries…").clicked() {
+            self.model_libraries.open();
+        }
         if !analog {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;

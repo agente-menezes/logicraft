@@ -1,7 +1,7 @@
 use super::*;
 use crate::analog::op_amp::{
-    Effect, FrequencyConditions, OpAmpSettings, Parameter, Preset, Region, SwingConditions,
-    SwingStatus, maximum_undistorted_swing, output_swing,
+    Effect, FrequencyConditions, OpAmpSettings, Parameter, Region, SwingConditions, SwingStatus,
+    maximum_undistorted_swing, output_swing,
 };
 
 // TI SNOSBS0D Figure 11, 25 °C, ±15 V. Digitized magnitude pairs in mA and V.
@@ -20,48 +20,14 @@ const LM101A_SWING_REFERENCE: [(f64, f64); 12] = [
     (26.39, 0.5),
 ];
 
-pub(super) fn properties(ui: &mut Ui, settings: &mut OpAmpSettings) {
-    inspector_row(ui, "Model preset", |ui| {
-        // Keep the field aligned with the other inputs and anchor its menu to the left edge.
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            egui::ComboBox::from_id_salt("model preset")
-                .width(ui.available_width())
-                .wrap_mode(egui::TextWrapMode::Truncate)
-                .selected_text(settings.preset().map_or("Custom", Preset::label))
-                .show_ui(ui, |ui| {
-                    for preset in Preset::ALL {
-                        let selected = settings.preset() == Some(preset);
-                        if ui.selectable_label(selected, preset.label()).clicked() {
-                            *settings = OpAmpSettings::from_preset(preset);
-                        }
-                    }
-                });
-        });
-    });
-    let reset = settings
-        .source_preset()
-        .filter(|_| settings.preset().is_none());
-    let any_enabled = Effect::ALL.iter().any(|&effect| settings.enabled(effect));
-    if reset.is_some() || any_enabled {
-        ui.horizontal_wrapped(|ui| {
-            if let Some(preset) = reset {
-                if ui
-                    .small_button("Reset preset")
-                    .on_hover_text(format!("Reset to {}", preset.label()))
-                    .clicked()
-                {
-                    settings.reset_preset();
-                }
-            }
-            if any_enabled
-                && ui
-                    .small_button("Disable all")
-                    .on_hover_text("Disable all effects")
-                    .clicked()
-            {
-                settings.disable_all();
-            }
-        });
+pub(super) fn effects(ui: &mut Ui, settings: &mut OpAmpSettings) {
+    if Effect::ALL.iter().any(|&effect| settings.enabled(effect))
+        && ui
+            .small_button("Disable all")
+            .on_hover_text("Disable all effects")
+            .clicked()
+    {
+        settings.disable_all();
     }
     ui.add_space(3.0);
     for effect in Effect::ALL {

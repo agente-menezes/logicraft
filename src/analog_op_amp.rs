@@ -5,12 +5,15 @@ use std::{f64::consts::TAU, ops::RangeInclusive};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Preset {
     Ideal,
+    #[cfg(any(test, feature = "internals"))]
     Generic,
 }
 
 impl Preset {
+    #[cfg(any(test, feature = "internals"))]
     pub const ALL: [Self; 2] = [Self::Ideal, Self::Generic];
 
+    #[cfg(any(test, feature = "internals"))]
     pub fn label(self) -> &'static str {
         match self {
             Self::Ideal => "Ideal",
@@ -18,14 +21,16 @@ impl Preset {
         }
     }
 
-    fn id(self) -> u16 {
+    fn id(self) -> u32 {
         match self {
             Self::Ideal => 1,
+            #[cfg(any(test, feature = "internals"))]
             Self::Generic => 2,
         }
     }
 
-    fn from_id(id: u16) -> Option<Self> {
+    #[cfg(any(test, feature = "internals"))]
+    fn from_id(id: u32) -> Option<Self> {
         Self::ALL.into_iter().find(|preset| preset.id() == id)
     }
 }
@@ -149,14 +154,14 @@ impl Parameter {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OpAmpSettings {
     values: [u64; 10],
-    source_id: u16,
+    source_id: u32,
     revision: u16,
     effects: u8,
     custom: bool,
 }
 
 pub(crate) struct Encoding {
-    pub source: u16,
+    pub source: u32,
     pub revision: u16,
     pub effects: u8,
     pub custom: bool,
@@ -176,32 +181,36 @@ impl Default for OpAmpSettings {
 
 impl OpAmpSettings {
     pub fn from_preset(preset: Preset) -> Self {
-        Self {
-            values: [
-                100_000.0_f64,
-                1.5,
-                1.5,
-                0.025,
-                0.025,
-                DEFAULT_COMMON_MODE_HEADROOM[0],
-                DEFAULT_COMMON_MODE_HEADROOM[1],
-                DEFAULT_DYNAMICS[0],
-                DEFAULT_DYNAMICS[1],
-                DEFAULT_DYNAMICS[2],
-            ]
-            .map(f64::to_bits),
-            source_id: preset.id(),
-            revision: 1,
-            effects: if preset == Preset::Ideal { 0 } else { 7 },
-            custom: false,
-        }
+        let crate::model_library::Model::OpAmp(model) =
+            crate::model_library::builtin(crate::model_library::Family::OpAmp, preset.id())
+        else {
+            unreachable!()
+        };
+        model
     }
 
+    pub(crate) fn library_id(self) -> u32 {
+        self.source_id
+    }
+
+    pub(crate) fn library_revision(self) -> u16 {
+        self.revision
+    }
+
+    pub(crate) fn with_library_preset(mut self, id: u32, revision: u16) -> Self {
+        self.source_id = id;
+        self.revision = revision;
+        self.custom = false;
+        self
+    }
+
+    #[cfg(any(test, feature = "internals"))]
     pub fn preset(&self) -> Option<Preset> {
         let preset = self.source_preset()?;
         (!self.custom && *self == Self::from_preset(preset)).then_some(preset)
     }
 
+    #[cfg(any(test, feature = "internals"))]
     pub fn source_preset(&self) -> Option<Preset> {
         Preset::from_id(self.source_id)
     }
@@ -224,6 +233,7 @@ impl OpAmpSettings {
         }
     }
 
+    #[cfg(any(test, feature = "internals"))]
     pub fn reset_preset(&mut self) -> bool {
         if let Some(preset) = self.source_preset() {
             *self = Self::from_preset(preset);

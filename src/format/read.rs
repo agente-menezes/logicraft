@@ -128,7 +128,7 @@ fn read_semiconductor(
     }
     let source = model
         .unsigned("source")?
-        .and_then(|value| u8::try_from(value).ok());
+        .and_then(|value| u32::try_from(value).ok());
     let revision = model
         .unsigned("revision")?
         .and_then(|value| u16::try_from(value).ok());
@@ -407,7 +407,9 @@ impl Scope<'_> {
                 if read_u16(&mut model, "version")? != Some(1) {
                     return model.fail("version", "1 for a configurable op-amp model");
                 }
-                let source = read_u16(&mut model, "source")?;
+                let source = model
+                    .unsigned("source")?
+                    .and_then(|value| u32::try_from(value).ok());
                 let revision = read_u16(&mut model, "revision")?;
                 let effects =
                     read_u16(&mut model, "effects")?.and_then(|value| u8::try_from(value).ok());
