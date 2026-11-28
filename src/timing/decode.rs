@@ -1,5 +1,5 @@
 use super::{Capture, DigitalAxis, waveform_rect};
-use crate::{analog::format_quantity, paint, runtime::SimulationFrame};
+use crate::{analog::format_quantity, circuit::Signal, paint, runtime::SimulationFrame};
 use eframe::egui::{self, Align2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::sync::{Arc, Weak};
 
@@ -162,7 +162,11 @@ impl Cache {
 }
 
 fn bit(frame: &SimulationFrame, index: usize, column: usize) -> Option<bool> {
-    frame.trace.get(index)?.get(column)?.logic_level()
+    level(frame.trace.get(index)?, column)
+}
+
+fn level(row: &[Signal], column: usize) -> Option<bool> {
+    row.get(column)?.logic_level()
 }
 
 fn uart(frame: &SimulationFrame, config: Decoder) -> Vec<Event> {
@@ -221,13 +225,12 @@ fn i2c(frame: &SimulationFrame, config: Decoder) -> Vec<Event> {
     let mut first = 0;
     let mut address = true;
     let mut active = false;
-    for index in 1..frame.trace.len() {
-        let (Some(clock_before), Some(clock), Some(data_before), Some(data)) = (
-            bit(frame, index - 1, config.clock),
-            bit(frame, index, config.clock),
-            bit(frame, index - 1, config.data),
-            bit(frame, index, config.data),
-        ) else {
+    let mut previous = (None, None);
+    for (index, row) in frame.trace.range(0..frame.trace.len()).enumerate() {
+        let current = (level(row, config.clock), level(row, config.data));
+        let before = std::mem::replace(&mut previous, current);
+        let ((Some(clock_before), Some(data_before)), (Some(clock), Some(data))) = (before, current)
+        else {
             active = false;
             continue;
         };
@@ -287,22 +290,20 @@ fn spi(frame: &SimulationFrame, config: Decoder) -> Vec<Event> {
     let mut bits = 0;
     let mut first = 0;
     let mut word = 0u8;
-    for index in 1..frame.trace.len() {
-        let clock = bit(frame, index, config.clock);
-        let previous = bit(frame, index - 1, config.clock);
-        if clock.is_none()
-            || previous.is_none()
-            || config.select.is_some_and(|select| {
-                bit(frame, index, select) != Some(false)
-                    || bit(frame, index - 1, select) != Some(false)
-            })
-        {
+    let mut previous = (None, false);
+    for (index, row) in frame.trace.range(0..frame.trace.len()).enumerate() {
+        let clock = level(row, config.clock);
+        let selected = config
+            .select
+            .is_none_or(|select| level(row, select) == Some(false));
+        let (clock_before, selected_before) = std::mem::replace(&mut previous, (clock, selected));
+        if clock.is_none() || clock_before.is_none() || !selected || !selected_before {
             bits = 0;
             word = 0;
             continue;
         }
-        if previous == Some(config.falling) && clock == Some(!config.falling) {
-            let Some(data) = bit(frame, index, config.data) else {
+        if clock_before == Some(config.falling) && clock == Some(!config.falling) {
+            let Some(data) = level(row, config.data) else {
                 bits = 0;
                 word = 0;
                 continue;
@@ -450,7 +451,6 @@ pub(super) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::circuit::Signal;
 
     fn push(frame: &mut SimulationFrame, time: f64, bits: &[bool]) {
         frame.trace_times.push(time);

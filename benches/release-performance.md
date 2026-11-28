@@ -22,6 +22,21 @@ assertions. Times are per simulator update.
 | Wide logic | 2.411 µs | 2.470 µs | 2.387 µs |
 | Deep dense inverter chains | 2.197 µs | 1.499 µs | 1.458 µs |
 
+## I²C and SPI decode follow-up
+
+The decoders now carry forward the previous levels and read each capture row
+once. A standalone benchmark on packed 2,048-row captures used eight
+alternating pairs and compared against the preceding decoder implementation.
+It also checked that event ranges, labels, and error flags matched across
+32 input variations for each case.
+
+| Decode fixture | Before | Optimized | Time change |
+| --- | ---: | ---: | ---: |
+| I²C, clock active | 10.03 µs | 5.69 µs | −43.3% |
+| I²C, clock idle | 15.58 µs | 10.48 µs | −32.8% |
+| SPI, clock active | 8.03 µs | 6.60 µs | −17.8% |
+| SPI, clock idle | 5.15 µs | 4.23 µs | −17.9% |
+
 ## Fifth profile-guided checkpoint
 
 The five-milestone revision is `0d6c159be9cc`. The optimized revision is
