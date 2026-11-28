@@ -59,6 +59,7 @@ pub(super) fn storage_branches(branches: &[Option<Branch>]) -> Option<Vec<usize>
         } else if !linear_algebraic(branch)
             && !held_voltage(branch)
             && !held_switch(branch.kind)
+            && !controlled_switch(branch.kind)
             && !held_resistance(branch.kind)
             && !matches!(
                 branch.kind,
@@ -74,6 +75,10 @@ pub(super) fn storage_branches(branches: &[Option<Branch>]) -> Option<Vec<usize>
 
 pub(super) fn held_switch(kind: Part) -> bool {
     matches!(kind, Part::Fuse | Part::SparkGap | Part::Relay)
+}
+
+pub(super) fn controlled_switch(kind: Part) -> bool {
+    matches!(kind, Part::AnalogSwitch | Part::AnalogSwitchSpdt)
 }
 
 pub(super) fn held_resistance(kind: Part) -> bool {
@@ -161,7 +166,8 @@ impl Plan {
 pub(super) struct SwitchedPlan {
     matrix: Matrix,
     storage: Vec<usize>,
-    devices: Vec<usize>,
+    devices: Vec<RegionDevice>,
+    sampled_controls: bool,
     regions: VecDeque<RegionPlan>,
 }
 
@@ -170,12 +176,79 @@ struct RegionPlan {
     plan: Option<Plan>,
 }
 
+struct RegionDevice {
+    index: usize,
+    control: Option<SwitchControl>,
+}
+
+enum SwitchControl {
+    Ground,
+    Source { index: usize, sign: f64 },
+}
+
+impl SwitchControl {
+    fn new(pin: Option<usize>, branches: &[Option<Branch>]) -> Option<Self> {
+        let Some(pin) = pin else {
+            return Some(Self::Ground);
+        };
+        let node = Some(pin);
+        branches.iter().enumerate().find_map(|(index, source)| {
+            let source = source.as_ref()?;
+            if !source.kind.is_voltage_source() || source.kind == Part::Battery {
+                return None;
+            }
+            source.source?;
+            let sign = if source.terminals == [node, None] {
+                1.0
+            } else if source.terminals == [None, node] {
+                -1.0
+            } else {
+                return None;
+            };
+            Some(Self::Source { index, sign })
+        })
+    }
+
+    fn sample(&self, branches: &[Option<Branch>], time: f64) -> f64 {
+        match *self {
+            Self::Ground => 0.0,
+            Self::Source { index, sign } => {
+                sign * branches[index].as_ref().unwrap().source_voltage(time)
+            }
+        }
+    }
+}
+
 impl SwitchedPlan {
-    pub(super) fn new(matrix: &Matrix, storage: &[usize], devices: Vec<usize>) -> Option<Self> {
-        (devices.len() <= u128::BITS as usize / 2).then(|| Self {
+    pub(super) fn new(
+        matrix: &Matrix,
+        storage: &[usize],
+        branches: &[Option<Branch>],
+        devices: Vec<usize>,
+    ) -> Option<Self> {
+        if devices.len() > u128::BITS as usize / 2 {
+            return None;
+        }
+        let devices: Vec<_> = devices
+            .into_iter()
+            .map(|index| {
+                let branch = branches[index].as_ref()?;
+                let control = match branch.kind {
+                    Part::AnalogSwitch => Some(SwitchControl::new(branch.controls[0], branches)?),
+                    Part::AnalogSwitchSpdt => {
+                        Some(SwitchControl::new(branch.controls[1], branches)?)
+                    }
+                    _ => None,
+                };
+                Some(RegionDevice { index, control })
+            })
+            .collect::<Option<_>>()?;
+        let sampled_controls = devices.iter().any(|device| device.control.is_some());
+        Some(Self {
             matrix: matrix.clone(),
             storage: storage.to_vec(),
             devices,
+            sampled_controls,
             regions: VecDeque::with_capacity(4),
         })
     }
@@ -189,13 +262,19 @@ impl SwitchedPlan {
         settings: Settings,
     ) -> Option<f64> {
         let mut pattern = 0;
-        for (slot, &index) in self.devices.iter().enumerate() {
-            let branch = branches[index].as_mut().unwrap();
-            branch.prepare_model(settings);
-            let region = if branch.kind == Part::Relay {
-                branch.position.unwrap_or(0)
+        for (slot, device) in self.devices.iter().enumerate() {
+            let region = if let Some(control) = &device.control {
+                let voltage = control.sample(branches, time);
+                let branch = branches[device.index].as_ref().unwrap();
+                u64::from(branch.switch_selected(voltage))
             } else {
-                u64::from(branch.closed)
+                let branch = branches[device.index].as_mut().unwrap();
+                branch.prepare_model(settings);
+                if branch.kind == Part::Relay {
+                    branch.position.unwrap_or(0)
+                } else {
+                    u64::from(branch.closed)
+                }
             };
             pattern |= u128::from(region) << (2 * slot);
         }
@@ -219,12 +298,17 @@ impl SwitchedPlan {
                     self.regions.pop_back();
                 }
                 let mut matrix = self.matrix.clone();
-                for &index in &self.devices {
-                    let branch = branches[index].as_ref().unwrap();
-                    if branch.kind == Part::Relay {
-                        branch.stamp_relay_contacts(&mut matrix);
-                    } else {
-                        matrix.conductance(branch.terminals, branch.conductance);
+                for (slot, device) in self.devices.iter().enumerate() {
+                    let branch = branches[device.index].as_ref().unwrap();
+                    let selected = (pattern >> (2 * slot)) & 1 != 0;
+                    match branch.kind {
+                        Part::Relay => branch.stamp_relay_contacts(&mut matrix),
+                        Part::AnalogSwitch => matrix
+                            .conductance(branch.terminals, branch.switch_conductance_for(selected)),
+                        Part::AnalogSwitchSpdt => {
+                            branch.stamp_spdt(&mut matrix, branch.spdt_conductances_for(selected));
+                        }
+                        _ => matrix.conductance(branch.terminals, branch.conductance),
                     }
                 }
                 RegionPlan {
@@ -243,7 +327,18 @@ impl SwitchedPlan {
         if step.is_none() {
             region.plan = None;
         }
-        step
+        let end = step?;
+        if self.sampled_controls {
+            for (slot, device) in self.devices.iter().enumerate() {
+                if device.control.is_some() {
+                    branches[device.index].as_mut().unwrap().state[0] =
+                        ((pattern >> (2 * slot)) & 1) as f64;
+                }
+            }
+            Some(time + settings.step())
+        } else {
+            Some(end)
+        }
     }
 }
 

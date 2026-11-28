@@ -1429,7 +1429,7 @@ fn analog_relay_workloads() {
     }
 }
 
-fn analog_protection_workloads() {
+fn analog_protection_workloads(controlled: bool) {
     use analog::{Integration, Part, Solver};
 
     print_columns();
@@ -1446,15 +1446,35 @@ fn analog_protection_workloads() {
                 .set_value(Part::Resistor, 1000.0 / f64::from(stages));
             circuit.nodes.push(resistor);
         }
-        let mut gap = make(Part::SparkGap, stages);
-        gap.analog.set_value(Part::SparkGap, 1.0);
-        gap.analog.set_extra(Part::SparkGap, 0, 100.0);
-        gap.analog.set_extra(Part::SparkGap, 2, 0.01);
+        let frequency = 19_000.0;
+        let switch = if controlled {
+            let mut gate = Node::new(
+                Kind::Analog(Part::SquareRail),
+                Point(stages * 80 + 40, 40),
+                "",
+            );
+            gate.analog.set_frequency(frequency);
+            gate.analog.set_value(Part::SquareRail, 2.5);
+            gate.analog.set_extra(Part::SquareRail, 0, 2.5);
+            circuit.nodes.push(gate);
+            let mut switch = make(Part::AnalogSwitch, stages);
+            switch.analog.set_value(Part::AnalogSwitch, 100.0);
+            switch.analog.set_extra(Part::AnalogSwitch, 0, 1e9);
+            switch.analog.set_extra(Part::AnalogSwitch, 3, 0.0);
+            switch
+        } else {
+            let mut gap = make(Part::SparkGap, stages);
+            gap.analog.set_value(Part::SparkGap, 1.0);
+            gap.analog.set_extra(Part::SparkGap, 0, 100.0);
+            gap.analog.set_extra(Part::SparkGap, 2, 0.01);
+            gap
+        };
+        let device = circuit.nodes.len();
         let mut capacitor = make(Part::Capacitor, stages);
         capacitor.analog.set_value(Part::Capacitor, 0.005);
         circuit
             .nodes
-            .extend([gap, capacitor, make(Part::Ground, stages + 1)]);
+            .extend([switch, capacitor, make(Part::Ground, stages + 1)]);
         for (integration, suffix) in [
             (Integration::Trapezoidal, "trap"),
             (Integration::BackwardEuler, "be"),
@@ -1463,14 +1483,26 @@ fn analog_protection_workloads() {
             let mut settings = circuit.analog.unwrap();
             settings.integration = integration;
             let setup = || Solver::new(black_box(&circuit), settings);
-            let name = format!("spark-gap-{stages}-{suffix}");
+            let family = if controlled {
+                "controlled-switch"
+            } else {
+                "spark-gap"
+            };
+            let name = format!("{family}-{stages}-{suffix}");
             let mut solver = setup();
             let mut voltage_error = 0.0_f64;
             let mut reference: f64 = 0.0;
             let mut current: f64 = 0.0;
             let mut closed = false;
+            let mut time = 0.0;
+            let mut current_error = 0.0_f64;
             for _ in 0..64 {
-                closed = reference.abs() > 1.0 || (closed && current.abs() >= 0.01);
+                closed = if controlled {
+                    (frequency * time).rem_euclid(1.0) <= 0.5
+                } else {
+                    reference.abs() > 1.0 || (closed && current.abs() >= 0.01)
+                };
+                time += settings.step();
                 let g = if closed { 0.01 } else { 1e-9 };
                 let target = 0.005 / (0.001 + g);
                 reference =
@@ -1484,11 +1516,24 @@ fn analog_protection_workloads() {
                 let sample = solver.sample_with_flow(false);
                 let terminal = sample.voltage(Point(stages * 80, 0)).unwrap();
                 voltage_error = voltage_error.max((terminal - reference).abs());
+                if controlled {
+                    current_error =
+                        current_error.max((sample.currents[device].unwrap() - current).abs());
+                }
             }
             if integration == Integration::ExactRcRl {
-                assert!(voltage_error <= 1e-10, "{name}: {voltage_error} V");
+                assert!(
+                    voltage_error <= 1e-10 && current_error <= 1e-12,
+                    "{name}: {voltage_error} V, {current_error} A"
+                );
             }
-            println!("{name} validation: max gap-voltage error {voltage_error:.3e} V");
+            if controlled {
+                println!(
+                    "{name} validation: max error {voltage_error:.3e} V, {current_error:.3e} A"
+                );
+            } else {
+                println!("{name} validation: max gap-voltage error {voltage_error:.3e} V");
+            }
             measure(&name, circuit.nodes.len(), setup, |solver| {
                 for _ in 0..1024 {
                     assert!(
@@ -2042,7 +2087,11 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-protection") {
-        analog_protection_workloads();
+        analog_protection_workloads(false);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-controlled-switch") {
+        analog_protection_workloads(true);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-relay") {

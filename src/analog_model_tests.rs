@@ -1966,6 +1966,98 @@ fn hybrid_protection_fallback_updates_fuse_heat_only_once() {
 }
 
 #[test]
+fn hybrid_voltage_controlled_switches_integrate_sampled_contacts_and_report_pin_currents() {
+    let control = Point(220, 0);
+    let alternate = Point(320, 0);
+    let frequency = 19_000.0;
+    for kind in [Part::AnalogSwitch, Part::AnalogSwitchSpdt] {
+        for inverted in [false, true] {
+            let mut gate = valued(Part::SquareVoltage, &[GND, control], 2.5);
+            gate.analog.set_extra(Part::SquareVoltage, 0, 2.5);
+            gate.analog.set_frequency(frequency);
+            let pins = if kind == Part::AnalogSwitch {
+                vec![INPUT, OUTPUT, control]
+            } else {
+                vec![OUTPUT, INPUT, alternate, control]
+            };
+            let mut switch = valued(kind, &pins, 100.0);
+            switch.analog.set_extra(kind, 0, 1000.0);
+            switch.analog.set_extra(kind, 1, -2.5);
+            switch.analog.set_extra(kind, 2, f64::from(inverted));
+            switch.analog.set_extra(kind, 3, 0.0);
+            let mut circuit = circuit(vec![
+                gate,
+                rail(INPUT, 5.0),
+                rail(alternate, 1.0),
+                switch,
+                valued(Part::Resistor, &[OUTPUT, GND], 200.0),
+                valued(Part::Capacitor, &[OUTPUT, GND], 0.035),
+            ]);
+            circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+            let mut solver = solve(&circuit);
+            assert!(solver.exact_switched.is_some());
+            let dt = solver.settings.step();
+            let mut voltage = 0.0;
+            let mut time = 0.0;
+            let mut crossed_edge = false;
+            let selected = |time: f64| ((frequency * time).rem_euclid(1.0) > 0.5) ^ inverted;
+            for _ in 0..128 {
+                let first = selected(time);
+                let g1 = if first { 0.01 } else { 0.001 };
+                let g2 = if kind == Part::AnalogSwitchSpdt {
+                    if first { 0.001 } else { 0.01 }
+                } else {
+                    0.0
+                };
+                let total = g1 + g2 + 0.005;
+                let target = (5.0 * g1 + g2) / total;
+                voltage = target + (voltage - target) * (-dt * total / 35e-9).exp();
+                time += dt;
+                crossed_edge |= first != selected(time);
+                let sample = step(&mut solver);
+                assert_eq!(sample.time, time);
+                assert!(solver.newton_reduction_pending);
+                near(sample.voltage(OUTPUT).unwrap(), voltage, 2e-12);
+                let i1 = g1 * (voltage - 5.0);
+                let i2 = g2 * (voltage - 1.0);
+                if kind == Part::AnalogSwitchSpdt {
+                    assert_eq!(sample.switches[3], Some(u64::from(!first)));
+                    near(sample.currents[3].unwrap(), i1 + i2, 2e-14);
+                    near(sample.pin_currents[3][1], -i1, 2e-14);
+                    near(sample.pin_currents[3][2], -i2, 2e-14);
+                } else {
+                    near(sample.currents[3].unwrap(), -i1, 2e-14);
+                    near(sample.pin_currents[3][1], i1, 2e-14);
+                }
+                near(sample.pin_currents[3].iter().sum(), 0.0, 1e-17);
+            }
+            assert!(crossed_edge);
+        }
+    }
+}
+
+#[test]
+fn hybrid_voltage_controlled_switch_uses_numerical_solver_for_derived_control() {
+    let control = Point(220, 0);
+    let mut circuit = circuit(vec![
+        rail(INPUT, 5.0),
+        valued(Part::Resistor, &[INPUT, control], 100.0),
+        valued(Part::Resistor, &[control, GND], 200.0),
+        valued(Part::AnalogSwitch, &[INPUT, OUTPUT, control], 100.0),
+        valued(Part::Capacitor, &[OUTPUT, GND], 0.01),
+    ]);
+    let mut numerical = solve(&circuit);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.exact_switched.is_none());
+    for _ in 0..16 {
+        step(&mut numerical);
+        step(&mut hybrid);
+        assert_eq!(hybrid.solution, numerical.solution);
+    }
+}
+
+#[test]
 fn hybrid_varactor_reduces_the_changing_capacitance_and_preserves_history() {
     let frequency = 850_000.0;
     let mut source = valued(Part::AcRail, &[INPUT], 1.2);

@@ -489,6 +489,34 @@ transitions in each timed run. Peak voltage error fell from 3.261 V to
 0.88 pV. Backward Euler took 980 µs per step with a peak error of 0.661 V.
 Solver setup took 0.18 ms for trapezoidal and 0.19 ms for Hybrid.
 
+#### Voltage-controlled switches
+
+Hybrid caches the contact regions of voltage-controlled SPST and SPDT
+switches when the control is grounded or driven directly by an independent
+ideal voltage source. It samples the control at the beginning of each
+timestep, holds the selected contact resistances for the interval, and
+integrates compatible storage analytically. Reported currents and SPDT
+position use the same contacts, including on a step whose endpoint control
+has already changed. Circuit-derived controls and rejected analytical
+steps use the numerical solver.
+
+Run `cargo bench --locked --bench execution -- --analog-controlled-switch`
+for a 19 kHz square control driving a 100 Ω shunt switch across a 5 nF
+capacitor. A closed-form RC recurrence with the same sampled contacts
+supplies the reference. On Apple silicon, median step times over nine runs
+were as follows. The Hybrid timing includes building both contact regions.
+
+| Feed resistors | Trapezoidal (µs/step) | Backward Euler (µs/step) | Hybrid (µs/step) |
+| --- | ---: | ---: | ---: |
+| 1 | 0.770 | 0.699 | 0.114 |
+| 96 | 48.11 | 47.80 | 0.891 |
+| 384 | 841.82 | 999.14 | 4.71 |
+
+At 384 feed resistors, peak voltage error fell from 1.84 V with trapezoidal
+integration to 2.28 pV with Hybrid. Peak switch-current error fell from
+6.98 mA to 0.60 fA. The reference holds contacts for each 5 µs step, so
+these errors measure integration within a contact region.
+
 #### Relays
 
 Hybrid integrates the coil as a series RL branch. Pull-in, drop-out and

@@ -209,10 +209,7 @@ impl Branch {
                 [i, -i, secondary, -secondary]
             }
             Part::AnalogSwitchSpdt => {
-                let [a, b] = self.spdt_conductances(solution);
-                let first = a * self.voltage(solution);
-                let second = b * difference([self.terminals[0], self.controls[0]], solution);
-                let mut currents = [i, -first, -second, 0.0];
+                let mut currents = [i, -self.state[1], -self.state[2], 0.0];
                 if self.extra[3] != 0.0 {
                     for (index, pin) in [self.terminals[1], self.controls[0]]
                         .into_iter()

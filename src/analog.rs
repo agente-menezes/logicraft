@@ -653,8 +653,14 @@ impl Branch {
     }
 
     fn switch_conductance(&self, solution: &[f64]) -> f64 {
-        let closed =
-            (difference(self.controls, solution) >= self.extra[1]) ^ (self.extra[2] != 0.0);
+        self.switch_conductance_for(self.switch_selected(difference(self.controls, solution)))
+    }
+
+    fn switch_selected(&self, voltage: f64) -> bool {
+        (voltage >= self.extra[1]) ^ (self.extra[2] != 0.0)
+    }
+
+    fn switch_conductance_for(&self, closed: bool) -> f64 {
         if closed {
             self.value.recip()
         } else if self.extra[3] != 0.0 {
@@ -1606,7 +1612,8 @@ impl Solver {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, branch)| {
-                    exact::held_switch(branch.as_ref()?.kind).then_some(index)
+                    let kind = branch.as_ref()?.kind;
+                    (exact::held_switch(kind) || exact::controlled_switch(kind)).then_some(index)
                 })
                 .collect();
             let variable: Vec<_> = self
@@ -1624,7 +1631,8 @@ impl Solver {
                 }
                 [] => {
                     self.exact_switched =
-                        exact::SwitchedPlan::new(&matrix, &indices, devices).map(Box::new);
+                        exact::SwitchedPlan::new(&matrix, &indices, &self.branches, devices)
+                            .map(Box::new);
                 }
                 &[device] if devices.is_empty() => {
                     self.exact_variable = exact::VariablePlan::new(
@@ -1835,6 +1843,9 @@ impl Solver {
                         return false;
                     }
                 }
+            } else if branch.kind == Part::AnalogSwitchSpdt && exact.is_some() {
+                let conductances = branch.spdt_conductances_for(branch.state[0] != 0.0);
+                branch.finish_spdt(v, &self.solution, conductances)
             } else if branch.step_model
                 && !exact_battery
                 && let Some(current) =
@@ -1854,7 +1865,12 @@ impl Solver {
                     .transistor_model(branch.transistor_voltages(&self.solution))
                     .main_current()
             } else if branch.kind == Part::AnalogSwitch {
-                branch.switch_conductance(&self.solution) * v
+                let conductance = if exact.is_some() {
+                    branch.switch_conductance_for(branch.state[0] != 0.0)
+                } else {
+                    branch.switch_conductance(&self.solution)
+                };
+                conductance * v
             } else if branch.kind == Part::Vccs {
                 branch.value * difference(branch.controls, &self.solution)
             } else {

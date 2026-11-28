@@ -512,9 +512,7 @@ impl Branch {
                 rhs[self.source.unwrap()] = self.schmitt_output(solution, settings)
             }
             Part::AnalogSwitchSpdt => {
-                let [a, b] = self.spdt_conductances(solution);
-                matrix.conductance(self.terminals, a);
-                matrix.conductance([self.terminals[0], self.controls[0]], b);
+                self.stamp_spdt(matrix, self.spdt_conductances(solution));
             }
             _ => {}
         }
@@ -662,9 +660,7 @@ impl Branch {
                 solution[self.source.unwrap()]
             }
             Part::AnalogSwitchSpdt => {
-                let [a, b] = self.spdt_conductances(solution);
-                self.position = Some(u64::from(b > a));
-                a * voltage + b * difference([self.terminals[0], self.controls[0]], solution)
+                self.finish_spdt(voltage, solution, self.spdt_conductances(solution))
             }
             _ => return None,
         })
@@ -821,8 +817,11 @@ impl Branch {
     }
 
     pub(super) fn spdt_conductances(&self, solution: &[f64]) -> [f64; 2] {
-        let first = (difference([self.controls[1], None], solution) >= self.extra[1])
-            ^ (self.extra[2] != 0.0);
+        let voltage = difference([self.controls[1], None], solution);
+        self.spdt_conductances_for(self.switch_selected(voltage))
+    }
+
+    pub(super) fn spdt_conductances_for(&self, first: bool) -> [f64; 2] {
         let off = if self.extra[3] != 0.0 {
             0.0
         } else {
@@ -830,6 +829,20 @@ impl Branch {
         };
         let on = self.value.recip();
         if first { [on, off] } else { [off, on] }
+    }
+
+    pub(super) fn stamp_spdt(&self, matrix: &mut impl Stamp, [a, b]: [f64; 2]) {
+        matrix.conductance(self.terminals, a);
+        matrix.conductance([self.terminals[0], self.controls[0]], b);
+    }
+
+    pub(super) fn finish_spdt(&mut self, voltage: f64, solution: &[f64], [a, b]: [f64; 2]) -> f64 {
+        self.position = Some(u64::from(b > a));
+        let first = a * voltage;
+        let second = b * difference([self.terminals[0], self.controls[0]], solution);
+        self.state[1] = first;
+        self.state[2] = second;
+        first + second
     }
 
     fn tristate_drive(&self, solution: &[f64]) -> (f64, f64) {
