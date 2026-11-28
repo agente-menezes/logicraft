@@ -6,6 +6,32 @@ The current baseline is the `release` branch at `482bca089a7e`
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
 
+## Buffered analysis exports
+
+Revision `8cb2de6cc258` writes CSV and VCD after the destination is chosen,
+through a buffered temporary file that is published after encoding succeeds.
+VCD uses a reusable text chunk and formats binary values directly. The
+2,048-row, 64-channel probe ran each revision four times in varied order.
+It included buffered writes to a counting destination and checked complete
+VCD files for byte equality across the three revisions.
+
+| VCD capture | Alpha 2 | `b3ed47a` | Buffered export |
+| --- | ---: | ---: | ---: |
+| Sparse changes | 357.52 µs | 298.95 µs | 274.66 µs |
+| Dense changes | 6.708 ms | 5.561 ms | 2.532 ms |
+
+The 1,828,027-byte dense capture was emitted in writes of at most 8,920
+bytes. A direct streaming trial increased dense encoding time from
+`b3ed47a` by approximately 11%. The selected writer uses chunked formatting,
+and a comparison of 197,376 binary values and widths matched the previous
+formatter exactly.
+
+In a separate formatting probe with 8,192 rows and four analog channels,
+writing numeric CSV fields directly reduced the median from 4.781 ms to
+2.650 ms. The probe used the same original formatter for Alpha 2 and
+`b3ed47a` and verified matching bytes, including missing values and quoted
+labels.
+
 ## Truth-table rendering
 
 Revision `a1051a2299fb` lays out visible truth-table rows and columns and
