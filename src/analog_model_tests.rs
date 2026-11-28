@@ -2472,6 +2472,58 @@ fn hybrid_comparator_uses_numerical_solver_for_an_input_with_storage() {
 }
 
 #[test]
+fn hybrid_reduces_zener_breakdown_and_the_certified_tunnel_load_line() {
+    for (kind, drive, resistance, lower, upper) in [
+        (Part::Zener, -8.0, 150.0, -6.5, -5.0),
+        (Part::Zener, -3.0, 150.0, -3.0, -2.9),
+        (Part::Zener, 1.0, 150.0, 0.3, 0.7),
+        (Part::TunnelDiode, 0.26, 25.0, 0.15, 0.23),
+    ] {
+        let mut circuit = circuit(vec![
+            rail(INPUT, drive),
+            valued(Part::Resistor, &[INPUT, OUTPUT], resistance),
+            component(kind, &[OUTPUT, GND]),
+        ]);
+        let mut numerical = solve(&circuit);
+        circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+        let mut hybrid = solve(&circuit);
+        assert!(hybrid.diode_reduction.is_some());
+        let expected = step(&mut numerical);
+        let actual = step(&mut hybrid);
+        assert!(hybrid.solve_reduced_diode(), "{kind:?}, {drive} V");
+        let voltage = actual.voltage(OUTPUT).unwrap();
+        assert!((lower..upper).contains(&voltage), "{kind:?}: {voltage} V");
+        near(voltage, expected.voltage(OUTPUT).unwrap(), 2e-9);
+        near(
+            actual.currents[2].unwrap(),
+            (drive - voltage) / resistance,
+            2e-14,
+        );
+    }
+}
+
+#[test]
+fn hybrid_junction_reduction_rejects_a_reverse_gap_and_an_uncertified_tunnel_load() {
+    let mut circuit = circuit(vec![
+        rail(INPUT, -1e-6),
+        valued(Part::Resistor, &[INPUT, OUTPUT], 150.0),
+        valued(Part::Zener, &[OUTPUT, GND], 0.1),
+    ]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.diode_reduction.is_some());
+    let source = hybrid.branches[0].as_ref().unwrap().source.unwrap();
+    hybrid.rhs[source] = -1e-6;
+    assert!(!hybrid.solve_reduced_diode());
+
+    circuit.nodes[0] = rail(INPUT, 0.0);
+    circuit.nodes[2] = component(Part::TunnelDiode, &[OUTPUT, GND]);
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.diode_reduction.is_none());
+    near(step(&mut hybrid).voltage(OUTPUT).unwrap(), 0.0, 1e-14);
+}
+
+#[test]
 fn hybrid_varactor_reduces_the_changing_capacitance_and_preserves_history() {
     let frequency = 850_000.0;
     let mut source = valued(Part::AcRail, &[INPUT], 1.2);

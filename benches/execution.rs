@@ -545,12 +545,16 @@ fn analog_workloads(compare_diode_reduction: bool) {
     }
 }
 
-fn analog_varactor_workloads() {
+fn analog_junction_workloads(part: analog::Part) {
     use analog::{Integration, Part, Solver};
     use std::f64::consts::TAU;
 
     let frequency = 850_000.0;
-    let feed = 150.0;
+    let (family, feed, amplitude, offset) = match part {
+        Part::Zener => ("zener", 150.0, 8.0, -0.5),
+        Part::TunnelDiode => ("tunnel-diode", 25.0, 0.35, 0.12),
+        _ => ("varactor", 150.0, 1.2, -0.35),
+    };
     let leakage = 1.7e-7;
     let junction = 0.8058;
     let capacitance = 30.0;
@@ -561,8 +565,8 @@ fn analog_varactor_workloads() {
         let point = |stage| Point(80 * stage, 0);
         let mut source = Node::new(Kind::Analog(Part::AcRail), point(0), "");
         source.analog.set_frequency(frequency);
-        source.analog.set_value(Part::AcRail, 1.2);
-        source.analog.set_extra(Part::AcRail, 0, -0.35);
+        source.analog.set_value(Part::AcRail, amplitude);
+        source.analog.set_extra(Part::AcRail, 0, offset);
         circuit.nodes.push(source);
         for stage in 0..stages {
             let mut resistor = Node::new(Kind::Analog(Part::Resistor), point(stage), "");
@@ -571,13 +575,17 @@ fn analog_varactor_workloads() {
                 .set_value(Part::Resistor, feed / f64::from(stages));
             circuit.nodes.push(resistor);
         }
-        let mut varactor = Node::new(Kind::Analog(Part::Varactor), point(stages), "");
-        varactor.analog.set_value(Part::Varactor, capacitance);
-        varactor.analog.set_extra(Part::Varactor, 0, leakage);
-        varactor.analog.set_extra(Part::Varactor, 1, 2.0);
-        varactor.analog.set_extra(Part::Varactor, 2, junction);
+        let mut device = Node::new(Kind::Analog(part), point(stages), "");
+        if part == Part::Varactor {
+            device.analog.set_value(part, capacitance);
+            device.analog.set_extra(part, 2, junction);
+        }
+        if part != Part::TunnelDiode {
+            device.analog.set_extra(part, 0, leakage);
+            device.analog.set_extra(part, 1, 2.0);
+        }
         circuit.nodes.extend([
-            varactor,
+            device,
             Node::new(Kind::Analog(Part::Ground), point(stages + 1), ""),
         ]);
         for (integration, label) in [
@@ -588,7 +596,7 @@ fn analog_varactor_workloads() {
                 integration,
                 ..circuit.analog.unwrap()
             };
-            let name = format!("varactor-{stages}-{label}");
+            let name = format!("{family}-{stages}-{label}");
             let setup = || Solver::new(black_box(&circuit), settings);
             let mut solver = setup();
             let dt = settings.step();
@@ -597,11 +605,29 @@ fn analog_varactor_workloads() {
             let mut voltage_error = 0.0_f64;
             let mut current_error = 0.0_f64;
             for index in 0..512 {
-                let drive = -0.35 + 1.2 * (TAU * frequency * (dt * f64::from(index))).sin();
-                let diode = |v: f64| leakage * (v / (2.0 * 0.025865)).exp_m1();
-                let g = 2e-12 * capacitance / (dt * (1.0 - voltage.min(0.0) / junction).sqrt());
-                let mut low: f64 = -3.0;
-                let mut high = 3.0;
+                let drive = offset + amplitude * (TAU * frequency * (dt * f64::from(index))).sin();
+                let diode = |v: f64| {
+                    if part == Part::TunnelDiode {
+                        4.7e-3 * (-0.525_f64 / 0.026).exp() * (v / 0.026).exp_m1()
+                            + 0.047 * v * (1.0 - v / 0.1).exp()
+                            + 370e-6 * (-0.37_f64).exp() * v.exp_m1()
+                    } else {
+                        let forward = leakage * (v / (2.0 * 0.025865)).exp_m1();
+                        if part == Part::Zener && v < 0.0 {
+                            forward - (0.005 - leakage) * ((-v - 5.6) / 0.025865).exp()
+                        } else {
+                            forward
+                        }
+                    }
+                };
+                let g = if part == Part::Varactor {
+                    2e-12 * capacitance / (dt * (1.0 - voltage.min(0.0) / junction).sqrt())
+                } else {
+                    0.0
+                };
+                let span = amplitude + offset.abs();
+                let mut low: f64 = -span;
+                let mut high = span;
                 // Independent bisection of KCL at the sampled trapezoidal companion.
                 for _ in 0..56 {
                     let v = low.midpoint(high);
@@ -2318,7 +2344,12 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-varactor") {
-        analog_varactor_workloads();
+        analog_junction_workloads(analog::Part::Varactor);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-junction-load-line") {
+        analog_junction_workloads(analog::Part::Zener);
+        analog_junction_workloads(analog::Part::TunnelDiode);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-newton-reduction") {

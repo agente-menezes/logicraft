@@ -74,9 +74,17 @@ impl Line {
     }
 }
 
+const TUNNEL_PEAK_VOLTAGE: f64 = 0.1;
+const TUNNEL_PEAK_CURRENT: f64 = 4.7e-3;
+
+// The tunnel term's derivative reaches its minimum at twice the peak
+// voltage. The other current terms have nonnegative derivatives.
+pub(super) const TUNNEL_NEGATIVE_SLOPE: f64 =
+    TUNNEL_PEAK_CURRENT / TUNNEL_PEAK_VOLTAGE / std::f64::consts::E;
+
 pub(super) fn tunnel_diode(v: f64) -> (f64, f64) {
-    let peak_v = 0.1;
-    let peak_i = 4.7e-3;
+    let peak_v = TUNNEL_PEAK_VOLTAGE;
+    let peak_i = TUNNEL_PEAK_CURRENT;
     let thermal = 0.026;
     let saturation = peak_i * (-0.525_f64 / thermal).exp();
     let valley_leakage = 370e-6 * (-0.37_f64).exp();

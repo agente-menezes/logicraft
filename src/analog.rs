@@ -603,13 +603,16 @@ impl Branch {
         let scale = self.extra[1] * THERMAL_VOLTAGE;
         let (mut current, mut slope) = exponential(voltage, leakage, scale);
         if self.kind == Part::Zener && voltage < 0.0 {
-            let reverse = ((-voltage - self.zener_offset()) / THERMAL_VOLTAGE)
-                .min(80.0)
-                .exp();
-            current -= leakage * reverse;
-            slope += leakage * reverse / THERMAL_VOLTAGE;
+            let (reverse, _) = self.zener_reverse_law(voltage);
+            current -= reverse;
+            slope += reverse / THERMAL_VOLTAGE;
         }
         (current, slope)
+    }
+
+    fn zener_reverse_law(&self, voltage: f64) -> (f64, bool) {
+        let exponent = (-voltage - self.zener_offset()) / THERMAL_VOLTAGE;
+        (self.extra[0] * exponent.min(80.0).exp(), exponent >= 80.0)
     }
 
     fn zener_offset(&self) -> f64 {

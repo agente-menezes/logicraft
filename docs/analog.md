@@ -90,6 +90,28 @@ forward and reverse bias, capacitor history across switch events, and
 fallback when the open-port matrix is singular or there are multiple
 junctions.
 
+#### Zener and tunnel-diode load lines
+
+Hybrid can reduce a circuit with one nonlinear junction to a scalar load
+line for either device. The Zener path handles forward bias and reverse
+breakdown, checking circuit residuals and allowing for voltage rounding at
+steep points on the current curve. The model's reverse branch has a jump at
+zero voltage. An open-circuit voltage inside the resulting load-line gap
+uses the existing Newton fallback.
+
+Tunnel diodes use the reduction when the port resistance and a conservative
+bound on negative differential conductance guarantee a unique load-line
+root. The certified range extends to about 57 Ω for the current model.
+Higher resistances retain the numerical operating-point selection.
+
+Run `cargo bench --locked --bench execution -- --analog-junction-load-line`
+for sine-driven Zener and tunnel-diode fixtures with 150 Ω and 25 Ω total
+feed resistance, respectively. An independent bisection of the load line
+supplies the reference. With 384 feed resistors, peak Zener voltage error
+fell from 1.26 nV to 3.29 pV. Tunnel-diode voltage error fell from 1.57 nV
+to 0.10 pV. Median Hybrid step time on Apple silicon fell from 22.20 µs to
+11.04 µs for the Zener and from 23.17 µs to 11.66 µs for the tunnel diode.
+
 #### Varactor port reduction
 
 For a single varactor, Hybrid uses the same sampled capacitance and
