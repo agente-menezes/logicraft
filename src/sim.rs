@@ -1,7 +1,7 @@
 use crate::circuit::connections::NetPoints;
 use crate::circuit::{
     ButtonMode, Circuit, Kind, MAX_DELAY_CYCLES, Node, OSCILLATION_LIMIT, Point, ShiftMode, Signal,
-    mask,
+    mask, ram,
 };
 use crate::keypad::{KEY_BITS, KeypadMode};
 use crate::matrix::{MatrixEffect, MatrixProtocol, MatrixState};
@@ -1495,15 +1495,21 @@ impl Evaluator<'_> {
                 }
             }
             Kind::Eeprom => {
-                let address = known(0).map(|value| {
+                let pins = ram::layout(Kind::Eeprom).unwrap().inputs;
+                let address = known(usize::from(pins.address)).map(|value| {
                     value
-                        ^ if node.async_invert & 1 == 0 {
+                        ^ if node.async_invert & (1 << pins.address) == 0 {
                             0
                         } else {
                             mask(node.address_bits)
                         }
                 });
-                let (cs, we, oe) = (logic(1, 1), logic(2, 2), logic(3, 3));
+                let control = |pin: u8| logic(usize::from(pin), pin);
+                let (cs, we, oe) = (
+                    control(pins.select.unwrap()),
+                    control(pins.write_enable),
+                    control(pins.read_enable.unwrap()),
+                );
                 let key = entry.scoped_index();
                 let writing = cs == Some(1) && we == Some(1);
                 let was_writing = std::mem::replace(&mut self.last_clock[index], writing);
@@ -1514,7 +1520,7 @@ impl Evaluator<'_> {
                 if was_writing
                     && (cs == Some(0) || we == Some(0))
                     && let Signal::Bits(latched, _) = self.memory[index]
-                    && let data @ Signal::Bits(..) = sampled(4)
+                    && let data @ Signal::Bits(..) = sampled(usize::from(pins.data))
                 {
                     let bank = Arc::make_mut(&mut self.view.banks).get_mut(&key).unwrap();
                     Arc::make_mut(bank).write(latched as usize, data);
@@ -1527,35 +1533,25 @@ impl Evaluator<'_> {
                     _ => Signal::Unknown,
                 };
             }
-            kind if kind.imported_ram() => {
+            kind if let Some(layout) = ram::layout(kind) => {
                 let key = entry.scoped_index();
-                let (address_pin, data_pin, write_enable, clock_pin, read_enable) = match kind {
-                    Kind::RamAsync => (0, 1, 2, None, None),
-                    Kind::RamDual => (0, 1, 2, Some(3), Some(4)),
-                    Kind::RamBlock => (0, 1, 2, Some(3), None),
-                    Kind::RamDualAccess => (3, 4, 0, Some(1), Some(2)),
-                    Kind::RamSingle => (0, 4, 1, Some(2), Some(3)),
-                    Kind::RamSelected => (0, 4, 2, None, Some(3)),
-                    _ => unreachable!(),
-                };
-                let control = |pin: usize| {
+                let pins = layout.inputs;
+                let control = |pin: u8| {
                     if kind == Kind::RamSelected {
-                        logic(pin, pin as u8)
+                        logic(usize::from(pin), pin)
                     } else {
-                        known(pin)
+                        known(usize::from(pin))
                     }
                 };
-                let address = known(address_pin).map(|value| {
-                    let inverted = kind == Kind::RamSelected && node.async_invert & 1 != 0;
+                let address = known(usize::from(pins.address)).map(|value| {
+                    let inverted =
+                        kind == Kind::RamSelected && node.async_invert & (1 << pins.address) != 0;
                     (value ^ if inverted { mask(node.address_bits) } else { 0 }) as usize
                 });
-                let selected = if kind == Kind::RamSelected {
-                    control(1)
-                } else {
-                    Some(1)
-                };
-                let edge = clock_pin
-                    .is_none_or(|pin| rising_edge(&mut self.last_clock[index], known(pin)));
+                let selected = pins.select.map_or(Some(1), control);
+                let edge = pins.clock.is_none_or(|pin| {
+                    rising_edge(&mut self.last_clock[index], known(usize::from(pin)))
+                });
                 if kind == Kind::RamBlock && edge {
                     self.memory[index] = address.map_or(Signal::Unknown, |address| {
                         self.view.banks[&key].get(address)
@@ -1563,13 +1559,13 @@ impl Evaluator<'_> {
                 }
                 if edge
                     && selected == Some(1)
-                    && control(write_enable) == Some(1)
+                    && control(pins.write_enable) == Some(1)
                     && let Some(address) = address
-                    && (!kind.shared_ram_bus() || outputs[0] == Signal::Z)
+                    && (!layout.shared_bus || outputs[0] == Signal::Z)
                 {
                     // A partially driven byte keeps its driven lanes. A shared bus
                     // may also be momentarily released as its direction changes.
-                    let data = match read(data_pin) {
+                    let data = match read(usize::from(pins.data)) {
                         Signal::Bits(value, _) | Signal::PartialBus { value, .. } => {
                             Some(bits(value, node.bits))
                         }
@@ -1585,11 +1581,11 @@ impl Evaluator<'_> {
                     }
                 }
                 let words = &self.view.banks[&key];
-                let read_enabled = read_enable.map_or(Some(1), control);
+                let read_enabled = pins.read_enable.map_or(Some(1), control);
                 outputs[0] = if kind == Kind::RamBlock {
                     self.memory[index]
                 } else {
-                    match (selected, read_enabled, control(write_enable)) {
+                    match (selected, read_enabled, control(pins.write_enable)) {
                         (Some(0), _, _) | (_, Some(0), _) => Signal::Z,
                         (_, _, Some(1)) if kind == Kind::RamSelected => Signal::Z,
                         (Some(1), Some(1), Some(0)) if kind == Kind::RamSelected => {
@@ -1601,9 +1597,9 @@ impl Evaluator<'_> {
                         _ => Signal::Unknown,
                     }
                 };
-                if kind == Kind::RamDualAccess {
-                    outputs[1] =
-                        known(5).map_or(Signal::Unknown, |address| words.get(address as usize));
+                if let Some(second_address) = pins.second_address {
+                    outputs[1] = known(usize::from(second_address))
+                        .map_or(Signal::Unknown, |address| words.get(address as usize));
                 }
             }
             Kind::RegisterBank => {

@@ -111,6 +111,53 @@ fn shared_ram_bus_can_write_then_read_on_the_same_terminal() {
 }
 
 #[test]
+fn eeprom_inverted_controls_write_to_the_address_latched_on_entry() {
+    let mut node = Node::new(Kind::Eeprom, Point(0, 0), "");
+    node.bits = 8;
+    node.address_bits = 4;
+    node.async_invert = 0b1111;
+    let offsets: Vec<_> = node.pins().into_iter().map(|pin| pin.offset).collect();
+    assert_eq!(
+        offsets,
+        [
+            Point(-20, 0),
+            Point(-20, 20),
+            Point(-20, 60),
+            Point(-20, 80),
+            Point(60, 40)
+        ]
+    );
+
+    let data = Point(60, 40);
+    let mut circuit = fixture(node, &[0xd, 0, 1, 1]);
+    let source = Point(180, 0);
+    let mut driver = Node::new(Kind::Input, source, "");
+    driver.bits = 8;
+    driver.initial = 0xb6;
+    circuit.nodes.push(driver);
+    circuit.wires.push(Wire(source, data));
+
+    for kernel in KERNELS {
+        let mut sim = Simulator::with_kernel(&circuit, kernel);
+        sim.set_source(2, bits(0, 1));
+        sim.settle();
+        sim.set_source(0, bits(0xc, 4));
+        sim.settle();
+        sim.set_source(2, bits(1, 1));
+        sim.settle();
+        let words = sim.register_words(0, 4).unwrap();
+        assert_eq!(words.get(2), bits(0xb6, 8));
+        assert_eq!(words.get(3), bits(0, 8));
+
+        sim.set_source(5, Signal::Z);
+        sim.set_source(0, bits(0xd, 4));
+        sim.set_source(3, bits(0, 1));
+        sim.settle();
+        assert_eq!(sim.at(data), bits(0xb6, 8));
+    }
+}
+
+#[test]
 fn dual_rom_and_lookup_table_addressing() {
     let image = Arc::new(RomImage::from_text("a b c d").unwrap());
     for kernel in KERNELS {

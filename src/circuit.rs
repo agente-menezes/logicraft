@@ -1,5 +1,7 @@
 #[path = "circuit_connections.rs"]
 pub(crate) mod connections;
+#[path = "circuit_ram.rs"]
+pub(crate) mod ram;
 
 use crate::analog::{
     Parameters as AnalogParameters, Part as AnalogPart, Settings as AnalogSettings,
@@ -491,18 +493,7 @@ impl Kind {
         matches!(self, Self::PullUp | Self::PullDown)
     }
     pub fn writable_memory(self) -> bool {
-        matches!(
-            self,
-            Self::RegisterBank
-                | Self::Sram
-                | Self::RamAsync
-                | Self::RamDual
-                | Self::RamBlock
-                | Self::RamDualAccess
-                | Self::RamSingle
-                | Self::RamSelected
-                | Self::Eeprom
-        )
+        matches!(self, Self::RegisterBank | Self::Sram) || self.imported_ram()
     }
 
     pub fn read_only_memory(self) -> bool {
@@ -510,11 +501,11 @@ impl Kind {
     }
 
     pub fn shared_ram_bus(self) -> bool {
-        matches!(self, Self::RamSingle | Self::RamSelected | Self::Eeprom)
+        ram::layout(self).is_some_and(|layout| layout.shared_bus)
     }
 
     pub fn imported_ram(self) -> bool {
-        self.writable_memory() && !matches!(self, Self::RegisterBank | Self::Sram)
+        ram::layout(self).is_some()
     }
 
     pub fn register_view(self) -> bool {
@@ -2061,58 +2052,8 @@ impl Node {
                 ));
                 return pins;
             }
-            kind if kind.imported_ram() => {
-                let address = Some(self.address_bits);
-                let row = |y, name, width| input(0, y * GRID, name, width);
-                let out = |y, name| output(right, y * GRID, name);
-                return match kind {
-                    Kind::RamAsync => vec![
-                        row(0, "A", address),
-                        row(1, "D", data),
-                        row(2, "we", flag),
-                        out(1, "Q"),
-                    ],
-                    Kind::RamDual => vec![
-                        row(0, "A", address),
-                        row(1, "Din", data),
-                        row(2, "str", flag),
-                        row(3, "C", flag),
-                        row(4, "ld", flag),
-                        out(2, "D"),
-                    ],
-                    Kind::RamBlock => vec![
-                        row(0, "A", address),
-                        row(1, "Din", data),
-                        row(3, "str", flag),
-                        row(4, "C", flag),
-                        out(2, "D"),
-                    ],
-                    Kind::RamDualAccess => vec![
-                        row(0, "str", flag),
-                        row(1, "C", flag),
-                        row(2, "ld", flag),
-                        row(3, "1A", address),
-                        row(4, "1Din", data),
-                        row(5, "2A", address),
-                        out(0, "1D"),
-                        out(1, "2D"),
-                    ],
-                    Kind::RamSingle => vec![
-                        row(0, "A", address),
-                        row(1, "str", flag),
-                        row(3, "C", flag),
-                        row(4, "ld", flag),
-                        out(2, "D"),
-                    ],
-                    Kind::RamSelected | Kind::Eeprom => vec![
-                        input(inverted_x(0), 0, "A", address),
-                        input(inverted_x(1), GRID, "CS", flag),
-                        input(inverted_x(2), 3 * GRID, "WE", flag),
-                        input(inverted_x(3), 4 * GRID, "OE", flag),
-                        out(2, "D"),
-                    ],
-                    _ => unreachable!(),
-                };
+            kind if let Some(layout) = ram::layout(kind) => {
+                return layout.schematic_pins(self);
             }
             Kind::Rom => {
                 return vec![
