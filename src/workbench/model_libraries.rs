@@ -31,10 +31,8 @@ impl Panel {
 
     pub fn controls(&mut self, ui: &mut Ui, mut model: Model) -> Model {
         let family = model.family();
-        let selected = self
-            .catalog
-            .find(model)
-            .filter(|preset| preset.model == model);
+        let mut matched = self.catalog.find(model);
+        let selected = matched.filter(|preset| preset.model == model);
         model_inspector::selector_row(
             ui,
             "Model preset",
@@ -54,28 +52,29 @@ impl Panel {
                                 .clicked()
                             {
                                 model = preset.model;
+                                matched = Some(preset);
                             }
                         }
                     }
                 }
             },
         );
-        ui.horizontal_wrapped(|ui| {
-            if let Some(preset) = self
-                .catalog
-                .find(model)
-                .filter(|preset| preset.model != model)
-                && ui
-                    .small_button("Reset preset")
-                    .on_hover_text(format!("Apply the current {} revision", preset.name))
-                    .clicked()
-            {
-                model = preset.model;
-            }
-            if ui.small_button("Model libraries…").clicked() {
-                self.open_for(model);
-            }
-        });
+        let open = ui
+            .horizontal_wrapped(|ui| {
+                if let Some(preset) = matched.filter(|preset| preset.model != model)
+                    && ui
+                        .small_button("Reset preset")
+                        .on_hover_text(format!("Apply the current {} revision", preset.name))
+                        .clicked()
+                {
+                    model = preset.model;
+                }
+                ui.small_button("Model libraries…").clicked()
+            })
+            .inner;
+        if open {
+            self.open_for(model);
+        }
         model
     }
 
@@ -83,15 +82,9 @@ impl Panel {
         self.open();
         self.component = Some(model);
         self.family = Some(model.family());
-        self.library = self
-            .catalog
-            .iter()
-            .position(|library| {
-                library.presets.iter().any(|preset| {
-                    preset.model.family() == model.family() && preset.model.id() == model.id()
-                })
-            })
-            .unwrap_or(self.library);
+        if let Some((library, _)) = self.catalog.locate(model) {
+            self.library = library;
+        }
     }
 
     pub fn show(&mut self, ctx: &Context) {
