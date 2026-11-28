@@ -2,7 +2,7 @@
 
 Logicraft is a desktop schematic editor and simulator for learning, prototyping, and debugging circuits. Draw gates and buses, build a small computer around a MOS 6502, or study how a filter or amplifier responds to an input. Digital and analog projects share the editor and instrumentation, with a separate simulator for each circuit type.
 
-A schematic shows how parts connect. When a circuit misbehaves, you also need to see which device drove a bus, when a signal changed, or what a peripheral received. Logicraft puts the schematic, live component state, and signal capture in the same workspace so you can follow those changes as you edit and run the circuit.
+Logicraft is built for fast simulation. On two published analog fixtures, its Hybrid solver cut step time by **179–183×** while keeping peak voltage error below **1 pV** against the fixture references. The digital engine skips unchanged logic so you can run and inspect larger circuits without repeatedly evaluating the entire design. [Benchmark results and methodology](docs/performance.md)
 
 > **First public alpha.** Expect bugs, gaps in the component library, and changes to the UI and file format. Keep copies of original designs and verify imported circuits before relying on their results. Each circuit is digital or analog. Mixed-signal co-simulation is outside the alpha's scope.
 
@@ -10,14 +10,32 @@ A schematic shows how parts connect. When a circuit misbehaves, you also need to
 
 ![Logicraft on macOS showing a half-adder with live logic values and the component Inspector](docs/screenshots/half-adder.png)
 
+## Solver speed and accuracy
+
+Choose **Solver → Hybrid** in analog projects. Hybrid uses closed-form stepping for supported dynamics and reduces selected nonlinear solves to smaller systems. It checks the results and falls back to numerical solving when needed. The digital engine uses dirty scheduling by default, with an optional preplanned path for eligible combinational logic. [Analog solver](docs/analog.md#hybrid-nonlinear-solving) · [Digital kernels](docs/simulation-kernels.md)
+
+| Analog benchmark | Trapezoidal | Hybrid | Speedup | Peak voltage error, Trapezoidal → Hybrid |
+| --- | ---: | ---: | ---: | ---: |
+| Spark-gap switching circuit | 767 µs/step | 4.20 µs/step | **183×** | 3.26 V → 0.88 pV |
+| Varactor under AC drive | 1,971 µs/step | 11.0 µs/step | **179×** | 1.35 nV → 0.80 pV |
+| First-order RC response | 10.5 µs/step | 2.43 µs/step | **4.3×** | 1.40 V → 2.36 pV |
+
+These are headless comparisons of Logicraft solver modes on the same fixtures on Apple M1 Pro. The fixture references quantify solver error for the modeled circuit under the tested conditions. In a separate digital benchmark, Logicraft’s unpaced worker reached **338 kHz** on the imported Crazy Small CPU example. [Reproduction commands and head-to-head Digital result](docs/performance.md)
+
+## Configurable device models
+
+Set a datasheet-based preset and control each supported effect in the Inspector. The 1N4148 diode models junction capacitance, charge storage, reverse leakage, and temperature dependence. The 2N3904 BJT adds current-dependent gain and saturation recovery. The IRLZ44N MOSFET models voltage-dependent charge, the Miller plateau, and body-diode recovery. Characteristic curves use the same model equations as simulation and can overlay typical datasheet data at matching conditions. [Device models, fit errors, and screenshots](docs/op-amp-models.md#implemented-preset-fits)
+
+[![Logicraft Inspector for an IRLZ44N MOSFET showing model-effect switches and the simulated gate-charge curve overlaid on the Infineon reference](docs/screenshots/irlz44n-mosfet.png)](docs/screenshots/irlz44n-mosfet.png)
+
 ## How it compares
 
 | Tool | Where it fits | Where Logicraft helps |
 | --- | --- | --- |
-| [Digital](https://github.com/hneemann/Digital) | Digital logic teaching and design, with circuit test cases and VHDL/Verilog export. | Build a small system around the built-in MOS 6502, inspect ROM and RAM, and follow CPU instructions and peripheral signals in the same editor. Import supported `.dig` circuits and `.fsm` state machines to get started. |
+| [Digital](https://github.com/hneemann/Digital) | Digital logic teaching and design, with circuit test cases and VHDL/Verilog export. | Build around a MOS 6502 and inspect ROM, RAM, instructions, and peripheral signals in the same editor. Import supported `.dig` circuits and `.fsm` state machines to get started. |
 | [Logisim](https://www.cburch.com/logisim/) | The original teaching simulator for gates, truth tables, and hierarchical digital circuits. | Follow changes over time with triggered captures and VCD export. The `.circ` importer targets Logisim-evolution files. |
 | [Logisim-evolution](https://github.com/logisim-evolution/logisim-evolution) | Digital logic education and design with a chronogram, test vectors, and FPGA workflows. | Debug supported UART, SPI, and I²C signals as decoded transactions alongside the waveforms. Move between separate digital and analog projects in the same editor. |
-| [Falstad / CircuitJS1](https://github.com/pfalstad/circuitjs1) | In-browser circuit exploration with interactive examples, scopes, and a broad part library. | Use the same desktop workspace for analog measurements and hierarchical digital designs with buses, 74xx packages, and memory. Import supported analog text exports and save them as editable JSON schematics. |
+| [Falstad / CircuitJS1](https://github.com/pfalstad/circuitjs1) | In-browser circuit exploration with interactive examples, scopes, and a broad part library. | Use Hybrid stepping on supported analog circuits and inspect per-device effects with datasheet overlays. Work on separate digital projects in the same desktop editor. Import supported analog text exports and save them as editable JSON schematics. |
 
 Logicraft's focus is schematic simulation and debugging. HDL export and FPGA deployment are outside the alpha's scope. For details on which parts and settings transfer, see [File format and import coverage](docs/file-format.md#importers).
 
@@ -55,6 +73,7 @@ Development and release checks focus on macOS on Apple silicon. The app uses wgp
 | [User guide](docs/user-guide.md) | Editing, running the example circuits, and importing existing designs. |
 | [Oscilloscope guide](docs/oscilloscope.md) | Trigger modes, measurements, protocol decoding, and acquisition limits. |
 | [Digital component reference](MECHANICS.md) | Gates, buses, chip packages, peripherals, and the 6502 memory map. |
+| [Solver benchmarks](docs/performance.md) | Measured speed, numerical error, setup cost, and reproduction commands. |
 | [Analog simulation](docs/analog.md) and [device models](docs/op-amp-models.md) | Supported components, model settings, solver behavior, and verification. |
 | [File format and import coverage](docs/file-format.md) | Native JSON format, external file coverage, and known import gaps. |
 | [Development](docs/development.md) | Build and test commands, screenshot capture, and source layout. |

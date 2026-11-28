@@ -104,6 +104,20 @@ Select **Configurable diode**, **Configurable BJT**, or **Configurable MOSFET** 
 
 The point errors describe the compact fits against digitized typical curves. The switching results depend on the stated fixtures and sampling intervals. Thermal behavior uses the configured junction temperature and covers the reference conditions above. Device ratings and guaranteed production limits remain datasheet specifications.
 
+### Device Inspector screenshots
+
+- **1N4148 diode.** Forward current versus voltage, with the Vishay reference enabled. The selected diode’s effects include junction capacitance, stored charge, and voltage-dependent leakage. [Full-size screenshot](screenshots/1n4148-diode.png)
+
+  [![1N4148 diode model properties, effects, and forward current versus voltage in the Logicraft Inspector](screenshots/1n4148-diode.png)](screenshots/1n4148-diode.png)
+
+- **2N3904 BJT.** Current gain versus collector current, with the onsemi reference at 5 V and 25 °C. [Full-size screenshot](screenshots/2n3904-bjt.png)
+
+  [![2N3904 transistor model properties and current gain curve overlaid on an onsemi reference in the Logicraft Inspector](screenshots/2n3904-bjt.png)](screenshots/2n3904-bjt.png)
+
+- **IRLZ44N MOSFET.** Gate charge at 28 V and 25 A, with the Infineon reference showing the Miller plateau. [Full-size screenshot](screenshots/irlz44n-mosfet.png)
+
+  [![IRLZ44N model effects and gate-charge curve overlaid on the Infineon reference in the Logicraft Inspector](screenshots/irlz44n-mosfet.png)](screenshots/irlz44n-mosfet.png)
+
 ## Delivery and acceptance
 
 The initial electrical slice implements the Ideal and Generic presets with
