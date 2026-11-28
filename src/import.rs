@@ -99,38 +99,46 @@ pub fn detect(path: &Path, text: &str) -> Option<Format> {
         return Some(Format::Native);
     }
     if body.starts_with('<') {
-        // The root element follows the XML declaration, comments and doctype.
-        let mut rest = body;
-        while let Some(start) = rest.find('<') {
-            rest = &rest[start + 1..];
-            if rest.starts_with(['?', '!']) {
-                continue;
-            }
-            let name: String = rest
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
-                .collect();
-            return match name.as_str() {
-                "circuit" => Some(Format::Digital),
-                "fsm" => Some(Format::StateMachine),
-                "cir" => Some(Format::CircuitJs),
-                "project" => Some(Format::Logisim),
-                _ => None,
-            };
-        }
+        return match xml_root(body)? {
+            "circuit" => Some(Format::Digital),
+            "fsm" => Some(Format::StateMachine),
+            "cir" => Some(Format::CircuitJs),
+            "project" => Some(Format::Logisim),
+            _ => None,
+        };
     }
     // A CircuitJS1 text export starts with its `$` options line.
     if body.starts_with("$ ") {
         return Some(Format::CircuitJs);
     }
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    match extension.as_str() {
-        "logicraft" => Some(Format::Native),
-        "dig" => Some(Format::Digital),
-        "fsm" => Some(Format::StateMachine),
-        "circ" => Some(Format::Logisim),
-        _ => None,
+    let extension = path.extension()?;
+    [
+        (crate::format::EXTENSION, Format::Native),
+        ("dig", Format::Digital),
+        ("fsm", Format::StateMachine),
+        ("circ", Format::Logisim),
+    ]
+    .into_iter()
+    .find_map(|(candidate, format)| extension.eq_ignore_ascii_case(candidate).then_some(format))
+}
+
+fn xml_root(mut rest: &str) -> Option<&str> {
+    // Detection only needs the first tag. Leave validation to the importer.
+    while let Some((_, after_open)) = rest.split_once('<') {
+        rest = if after_open.starts_with("!--") {
+            after_open.split_once("-->")?.1
+        } else if after_open.starts_with('?') {
+            after_open.split_once("?>")?.1
+        } else if after_open.starts_with('!') {
+            after_open
+        } else {
+            let end = after_open
+                .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
+                .unwrap_or(after_open.len());
+            return Some(&after_open[..end]);
+        };
     }
+    None
 }
 
 /// Loads a circuit as a subcircuit definition. A native file stays an
@@ -204,6 +212,13 @@ mod tests {
             Some(Format::Digital)
         );
         assert_eq!(detect("a.txt", "<fsm>"), Some(Format::StateMachine));
+        assert_eq!(
+            detect(
+                "a.circ",
+                "<!-- example <circuit> --><?note <fsm> ?><project>"
+            ),
+            Some(Format::Logisim)
+        );
         assert_eq!(detect("a.dig", "<html>"), None);
         assert_eq!(detect("a.dig", ""), Some(Format::Digital));
         assert_eq!(detect("a.FSM", "garbage"), Some(Format::StateMachine));
