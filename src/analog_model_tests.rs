@@ -1,3 +1,4 @@
+use super::NonlinearReduction::{DeferredNewton, Diode};
 use super::{Integration, Part, Solver, exact::StoragePlan};
 use crate::circuit::{Circuit, Kind, Node, Point};
 use std::f64::consts::TAU;
@@ -2016,7 +2017,7 @@ fn hybrid_voltage_controlled_switches_integrate_sampled_contacts_and_report_pin_
                 crossed_edge |= first != selected(time);
                 let sample = step(&mut solver);
                 assert_eq!(sample.time, time);
-                assert!(solver.newton_reduction_pending);
+                assert!(matches!(solver.nonlinear_reduction, DeferredNewton));
                 near(sample.voltage(OUTPUT).unwrap(), voltage, 2e-12);
                 let i1 = g1 * (voltage - 5.0);
                 let i2 = g2 * (voltage - 1.0);
@@ -2085,7 +2086,8 @@ fn hybrid_divider_control_resumes_after_a_threshold_ambiguous_sample() {
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
     assert!(
-        matches!(hybrid.exact, Some(StoragePlan::Switched(_))) && hybrid.newton_reduction_pending
+        matches!(hybrid.exact, Some(StoragePlan::Switched(_)))
+            && matches!(hybrid.nonlinear_reduction, DeferredNewton)
     );
     let dt = hybrid.settings.step();
     let on = 0.01;
@@ -2111,7 +2113,7 @@ fn hybrid_divider_control_resumes_after_a_threshold_ambiguous_sample() {
             numerical.time = hybrid.time;
             let expected = step(&mut numerical);
             let actual = step(&mut hybrid);
-            assert!(!hybrid.newton_reduction_pending);
+            assert!(!matches!(hybrid.nonlinear_reduction, DeferredNewton));
             near(
                 actual.voltage(OUTPUT).unwrap(),
                 expected.voltage(OUTPUT).unwrap(),
@@ -2172,7 +2174,7 @@ fn hybrid_tri_state_buffer_integrates_both_enable_regions_and_data_levels() {
         time += dt;
         let sample = step(&mut hybrid);
         assert_eq!(sample.time, time);
-        assert!(hybrid.newton_reduction_pending);
+        assert!(matches!(hybrid.nonlinear_reduction, DeferredNewton));
         near(sample.voltage(OUTPUT).unwrap(), capacitor, 2e-12);
         near(sample.pin_currents[4][1], -current, 2e-14);
     }
@@ -2239,7 +2241,7 @@ fn hybrid_feed_forward_buffers_match_delay_history_and_closed_form_load() {
             let output = expected.voltage(drive).unwrap();
             load = output + (load - output) * decay;
             levels[usize::from(output > 0.0)] = true;
-            assert!(hybrid.newton_reduction_pending);
+            assert!(matches!(hybrid.nonlinear_reduction, DeferredNewton));
             assert_eq!(actual.time, expected.time);
             near(
                 actual.voltage(trigger_output).unwrap(),
@@ -2314,7 +2316,7 @@ fn hybrid_delay_buffer_rejects_short_pulses_and_preserves_pending_delay_on_rebui
             }
             let reference = step(&mut numerical);
             let actual = step(&mut hybrid);
-            assert!(hybrid.newton_reduction_pending);
+            assert!(matches!(hybrid.nonlinear_reduction, DeferredNewton));
             assert_eq!(actual.time, reference.time);
             let output = reference.voltage(drive).unwrap();
             capacitor = output + (capacitor - output) * decay;
@@ -2374,7 +2376,7 @@ fn hybrid_schmitt_preserves_hysteresis_and_slew_in_a_loaded_output() {
             time += dt;
             let sample = step(&mut solver);
             assert_eq!(sample.time, time);
-            assert!(solver.newton_reduction_pending);
+            assert!(matches!(solver.nonlinear_reduction, DeferredNewton));
             assert_eq!(solver.branches[1].as_ref().unwrap().state[0] != 0.0, latch);
             near(sample.voltage(drive).unwrap(), output, 1e-13);
             near(sample.voltage(OUTPUT).unwrap(), voltage, 2e-12);
@@ -2400,7 +2402,7 @@ fn hybrid_schmitt_uses_the_numerical_companion_for_an_imposed_capacitor_voltage(
         step(&mut hybrid);
         assert_eq!(hybrid.solution, reference.solution);
     }
-    assert!(!hybrid.newton_reduction_pending);
+    assert!(!matches!(hybrid.nonlinear_reduction, DeferredNewton));
 }
 
 #[test]
@@ -2442,7 +2444,7 @@ fn hybrid_open_collector_comparator_integrates_the_sampled_differential_region()
         crossed_edge |= high != clock_high(time);
         let sample = step(&mut solver);
         assert_eq!(sample.time, time);
-        assert!(solver.newton_reduction_pending);
+        assert!(matches!(solver.nonlinear_reduction, DeferredNewton));
         near(sample.voltage(OUTPUT).unwrap(), voltage, 2e-12);
         near(sample.currents[6].unwrap(), g * voltage, 2e-14);
         near(sample.pin_currents[6][2], g * voltage, 2e-14);
@@ -2489,10 +2491,10 @@ fn hybrid_reduces_zener_breakdown_and_the_certified_tunnel_load_line() {
         let mut numerical = solve(&circuit);
         circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
         let mut hybrid = solve(&circuit);
-        assert!(hybrid.diode_reduction.is_some());
+        assert!(matches!(hybrid.nonlinear_reduction, Diode(_)));
         let expected = step(&mut numerical);
         let actual = step(&mut hybrid);
-        assert!(hybrid.solve_reduced_diode(), "{kind:?}, {drive} V");
+        assert!(hybrid.solve_reduced(), "{kind:?}, {drive} V");
         let voltage = actual.voltage(OUTPUT).unwrap();
         assert!((lower..upper).contains(&voltage), "{kind:?}: {voltage} V");
         near(voltage, expected.voltage(OUTPUT).unwrap(), 2e-9);
@@ -2513,15 +2515,15 @@ fn hybrid_junction_reduction_rejects_a_reverse_gap_and_an_uncertified_tunnel_loa
     ]);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
-    assert!(hybrid.diode_reduction.is_some());
+    assert!(matches!(hybrid.nonlinear_reduction, Diode(_)));
     let source = hybrid.branches[0].as_ref().unwrap().source.unwrap();
     hybrid.rhs[source] = -1e-6;
-    assert!(!hybrid.solve_reduced_diode());
+    assert!(!hybrid.solve_reduced());
 
     circuit.nodes[0] = rail(INPUT, 0.0);
     circuit.nodes[2] = component(Part::TunnelDiode, &[OUTPUT, GND]);
     let mut hybrid = solve(&circuit);
-    assert!(hybrid.diode_reduction.is_none());
+    assert!(!matches!(hybrid.nonlinear_reduction, Diode(_)));
     near(step(&mut hybrid).voltage(OUTPUT).unwrap(), 0.0, 1e-14);
 }
 
@@ -2543,7 +2545,7 @@ fn hybrid_varactor_reduces_the_changing_capacitance_and_preserves_history() {
         };
         let mut numerical = Solver::new(&circuit, settings);
         let mut reduced = Solver::experimental_diode_reduction(&circuit, settings);
-        assert!(reduced.diode_reduction.is_some());
+        assert!(matches!(reduced.nonlinear_reduction, Diode(_)));
         let mut min_voltage = 0.0_f64;
         let mut max_voltage = 0.0_f64;
         let mut min_conductance = f64::INFINITY;
@@ -2553,7 +2555,7 @@ fn hybrid_varactor_reduces_the_changing_capacitance_and_preserves_history() {
             let actual = step(&mut reduced);
             // The prepared conductance and the latest companion RHS remain
             // available after acceptance. Check the reduction can certify them.
-            assert!(reduced.solve_reduced_diode(), "sample {index}");
+            assert!(reduced.solve_reduced(), "sample {index}");
             let voltage = actual.voltage(OUTPUT).unwrap();
             near(voltage, expected.voltage(OUTPUT).unwrap(), 3e-9);
             near(
@@ -2601,12 +2603,12 @@ fn hybrid_varactor_falls_back_when_the_companion_dominates_the_open_port() {
     let mut numerical = solve(&circuit);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
-    assert!(hybrid.diode_reduction.is_some());
+    assert!(matches!(hybrid.nonlinear_reduction, Diode(_)));
     for _ in 0..16 {
         step(&mut numerical);
         step(&mut hybrid);
         assert_eq!(hybrid.solution, numerical.solution);
-        assert!(!hybrid.solve_reduced_diode());
+        assert!(!hybrid.solve_reduced());
     }
 }
 
@@ -2667,7 +2669,7 @@ fn hybrid_variable_resistors_follow_their_sampled_state_and_exact_rc_response() 
             near(sample.voltage(OUTPUT).unwrap(), capacitor, 1e-12);
             near(sample.currents[1].unwrap(), current, 1e-13);
             near(solver.branches[1].as_ref().unwrap().state[0], state, 5e-12);
-            assert!(solver.newton_reduction_pending);
+            assert!(matches!(solver.nonlinear_reduction, DeferredNewton));
         }
         assert!(state > first_state);
     }
@@ -2778,7 +2780,7 @@ fn hybrid_variable_resistors_integrate_two_poles_with_sine_and_triangle_drives()
                 near(actual.voltage(second).unwrap(), voltage[1], 2e-10);
                 near(actual.currents[1].unwrap(), current, 2e-11);
                 near(solver.branches[1].as_ref().unwrap().state[0], state, 2e-9);
-                assert!(solver.newton_reduction_pending);
+                assert!(matches!(solver.nonlinear_reduction, DeferredNewton));
             }
             assert!(state > first_state);
         }
@@ -2799,7 +2801,8 @@ fn hybrid_variable_resistor_uses_numerical_fallback_for_large_rank_one_updates()
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
     assert!(
-        matches!(hybrid.exact, Some(StoragePlan::Variable(_))) && hybrid.newton_reduction_pending
+        matches!(hybrid.exact, Some(StoragePlan::Variable(_)))
+            && matches!(hybrid.nonlinear_reduction, DeferredNewton)
     );
     for _ in 0..16 {
         let expected = step(&mut numerical);
@@ -2819,7 +2822,7 @@ fn hybrid_variable_resistor_uses_numerical_fallback_for_large_rank_one_updates()
             numerical.branches[2].as_ref().unwrap().state[0],
             1e-15,
         );
-        assert!(!hybrid.newton_reduction_pending);
+        assert!(!matches!(hybrid.nonlinear_reduction, DeferredNewton));
     }
 }
 
@@ -2846,7 +2849,7 @@ fn hybrid_coupled_variable_resistor_restarts_after_a_numerical_step() {
     let mut hybrid = solve(&circuit);
     assert!(matches!(hybrid.exact, Some(StoragePlan::Variable(_))));
     step(&mut hybrid);
-    assert!(hybrid.newton_reduction_pending);
+    assert!(matches!(hybrid.nonlinear_reduction, DeferredNewton));
 
     hybrid.branches[2].as_mut().unwrap().state[0] = 1.0;
     numerical.branches.clone_from(&hybrid.branches);
@@ -2854,7 +2857,7 @@ fn hybrid_coupled_variable_resistor_restarts_after_a_numerical_step() {
     numerical.time = hybrid.time;
     let expected = step(&mut numerical);
     let actual = step(&mut hybrid);
-    assert!(!hybrid.newton_reduction_pending);
+    assert!(!matches!(hybrid.nonlinear_reduction, DeferredNewton));
     for point in [INPUT, OUTPUT, first, second] {
         near(
             actual.voltage(point).unwrap(),
@@ -2870,7 +2873,7 @@ fn hybrid_coupled_variable_resistor_restarts_after_a_numerical_step() {
     restarted.time = hybrid.time;
     let expected = step(&mut restarted);
     let actual = step(&mut hybrid);
-    assert!(restarted.newton_reduction_pending);
+    assert!(matches!(restarted.nonlinear_reduction, DeferredNewton));
     assert!(hybrid.time > numerical.time);
     for point in [INPUT, OUTPUT, first, second] {
         near(
@@ -2913,7 +2916,7 @@ fn hybrid_series_memristor_and_inductor_use_a_finite_reference_resistance() {
             fraction,
             1e-13,
         );
-        assert!(solver.newton_reduction_pending);
+        assert!(matches!(solver.nonlinear_reduction, DeferredNewton));
     }
     assert!(fraction > 0.01);
 }
@@ -2996,7 +2999,7 @@ fn configurable_diode_load_line_preserves_charge_history_in_both_companions() {
         } else {
             Solver::experimental_diode_reduction(&circuit, settings)
         };
-        assert!(hybrid.diode_reduction.is_some());
+        assert!(matches!(hybrid.nonlinear_reduction, Diode(_)));
         for index in 0..512 {
             if index == 96 {
                 hybrid = hybrid.after_switch(&circuit);
@@ -3004,10 +3007,7 @@ fn configurable_diode_load_line_preserves_charge_history_in_both_companions() {
             }
             let source = hybrid.branches[0].as_ref().unwrap();
             hybrid.rhs[source.source.unwrap()] = source.source_voltage(hybrid.time);
-            assert!(
-                hybrid.solve_reduced_diode(),
-                "{integration:?}, sample {index}"
-            );
+            assert!(hybrid.solve_reduced(), "{integration:?}, sample {index}");
             let expected = step(&mut reference);
             let actual = step(&mut hybrid);
             let voltage = actual.voltage(OUTPUT).unwrap();
@@ -3167,7 +3167,7 @@ fn hybrid_relay_integrates_coil_and_both_contact_loads_across_pull_in_and_releas
             for position in positions {
                 expected_coil = drive / 20.0 + (expected_coil - drive / 20.0) * coil_decay;
                 let sample = step(&mut solver);
-                assert!(solver.newton_reduction_pending);
+                assert!(matches!(solver.nonlinear_reduction, DeferredNewton));
                 assert_eq!(sample.switches[2], Some(position));
                 near(sample.currents[2].unwrap(), expected_coil, 1e-14);
                 near(
@@ -3286,7 +3286,7 @@ fn hybrid_saturating_transformer_matches_frozen_inductance_reference() {
             }
             initial_time += dt;
             let sample = step(&mut solver);
-            assert!(solver.newton_reduction_pending);
+            assert!(matches!(solver.nonlinear_reduction, DeferredNewton));
             near(sample.currents[2].unwrap(), reference[0], 2e-10);
             near(sample.pin_currents[2][2], reference[1], 2e-10);
             near(sample.voltage(secondary).unwrap(), reference[2], 2e-9);

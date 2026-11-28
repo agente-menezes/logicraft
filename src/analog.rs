@@ -1054,6 +1054,20 @@ fn stamp_current(rhs: &mut [f64], [a, b]: [Option<usize>; 2], current: f64) {
     }
 }
 
+enum NonlinearReduction {
+    None,
+    Diode(Box<diode_reduction::Reduction>),
+    DeferredNewton,
+    Newton(Box<newton_reduction::Reduction>),
+}
+
+impl NonlinearReduction {
+    fn newton(matrix: &Matrix, branches: &[Option<Branch>]) -> Self {
+        newton_reduction::Reduction::new(matrix, branches)
+            .map_or(Self::None, |plan| Self::Newton(Box::new(plan)))
+    }
+}
+
 pub struct Solver {
     flow_topology: wire_flow::Topology,
     flow_shunts: Vec<(usize, usize)>,
@@ -1068,9 +1082,7 @@ pub struct Solver {
     exact: Option<exact::StoragePlan>,
     exact_op_amp: Option<Box<op_amp::ExactDrive>>,
     reduce_diode: bool,
-    diode_reduction: Option<Box<diode_reduction::Reduction>>,
-    newton_reduction: Option<Box<newton_reduction::Reduction>>,
-    newton_reduction_pending: bool,
+    nonlinear_reduction: NonlinearReduction,
     #[cfg(test)]
     reduced_newton_steps: u64,
     nonlinear: bool,
@@ -1114,9 +1126,7 @@ impl Solver {
             exact: None,
             exact_op_amp: None,
             reduce_diode,
-            diode_reduction: None,
-            newton_reduction: None,
-            newton_reduction_pending: false,
+            nonlinear_reduction: NonlinearReduction::None,
             #[cfg(test)]
             reduced_newton_steps: 0,
             nonlinear: false,
@@ -1638,27 +1648,31 @@ impl Solver {
                 })?);
             }
         } else {
-            let hybrid = self.settings.integration == Integration::ExactRcRl;
-            if self.reduce_diode || hybrid {
-                self.diode_reduction = diode_reduction::Reduction::new(
-                    &matrix,
-                    &self.branches,
-                    &self.semiconductor_devices,
-                    &mut self.correction,
-                )
-                .map(Box::new);
-            }
-            if hybrid && self.diode_reduction.is_none() {
-                if self.exact.is_some() {
-                    self.newton_reduction_pending = true;
-                } else {
-                    self.newton_reduction =
-                        newton_reduction::Reduction::new(&matrix, &self.branches).map(Box::new);
-                }
-            }
+            self.nonlinear_reduction = self.select_nonlinear_reduction(&matrix);
         }
         self.base = matrix;
         Ok(())
+    }
+
+    fn select_nonlinear_reduction(&mut self, matrix: &Matrix) -> NonlinearReduction {
+        let hybrid = self.settings.integration == Integration::ExactRcRl;
+        if (self.reduce_diode || hybrid)
+            && let Some(plan) = diode_reduction::Reduction::new(
+                matrix,
+                &self.branches,
+                &self.semiconductor_devices,
+                &mut self.correction,
+            )
+        {
+            return NonlinearReduction::Diode(Box::new(plan));
+        }
+        if !hybrid {
+            NonlinearReduction::None
+        } else if self.exact.is_some() {
+            NonlinearReduction::DeferredNewton
+        } else {
+            NonlinearReduction::newton(matrix, &self.branches)
+        }
     }
 
     pub fn after_switch(&self, circuit: &Circuit) -> Self {
@@ -1880,10 +1894,8 @@ impl Solver {
     }
 
     fn solve_numeric_step(&mut self, held_models_prepared: bool) -> bool {
-        if self.newton_reduction_pending {
-            self.newton_reduction_pending = false;
-            self.newton_reduction =
-                newton_reduction::Reduction::new(&self.base, &self.branches).map(Box::new);
+        if matches!(self.nonlinear_reduction, NonlinearReduction::DeferredNewton) {
+            self.nonlinear_reduction = NonlinearReduction::newton(&self.base, &self.branches);
         }
         self.rhs.fill(0.0);
         for (branch, line) in self.branches.iter_mut().zip(&self.lines) {
@@ -1928,10 +1940,7 @@ impl Solver {
                     Some("Analog solution could not satisfy the circuit equations accurately.");
                 return false;
             }
-        } else if !self.solve_reduced_diode()
-            && !(self.newton_reduction.is_some() && self.solve_nonlinear(true))
-            && !self.solve_nonlinear(false)
-        {
+        } else if !self.solve_reduced() && !self.solve_nonlinear(false) {
             self.error.get_or_insert(
                 "Analog solution did not converge. Check the circuit or reduce the time step.",
             );
@@ -1940,9 +1949,9 @@ impl Solver {
         true
     }
 
-    fn solve_reduced_diode(&mut self) -> bool {
-        self.diode_reduction.as_mut().is_some_and(|reduction| {
-            reduction.solve(
+    fn solve_reduced(&mut self) -> bool {
+        match &mut self.nonlinear_reduction {
+            NonlinearReduction::Diode(plan) => plan.solve(
                 &self.base,
                 &self.branches,
                 &self.semiconductor_devices,
@@ -1950,17 +1959,17 @@ impl Solver {
                 &self.rhs,
                 &mut self.candidate,
                 &mut self.correction,
-            )
-        })
+            ),
+            NonlinearReduction::Newton(_) => self.solve_nonlinear(true),
+            NonlinearReduction::None | NonlinearReduction::DeferredNewton => false,
+        }
     }
 
     fn solve_nonlinear(&mut self, reduced: bool) -> bool {
-        let reduction = if reduced {
-            self.newton_reduction.as_deref_mut()
-        } else {
-            None
+        let mut reduction = match (&mut self.nonlinear_reduction, reduced) {
+            (NonlinearReduction::Newton(plan), true) => Some(plan.as_mut()),
+            _ => None,
         };
-        let mut reduction = reduction;
         if let Some(plan) = &mut reduction
             && !plan.prepare(&self.rhs)
         {
@@ -2458,6 +2467,7 @@ pub fn format_quantity(value: f64, unit: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::NonlinearReduction::{Diode, Newton};
     use super::*;
     use crate::circuit::{Node, Wire};
 
@@ -2818,7 +2828,7 @@ mod tests {
         let mut trapezoidal = solve(&circuit);
         circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
         let mut fallback = solve(&circuit);
-        assert!(fallback.exact.is_none() && fallback.diode_reduction.is_none());
+        assert!(fallback.exact.is_none() && !matches!(fallback.nonlinear_reduction, Diode(_)));
         for _ in 0..64 {
             assert!(trapezoidal.advance() && fallback.advance());
             assert_eq!(trapezoidal.solution, fallback.solution);
@@ -3558,7 +3568,7 @@ mod tests {
             ..circuit.analog.unwrap()
         };
         let mut reduced = Solver::new(&circuit, hybrid_settings);
-        assert!(reduced.newton_reduction.is_some());
+        assert!(matches!(reduced.nonlinear_reduction, Newton(_)));
         let mut gates = (false, false);
         let mut accepted = 0;
         for step in 0..192 {
@@ -3622,7 +3632,7 @@ mod tests {
             ]);
         }
         let mut solver = solve(&circuit);
-        assert!(solver.newton_reduction.is_some());
+        assert!(matches!(solver.nonlinear_reduction, Newton(_)));
         let saturated = (15.0 + 1e-4 * (20.0 - 15.0 / 100000.0)) / (1.0 + 1e-4);
         for index in 0..80 {
             let input = solver.branches[0]
@@ -3638,7 +3648,10 @@ mod tests {
             approx(solver.sample().voltage(C).unwrap(), expected, 1e-10);
         }
         assert_eq!(solver.reduced_newton_steps, 80);
-        assert!(solver.newton_reduction.as_ref().unwrap().port_factor_reuses >= 60);
+        let Newton(plan) = &solver.nonlinear_reduction else {
+            panic!("expected reduced Newton plan");
+        };
+        assert!(plan.port_factor_reuses >= 60);
     }
 
     #[test]
@@ -3664,7 +3677,7 @@ mod tests {
                 let mut reference = solve(&circuit);
                 let mut reduced =
                     Solver::experimental_diode_reduction(&circuit, circuit.analog.unwrap());
-                assert!(reduced.diode_reduction.is_some());
+                assert!(matches!(reduced.nonlinear_reduction, Diode(_)));
                 let mut forward = false;
                 let mut reverse = false;
                 for step in 0..240 {
@@ -3672,7 +3685,7 @@ mod tests {
                         circuit.nodes[5].initial ^= 1;
                         reference = reference.after_switch(&circuit);
                         reduced = reduced.after_switch(&circuit);
-                        assert!(reduced.diode_reduction.is_some());
+                        assert!(matches!(reduced.nonlinear_reduction, Diode(_)));
                     }
                     assert!(reference.advance(), "{:?}", reference.error);
                     assert!(reduced.advance(), "{:?}", reduced.error);
@@ -3711,13 +3724,13 @@ mod tests {
         let mut circuit = series(Part::DcVoltage, Part::Diode);
         circuit.nodes.push(node(Part::Led, B));
         let mut solver = Solver::experimental_diode_reduction(&circuit, circuit.analog.unwrap());
-        assert!(solver.diode_reduction.is_none());
+        assert!(!matches!(solver.nonlinear_reduction, Diode(_)));
         assert!(solver.advance());
 
         circuit.nodes.pop();
         circuit.nodes[1] = node(Part::Current, A);
         let mut solver = Solver::experimental_diode_reduction(&circuit, circuit.analog.unwrap());
-        assert!(solver.diode_reduction.is_none());
+        assert!(!matches!(solver.nonlinear_reduction, Diode(_)));
         assert!(solver.advance());
         approx(solver.sample().currents[2].unwrap(), 0.01, 1e-10);
     }
