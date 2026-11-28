@@ -35,7 +35,8 @@ pub struct TraceChannel {
 #[derive(Clone, PartialEq, Eq)]
 enum TraceTarget {
     Root(usize),
-    Net(usize, Point),
+    // Resolved net indices are valid until circuit replacement resets the channels.
+    Net { scope: usize, net: usize },
 }
 
 impl TraceChannel {
@@ -630,10 +631,10 @@ impl Engine {
                     self.sim.scope(&instance)
                 };
                 if let Some(scope) = scope
-                    && self.sim.scoped_net(scope, point).is_some()
+                    && let Some(net) = self.sim.scoped_net(scope, point)
                     && self.timing.len() < timing_indices(&self.circuit).count() + 128
                 {
-                    let target = TraceTarget::Net(scope, point);
+                    let target = TraceTarget::Net { scope, net };
                     if !self.timing.iter().any(|channel| channel.target == target) {
                         Arc::make_mut(&mut self.timing).push(TraceChannel {
                             target,
@@ -796,7 +797,7 @@ impl Engine {
         values.clear();
         values.extend(self.timing.iter().map(|channel| match channel.target {
             TraceTarget::Root(index) => self.sim.read_node(index, &self.circuit.nodes[index]),
-            TraceTarget::Net(scope, point) => self.sim.scoped_at(scope, point),
+            TraceTarget::Net { net, .. } => self.sim.net_signal(net),
         }));
         self.trace.push_back(TraceSample { time, values });
     }
@@ -1072,11 +1073,8 @@ pub fn timing_indices(circuit: &Circuit) -> impl Iterator<Item = usize> {
         .iter()
         .enumerate()
         .filter_map(|(index, node)| {
-            ((node.kind.sink() && node.kind != Kind::MatrixDisplay)
-                || node.kind.live_source()
-                || node.kind.button()
-                || node.kind.stores_data())
-            .then_some(index)
+            let kind = node.kind;
+            (kind.shows_live_signal() || kind.button() || kind.stores_data()).then_some(index)
         })
 }
 
@@ -1467,6 +1465,31 @@ mod tests {
             assert_eq!(frame.trace_channels.len(), 2);
             assert_eq!(frame.trace.back().unwrap().len(), 2);
         }
+    }
+
+    #[test]
+    fn timing_uses_one_trace_for_aliases_of_a_net_in_the_same_scope() {
+        let mut circuit = Circuit::default();
+        let input = Node::new(Kind::Input, Point(0, 0), "Input");
+        let output = Node::new(Kind::Output, Point(160, 0), "Output");
+        let first = input.positioned_pins().next().unwrap().1;
+        let second = output.positioned_pins().next().unwrap().1;
+        circuit.nodes.extend([input, output]);
+        circuit.wires.push(crate::circuit::Wire(first, second));
+        let mut runtime = Runtime::manual(circuit);
+        runtime.send(Command::ShowTrace(true));
+        for (point, label) in [(first, "first end"), (second, "second end")] {
+            runtime.send(Command::TraceNet {
+                instance: vec![],
+                point,
+                label: label.into(),
+            });
+        }
+        runtime.send(Command::SetInput(0, Signal::Bits(1, 1)));
+        let frame = current(&runtime);
+        assert_eq!(frame.trace_channels.len(), 3);
+        assert_eq!(frame.trace_channels[2].label, "first end");
+        assert_eq!(frame.trace.back().unwrap()[2], Signal::Bits(1, 1));
     }
 
     #[test]

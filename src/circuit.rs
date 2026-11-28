@@ -490,6 +490,9 @@ impl Kind {
     pub fn live_source(self) -> bool {
         matches!(self, Self::Input | Self::DipSwitch | Self::Clock)
     }
+    pub(crate) fn shows_live_signal(self) -> bool {
+        self.live_source() || self.sink() && self != Self::MatrixDisplay
+    }
     pub fn button(self) -> bool {
         matches!(self, Self::Button | Self::ResetButton)
     }

@@ -973,7 +973,7 @@ impl Simulator {
             .collect()
     }
 
-    pub fn speaker_signal(&self, net: usize) -> Signal {
+    pub(crate) fn net_signal(&self, net: usize) -> Signal {
         self.view.nets[net]
     }
 
