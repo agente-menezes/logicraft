@@ -315,11 +315,16 @@ impl Motion {
                 fixed_pins.extend(pins);
             }
         }
-        let mut fixed = fixed_pins.clone();
+        let analog = circuit.analog.is_some();
+        let mut fixed = if analog {
+            fixed_pins.clone()
+        } else {
+            BTreeSet::new()
+        };
         for (index, wire) in circuit.wires.iter().enumerate() {
             if region.contains(Selected::Wire(index)) {
                 moving.extend([wire.0, wire.1]);
-            } else {
+            } else if analog {
                 fixed.extend([wire.0, wire.1]);
             }
         }
@@ -327,13 +332,13 @@ impl Motion {
         let mut attached = HashMap::new();
         let moves = |point: Point| moving.contains(&point) && !fixed_pins.contains(&point);
         for (index, &wire) in circuit.wires.iter().enumerate() {
-            if circuit.analog.is_none() {
+            if !analog {
                 // Digital junctions only exist at segment ends.
-                if !region.contains(Selected::Wire(index)) && (moves(wire.0) || moves(wire.1)) {
-                    attached.insert(
-                        index,
-                        vec![(wire.0, moves(wire.0)), (wire.1, moves(wire.1))],
-                    );
+                if !region.contains(Selected::Wire(index)) {
+                    let (move_a, move_b) = (moves(wire.0), moves(wire.1));
+                    if move_a || move_b {
+                        attached.insert(index, vec![(wire.0, move_a), (wire.1, move_b)]);
+                    }
                 }
                 continue;
             }
