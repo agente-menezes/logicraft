@@ -531,6 +531,28 @@ Peak errors against the closed-form recurrence fell from 1.84 V and 6.98 mA
 to 2.28 pV and 0.60 fA. The divider tests also cover two sources and
 resumption after a numerical step at the switch threshold.
 
+#### Open-collector comparators
+
+Hybrid can use the same contact-region cache for an open-collector
+comparator when both inputs are imposed by ideal sources or isolated
+passive resistive networks. It compares the two sampled input voltages
+using the model's 25 µV differential threshold. The selected pull-down
+conductance is held over the interval. Hybrid integrates the compatible
+storage and reports the collector current from that same region.
+Feedback and inputs coupled to storage use the numerical solver. For
+resistive inputs, Hybrid also falls back when rounding could affect
+which side of the threshold the differential voltage falls on.
+
+Run `cargo bench --locked --bench execution -- --analog-comparator` for
+a 19 kHz square input, a 2.5 V reference, and a 5 nF collector load.
+At 384 feed resistors, median Hybrid step time fell from 16.12 µs with
+reduced Newton to 4.76 µs with analytical stepping on Apple silicon.
+Full trapezoidal Newton took 895 µs. Against a closed-form RC recurrence
+with the same sampled collector conductance, peak voltage error fell from
+1.84 V to 2.28 pV and peak collector-current error fell from 6.98 mA to
+0.60 fA. The regression suite also exercises two resistive inputs, including
+a divider that shares the output pull-up rail.
+
 #### Relays
 
 Hybrid integrates the coil as a series RL branch. Pull-in, drop-out and

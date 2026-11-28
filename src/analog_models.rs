@@ -556,6 +556,7 @@ impl Branch {
         solution: &[f64],
         settings: Settings,
         time: f64,
+        sampled_region: Option<bool>,
     ) -> Option<f64> {
         let dt = settings.step();
         Some(match self.kind {
@@ -640,7 +641,12 @@ impl Branch {
                 self.cccs_current(self.sense_source.map_or(0.0, |sense| solution[sense]))
                     .0
             }
-            Part::Comparator => self.comparator_conductance(solution) * voltage,
+            Part::Comparator => {
+                sampled_region.map_or_else(
+                    || self.comparator_conductance(solution),
+                    |on| self.comparator_conductance_for(on),
+                ) * voltage
+            }
             Part::TriStateBuffer => {
                 let (g, drive) = self.tristate_drive(solution);
                 let pull = if self.extra[1] > 0.0 {
@@ -660,7 +666,11 @@ impl Branch {
                 solution[self.source.unwrap()]
             }
             Part::AnalogSwitchSpdt => {
-                self.finish_spdt(voltage, solution, self.spdt_conductances(solution))
+                let conductances = sampled_region.map_or_else(
+                    || self.spdt_conductances(solution),
+                    |first| self.spdt_conductances_for(first),
+                );
+                self.finish_spdt(voltage, solution, conductances)
             }
             _ => return None,
         })
@@ -836,7 +846,7 @@ impl Branch {
         matrix.conductance([self.terminals[0], self.controls[0]], b);
     }
 
-    pub(super) fn finish_spdt(&mut self, voltage: f64, solution: &[f64], [a, b]: [f64; 2]) -> f64 {
+    fn finish_spdt(&mut self, voltage: f64, solution: &[f64], [a, b]: [f64; 2]) -> f64 {
         self.position = Some(u64::from(b > a));
         let first = a * voltage;
         let second = b * difference([self.terminals[0], self.controls[0]], solution);
@@ -881,9 +891,17 @@ impl Branch {
         }
     }
 
+    // The upstream comparator drives its 2.5 V switch from a gain-100,000 op-amp.
+    pub(super) const COMPARATOR_THRESHOLD: f64 = 2.5 / 100_000.0;
+
     fn comparator_conductance(&self, solution: &[f64]) -> f64 {
-        // The upstream comparator drives its 2.5 V switch from a gain-100,000 op-amp.
-        if difference(self.controls, solution) >= 2.5 / 100_000.0 {
+        self.comparator_conductance_for(
+            difference(self.controls, solution) >= Self::COMPARATOR_THRESHOLD,
+        )
+    }
+
+    pub(super) fn comparator_conductance_for(&self, on: bool) -> f64 {
+        if on {
             self.value.recip()
         } else {
             self.extra[0].recip()

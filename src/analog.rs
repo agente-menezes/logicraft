@@ -1843,13 +1843,15 @@ impl Solver {
                         return false;
                     }
                 }
-            } else if branch.kind == Part::AnalogSwitchSpdt && exact.is_some() {
-                let conductances = branch.spdt_conductances_for(branch.state[0] != 0.0);
-                branch.finish_spdt(v, &self.solution, conductances)
             } else if branch.step_model
                 && !exact_battery
-                && let Some(current) =
-                    branch.finish_model(v, &self.solution, self.settings, self.time)
+                && let Some(current) = branch.finish_model(
+                    v,
+                    &self.solution,
+                    self.settings,
+                    self.time,
+                    exact.map(|_| branch.state[0] != 0.0),
+                )
             {
                 current
             } else if let Some(source) = branch.source {

@@ -2124,6 +2124,76 @@ fn hybrid_divider_control_resumes_after_a_threshold_ambiguous_sample() {
 }
 
 #[test]
+fn hybrid_open_collector_comparator_integrates_the_sampled_differential_region() {
+    let clock = Point(220, 0);
+    let positive = Point(320, 0);
+    let negative = Point(420, 0);
+    let frequency = 19_000.0;
+    let mut gate = valued(Part::SquareRail, &[clock], 2.5);
+    gate.analog.set_extra(Part::SquareRail, 0, 2.5);
+    gate.analog.set_frequency(frequency);
+    let mut comparator = valued(Part::Comparator, &[negative, positive, OUTPUT], 100.0);
+    comparator.analog.set_extra(Part::Comparator, 0, 1e9);
+    let mut circuit = circuit(vec![
+        gate,
+        rail(INPUT, 5.0),
+        valued(Part::Resistor, &[clock, positive], 1000.0),
+        valued(Part::Resistor, &[positive, GND], 1000.0),
+        valued(Part::Resistor, &[INPUT, negative], 3000.0),
+        valued(Part::Resistor, &[negative, GND], 1000.0),
+        comparator,
+        valued(Part::Resistor, &[INPUT, OUTPUT], 1000.0),
+        valued(Part::Capacitor, &[OUTPUT, GND], 0.005),
+    ]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    assert!(solver.exact_switched.is_some());
+    let dt = solver.settings.step();
+    let mut voltage = 0.0;
+    let mut time = 0.0;
+    let mut crossed_edge = false;
+    let clock_high = |time: f64| (frequency * time).rem_euclid(1.0) <= 0.5;
+    for _ in 0..96 {
+        let high = clock_high(time);
+        let g = if high { 0.01 } else { 1e-9 };
+        let target = 0.005 / (0.001 + g);
+        voltage = target + (voltage - target) * (-dt * (0.001 + g) / 5e-9).exp();
+        time += dt;
+        crossed_edge |= high != clock_high(time);
+        let sample = step(&mut solver);
+        assert_eq!(sample.time, time);
+        assert!(solver.newton_reduction_pending);
+        near(sample.voltage(OUTPUT).unwrap(), voltage, 2e-12);
+        near(sample.currents[6].unwrap(), g * voltage, 2e-14);
+        near(sample.pin_currents[6][2], g * voltage, 2e-14);
+        near(sample.voltage(negative).unwrap(), 1.25, 2e-13);
+    }
+    assert!(crossed_edge);
+}
+
+#[test]
+fn hybrid_comparator_uses_numerical_solver_for_an_input_with_storage() {
+    let control = Point(220, 0);
+    let mut circuit = circuit(vec![
+        rail(INPUT, 5.0),
+        valued(Part::Resistor, &[INPUT, control], 1000.0),
+        valued(Part::Capacitor, &[control, GND], 0.05),
+        valued(Part::Resistor, &[INPUT, OUTPUT], 1000.0),
+        valued(Part::Comparator, &[GND, control, OUTPUT], 100.0),
+        valued(Part::Capacitor, &[OUTPUT, GND], 0.005),
+    ]);
+    let mut numerical = solve(&circuit);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.exact_switched.is_none());
+    for _ in 0..16 {
+        step(&mut numerical);
+        step(&mut hybrid);
+        assert_eq!(hybrid.solution, numerical.solution);
+    }
+}
+
+#[test]
 fn hybrid_varactor_reduces_the_changing_capacitance_and_preserves_history() {
     let frequency = 850_000.0;
     let mut source = valued(Part::AcRail, &[INPUT], 1.2);

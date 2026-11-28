@@ -1434,6 +1434,7 @@ enum Protection {
     SparkGap,
     DirectSwitch,
     DividerSwitch,
+    Comparator,
 }
 
 fn analog_protection_workloads(protection: Protection) {
@@ -1444,6 +1445,7 @@ fn analog_protection_workloads(protection: Protection) {
         Protection::SparkGap => "spark-gap",
         Protection::DirectSwitch => "controlled-switch",
         Protection::DividerSwitch => "divider-switch",
+        Protection::Comparator => "comparator",
     };
     print_columns();
     for stages in [1, 96, 384] {
@@ -1473,10 +1475,25 @@ fn analog_protection_workloads(protection: Protection) {
             gate.analog.set_value(Part::SquareRail, 2.5);
             gate.analog.set_extra(Part::SquareRail, 0, 2.5);
             circuit.nodes.push(gate);
-            let mut switch = make(Part::AnalogSwitch, stages);
-            switch.analog.set_value(Part::AnalogSwitch, 100.0);
-            switch.analog.set_extra(Part::AnalogSwitch, 0, 1e9);
-            switch.analog.set_extra(Part::AnalogSwitch, 3, 0.0);
+            let part = if matches!(protection, Protection::Comparator) {
+                Part::Comparator
+            } else {
+                Part::AnalogSwitch
+            };
+            let mut switch = make(part, stages);
+            switch.analog.set_value(part, 100.0);
+            switch.analog.set_extra(part, 0, 1e9);
+            if part == Part::Comparator {
+                let mut reference =
+                    Node::new(Kind::Analog(Part::DcRail), control.add(Point(80, 0)), "");
+                reference.analog.set_value(Part::DcRail, 2.5);
+                circuit.nodes.push(reference);
+                switch
+                    .analog
+                    .set_geometry(part, &[Point(120, 40), Point(40, 40), Point(0, 0)]);
+            } else {
+                switch.analog.set_extra(part, 3, 0.0);
+            }
             if derived {
                 let resistor = |offset| {
                     let mut resistor = Node::new(Kind::Analog(Part::Resistor), control, "");
@@ -2123,6 +2140,10 @@ fn main() {
     }
     if std::env::args().any(|arg| arg == "--analog-divider-switch") {
         analog_protection_workloads(Protection::DividerSwitch);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-comparator") {
+        analog_protection_workloads(Protection::Comparator);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-relay") {

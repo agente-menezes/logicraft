@@ -78,7 +78,10 @@ pub(super) fn held_switch(kind: Part) -> bool {
 }
 
 pub(super) fn controlled_switch(kind: Part) -> bool {
-    matches!(kind, Part::AnalogSwitch | Part::AnalogSwitchSpdt)
+    matches!(
+        kind,
+        Part::AnalogSwitch | Part::AnalogSwitchSpdt | Part::Comparator
+    )
 }
 
 pub(super) fn held_resistance(kind: Part) -> bool {
@@ -178,10 +181,28 @@ struct RegionPlan {
 
 struct RegionDevice {
     index: usize,
-    control: Option<SwitchControl>,
+    control: Option<RegionControl>,
 }
 
-enum SwitchControl {
+enum RegionControl {
+    Single(ControlInput),
+    Differential([ControlInput; 2]),
+}
+
+struct ControlReading {
+    voltage: f64,
+    error: f64,
+}
+
+impl ControlReading {
+    fn above(self, threshold: f64) -> Option<bool> {
+        (self.voltage.is_finite()
+            && (self.error == 0.0 || (self.voltage - threshold).abs() > self.error))
+            .then_some(self.voltage >= threshold)
+    }
+}
+
+enum ControlInput {
     Ground,
     Source(ControlSource),
     Divider(Divider),
@@ -246,7 +267,7 @@ impl Divider {
                 _ => {}
             }
             let controls = match branch.kind {
-                Part::AnalogSwitch => [None, None],
+                Part::AnalogSwitch | Part::Comparator => [None, None],
                 Part::AnalogSwitchSpdt => [branch.controls[0], None],
                 _ => branch.controls,
             };
@@ -335,20 +356,22 @@ impl Divider {
         Some(Self { inputs, error_gain })
     }
 
-    fn voltage(&self, branches: &[Option<Branch>], time: f64, threshold: f64) -> Option<f64> {
+    fn sample(&self, branches: &[Option<Branch>], time: f64) -> ControlReading {
         let mut voltage = 0.0;
-        let mut scale = threshold.abs().max(1.0);
+        let mut scale = 1.0_f64;
         for &(source, weight) in &self.inputs {
             let value = source.voltage(branches, time);
             scale = scale.max(value.abs());
             voltage = weight.mul_add(value, voltage);
         }
-        (voltage.is_finite() && (voltage - threshold).abs() > self.error_gain * scale)
-            .then_some(voltage)
+        ControlReading {
+            voltage,
+            error: self.error_gain * scale,
+        }
     }
 }
 
-impl SwitchControl {
+impl ControlInput {
     fn new(pin: Option<usize>, branches: &[Option<Branch>], matrix: &Matrix) -> Option<Self> {
         let Some(pin) = pin else {
             return Some(Self::Ground);
@@ -360,11 +383,35 @@ impl SwitchControl {
         }
     }
 
-    fn sample(&self, branches: &[Option<Branch>], time: f64, threshold: f64) -> Option<f64> {
+    fn sample(&self, branches: &[Option<Branch>], time: f64) -> ControlReading {
+        let voltage = match self {
+            Self::Ground => 0.0,
+            Self::Source(source) => source.voltage(branches, time),
+            Self::Divider(divider) => return divider.sample(branches, time),
+        };
+        ControlReading {
+            voltage,
+            error: 0.0,
+        }
+    }
+}
+
+impl RegionControl {
+    fn selected(&self, branch: &Branch, branches: &[Option<Branch>], time: f64) -> Option<bool> {
         match self {
-            Self::Ground => Some(0.0),
-            Self::Source(source) => Some(source.voltage(branches, time)),
-            Self::Divider(divider) => divider.voltage(branches, time, threshold),
+            Self::Single(input) => input
+                .sample(branches, time)
+                .above(branch.extra[1])
+                .map(|high| high ^ (branch.extra[2] != 0.0)),
+            Self::Differential([positive, negative]) => {
+                let positive = positive.sample(branches, time);
+                let negative = negative.sample(branches, time);
+                ControlReading {
+                    voltage: positive.voltage - negative.voltage,
+                    error: positive.error + negative.error,
+                }
+                .above(Branch::COMPARATOR_THRESHOLD)
+            }
         }
     }
 }
@@ -383,13 +430,16 @@ impl SwitchedPlan {
             .into_iter()
             .map(|index| {
                 let branch = branches[index].as_ref()?;
+                let input = |pin| ControlInput::new(pin, branches, matrix);
                 let control = match branch.kind {
-                    Part::AnalogSwitch => {
-                        Some(SwitchControl::new(branch.controls[0], branches, matrix)?)
-                    }
+                    Part::AnalogSwitch => Some(RegionControl::Single(input(branch.controls[0])?)),
                     Part::AnalogSwitchSpdt => {
-                        Some(SwitchControl::new(branch.controls[1], branches, matrix)?)
+                        Some(RegionControl::Single(input(branch.controls[1])?))
                     }
+                    Part::Comparator => Some(RegionControl::Differential([
+                        input(branch.controls[0])?,
+                        input(branch.controls[1])?,
+                    ])),
                     _ => None,
                 };
                 Some(RegionDevice { index, control })
@@ -418,8 +468,8 @@ impl SwitchedPlan {
         for (slot, device) in self.devices.iter().enumerate() {
             let region = if let Some(control) = &device.control {
                 let branch = branches[device.index].as_ref().unwrap();
-                if let Some(voltage) = control.sample(branches, time, branch.extra[1]) {
-                    u64::from(branch.switch_selected(voltage))
+                if let Some(selected) = control.selected(branch, branches, time) {
+                    u64::from(selected)
                 } else {
                     resolved = false;
                     0
@@ -475,6 +525,10 @@ impl SwitchedPlan {
                         Part::AnalogSwitchSpdt => {
                             branch.stamp_spdt(&mut matrix, branch.spdt_conductances_for(selected));
                         }
+                        Part::Comparator => matrix.conductance(
+                            branch.terminals,
+                            branch.comparator_conductance_for(selected),
+                        ),
                         _ => matrix.conductance(branch.terminals, branch.conductance),
                     }
                 }
