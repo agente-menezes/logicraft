@@ -5,14 +5,16 @@ use crate::circuit::{Kind, OSCILLATION_GRACE};
 #[derive(Default)]
 pub(super) struct Pending {
     order: Vec<usize>,
-    queued: Vec<bool>,
+    queued: Vec<u8>,
+    generation: u8,
 }
 
 impl Pending {
     pub(super) fn new(slots: usize) -> Self {
         Self {
             order: Vec::new(),
-            queued: vec![false; slots],
+            queued: vec![0; slots],
+            generation: 1,
         }
     }
 
@@ -22,26 +24,27 @@ impl Pending {
 
     #[inline(always)]
     pub(super) fn insert(&mut self, index: usize) {
-        if !std::mem::replace(&mut self.queued[index], true) {
+        if std::mem::replace(&mut self.queued[index], self.generation) != self.generation {
             self.order.push(index);
         }
     }
 
     pub(super) fn reset(&mut self, indices: impl IntoIterator<Item = usize>) {
-        for index in self.order.drain(..) {
-            self.queued[index] = false;
-        }
+        drop(self.drain());
         for index in indices {
             self.insert(index);
         }
     }
 
-    /// Exhaust the iterator to clear every queued flag in this pass.
     #[inline(always)]
-    pub(super) fn drain(&mut self) -> impl Iterator<Item = usize> + '_ {
-        self.order.drain(..).inspect(|&index| {
-            self.queued[index] = false;
-        })
+    pub(super) fn drain(&mut self) -> std::vec::Drain<'_, usize> {
+        // All entries belong to the old pass, even when its drain is dropped early.
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.queued.fill(0);
+            self.generation = 1;
+        }
+        self.order.drain(..)
     }
 }
 
@@ -192,6 +195,31 @@ mod tests {
     use crate::circuit::{Circuit, Node, Point, Wire};
     use crate::examples::Example;
     use crate::sim::{Scheduler, bits};
+
+    #[test]
+    fn dropping_a_partial_drain_allows_skipped_work_to_be_queued_again() {
+        let mut pending = Pending::new(4);
+        pending.reset([3, 1, 3, 2]);
+        assert_eq!(pending.drain().next(), Some(3));
+        assert!(pending.is_empty());
+
+        pending.reset([2, 3, 1, 2]);
+        assert!(pending.drain().eq([2, 3, 1]));
+    }
+
+    #[test]
+    fn queue_generations_can_wrap_with_entries_left_over_from_old_passes() {
+        let mut pending = Pending::new(2);
+        pending.insert(1);
+        drop(pending.drain());
+        for _ in 2..=u8::MAX {
+            pending.insert(0);
+            assert!(pending.drain().eq([0]));
+        }
+        pending.insert(1);
+        assert!(pending.drain().eq([1]));
+        assert!(pending.is_empty());
+    }
 
     fn assert_same(full: &Simulator, dirty: &Simulator, context: &str) {
         assert_eq!(full.view.nets, dirty.view.nets, "{context}: nets");
