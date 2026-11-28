@@ -3,7 +3,7 @@ use eframe::egui::{Rect, pos2};
 use logic_workbench::circuit::{Circuit, Kind, Node, Point, Signal, Wire};
 use logic_workbench::rom::RomImage;
 use logic_workbench::scene::Scene;
-use logic_workbench::sim::Simulator;
+use logic_workbench::sim::{Kernel, Simulator};
 use std::{hint::black_box, path::Path, time::Instant};
 
 const SAMPLES: usize = 9;
@@ -74,6 +74,20 @@ fn main() {
     assert!(scene.drawn_parts(visible, 1.0).count() < nodes);
     measure("canvas-candidates", nodes, 8192, || {
         black_box(scene.drawn_parts(black_box(visible), 1.0).count());
+    });
+
+    let mut edited = circuit.clone();
+    edited
+        .nodes
+        .push(Node::new(Kind::Note, Point(0, -160), "An annotation"));
+    let mut original = Simulator::with_kernel(&circuit, Kernel::Dirty);
+    original.set_source(0, Signal::Bits(1, 1));
+    original.settle();
+    assert_eq!(original.at(Point(280, 0)), Signal::Bits(0, 1));
+    measure("edit-rebuild", edited.nodes.len(), 96, || {
+        let rebuilt = original.after_edit(black_box(&circuit), black_box(&edited));
+        assert_eq!(rebuilt.at(Point(280, 0)), Signal::Bits(0, 1));
+        black_box(rebuilt);
     });
 
     let mut ram = Circuit::default();

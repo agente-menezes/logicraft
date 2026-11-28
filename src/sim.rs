@@ -703,12 +703,8 @@ impl Simulator {
     ) -> Self {
         let mut sim = Self::unsettled(after, self.kernel());
         sim.view.mounted_sd_images = Arc::clone(&self.view.mounted_sd_images);
-        let old_paths: HashMap<_, _> = self
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(i, entry)| (entry.path.as_slice(), i))
-            .collect();
+        let mut old_paths = None;
+        let mut remapped = Vec::new();
         for (new_index, entry) in sim.nodes.iter().enumerate() {
             let new_root = entry.path[0];
             let Some(old_root) = positions.before_index(new_root) else {
@@ -725,9 +721,23 @@ impl Simulator {
                 if !same_module {
                     continue;
                 }
-                let mut path = entry.path.clone();
-                path[0] = old_root;
-                let Some(&old) = old_paths.get(path.as_slice()) else {
+                let path = if old_root == new_root {
+                    entry.path.as_slice()
+                } else {
+                    remapped.clear();
+                    remapped.extend_from_slice(&entry.path);
+                    remapped[0] = old_root;
+                    &remapped
+                };
+                let paths = old_paths.get_or_insert_with(|| {
+                    self.nodes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, entry)| entry.path.len() > 1)
+                        .map(|(index, entry)| (entry.path.as_slice(), index))
+                        .collect::<HashMap<_, _>>()
+                });
+                let Some(&old) = paths.get(path) else {
                     continue;
                 };
                 old
