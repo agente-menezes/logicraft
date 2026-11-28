@@ -1,3 +1,4 @@
+pub use crate::numeric::number;
 #[path = "circuit_connections.rs"]
 pub(crate) mod connections;
 #[path = "circuit_ram.rs"]
@@ -2318,6 +2319,23 @@ pub(crate) struct EditPositions {
 }
 
 impl EditPositions {
+    fn identity(len: usize) -> Self {
+        Self {
+            before: len,
+            after: len,
+            prefix: len,
+            suffix: 0,
+        }
+    }
+
+    pub(crate) fn for_reuse<T: PartialEq>(before: &[T], after: &[T]) -> Self {
+        if before.len() == after.len() {
+            Self::identity(before.len())
+        } else {
+            Self::between(before, after)
+        }
+    }
+
     pub(crate) fn between<T: PartialEq>(before: &[T], after: &[T]) -> Self {
         let prefix = before.iter().zip(after).take_while(|(a, b)| a == b).count();
         let suffix = before[prefix..]
@@ -2357,26 +2375,6 @@ impl EditPositions {
         } else {
             None
         }
-    }
-}
-
-#[cfg(test)]
-mod edit_position_tests {
-    use super::EditPositions;
-
-    #[test]
-    fn remaps_unchanged_ends_and_rejects_the_replaced_span() {
-        let positions = EditPositions::between(&[1, 2, 3, 4, 5], &[1, 8, 2, 9, 4, 5]);
-        assert!(positions.changes_count());
-        let forward = (0..=5).map(|index| positions.after_index(index));
-        let backward = (0..=6).map(|index| positions.before_index(index));
-        assert!(forward.eq([Some(0), None, None, Some(4), Some(5), None]));
-        assert!(backward.eq([Some(0), None, None, None, Some(3), Some(4), None]));
-
-        let positions = EditPositions::between(&[1, 2], &[1, 3]);
-        assert!(!positions.changes_count());
-        assert_eq!(positions.after_index(1), Some(1));
-        assert_eq!(positions.before_index(1), Some(1));
     }
 }
 
@@ -2467,12 +2465,7 @@ impl CircuitEdit {
                 suffix: len - change.start - change.replaced,
             }
         } else {
-            EditPositions {
-                before: len,
-                after: len,
-                prefix: len,
-                suffix: 0,
-            }
+            EditPositions::identity(len)
         }
     }
 
@@ -2659,4 +2652,22 @@ impl Circuit {
     }
 }
 
-pub use crate::numeric::number;
+#[cfg(test)]
+mod edit_position_tests {
+    use super::EditPositions;
+
+    #[test]
+    fn remaps_unchanged_ends_and_rejects_the_replaced_span() {
+        let positions = EditPositions::between(&[1, 2, 3, 4, 5], &[1, 8, 2, 9, 4, 5]);
+        assert!(positions.changes_count());
+        let forward = (0..=5).map(|index| positions.after_index(index));
+        let backward = (0..=6).map(|index| positions.before_index(index));
+        assert!(forward.eq([Some(0), None, None, Some(4), Some(5), None]));
+        assert!(backward.eq([Some(0), None, None, None, Some(3), Some(4), None]));
+
+        let positions = EditPositions::between(&[1, 2], &[1, 3]);
+        assert!(!positions.changes_count());
+        assert_eq!(positions.after_index(1), Some(1));
+        assert_eq!(positions.before_index(1), Some(1));
+    }
+}

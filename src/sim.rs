@@ -652,10 +652,20 @@ impl Simulator {
         }
     }
 
+    #[cfg(any(test, feature = "internals"))]
     pub fn after_edit(&self, before: &Circuit, after: &Circuit) -> Self {
+        let positions = crate::circuit::EditPositions::for_reuse(&before.nodes, &after.nodes);
+        self.after_edit_with_positions(before, after, &positions)
+    }
+
+    pub(crate) fn after_edit_with_positions(
+        &self,
+        before: &Circuit,
+        after: &Circuit,
+        positions: &crate::circuit::EditPositions,
+    ) -> Self {
         let mut sim = Self::unsettled(after, self.kernel());
         sim.view.mounted_sd_images = Arc::clone(&self.view.mounted_sd_images);
-        let positions = crate::circuit::EditPositions::between(&before.nodes, &after.nodes);
         let old_paths: HashMap<_, _> = self
             .nodes
             .iter()

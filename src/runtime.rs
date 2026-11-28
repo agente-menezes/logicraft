@@ -340,15 +340,26 @@ impl Clocks {
         clocks
     }
 
-    fn preserve_phase(&mut self, old: &Self) {
+    fn preserve_phase(
+        &mut self,
+        old: &Self,
+        positions: &crate::circuit::EditPositions,
+        before: &Circuit,
+        after: &Circuit,
+    ) {
         let mut previous = old.paced.iter().peekable();
         for clock in &mut self.paced {
-            while previous.peek().is_some_and(|old| old.index < clock.index) {
+            let Some(old_index) = positions.before_index(clock.index) else {
+                continue;
+            };
+            while previous.peek().is_some_and(|old| old.index < old_index) {
                 previous.next();
             }
             if let Some(old) = previous.peek()
-                && old.index == clock.index
+                && old.index == old_index
                 && old.durations == clock.durations
+                && before.nodes[old_index].initial == after.nodes[clock.index].initial
+                && before.nodes[old_index].high_z == after.nodes[clock.index].high_z
             {
                 clock.deadline = old.deadline;
             }
@@ -709,9 +720,11 @@ impl Engine {
             solver
         });
         self.analog_wall_time = now;
+        let positions = preserve
+            .then(|| crate::circuit::EditPositions::for_reuse(&self.circuit.nodes, &circuit.nodes));
         let mut clocks = Clocks::new(&circuit);
-        if preserve && self.circuit.nodes.len() == circuit.nodes.len() {
-            clocks.preserve_phase(&self.clocks);
+        if let Some(positions) = &positions {
+            clocks.preserve_phase(&self.clocks, positions, &self.circuit, &circuit);
         } else {
             self.paused_at = None;
         }
@@ -719,8 +732,9 @@ impl Engine {
         self.timing = Arc::new(timing_channels(&circuit));
         self.sim = if self.analog.is_some() {
             Simulator::with_kernel(&Circuit::default(), self.sim.kernel())
-        } else if preserve && !was_analog {
-            self.sim.after_edit(&self.circuit, &circuit)
+        } else if let Some(positions) = positions.as_ref().filter(|_| !was_analog) {
+            self.sim
+                .after_edit_with_positions(&self.circuit, &circuit, positions)
         } else {
             Simulator::with_kernel(&circuit, self.sim.kernel())
         };
@@ -1566,6 +1580,23 @@ mod tests {
         assert_eq!(runtime.advance(1.125), Some(0.25));
         assert_eq!(runtime.advance(1.375), Some(0.75));
         assert_eq!(current(&runtime).updates, 4);
+    }
+
+    #[test]
+    fn inserting_an_unrelated_component_keeps_the_clock_deadline() {
+        let mut circuit = Example::AutomaticCounter.circuit();
+        let mut runtime = Runtime::manual(circuit.clone());
+        runtime.advance(0.0);
+        let deadline = runtime.next_edge();
+        runtime.set_time(deadline * 0.5);
+        circuit
+            .nodes
+            .insert(0, Node::new(Kind::Rectangle, Point(-300, 0), ""));
+        runtime.send(Command::Replace {
+            circuit,
+            preserve: true,
+        });
+        assert_eq!(runtime.next_edge(), deadline);
     }
 
     #[test]
