@@ -6,7 +6,7 @@ use logic_workbench::rom::RomImage;
 use logic_workbench::scene::Scene;
 use logic_workbench::sim::{Kernel, Simulator};
 use logic_workbench::{import, subcircuit};
-use std::{hint::black_box, path::Path, time::Instant};
+use std::{fmt::Write, hint::black_box, path::Path, time::Instant};
 
 const SAMPLES: usize = 9;
 
@@ -47,6 +47,25 @@ fn schematic() -> Circuit {
         }
     }
     circuit
+}
+
+fn measure_circuitjs_import() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("ladder.txt");
+    let mut export = String::from("$ 1 5e-6 10 50 5.0\n");
+    for section in 0..512 {
+        let x = section * 96;
+        writeln!(export, "r {x} 0 {} 0 0 1000", x + 64).unwrap();
+        writeln!(export, "w {} 0 {} 0 0", x + 64, x + 96).unwrap();
+    }
+    std::fs::write(&path, export).unwrap();
+    let imported = import::open(&path).unwrap();
+    assert_eq!(imported.circuit.nodes.len(), 512);
+    assert_eq!(imported.circuit.wires.len(), 512);
+    assert!(imported.report.is_empty());
+    measure("circuitjs-import", imported.circuit.nodes.len(), 96, || {
+        black_box(import::open(black_box(&path)).unwrap());
+    });
 }
 
 fn measure_nested_edit() {
@@ -180,4 +199,5 @@ fn main() {
         assert_eq!(bank.get(123 + 16_383), Signal::Bits(image.word(16_383), 8));
         turn ^= 1;
     });
+    measure_circuitjs_import();
 }

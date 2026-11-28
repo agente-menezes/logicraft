@@ -6,6 +6,37 @@ The current baseline is the `release` branch at `482bca089a7e`
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
 
+## CircuitJS import and signal browser follow-up
+
+The application harness now imports a CircuitJS text fixture with 512
+resistors and 512 wires. The fixture checks the imported counts and requires
+an empty diagnostic report. It runs last to preserve the existing fixture
+order. Each revision ran four times in varied order.
+
+The importer reuses one token buffer across element lines. Lead normalization
+checks wire attachments only for symbols that have a different layout to try.
+This preserves the route checks for long imported leads. On the native-size
+ladder fixture, release, the revision before the lead change (`e364023`), and
+the lead change (`d2b2b65`) measured 783.71 µs, 731.99 µs, and 292.73 µs
+respectively. The final revision took 62.6% less time than Alpha 2 and 60.0%
+less than `e364023`. None of the four sample ranges overlapped either baseline.
+
+In the same runs, canvas scene construction took 175.10 µs versus 166.81 µs
+on `e364023` (+5.0%), with overlapping sample ranges in two of four rounds.
+The Alpha 2 median was 297.39 µs. All other pre-existing application medians
+stayed within 1.2% of `e364023`.
+
+The signal browser caches the selected row indices until the query or signal
+catalog changes. A separate headless egui probe rendered a catalog built from
+4,096 resistors. Each revision ran four times with nine samples per run. The
+probe measured steady frames for an empty search and for `monitor voltage`,
+with the catalog and query already loaded.
+
+| Signal browser frame | Alpha 2 | Sixth checkpoint | Cached rows (`e364023`) |
+| --- | ---: | ---: | ---: |
+| All signals | 55.87 µs | 55.41 µs | 24.30 µs |
+| Filtered signals | 372.58 µs | 362.71 µs | 22.95 µs |
+
 ## Sixth profile-guided checkpoint
 
 The five-milestone revision is `fc493c6af403`. The optimized revision is
