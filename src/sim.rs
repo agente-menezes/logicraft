@@ -31,6 +31,12 @@ use mos6502::Cpu;
 type NetPoint = (usize, Point);
 type ScopedNode = (usize, usize);
 
+pub struct SpeakerTap {
+    pub net: usize,
+    pub gain: f32,
+    pub buffer_ms: u16,
+}
+
 struct RuntimeNode {
     node: Node,
     scope: usize,
@@ -946,7 +952,7 @@ impl Simulator {
         self.view.nets[self.view.connections.pins[index].nets[pin]]
     }
 
-    pub fn speaker_taps(&self) -> Vec<(usize, f32, u16)> {
+    pub fn speaker_taps(&self) -> Vec<SpeakerTap> {
         self.nodes
             .iter()
             .enumerate()
@@ -955,7 +961,11 @@ impl Simulator {
                 if node.kind == Kind::Speaker && node.volume > 0 {
                     self.view.connections.pins[index]
                         .primary_net
-                        .map(|net| (net, f32::from(node.volume) / 100.0, node.speaker_buffer_ms))
+                        .map(|net| SpeakerTap {
+                            net,
+                            gain: f32::from(node.volume) / 100.0,
+                            buffer_ms: node.speaker_buffer_ms,
+                        })
                 } else {
                     None
                 }

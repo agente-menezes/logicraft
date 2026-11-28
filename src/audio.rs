@@ -1,11 +1,11 @@
 use crate::circuit::{DEFAULT_SPEAKER_BUFFER_MS, Signal};
-use crate::sim::Simulator;
+use crate::sim::{Simulator, SpeakerTap};
 use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-const SAMPLE_RATE: f64 = 48_000.0;
-const SAMPLE_PERIOD: f64 = 1.0 / SAMPLE_RATE;
+const SAMPLE_RATE: u32 = 48_000;
+const SAMPLE_PERIOD: f64 = 1.0 / SAMPLE_RATE as f64;
 const OUTPUT_GAIN: f32 = 0.20;
 const HISTORY_FRAMES: usize = 30 * SAMPLE_RATE as usize;
 const HISTORY_MARGIN: usize = 4_096;
@@ -148,8 +148,8 @@ fn wav(samples: &[i16]) -> Vec<u8> {
     file.extend_from_slice(&16u32.to_le_bytes());
     file.extend_from_slice(&1u16.to_le_bytes()); // PCM
     file.extend_from_slice(&1u16.to_le_bytes()); // Mono
-    file.extend_from_slice(&(SAMPLE_RATE as u32).to_le_bytes());
-    file.extend_from_slice(&(SAMPLE_RATE as u32 * 2).to_le_bytes());
+    file.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    file.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
     file.extend_from_slice(&2u16.to_le_bytes());
     file.extend_from_slice(&16u16.to_le_bytes());
     file.extend_from_slice(b"data");
@@ -437,7 +437,7 @@ type Samples = Arc<PlaybackBuffer>;
 
 #[derive(Default)]
 pub struct SpeakerOutput {
-    taps: Vec<(usize, f32, u16)>,
+    taps: Vec<SpeakerTap>,
     clock: Option<(usize, [f64; 2])>,
     mode: PlaybackMode,
     dac: PwmDac,
@@ -464,7 +464,7 @@ impl SpeakerOutput {
     ) {
         self.taps = sim.speaker_taps();
         self.clock = match self.taps.as_slice() {
-            [(net, _, _)] => sim.isolated_speaker_clock(*net),
+            [tap] => sim.isolated_speaker_clock(tap.net),
             _ => None,
         };
         self.restart(sim, now, running, deadline);
@@ -504,10 +504,15 @@ impl SpeakerOutput {
     }
 
     pub fn can_resume_oscillator(&self, sim: &Simulator) -> bool {
-        matches!(self.mode, PlaybackMode::Buffered)
-            && self
-                .clock_index()
-                .is_some_and(|index| matches!(sim.source_value(index), Signal::Bits(0 | 1, 1)))
+        matches!(self.mode, PlaybackMode::Buffered) && self.clock_level(sim).is_some()
+    }
+
+    fn clock_level(&self, sim: &Simulator) -> Option<(usize, [f64; 2], bool)> {
+        let (index, durations) = self.clock?;
+        match sim.source_value(index) {
+            Signal::Bits(level @ (0 | 1), 1) => Some((index, durations, level == 1)),
+            _ => None,
+        }
     }
 
     pub fn restart(
@@ -521,25 +526,24 @@ impl SpeakerOutput {
         let buffer_ms = self
             .taps
             .iter()
-            .map(|&(_, _, ms)| ms)
+            .map(|tap| tap.buffer_ms)
             .max()
             .unwrap_or(DEFAULT_SPEAKER_BUFFER_MS);
         self.mode = if !running || self.taps.is_empty() {
             PlaybackMode::Silent
-        } else if let Some((index, durations)) = self.clock
-            && let Signal::Bits(level @ (0 | 1), 1) = sim.source_value(index)
-        {
-            let remaining = deadline(index).map_or(durations[level as usize], |end| end - now);
+        } else if let Some((index, durations, high)) = self.clock_level(sim) {
+            let remaining = deadline(index).map_or(durations[usize::from(high)], |end| end - now);
             PlaybackMode::Oscillator(Oscillator::new(
                 durations,
                 remaining,
-                level == 1,
-                self.taps[0].1,
+                high,
+                self.taps[0].gain,
             ))
         } else {
             PlaybackMode::Buffered
         };
-        self.samples.reset(usize::from(buffer_ms) * 48, self.mode);
+        let buffer_frames = usize::from(buffer_ms) * SAMPLE_RATE as usize / 1000;
+        self.samples.reset(buffer_frames, self.mode);
         self.dac.reset(now, self.level(sim));
     }
 
@@ -571,9 +575,9 @@ impl SpeakerOutput {
         let level: f32 = self
             .taps
             .iter()
-            .map(|&(net, gain, _)| match sim.speaker_signal(net) {
-                Signal::Bits(1, 1) => gain,
-                Signal::Bits(0, 1) => -gain,
+            .map(|tap| match sim.speaker_signal(tap.net) {
+                Signal::Bits(1, 1) => tap.gain,
+                Signal::Bits(0, 1) => -tap.gain,
                 _ => 0.0,
             })
             .sum();
@@ -655,7 +659,7 @@ mod host {
     impl Output {
         pub fn open(samples: Samples, monitor: Arc<AudioMonitor>) -> Result<Self, ()> {
             let format = Format {
-                rate: SAMPLE_RATE,
+                rate: f64::from(SAMPLE_RATE),
                 id: u32::from_be_bytes(*b"lpcm"),
                 flags: (1 << 0) | (1 << 3), // Native-endian packed floating point
                 bytes_per_packet: 4,
@@ -891,7 +895,7 @@ mod tests {
         use crate::circuit::{Kind, Node, Point, Wire};
         use crate::examples::Example;
         let mut circuit = Example::PwmTone.circuit();
-        let route = |sim: Simulator| sim.isolated_speaker_clock(sim.speaker_taps()[0].0);
+        let route = |sim: Simulator| sim.isolated_speaker_clock(sim.speaker_taps()[0].net);
         assert_eq!(
             route(Simulator::new(&circuit)),
             Some((0, circuit.nodes[0].clock_durations()))
@@ -943,7 +947,8 @@ mod tests {
                     .iter()
                     .enumerate()
                     .fold((0.0, 0.0), |(sine, cosine), (i, &sample)| {
-                        let phase = std::f64::consts::TAU * i as f64 * frequency / SAMPLE_RATE;
+                        let phase =
+                            std::f64::consts::TAU * i as f64 * frequency / f64::from(SAMPLE_RATE);
                         let (sin, cos) = phase.sin_cos();
                         (
                             sine + f64::from(sample) * sin,
