@@ -132,8 +132,9 @@ impl Device {
     ) -> impl Fn(f64) -> (f64, f64) + '_ {
         let step = self.history.as_ref().map(|history| history.step(settings));
         move |voltage| {
-            let ((current, slope), (charge, capacitance)) = self.model.diode_port(voltage).unwrap();
-            if let Some(step) = &step {
+            let port = self.model.diode_port(voltage, step.is_some()).unwrap();
+            let (current, slope) = port.conduction;
+            if let Some((step, (charge, capacitance))) = step.as_ref().zip(port.charge) {
                 (
                     current + step.current(0, charge),
                     slope + step.scale * capacitance,
@@ -145,9 +146,8 @@ impl Device {
     }
 
     fn linearization(&self, voltages: [f64; 3], settings: super::Settings) -> Linearization {
-        let mut dc = self.model.dc(voltages);
-        if let Some(history) = &self.history {
-            let charge = self.model.charge(voltages);
+        let dc = if let Some(history) = &self.history {
+            let (mut dc, charge) = self.model.transient(voltages);
             let step = history.step(settings);
             let displacement = step.currents(charge.values);
             for (i, (current, displacement)) in dc.values.iter_mut().zip(displacement).enumerate() {
@@ -156,7 +156,10 @@ impl Device {
                     *derivative += step.scale * charge.jacobian[i][j];
                 }
             }
-        }
+            dc
+        } else {
+            self.model.dc(voltages)
+        };
         Linearization::new(dc.values, dc.jacobian)
     }
 
@@ -190,18 +193,24 @@ impl Device {
 
     pub(super) fn accept(&mut self, solution: &[f64], settings: super::Settings) -> Option<f64> {
         let voltages = self.voltages(solution);
-        let mut currents = self.model.dc(voltages).values;
-        let history = self.history.as_ref().map(|history| {
-            let charge = self.model.charge(voltages).values;
+        let (currents, history) = if let Some(history) = &self.history {
+            let (dc, evaluation) = self.model.transient(voltages);
+            let mut currents = dc.values;
+            let charge = evaluation.values;
             let displacement = history.step(settings).currents(charge);
             for (current, displacement) in currents.iter_mut().zip(displacement) {
                 *current += displacement;
             }
-            ChargeHistory {
-                charge,
-                current: displacement,
-            }
-        });
+            (
+                currents,
+                Some(ChargeHistory {
+                    charge,
+                    current: displacement,
+                }),
+            )
+        } else {
+            (self.model.dc(voltages).values, None)
+        };
         if !currents.iter().all(|value| value.is_finite())
             || history.is_some_and(|history| !history.charge.iter().all(|value| value.is_finite()))
         {

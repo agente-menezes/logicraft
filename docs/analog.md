@@ -155,6 +155,14 @@ fell from 23.10 µs with reduced Newton to 12.27 µs with the scalar solve.
 Against independent bisection of the same charge companion, peak error fell
 from 1.43 nV to 0.80 pV in voltage and from 16.48 pA to 1.93 fA in current.
 
+Newton stamps and accepted-step updates also reuse the diode's resolved
+junction voltage for conduction and charge. In two interleaved Apple silicon
+runs against `6c302ae`, the one-resistor median step fell from about 5.95 to
+3.52 µs for Trapezoidal and from 4.37 to 3.89 µs for Hybrid. The 96-resistor
+Hybrid case fell from about 6.51 to 5.99 µs, and the 384-resistor Hybrid case
+stayed near 11.9 µs. All six configurations reported identical peak errors
+before and after this change.
+
 #### Reduced Newton systems
 
 For several nonlinear ports, Hybrid factors the unchanged linear block once.

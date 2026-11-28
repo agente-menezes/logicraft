@@ -481,6 +481,12 @@ pub struct Evaluation {
 }
 
 impl Evaluation {
+    fn two_terminal(port: (f64, f64)) -> Self {
+        let mut eval = Self::default();
+        eval.junction(0, 1, port);
+        eval
+    }
+
     fn transfer(&mut self, from: usize, to: usize, amount: f64, derivatives: [f64; 3]) {
         self.values[from] += amount;
         self.values[to] -= amount;
@@ -539,6 +545,24 @@ struct Diode {
     reverse_leakage: Option<(f64, f64)>,
     depletion: Option<(f64, f64, f64)>,
     transit_time: f64,
+}
+
+struct DiodeBias {
+    voltage: f64,
+    current: f64,
+    slope: f64,
+    divisor: f64,
+}
+
+impl DiodeBias {
+    fn conduction(&self) -> (f64, f64) {
+        (self.current, self.slope / self.divisor)
+    }
+}
+
+pub(super) struct DiodePort {
+    pub conduction: (f64, f64),
+    pub charge: Option<(f64, f64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -657,7 +681,9 @@ impl Model {
 
     pub fn dc(&self, voltages: [f64; 3]) -> Evaluation {
         match &self.inner {
-            Device::Diode(diode) => diode.dc(voltages[0] - voltages[1]),
+            Device::Diode(diode) => {
+                Evaluation::two_terminal(diode.bias(voltages[0] - voltages[1]).conduction())
+            }
             Device::Bjt(bjt) => bjt.dc(voltages),
             Device::Mosfet(mosfet) => mosfet.dc(voltages),
         }
@@ -668,6 +694,20 @@ impl Model {
             Device::Diode(diode) => diode.charge(voltages[0] - voltages[1]),
             Device::Bjt(bjt) => bjt.charge(voltages),
             Device::Mosfet(mosfet) => mosfet.charge(voltages),
+        }
+    }
+
+    pub(super) fn transient(&self, voltages: [f64; 3]) -> (Evaluation, Evaluation) {
+        match &self.inner {
+            Device::Diode(diode) => {
+                let bias = diode.bias(voltages[0] - voltages[1]);
+                (
+                    Evaluation::two_terminal(bias.conduction()),
+                    Evaluation::two_terminal(diode.charge_at(&bias)),
+                )
+            }
+            Device::Bjt(bjt) => (bjt.dc(voltages), bjt.charge(voltages)),
+            Device::Mosfet(mosfet) => (mosfet.dc(voltages), mosfet.charge(voltages)),
         }
     }
 
@@ -685,17 +725,19 @@ impl Model {
         }
     }
 
-    pub(super) fn diode_port(&self, terminal_voltage: f64) -> Option<((f64, f64), (f64, f64))> {
+    pub(super) fn diode_port(
+        &self,
+        terminal_voltage: f64,
+        include_charge: bool,
+    ) -> Option<DiodePort> {
         let Device::Diode(diode) = &self.inner else {
             return None;
         };
-        let (voltage, current, slope) = diode.junction_voltage(terminal_voltage);
-        let denominator = diode.resistance.mul_add(slope, 1.0);
-        let (charge, capacitance) = diode.junction_charge(voltage);
-        Some((
-            (current, slope / denominator),
-            (charge, capacitance / denominator),
-        ))
+        let bias = diode.bias(terminal_voltage);
+        Some(DiodePort {
+            conduction: bias.conduction(),
+            charge: include_charge.then(|| diode.charge_at(&bias)),
+        })
     }
 }
 
@@ -748,42 +790,44 @@ impl Diode {
         (current, slope)
     }
 
-    fn junction_voltage(&self, terminal_voltage: f64) -> (f64, f64, f64) {
+    fn bias(&self, terminal_voltage: f64) -> DiodeBias {
         let voltage = series_voltage(terminal_voltage, self.resistance, |v| self.law(v));
         let (current, slope) = self.law(voltage);
-        (voltage, current, slope)
-    }
-
-    fn dc(&self, terminal_voltage: f64) -> Evaluation {
-        let (_, current, slope) = self.junction_voltage(terminal_voltage);
-        let mut eval = Evaluation::default();
-        eval.junction(0, 1, (current, slope / self.resistance.mul_add(slope, 1.0)));
-        eval
+        let divisor = self.resistance.mul_add(slope, 1.0);
+        DiodeBias {
+            voltage,
+            current,
+            slope,
+            divisor,
+        }
     }
 
     fn charge(&self, terminal_voltage: f64) -> Evaluation {
-        let mut eval = Evaluation::default();
         if self.depletion.is_none() && self.transit_time == 0.0 {
-            return eval;
+            return Evaluation::default();
         }
-        let (voltage, _, slope) = self.junction_voltage(terminal_voltage);
-        let (charge, capacitance) = self.junction_charge(voltage);
-        eval.junction(
-            0,
-            1,
-            (charge, capacitance / self.resistance.mul_add(slope, 1.0)),
-        );
-        eval
+        Evaluation::two_terminal(self.charge_at(&self.bias(terminal_voltage)))
     }
 
-    fn junction_charge(&self, voltage: f64) -> (f64, f64) {
-        let (diffusion, diffusion_slope) =
-            self.junction.diffusion_charge(voltage, self.transit_time);
+    fn charge_at(&self, bias: &DiodeBias) -> (f64, f64) {
+        // Breakdown and reverse leakage are absent in forward bias, so the
+        // resolved junction current and slope also give the diffusion charge.
+        let (diffusion, diffusion_slope) = if bias.voltage <= 0.0 || self.transit_time == 0.0 {
+            (0.0, 0.0)
+        } else {
+            (
+                bias.current * self.transit_time,
+                bias.slope * self.transit_time,
+            )
+        };
         let (depletion, depletion_slope) =
             self.depletion.map_or((0.0, 0.0), |(c, potential, m)| {
-                depletion_charge(voltage, c, potential, m)
+                depletion_charge(bias.voltage, c, potential, m)
             });
-        (diffusion + depletion, diffusion_slope + depletion_slope)
+        (
+            diffusion + depletion,
+            (diffusion_slope + depletion_slope) / bias.divisor,
+        )
     }
 }
 
@@ -1036,6 +1080,13 @@ mod tests {
                         voltage
                     }
                 });
+                if model.has_charge() {
+                    let (conduction, charge) = model.transient(bias);
+                    assert_eq!(conduction.values, model.dc(bias).values);
+                    assert_eq!(conduction.jacobian, model.dc(bias).jacobian);
+                    assert_eq!(charge.values, model.charge(bias).values);
+                    assert_eq!(charge.jacobian, model.charge(bias).jacobian);
+                }
                 for (evaluate, tolerance) in [
                     (Model::dc as fn(&Model, [f64; 3]) -> Evaluation, 1e-9),
                     (Model::charge, 1e-18),
