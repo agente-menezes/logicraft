@@ -1,0 +1,1792 @@
+//! Schematic canvas input, rendering and navigation.
+use super::region::Motion;
+use super::*;
+use std::sync::Weak;
+
+#[derive(Default)]
+pub(super) struct Gestures {
+    drag: Option<Drag>,
+    marquee: Option<Marquee>,
+    rectangle_resize: Option<RectangleResize>,
+}
+
+impl Gestures {
+    pub(super) fn cancel_resize(&mut self) {
+        self.rectangle_resize = None;
+    }
+}
+
+struct Drag {
+    press: Pos2,
+    single_node: Option<usize>,
+    region: Region,
+    motion: Option<Motion>,
+    delta: Point,
+}
+
+struct Marquee {
+    start: Pos2,
+    end: Pos2,
+    extend: bool,
+}
+
+struct RectangleResize {
+    index: usize,
+    corner: [bool; 2],
+    press: Pos2,
+    delta: Point,
+}
+
+pub(super) struct MatrixTexture {
+    pixels: Weak<Vec<u32>>,
+    handle: egui::TextureHandle,
+}
+
+const RECTANGLE_CORNERS: [[bool; 2]; 4] =
+    [[false, false], [true, false], [false, true], [true, true]];
+
+fn rectangle_corner(node: &Node, [right, bottom]: [bool; 2]) -> Point {
+    node.transform(Point(
+        i32::from(right) * node.dimensions.0 * GRID,
+        i32::from(bottom) * node.dimensions.1 * GRID,
+    ))
+}
+
+impl RectangleResize {
+    fn draft(&self, node: &Node) -> Node {
+        let x = node.transform(Point(1, 0)) - node.pos;
+        let y = node.transform(Point(0, 1)) - node.pos;
+        let local_delta = |axis: Point| (axis.0 * self.delta.0 + axis.1 * self.delta.1) / GRID;
+        let resize = |size: i32, axis, high| {
+            let change = local_delta(axis) * if high { 1 } else { -1 };
+            (size + change).clamp(*RECTANGLE_SIZE.start(), *RECTANGLE_SIZE.end())
+        };
+        let [right, bottom] = self.corner;
+        let width = resize(node.dimensions.0, x, right);
+        let height = resize(node.dimensions.1, y, bottom);
+        let mut draft = node.clone();
+        draft.dimensions = Point(width, height);
+        draft.pos = node.transform(Point(
+            i32::from(!right) * (node.dimensions.0 - width) * GRID,
+            i32::from(!bottom) * (node.dimensions.1 - height) * GRID,
+        ));
+        draft
+    }
+}
+
+impl Workbench {
+    fn fit_canvas(&mut self, rect: Rect) {
+        let bounds = self.visible_scene().bounds;
+        self.fit = false;
+        if !bounds.is_finite() || bounds.is_negative() {
+            self.zoom = 1.25;
+            self.pan = Vec2::ZERO;
+            return;
+        }
+        self.zoom = ((rect.width() - 108.0) / bounds.width().max(1.0))
+            .min((rect.height() - 112.0) / bounds.height().max(1.0))
+            .clamp(0.10, 1.45);
+        self.pan = -bounds.center().to_vec2() * self.zoom - vec2(0.0, 12.0);
+    }
+
+    fn zoom_at(&mut self, at: Pos2, center: Pos2, factor: f32) {
+        let new = (self.zoom * factor).clamp(0.10, 4.0);
+        let origin = center + self.pan;
+        self.pan = (at + (origin - at) * (new / self.zoom)) - center;
+        self.zoom = new;
+    }
+
+    pub(super) fn zoom_centered(&mut self, factor: f32) {
+        self.fit = false;
+        self.zoom_at(Pos2::ZERO, Pos2::ZERO, factor);
+    }
+
+    fn hit_node(&self, view: &View, pos: Pos2) -> Option<usize> {
+        let point = view.world(pos);
+        let margin = 5.0 / view.zoom;
+        let nodes = &self.visible_circuit().nodes;
+        let scene = self.visible_scene();
+        scene
+            .parts_in(Rect::from_pos(point).expand(margin))
+            .rfind(|&index| {
+                let part = &scene.parts[index];
+                part.body.expand(margin).contains(point)
+                    && (nodes[index].kind != Kind::Rectangle
+                        || !part
+                            .body
+                            .shrink(margin.max(f32::from(nodes[index].rectangle.stroke_width)))
+                            .contains(point))
+            })
+    }
+
+    fn resize_handle_at(&self, view: &View, pointer: Pos2) -> Option<(usize, [bool; 2])> {
+        let Some(Selected::Node(index)) = self.selected else {
+            return None;
+        };
+        let node = &self.circuit.nodes[index];
+        if node.kind != Kind::Rectangle {
+            return None;
+        }
+        RECTANGLE_CORNERS
+            .into_iter()
+            .map(|corner| {
+                (
+                    corner,
+                    view.at(rectangle_corner(node, corner)).distance_sq(pointer),
+                )
+            })
+            .filter(|&(_, distance)| distance <= 11.0 * 11.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(corner, _)| (index, corner))
+    }
+
+    fn pin_at_pointer(
+        &self,
+        view: &View,
+        pos: Pos2,
+    ) -> Option<(usize, crate::circuit::Pin, Point)> {
+        let point = view.world(pos);
+        let radius = 10.0 / view.zoom;
+        let scene = self.visible_scene();
+        scene
+            .parts_in(Rect::from_pos(point).expand(radius))
+            .filter(|&index| scene.parts[index].extent.expand(radius).contains(point))
+            .flat_map(|index| {
+                scene.parts[index]
+                    .pins
+                    .iter()
+                    .map(move |&(pin, position)| (index, pin, position))
+            })
+            .map(|entry| (world_pos(entry.2).distance_sq(point), entry))
+            .filter(|(distance, _)| *distance <= radius * radius)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, entry)| entry)
+    }
+
+    fn hit_pin(&self, view: &View, pos: Pos2) -> Option<Point> {
+        self.pin_at_pointer(view, pos).map(|(_, _, point)| point)
+    }
+
+    fn hit_wire(&self, view: &View, pos: Pos2) -> Option<usize> {
+        let point = view.world(pos);
+        let radius = 8.0 / view.zoom;
+        let circuit = self.visible_circuit();
+        let scene = self.visible_scene();
+        scene
+            .wires_in(Rect::from_pos(point).expand(radius))
+            .filter(|&index| scene.wires[index].expand(radius).contains(point))
+            .map(|index| {
+                let wire = circuit.wires[index];
+                (
+                    index,
+                    paint::segment_distance(point, world_pos(wire.0), world_pos(wire.1)),
+                )
+            })
+            .filter(|(_, distance)| *distance <= radius)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| index)
+    }
+
+    fn aim_wire(&self, view: &View, pos: Pos2) -> (Point, bool) {
+        if let Some(point) = self.hit_pin(view, pos) {
+            return (point, true);
+        }
+        if let Some(index) = self.hit_wire(view, pos) {
+            let wire = self.circuit.wires[index];
+            let snapped = view.snap(pos);
+            if wire.contains(snapped) {
+                return (snapped, true);
+            }
+            let a = view.at(wire.0);
+            let b = view.at(wire.1);
+            let vector = b - a;
+            let t = ((pos - a).dot(vector) / vector.length_sq()).clamp(0.0, 1.0);
+            let Point(dx, dy) = wire.1 - wire.0;
+            let mut step_count = dx.abs();
+            let mut rest = dy.abs();
+            while rest != 0 {
+                (step_count, rest) = (rest, step_count % rest);
+            }
+            if step_count > 0 {
+                let i = (t * step_count as f32).round() as i32;
+                return (
+                    wire.0 + Point(i * (dx / step_count), i * (dy / step_count)),
+                    true,
+                );
+            }
+        }
+        (view.snap(pos), false)
+    }
+
+    fn wire_route(&self, start: Point, end: Point) -> [Point; 3] {
+        let bend = if self.wire_flip {
+            Point(start.0, end.1)
+        } else {
+            Point(end.0, start.1)
+        };
+        [start, bend, end]
+    }
+
+    fn item_at(&self, view: &View, pointer: Pos2, body: Option<usize>) -> Option<Selected> {
+        body.map(Selected::Node)
+            .or_else(|| {
+                self.pin_at_pointer(view, pointer)
+                    .and_then(|(_, _, p)| {
+                        let scene = self.visible_scene();
+                        let position = world_pos(p);
+                        scene.parts_in(Rect::from_pos(position)).rfind(|&index| {
+                            let part = &scene.parts[index];
+                            part.extent.contains(position)
+                                && part.pins.iter().any(|(_, pin)| *pin == p)
+                        })
+                    })
+                    .map(Selected::Node)
+            })
+            .or_else(|| self.hit_wire(view, pointer).map(Selected::Wire))
+    }
+
+    pub(super) fn canvas_click(&mut self, view: &View, pointer: Pos2, double: bool) {
+        let editable = self.module_view().is_none();
+        if !editable && self.tool != Tool::Select {
+            return;
+        }
+        match self.tool {
+            Tool::Select => {
+                let body = self.hit_node(view, pointer);
+                let selected = self.item_at(view, pointer, body);
+                self.select(selected);
+                if let Some(Selected::Node(index)) = selected {
+                    let node = &self.visible_circuit().nodes[index];
+                    if double && node.module_usable() {
+                        self.inspect_module_tab(index);
+                        return;
+                    }
+                    if editable
+                        && node.kind == Kind::DipSwitch
+                        && let Some(bit) = paint::dip_bit_at(view, node, pointer)
+                    {
+                        if node.remember_dip {
+                            let value = (node.initial ^ (1 << bit)) & mask(node.bits);
+                            self.set_live_input(index, Signal::Bits(value, node.bits));
+                        } else {
+                            self.command(Command::ToggleBit(index, bit));
+                        }
+                        return;
+                    }
+                    if editable
+                        && node.kind == Kind::DigitKeypad
+                        && node.keypad_mode != KeypadMode::Tone
+                        && let Some(digit) = paint::keypad_digit_at(view, node, pointer)
+                    {
+                        self.command(Command::ToggleBit(index, digit));
+                        return;
+                    }
+                    if editable
+                        && (node.kind == Kind::Keyboard
+                            || node.kind == Kind::Terminal && node.terminal.tx)
+                        && self.keyboard_capture.is_none()
+                    {
+                        let mode = if node.kind == Kind::Terminal {
+                            KeyboardMode::Uart
+                        } else {
+                            node.terminal.keyboard_mode
+                        };
+                        self.keyboard_capture = Some(keycapture::Capture::new(
+                            index,
+                            mode,
+                            paint::node_rect(view, node),
+                        ));
+                        return;
+                    }
+                    if editable
+                        && matches!(node.kind, Kind::Analog(part) if node.analog.toggle_positions(part) > 0)
+                        && body == Some(index)
+                    {
+                        self.command(Command::ToggleAnalogSwitch(index));
+                    } else if editable && node.kind == Kind::Clock && body == Some(index) {
+                        self.pulse_clock(index);
+                    } else if editable && self.running && node.kind == Kind::Input {
+                        self.activate_source(index);
+                    }
+                }
+            }
+            Tool::Wire => {
+                let (point, attached) = self.aim_wire(view, pointer);
+                if let Some(start) = self.wire_start {
+                    if start == point {
+                        if double {
+                            self.wire_start = None;
+                        }
+                        return;
+                    }
+                    let path = self.wire_route(start, point);
+                    self.edit(|c| c.wire_path(&path));
+                    self.wire_start = if attached || double {
+                        None
+                    } else {
+                        Some(point)
+                    };
+                } else if !double {
+                    self.select(None);
+                    self.wire_start = Some(point);
+                }
+            }
+            Tool::Place(kind) => {
+                let point = view.snap(pointer);
+                let name = match kind {
+                    Kind::DipSwitch => "DIP".into(),
+                    Kind::LedArray => "LEDs".into(),
+                    Kind::Input => format!(
+                        "I{}",
+                        self.circuit.nodes.iter().filter(|n| n.kind == kind).count() + 1
+                    ),
+                    Kind::Output => format!(
+                        "O{}",
+                        self.circuit.nodes.iter().filter(|n| n.kind == kind).count() + 1
+                    ),
+                    Kind::Clock => format!(
+                        "CLK{}",
+                        self.circuit.nodes.iter().filter(|n| n.kind == kind).count() + 1
+                    ),
+                    Kind::Note => "Note".into(),
+                    _ => String::new(),
+                };
+                let mut node = if kind == Kind::Subcircuit {
+                    let Some(definition) = self.placing_module.as_ref() else {
+                        return;
+                    };
+                    subcircuit::component(Arc::clone(definition), point)
+                } else {
+                    Node::new(kind, point, name)
+                };
+                node.rotation = self.placement_rotation;
+                node.realtime = kind == Kind::Clock;
+                self.edit(|circuit| circuit.nodes.push(node));
+                self.select(Some(Selected::Node(self.circuit.nodes.len() - 1)));
+                if !double {
+                    self.change_tool(Tool::Select);
+                }
+            }
+            Tool::Pan => {}
+        }
+    }
+
+    pub(super) fn canvas(&mut self, ui: &mut Ui) {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.canvas_bounds = Some(rect);
+        if self.fit {
+            self.fit_canvas(rect);
+        }
+        let center = rect.center();
+        let editable = self.module_view().is_none();
+        let view = View {
+            origin: center + self.pan,
+            zoom: self.zoom,
+        };
+        let pointer = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|p| rect.contains(*p));
+        let nav = Rect::from_min_size(
+            pos2(rect.right() - 176.0, rect.bottom() - 52.0),
+            vec2(158.0, 34.0),
+        );
+        let map = (self.panels.map && rect.width() >= 345.0 && rect.height() >= 210.0).then(|| {
+            Rect::from_min_size(
+                pos2(rect.right() - 184.0, rect.top() + 15.0),
+                vec2(168.0, 110.0),
+            )
+        });
+        let show_controls = self.panels.controls;
+        let over_overlay =
+            |p| show_controls && nav.contains(p) || map.is_some_and(|map| map.contains(p));
+        let over_nav = pointer.is_some_and(over_overlay);
+        let can_resize = editable && self.tool == Tool::Select;
+        let shift = ui.input(|i| i.modifiers.shift);
+        let mut button_gesture = self.held_control.is_some();
+        if can_resize {
+            let events = ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            ..
+                        } => Some((*pos, *pressed)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            });
+            for (pos, pressed) in events {
+                if pressed
+                    && self.held_control.is_none()
+                    && !shift
+                    && rect.contains(pos)
+                    && !over_overlay(pos)
+                    && (response.contains_pointer() || response.is_pointer_button_down_on())
+                    && let Some(index) = self.hit_node(&view, pos)
+                    && !self.region.contains(Selected::Node(index))
+                {
+                    let node = &self.circuit.nodes[index];
+                    let control = if node.kind.button()
+                        && paint::button_face(&view, node).contains(pos)
+                    {
+                        Some((
+                            HeldControl::Button(index),
+                            Command::ButtonPressed(index, true),
+                        ))
+                    } else if node.kind == Kind::Analog(AnalogPart::PushSwitch) {
+                        Some((
+                            HeldControl::AnalogButton(index),
+                            Command::AnalogSwitchPressed(index, true),
+                        ))
+                    } else if node.kind == Kind::DigitKeypad && node.keypad_mode == KeypadMode::Tone
+                    {
+                        paint::keypad_digit_at(&view, node, pos).map(|key| {
+                            (
+                                HeldControl::ToneKey(index),
+                                Command::KeypadTone(index, Some(key)),
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some((held, command)) = control {
+                        self.select(Some(Selected::Node(index)));
+                        self.held_control = Some(held);
+                        button_gesture = true;
+                        self.command(command);
+                    }
+                } else if !pressed {
+                    self.release_control();
+                }
+            }
+        }
+        if self.held_control.is_some() && !ui.input(|input| input.pointer.primary_down()) {
+            self.release_control();
+        }
+        let handle = pointer
+            .filter(|_| can_resize && !over_nav)
+            .and_then(|p| self.resize_handle_at(&view, p));
+        if response.hovered()
+            && !over_nav
+            && self.gestures.drag.is_none()
+            && self.gestures.marquee.is_none()
+        {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
+            if let Some(at) = pointer {
+                if pinch != 1.0 {
+                    self.zoom_at(at, center, pinch);
+                } else {
+                    self.pan += scroll;
+                }
+            }
+            ui.ctx().set_cursor_icon(match self.tool {
+                Tool::Pan => egui::CursorIcon::Grab,
+                Tool::Select if pointer.is_some_and(|p| self.hit_node(&view, p).is_some()) => {
+                    egui::CursorIcon::PointingHand
+                }
+                Tool::Select => egui::CursorIcon::Default,
+                _ => egui::CursorIcon::Crosshair,
+            });
+        }
+        if can_resize
+            && !shift
+            && !button_gesture
+            && response.drag_started_by(PointerButton::Primary)
+            && let Some(press) = ui
+                .input(|i| i.pointer.press_origin())
+                .filter(|&p| !over_overlay(p))
+            && let Some((index, corner)) = self.resize_handle_at(&view, press)
+        {
+            self.gestures.rectangle_resize = Some(RectangleResize {
+                index,
+                corner,
+                press,
+                delta: Point::default(),
+            });
+        }
+        let resize_handle = self
+            .gestures
+            .rectangle_resize
+            .as_ref()
+            .map(|resize| (resize.index, resize.corner))
+            .or(handle);
+        if let Some((index, [right, bottom])) = resize_handle {
+            let node = &self.circuit.nodes[index];
+            let corner = rectangle_corner(node, [right, bottom]);
+            let anchor = rectangle_corner(node, [!right, !bottom]);
+            ui.ctx()
+                .set_cursor_icon(if (corner.0 < anchor.0) == (corner.1 < anchor.1) {
+                    egui::CursorIcon::ResizeNwSe
+                } else {
+                    egui::CursorIcon::ResizeNeSw
+                });
+        }
+        if let Some(resize) = &mut self.gestures.rectangle_resize {
+            if let Some(at) = ui.input(|i| i.pointer.interact_pos()) {
+                resize.delta = paint::snap_offset((at - resize.press) / self.zoom);
+            }
+            if response.drag_stopped_by(PointerButton::Primary) {
+                let resize = self.gestures.rectangle_resize.take().unwrap();
+                let draft = resize.draft(&self.circuit.nodes[resize.index]);
+                self.edit_rectangle(resize.index, draft);
+            }
+        } else if response.dragged_by(PointerButton::Middle)
+            || response.dragged_by(PointerButton::Secondary)
+            || self.tool == Tool::Pan && response.dragged_by(PointerButton::Primary)
+        {
+            self.pan += response.drag_delta();
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if self.tool == Tool::Select && !button_gesture {
+            if response.drag_started_by(PointerButton::Primary)
+                && let Some(press) = ui.input(|i| i.pointer.press_origin())
+                && rect.contains(press)
+                && !over_overlay(press)
+            {
+                let hit = self.item_at(&view, press, self.hit_node(&view, press));
+                let in_region = !self.region.is_empty()
+                    && hit.map_or_else(
+                        || {
+                            self.region
+                                .bounds(self.visible_scene())
+                                .contains(view.world(press))
+                        },
+                        |item| self.region.contains(item),
+                    );
+                if shift || hit.is_none() && !in_region {
+                    self.gestures.marquee = Some(Marquee {
+                        start: press,
+                        end: press,
+                        extend: shift,
+                    });
+                } else if editable {
+                    if !in_region {
+                        self.select(hit);
+                    }
+                    let region = self.selection();
+                    let single_node = match self.selected {
+                        Some(Selected::Node(index)) => Some(index),
+                        _ => None,
+                    };
+                    let motion = single_node
+                        .is_none()
+                        .then(|| Motion::new(&self.circuit, &self.scene, &region));
+                    self.gestures.drag = Some(Drag {
+                        press,
+                        single_node,
+                        region,
+                        motion,
+                        delta: Point::default(),
+                    });
+                }
+            }
+            if let Some(drag) = &mut self.gestures.drag
+                && let Some(at) = ui.input(|i| i.pointer.interact_pos())
+            {
+                drag.delta = paint::snap_offset((at - drag.press) / self.zoom);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+            if let Some(marquee) = &mut self.gestures.marquee {
+                if let Some(at) = ui.input(|i| i.pointer.interact_pos()) {
+                    marquee.end = rect.clamp(at);
+                }
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+        }
+        if response.drag_stopped_by(PointerButton::Primary) {
+            if let Some(marquee) = self.gestures.marquee.take() {
+                let bounds = Rect::from_two_pos(view.world(marquee.start), view.world(marquee.end));
+                let mut region = Region::boxed(self.visible_scene(), bounds);
+                if marquee.extend {
+                    region.extend(self.selection());
+                }
+                self.select_region(region);
+            }
+            if let Some(drag) = self.gestures.drag.take()
+                && drag.delta != Point::default()
+            {
+                if let Some(index) = drag.single_node {
+                    self.edit(|circuit| {
+                        let node = &circuit.nodes[index];
+                        circuit.move_node(index, node.pos + drag.delta, node.rotation);
+                    });
+                } else if let Some(motion) = drag.motion {
+                    self.apply_region_motion(
+                        drag.region,
+                        &motion,
+                        Transform::Translate(drag.delta),
+                    );
+                }
+            }
+        } else if !ui.input(|i| i.pointer.primary_down()) {
+            self.gestures.marquee = None;
+            self.gestures.drag = None;
+        }
+        let double = response.double_clicked_by(PointerButton::Primary);
+        if (double || response.clicked_by(PointerButton::Primary))
+            && !over_nav
+            && !button_gesture
+            && (shift || handle.is_none())
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            if shift && self.tool == Tool::Select {
+                if let Some(item) = self.item_at(&view, p, self.hit_node(&view, p)) {
+                    let mut selection = self.selection();
+                    selection.toggle(item);
+                    self.select_region(selection);
+                }
+            } else {
+                self.canvas_click(&view, p, double);
+            }
+            ui.ctx().request_repaint();
+        }
+        if response.secondary_clicked() && !over_nav {
+            if self.wire_start.is_some() {
+                self.wire_start = None;
+            } else if matches!(self.tool, Tool::Place(_)) {
+                self.change_tool(Tool::Select);
+            } else if self.tool == Tool::Select
+                && let Some(p) = response.interact_pointer_pos()
+            {
+                let hit = self.item_at(&view, p, self.hit_node(&view, p));
+                let keep_region = !self.region.is_empty()
+                    && hit.map_or_else(
+                        || {
+                            self.region
+                                .bounds(self.visible_scene())
+                                .contains(view.world(p))
+                        },
+                        |item| self.region.contains(item),
+                    );
+                if !keep_region {
+                    self.select(hit);
+                }
+            }
+        }
+        if self.tool == Tool::Select {
+            let trace_point = response
+                .interact_pointer_pos()
+                .filter(|_| response.secondary_clicked())
+                .and_then(|pointer| {
+                    self.pin_at_pointer(&view, pointer)
+                        .map(|(index, pin, point)| {
+                            let node = &self.visible_circuit().nodes[index];
+                            (
+                                point,
+                                format!("{} {}", node.display_label(), node.pin_name(&pin)),
+                            )
+                        })
+                        .or_else(|| {
+                            self.hit_wire(&view, pointer).map(|index| {
+                                let point = self.visible_circuit().wires[index].0;
+                                (point, format!("Wire {},{}", point.0, point.1))
+                            })
+                        })
+                });
+            let trace_id = response.id.with("timing target");
+            if response.secondary_clicked() {
+                ui.data_mut(|data| {
+                    if let Some(point) = trace_point {
+                        data.insert_temp(trace_id, point);
+                    } else {
+                        data.remove::<(Point, String)>(trace_id);
+                    }
+                });
+            }
+            response.context_menu(|ui| {
+                let trace_point = ui.data_mut(|data| data.get_temp::<(Point, String)>(trace_id));
+                if self.circuit.analog.is_some() {
+                    if let Some((point, label)) = &trace_point
+                        && ui.button("Plot voltage in scope").clicked()
+                    {
+                        self.trace_analog(AnalogTraceTarget::Voltage(*point), label.clone());
+                        ui.close();
+                    }
+                } else if let Some((point, label)) = trace_point
+                    && ui.button("Add to timing view").clicked()
+                {
+                    let (instance, label) = if let Some(view) = self.module_view() {
+                        (
+                            view.path.clone(),
+                            format!(
+                                "{} {:?} · {label}",
+                                self.tabs[self.active_tab].label(),
+                                view.path
+                            ),
+                        )
+                    } else {
+                        (Vec::new(), label)
+                    };
+                    self.timing_view = TimingView::default();
+                    self.set_analysis_mode(Some(Analysis::Timing));
+                    self.command(Command::TraceNet {
+                        instance,
+                        point,
+                        label,
+                    });
+                    ui.close();
+                }
+                if let Some(Selected::Node(i)) = self.selected
+                    && self
+                        .visible_circuit()
+                        .nodes
+                        .get(i)
+                        .is_some_and(Node::module_usable)
+                    && ui.button("Inspect in new view").clicked()
+                {
+                    self.inspect_module_tab(i);
+                    ui.close();
+                }
+                if self.has_selection() {
+                    ui.separator();
+                    if ui.button("Copy").clicked() {
+                        self.copy_selection(ui.ctx());
+                        ui.close();
+                    }
+                    if editable {
+                        if ui.button("Cut").clicked() {
+                            if self.copy_selection(ui.ctx()) {
+                                self.delete();
+                            }
+                            ui.close();
+                        }
+                        if ui.button("Rotate").clicked() {
+                            self.rotate(false);
+                            ui.close();
+                        }
+                        if ui.button("Duplicate").clicked() {
+                            self.duplicate_selection();
+                            ui.close();
+                        }
+                        if ui.button("Delete").clicked() {
+                            self.delete();
+                            ui.close();
+                        }
+                    }
+                }
+                if editable && ui.button("Paste").clicked() {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    ui.close();
+                }
+                if ui.button("Select all").clicked() {
+                    self.select_region(Region::all(self.visible_circuit()));
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Find component…").clicked() {
+                    self.open_finder();
+                    ui.close();
+                }
+                if !self.panels.map && ui.button("Show navigation map").clicked() {
+                    self.panels.map = true;
+                    ui.close();
+                }
+                if !self.panels.controls && ui.button("Show canvas controls").clicked() {
+                    self.panels.controls = true;
+                    ui.close();
+                }
+                if ui.button("Fit to circuit").clicked() {
+                    self.fit = true;
+                    ui.close();
+                }
+            });
+        }
+
+        let view = View {
+            origin: center + self.pan,
+            zoom: self.zoom,
+        };
+        let painter = ui.painter().with_clip_rect(rect);
+        paint::canvas_background(&painter, rect, &view, self.panels.background);
+        let selected_rectangle = self.selected.and_then(|selected| {
+            let Selected::Node(index) = selected else {
+                return None;
+            };
+            let node = self.visible_circuit().nodes.get(index)?;
+            (node.kind == Kind::Rectangle).then_some((index, node))
+        });
+        let preview = selected_rectangle.and_then(|(index, node)| {
+            if let Some(resize) = &self.gestures.rectangle_resize {
+                Some((index, resize.draft(node)))
+            } else {
+                self.gestures
+                    .drag
+                    .as_ref()
+                    .filter(|drag| drag.region.contains(Selected::Node(index)))
+                    .map(|drag| {
+                        let mut moved = node.clone();
+                        moved.pos = moved.pos + drag.delta;
+                        (index, moved)
+                    })
+            }
+        });
+        let preview = preview.as_ref().map(|(index, node)| (*index, node));
+        self.paint_circuit(&painter, &view, preview);
+        if !self.region.is_empty() {
+            let mut bounds = self.region.bounds(self.visible_scene());
+            if let Some(drag) = &self.gestures.drag {
+                bounds = bounds.translate(world_pos(drag.delta).to_vec2());
+            }
+            painter.rect_stroke(
+                view.project_rect(bounds).expand(5.0),
+                4.0,
+                Stroke::new(1.2, MINT.gamma_multiply(0.65)),
+                StrokeKind::Outside,
+            );
+        }
+        if let Some(marquee) = &self.gestures.marquee {
+            painter.rect(
+                Rect::from_two_pos(marquee.start, marquee.end),
+                1.0,
+                MINT.gamma_multiply(0.10),
+                Stroke::new(1.1, MINT),
+                StrokeKind::Inside,
+            );
+        }
+        if let Some((index, node)) = preview.or(selected_rectangle) {
+            painter.rect_stroke(
+                paint::node_rect(&view, node).expand(2.0),
+                5.0,
+                Stroke::new(1.0, MINT.gamma_multiply(0.6)),
+                StrokeKind::Outside,
+            );
+            if can_resize {
+                for corner in RECTANGLE_CORNERS {
+                    let at = view.at(rectangle_corner(node, corner));
+                    let handle = Rect::from_center_size(at, Vec2::splat(8.0));
+                    let fill = if resize_handle == Some((index, corner)) {
+                        MINT
+                    } else {
+                        TOP
+                    };
+                    painter.rect(
+                        handle,
+                        2.0,
+                        fill,
+                        Stroke::new(1.5, MINT),
+                        StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+        if let Some(capture) = &mut self.keyboard_capture {
+            let bounds = paint::node_rect(&view, &self.circuit.nodes[capture.index]);
+            capture.bounds = bounds;
+            painter.rect_stroke(
+                bounds.expand(2.0),
+                5.0,
+                Stroke::new(2.0, ORANGE),
+                StrokeKind::Outside,
+            );
+            label(
+                &painter,
+                bounds.center_bottom() + vec2(0.0, 6.0),
+                Align2::CENTER_TOP,
+                "Keyboard captured · Shift+Esc to release",
+                11.0,
+                ORANGE,
+            );
+        }
+        if let Some(point) = self.inspector_pin.or(self
+            .conflict_cursor
+            .filter(|&point| self.sample.signals.issue_at(point).is_some()))
+        {
+            let center = view.at(point);
+            painter.circle_filled(center, 10.0, MINT.gamma_multiply(0.20));
+            painter.circle_stroke(center, 8.0, Stroke::new(1.5, MINT));
+        }
+        if let Some(pos) = pointer.filter(|_| !over_nav) {
+            if let Tool::Place(kind) = self.tool {
+                let point = view.snap(pos);
+                let mut node = match (kind, self.placing_module.as_ref()) {
+                    (Kind::Subcircuit, Some(definition)) => {
+                        subcircuit::component(Arc::clone(definition), point)
+                    }
+                    _ => Node::new(kind, point, ""),
+                };
+                node.rotation = self.placement_rotation;
+                paint::node(&painter, &view, &node, Signal::Z, true, true, |_| Signal::Z);
+            } else if self.tool == Tool::Wire {
+                let (aim, attached) = self.aim_wire(&view, pos);
+                if let Some(start) = self.wire_start {
+                    let route = self.wire_route(start, aim).map(|p| view.at(p));
+                    painter.add(egui::Shape::line(
+                        route.to_vec(),
+                        Stroke::new(2.0, MINT.gamma_multiply(0.8)),
+                    ));
+                }
+                painter.circle_stroke(
+                    view.at(aim),
+                    if attached { 7.0 } else { 4.0 },
+                    Stroke::new(1.5, MINT),
+                );
+            }
+        }
+        let tooltip_pointer = pointer.filter(|_| {
+            response.hovered()
+                && !over_nav
+                && self.gestures.marquee.is_none()
+                && self.gestures.drag.is_none()
+                && matches!(self.tool, Tool::Select | Tool::Wire)
+        });
+        let hovered_pin = tooltip_pointer.and_then(|pos| self.pin_at_pointer(&view, pos));
+        let hovered_wire = tooltip_pointer
+            .filter(|_| hovered_pin.is_none())
+            .and_then(|pos| self.hit_wire(&view, pos))
+            .map(|index| self.visible_circuit().wires[index]);
+        self.update_analog_flow_sampling(hovered_wire.is_some());
+        if let Some(pos) = tooltip_pointer {
+            let control = (editable && self.tool == Tool::Select)
+                .then(|| self.hit_node(&view, pos))
+                .flatten()
+                .map(|index| &self.circuit.nodes[index]);
+            let dip_bit = control
+                .filter(|node| node.kind == Kind::DipSwitch)
+                .and_then(|node| paint::dip_bit_at(&view, node, pos));
+            let clock = control.filter(|node| node.kind == Kind::Clock);
+            if hovered_pin.is_some()
+                || hovered_wire.is_some()
+                || dip_bit.is_some()
+                || clock.is_some()
+            {
+                egui::Tooltip::for_enabled(&response)
+                    .at_pointer()
+                    .gap(14.0)
+                    .width(260.0)
+                    .show(|ui| {
+                        if let Some(wire) = hovered_wire {
+                            self.wire_tooltip(ui, wire, &view, pos);
+                        }
+                        if let Some((index, pin, point)) = hovered_pin {
+                            let node = &self.visible_circuit().nodes[index];
+                            ui.label(RichText::new(node.pin_name(&pin)).strong());
+                            if self.circuit.analog.is_some() {
+                                ui.label(self.voltage_at(point));
+                                return;
+                            }
+                            let signal = self.visible_signal(point);
+                            ui.horizontal(|ui| {
+                                text(ui, node.format_signal(signal), 13.0, signal_color(signal));
+                                if let Some(width) = pin.bits.or_else(|| {
+                                    self.view_scope().and_then(|scope| {
+                                        self.sample.signals.scoped_width(scope, point)
+                                    })
+                                }) {
+                                    text(
+                                        ui,
+                                        format!("{width} bit{}", if width == 1 { "" } else { "s" }),
+                                        12.0,
+                                        MUTED,
+                                    );
+                                }
+                            });
+                        }
+                        if let Some(bit) = dip_bit {
+                            text(ui, format!("Bit {bit} · Click to toggle"), 12.0, MUTED);
+                        }
+                        if let Some(clock) = clock {
+                            ui.strong(clock.display_label());
+                            if fast_clock(clock, self.running) {
+                                text(ui, toggling_label(clock), 12.0, MINT);
+                            }
+                            text(ui, "Click to step one edge", 12.0, MUTED);
+                        }
+                        if let Some(issue) =
+                            hovered_pin.and_then(|(_, _, point)| self.visible_issue(point))
+                        {
+                            text(ui, issue, 12.0, ORANGE);
+                        }
+                    });
+            }
+        }
+        if !editable {
+            label(
+                &painter,
+                rect.min + vec2(21.0, 22.0),
+                Align2::LEFT_TOP,
+                "Subcircuit · live view",
+                16.0,
+                TEXT,
+            );
+        }
+        if self.visible_circuit().nodes.is_empty()
+            && self.visible_circuit().wires.is_empty()
+            && !matches!(self.tool, Tool::Place(_))
+        {
+            label(
+                &painter,
+                center - vec2(0.0, 8.0),
+                Align2::CENTER_CENTER,
+                "Start with a component",
+                21.0,
+                TEXT,
+            );
+            label(
+                &painter,
+                center + vec2(0.0, 21.0),
+                Align2::CENTER_CENTER,
+                "Choose a part from the library, then click the canvas to place it.",
+                13.0,
+                MUTED,
+            );
+        }
+        if self.panels.controls {
+            self.canvas_footer(ui, &painter, rect, nav);
+        }
+        if let Some(map) = map {
+            self.navigation_map(ui, &painter, rect, map);
+        }
+    }
+
+    fn paint_circuit(
+        &self,
+        painter: &Painter,
+        view: &View,
+        rectangle_preview: Option<(usize, &Node)>,
+    ) {
+        let circuit = self.visible_circuit();
+        let scene = self.visible_scene();
+        let scope = self.view_scope();
+        let at = |point| {
+            scope.map_or(Signal::Unknown, |scope| {
+                self.sample.signals.scoped_at(scope, point)
+            })
+        };
+        let clip = painter.clip_rect();
+        let world_clip = Rect::from_min_max(view.world(clip.min), view.world(clip.max));
+        let wire_clip = world_clip.expand(9.0 / view.zoom);
+        let drag = self.gestures.drag.as_ref();
+        let parts = scene.drawn_parts(world_clip, view.zoom);
+        let mut parts: Vec<_> = parts.collect();
+        if let Some(drag) = drag {
+            parts.extend(&drag.region.nodes);
+            parts.sort_unstable();
+            parts.dedup();
+        }
+        if let Some((index, _)) = rectangle_preview
+            && let Err(at) = parts.binary_search(&index)
+        {
+            parts.insert(at, index);
+        }
+        let dragged_pins: HashSet<_> = drag
+            .and_then(|drag| drag.single_node)
+            .into_iter()
+            .flat_map(|index| scene.parts[index].pins.iter().map(|&(_, pin)| pin))
+            .collect();
+        let delta_for = |index| {
+            drag.filter(|drag| drag.region.contains(Selected::Node(index)))
+                .map_or(Point::default(), |drag| drag.delta)
+        };
+        let group_motion = drag.and_then(|drag| {
+            let motion = drag.motion.as_ref()?;
+            (drag.delta != Point::default()).then_some((
+                drag,
+                motion,
+                Transform::Translate(drag.delta),
+            ))
+        });
+        let shifted = |point: Point| {
+            if let Some(drag) = drag
+                && dragged_pins.contains(&point)
+            {
+                point + drag.delta
+            } else {
+                point
+            }
+        };
+
+        for &index in &parts {
+            let (node, part) = (&circuit.nodes[index], &scene.parts[index]);
+            if node.kind == Kind::Rectangle {
+                if let Some((_, draft)) = rectangle_preview.filter(|(active, _)| *active == index) {
+                    paint::node(painter, view, draft, Signal::Z, false, false, |_| Signal::Z);
+                } else {
+                    let offset = world_pos(delta_for(index)).to_vec2();
+                    if part.visible(view, clip, offset, true) {
+                        let shifted = View {
+                            origin: view.origin + offset * view.zoom,
+                            zoom: view.zoom,
+                        };
+                        paint::node(painter, &shifted, node, Signal::Z, false, false, |_| {
+                            Signal::Z
+                        });
+                    }
+                }
+            }
+        }
+
+        let electrons = self.electron_display.enabled && circuit.analog.is_some();
+        let highlighted_net = self.highlighted_net();
+        let wire_color = |point, signal| {
+            if electrons && !self.electron_display.show_voltage {
+                DIM
+            } else if self.circuit.analog.is_some() {
+                self.sample
+                    .analog
+                    .as_ref()
+                    .and_then(|sample| sample.voltage(point))
+                    .map_or(DIM, analog_ui::voltage_color)
+            } else {
+                signal_color(signal)
+            }
+        };
+        let mut layers: [Vec<_>; 5] = std::array::from_fn(|_| Vec::new());
+        let wires = if drag.is_some() {
+            crate::scene::Candidates::All(0..circuit.wires.len())
+        } else {
+            scene.wires_in(wire_clip)
+        };
+        let mut queue_wire = |point, wire: crate::circuit::Wire, selected| {
+            if !wire_clip.intersects(Rect::from_two_pos(world_pos(wire.0), world_pos(wire.1))) {
+                return;
+            }
+            let signal = at(point);
+            let layer = match signal {
+                Signal::Z => 0,
+                Signal::Unknown | Signal::PartialBus { .. } => 1,
+                Signal::Bits(0, _) => 2,
+                Signal::Bits(_, _) => 3,
+                Signal::Conflict => 4,
+            };
+            layers[layer].push((selected, point, [view.at(wire.0), view.at(wire.1)], signal));
+        };
+        for index in wires {
+            let wire = circuit.wires[index];
+            let selected = self.region.contains(Selected::Wire(index))
+                || matches!(self.selected, Some(Selected::Wire(i)) if i == index);
+            if let Some((drag, motion, transform)) = group_motion {
+                motion.segments(&drag.region, index, wire, transform, |segment| {
+                    queue_wire(wire.0, segment, selected);
+                });
+            } else {
+                queue_wire(
+                    wire.0,
+                    crate::circuit::Wire(shifted(wire.0), shifted(wire.1)),
+                    selected,
+                );
+            }
+        }
+        if let Some((_, motion, transform)) = group_motion {
+            motion.bridge_segments(transform, |point, wire| queue_wire(point, wire, false));
+        }
+        let width = (2.0 * view.zoom).clamp(1.3, 4.4);
+        for (selected, point, points, signal) in layers.into_iter().flatten() {
+            let highlighted = highlighted_net.is_some()
+                && scope.and_then(|scope| self.sample.signals.scoped_net(scope, point))
+                    == highlighted_net;
+            painter.line_segment(
+                points,
+                Stroke::new(
+                    width + if highlighted || selected { 7.0 } else { 4.0 },
+                    if highlighted || selected {
+                        MINT.gamma_multiply(0.36)
+                    } else {
+                        BG
+                    },
+                ),
+            );
+            painter.line_segment(
+                points,
+                Stroke::new(
+                    if selected { width + 1.3 } else { width },
+                    wire_color(point, signal),
+                ),
+            );
+        }
+        if electrons
+            && group_motion.is_none()
+            && let Some(sample) = &self.sample.analog
+        {
+            for wire in &sample.wire_flow {
+                if !crate::analog::wire_flow::moving(wire.current) {
+                    continue;
+                }
+                let a = shifted(wire.start);
+                let b = shifted(wire.end);
+                if wire_clip.intersects(Rect::from_two_pos(world_pos(a), world_pos(b))) {
+                    paint::electron_dots(
+                        painter,
+                        [view.at(a), view.at(b)],
+                        self.electron_display.wire_phase(wire.start, wire.end),
+                    );
+                }
+            }
+        }
+        let junctions = if drag.is_some() {
+            crate::scene::Candidates::All(0..scene.junctions.len())
+        } else {
+            scene.junctions_in(wire_clip)
+        };
+        for index in junctions.filter(|_| group_motion.is_none()) {
+            let (point, count) = scene.junctions[index];
+            let shifted = shifted(point);
+            if wire_clip.contains(world_pos(shifted)) {
+                let radius = if count >= 3 {
+                    (3.0 * view.zoom).clamp(1.5, 6.0)
+                } else {
+                    width / 2.0
+                };
+                painter.circle_filled(view.at(shifted), radius, wire_color(point, at(point)));
+            }
+        }
+
+        for index in parts {
+            let (node, part) = (&circuit.nodes[index], &scene.parts[index]);
+            let selected = self.region.contains(Selected::Node(index))
+                || matches!(self.selected, Some(Selected::Node(i)) if i == index);
+            if node.kind == Kind::Rectangle {
+                continue;
+            }
+            let delta = delta_for(index);
+            let offset = world_pos(delta).to_vec2();
+            let overview = view.zoom < 0.30 && !selected;
+            if !part.visible(view, clip, offset, !overview) {
+                continue;
+            }
+            let signal = if scope == Some(0) && node.kind == Kind::DigitKeypad {
+                self.sample.signals.source_value(index)
+            } else if scope == Some(0) {
+                self.signal(index)
+            } else {
+                part.primary_pin.map_or(Signal::Z, at)
+            };
+            if overview {
+                let body = view.project_rect(part.body.translate(offset));
+                let fill = if node.kind.source() || node.kind.sink() {
+                    signal_color(signal).gamma_multiply(0.60)
+                } else {
+                    DIM.gamma_multiply(0.80)
+                };
+                painter.rect_filled(body.expand(0.7), 1.2, fill);
+            } else if matches!(node.kind, Kind::Analog(_)) {
+                let shifted = View {
+                    origin: view.origin + offset * view.zoom,
+                    zoom: view.zoom,
+                };
+                let sample = self.sample.analog.as_ref();
+                let position = sample
+                    .and_then(|sample| sample.switches.get(index))
+                    .copied()
+                    .flatten()
+                    .unwrap_or(node.initial);
+                let measurement = sample
+                    .and_then(|sample| sample.part_reading(index, node))
+                    .map(|(_, value)| value);
+                paint::analog_node(
+                    painter,
+                    &shifted,
+                    node,
+                    selected,
+                    position,
+                    measurement,
+                    |pin, point| {
+                        let phase = if electrons {
+                            sample.and_then(|sample| {
+                                self.electron_display.pin_phase(sample, index, pin)
+                            })
+                        } else {
+                            None
+                        };
+                        (wire_color(point, Signal::Z), phase)
+                    },
+                );
+            } else if delta != Point::default() {
+                let mut moved = node.clone();
+                moved.pos = moved.pos + delta;
+                paint::node(painter, view, &moved, signal, selected, false, |point| {
+                    at(point - delta)
+                });
+                if node.kind == Kind::MatrixDisplay
+                    && let Some(scope) = scope
+                {
+                    self.paint_matrix(painter, view, &moved, scope, index);
+                }
+            } else {
+                paint::node(painter, view, node, signal, selected, false, at);
+                if matches!(node.kind, Kind::Terminal | Kind::ParallelTerminal)
+                    && let Some(terminal) =
+                        scope.and_then(|scope| self.sample.signals.terminal(scope, index))
+                {
+                    paint::terminal_content(painter, view, node, &terminal.screen);
+                }
+                if node.kind == Kind::MatrixDisplay
+                    && let Some(scope) = scope
+                {
+                    self.paint_matrix(painter, view, node, scope, index);
+                }
+                if node.kind.register_view() && node.package().is_none() && view.zoom >= 0.65 {
+                    let value = if node.kind.writable_memory() {
+                        scope
+                            .and_then(|scope| self.sample.signals.register_words(scope, index))
+                            .map(|words| {
+                                if let Some(address) = words.last_write {
+                                    format!("R{address} {}", node.format_signal(words.get(address)))
+                                } else {
+                                    format!("{} words", words.len())
+                                }
+                            })
+                    } else {
+                        Some(node.format_signal(signal))
+                    };
+                    if let Some(value) = value {
+                        paint::register_badge(painter, view, node, &value);
+                    }
+                }
+            }
+        }
+    }
+
+    fn paint_matrix(
+        &self,
+        painter: &Painter,
+        view: &View,
+        node: &Node,
+        scope: usize,
+        index: usize,
+    ) {
+        let Some(pixels) = self.sample.signals.matrix_pixels(scope, index) else {
+            return;
+        };
+        let size = [
+            usize::from(node.matrix.width),
+            usize::from(node.matrix.height),
+        ];
+        if pixels.len() != size[0] * size[1] {
+            return;
+        }
+        let image = || {
+            egui::ColorImage::new(
+                size,
+                pixels
+                    .iter()
+                    .map(|&pixel| {
+                        let [_, r, g, b] = pixel.to_be_bytes();
+                        Color32::from_rgb(r, g, b)
+                    })
+                    .collect(),
+            )
+        };
+        let mut textures = self.matrix_textures.borrow_mut();
+        let texture = textures
+            .entry((scope, index))
+            .or_insert_with(|| MatrixTexture {
+                pixels: Arc::downgrade(pixels),
+                handle: painter.ctx().load_texture(
+                    "LCD pixels",
+                    image(),
+                    egui::TextureOptions::NEAREST,
+                ),
+            });
+        if texture.pixels.as_ptr() != Arc::as_ptr(pixels) {
+            texture.handle.set(image(), egui::TextureOptions::NEAREST);
+            texture.pixels = Arc::downgrade(pixels);
+        }
+        paint::matrix_screen(painter, view, node, texture.handle.id());
+    }
+
+    fn navigation_map(&mut self, ui: &mut Ui, painter: &Painter, canvas: Rect, map: Rect) {
+        let bounds = self.visible_scene().bounds;
+        if !bounds.is_finite() || bounds.is_negative() {
+            return;
+        }
+        let bounds = bounds.expand(16.0);
+        let inner = Rect::from_min_max(map.min + vec2(8.0, 25.0), map.max - vec2(8.0, 8.0));
+        let scale = (inner.width() / bounds.width()).min(inner.height() / bounds.height());
+        let origin = inner.center() - bounds.center().to_vec2() * scale;
+        let map_view = View {
+            origin,
+            zoom: scale,
+        };
+        let response = ui.interact(map, ui.id().with("navigation map"), Sense::click_and_drag());
+        if let Some(pointer) = response
+            .interact_pointer_pos()
+            .filter(|p| inner.contains(*p))
+            && (response.clicked_by(PointerButton::Primary)
+                || response.dragged_by(PointerButton::Primary))
+        {
+            self.fit = false;
+            self.pan = -((pointer - origin) / scale) * self.zoom;
+            ui.ctx().request_repaint();
+        }
+        response
+            .on_hover_text("Click or drag to move the viewport")
+            .context_menu(|ui| {
+                if ui.button("Fit to circuit").clicked() {
+                    self.fit = true;
+                    ui.close();
+                }
+                if ui.button("Hide navigation map").clicked() {
+                    self.panels.map = false;
+                    ui.close();
+                }
+            });
+        painter.rect(map, 8.0, TOP, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        label(
+            painter,
+            map.min + vec2(9.0, 7.0),
+            Align2::LEFT_TOP,
+            "Navigation map",
+            10.5,
+            MUTED,
+        );
+        let map_painter = painter.with_clip_rect(inner);
+        let scene = self.visible_scene();
+        let mesh = scene.map_mesh(&map_painter, self.visible_circuit(), &map_view);
+        let half = canvas.size() / self.zoom * scale / 2.0;
+        let current = Rect::from_center_size(origin - self.pan / self.zoom * scale, half * 2.0);
+        let clipped = current.intersect(inner);
+        if !clipped.is_negative() {
+            map_painter.rect_filled(clipped, 2.0, MINT.gamma_multiply(0.11));
+        }
+        if !mesh.is_empty() {
+            map_painter.add(egui::Shape::Mesh(mesh));
+        }
+        if !clipped.is_negative() {
+            painter.rect_stroke(
+                clipped,
+                2.0,
+                Stroke::new(1.0, MINT.gamma_multiply(0.78)),
+                StrokeKind::Inside,
+            );
+        } else {
+            let nearest = current.center().clamp(inner.min, inner.max);
+            map_painter.circle_filled(
+                nearest.clamp(inner.min + vec2(3.0, 3.0), inner.max - vec2(3.0, 3.0)),
+                2.8,
+                MINT,
+            );
+        }
+    }
+
+    fn canvas_controls_menu(&mut self, ui: &mut Ui) {
+        if self.circuit.analog.is_some() {
+            self.analog_signal_display(ui);
+            ui.separator();
+        }
+        if ui.button("Hide canvas controls").clicked() {
+            self.panels.controls = false;
+            ui.close();
+        }
+    }
+
+    fn canvas_footer(&mut self, ui: &mut Ui, painter: &Painter, rect: Rect, nav: Rect) {
+        ui.interact(nav, ui.id().with("canvas controls options"), Sense::click())
+            .context_menu(|ui| self.canvas_controls_menu(ui));
+        let legend_left = rect.left() + 17.0;
+        let legend = Rect::from_min_size(pos2(legend_left, nav.top()), vec2(244.0, nav.height()));
+        if legend.right() + 8.0 < nav.left() {
+            ui.interact(legend, ui.id().with("legend options"), Sense::click())
+                .context_menu(|ui| self.canvas_controls_menu(ui));
+            painter.rect(
+                legend,
+                7.0,
+                TOP,
+                Stroke::new(1.0, BORDER),
+                StrokeKind::Inside,
+            );
+            let analog = self.circuit.analog.is_some();
+            let electrons = analog && self.electron_display.enabled;
+            let entries: &[(f32, Color32, &str)] =
+                if electrons && self.electron_display.show_voltage {
+                    &[
+                        (13.0, ORANGE, "Negative"),
+                        (78.0, DIM, "0 V"),
+                        (121.0, MINT, "Positive"),
+                        (184.0, BLUE, "Flow"),
+                    ]
+                } else if electrons {
+                    &[(13.0, BLUE, "Dots show current")]
+                } else if analog {
+                    &[
+                        (13.0, ORANGE, "Negative"),
+                        (93.0, DIM, "0 V"),
+                        (152.0, MINT, "Positive"),
+                    ]
+                } else {
+                    &[
+                        (13.0, MINT, "1 High"),
+                        (77.0, BLUE, "0 Low"),
+                        (135.0, DIM, "Z Floating"),
+                        (213.0, RED, "!"),
+                    ]
+                };
+            for &(x, tint, title) in entries {
+                let point = pos2(legend.left() + x, legend.center().y);
+                if electrons && tint == BLUE {
+                    painter.circle_filled(point + vec2(5.0, 0.0), 2.2, tint);
+                } else {
+                    painter.line_segment([point, point + vec2(10.0, 0.0)], Stroke::new(2.0, tint));
+                }
+                label(
+                    painter,
+                    point + vec2(15.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    title,
+                    11.5,
+                    MUTED,
+                );
+            }
+        }
+        painter.rect(nav, 7.0, TOP, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        mono(
+            painter,
+            pos2(nav.left() + 71.0, nav.center().y),
+            Align2::CENTER_CENTER,
+            &format!("{}%", (self.zoom * 100.0).round() as u32),
+            12.5,
+            TEXT,
+        );
+        let (zoom_out, zoom_in) = if cfg!(target_os = "macos") {
+            ("Zoom out (⌘−)", "Zoom in (⌘+)")
+        } else {
+            ("Zoom out (Ctrl+−)", "Zoom in (Ctrl++)")
+        };
+        for (offset, symbol, tip) in [
+            (19.0, Icon::Minus, zoom_out),
+            (114.0, Icon::Plus, zoom_in),
+            (141.0, Icon::Fit, "Fit to circuit (0)"),
+        ] {
+            let center = pos2(nav.left() + offset, nav.center().y);
+            let rect_button = Rect::from_center_size(center, vec2(25.0, 26.0));
+            let res = ui.interact(rect_button, ui.id().with(tip), Sense::click());
+            if res.hovered() {
+                painter.rect_filled(rect_button, 4.0, SURFACE);
+            }
+            icon(painter, center, 16.0, MUTED, symbol);
+            let res = res.on_hover_text(tip);
+            if res.clicked() {
+                match symbol {
+                    Icon::Minus => self.zoom_centered(1.0 / 1.2),
+                    Icon::Plus => self.zoom_centered(1.2),
+                    Icon::Fit => self.fit = true,
+                    _ => {}
+                }
+            }
+            res.context_menu(|ui| self.canvas_controls_menu(ui));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotated_rectangle_resizes_from_a_corner_and_keeps_its_style() {
+        let ctx = Context::default();
+        let mut editor = Workbench::new(&ctx, None, None);
+        let mut circuit = Circuit::default();
+        let mut rectangle = Node::new(Kind::Rectangle, Point(0, 0), "");
+        rectangle.rotation = 1;
+        rectangle.rectangle.stroke = Some([240, 80, 30, 200]);
+        rectangle.rectangle.stroke_width = 4;
+        rectangle.rectangle.fill = [20, 100, 160, 96];
+        circuit.nodes.push(rectangle.clone());
+        let loaded = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(loaded.nodes[0], rectangle);
+        editor.load(loaded, "Rectangle".into(), None);
+        editor.panels.controls = false;
+        editor.panels.map = false;
+        editor.fit = false;
+        editor.zoom = 1.0;
+        editor.select(Some(Selected::Node(0)));
+        let revision = editor.runtime.revision();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let press = screen.center() + vec2(60.0, -60.0);
+        let moved = press + vec2(40.0, -20.0);
+        let frame = |editor: &mut Workbench, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default()
+                        .frame(Frame::NONE)
+                        .show(ui, |ui| editor.canvas(ui));
+                },
+            );
+            output.textures_delta.clear();
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut editor, vec![]);
+        frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(press), button(press, true)],
+        );
+        frame(&mut editor, vec![egui::Event::PointerMoved(moved)]);
+        assert_eq!(editor.circuit.nodes[0], rectangle);
+        assert!(editor.gestures.rectangle_resize.is_some());
+        frame(&mut editor, vec![button(moved, false)]);
+        assert_eq!(editor.circuit.nodes[0].dimensions, Point(4, 5));
+        assert_eq!(editor.circuit.nodes[0].pos, rectangle.pos);
+        assert_eq!(editor.circuit.nodes[0].rectangle, rectangle.rectangle);
+        assert_eq!(editor.runtime.revision(), revision);
+        assert_eq!(editor.undo.len(), 1);
+        editor.undo(false);
+        assert_eq!(editor.circuit.nodes[0], rectangle);
+    }
+
+    #[test]
+    fn canvas_marquee_moves_connected_parts_and_supports_clipboard_edits() {
+        use crate::circuit::Wire;
+
+        let ctx = Context::default();
+        let mut editor = Workbench::new(&ctx, None, None);
+        let mut source = Node::new(Kind::Input, Point(-160, 0), "A");
+        source.initial = 1;
+        let buffer = Node::new(Kind::Buffer, Point(-40, 0), "");
+        let output = Node::new(Kind::Output, Point(200, 0), "Y");
+        let buffer_in = buffer
+            .positioned_pins()
+            .find(|(pin, _)| !pin.output)
+            .unwrap()
+            .1;
+        let buffer_out = buffer
+            .positioned_pins()
+            .find(|(pin, _)| pin.output)
+            .unwrap()
+            .1;
+        let circuit = Circuit {
+            wires: vec![Wire(source.pos, buffer_in), Wire(buffer_out, output.pos)],
+            nodes: vec![source, buffer, output],
+            ..Circuit::default()
+        };
+        editor.load(circuit.clone(), "Region test".into(), None);
+        editor.fit = false;
+        editor.zoom = 1.0;
+        editor.pan = Vec2::ZERO;
+        editor.panels.map = false;
+        editor.panels.controls = false;
+
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 650.0));
+        let mut time = 0.0;
+        let mut render = |editor: &mut Workbench, mut events: Vec<_>, modifiers| {
+            time += 1.0 / 60.0;
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.shortcuts(&ctx);
+                    editor.canvas(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let none = egui::Modifiers::NONE;
+        render(&mut editor, Vec::new(), none);
+        let origin = editor.canvas_bounds.unwrap().center();
+        let pointer_with = |pos, pressed, modifiers| egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        let pointer = |pos, pressed| pointer_with(pos, pressed, none);
+        let from = origin + vec2(editor.scene.parts[0].body.left() - 30.0, -100.0);
+        let to = origin + vec2(70.0, 70.0);
+        render(
+            &mut editor,
+            vec![egui::Event::PointerMoved(from), pointer(from, true)],
+            none,
+        );
+        render(&mut editor, vec![egui::Event::PointerMoved(to)], none);
+        assert!(editor.gestures.marquee.is_some());
+        render(&mut editor, vec![pointer(to, false)], none);
+        assert_eq!(editor.region.nodes, [0, 1]);
+        assert_eq!(editor.region.wires, [0]);
+        assert_eq!(editor.circuit, circuit);
+
+        let shift = egui::Modifiers::SHIFT;
+        let output_pos = origin + editor.scene.parts[2].body.center().to_vec2();
+        for expected in [&[0, 1, 2][..], &[0, 1][..]] {
+            render(
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(output_pos),
+                    pointer_with(output_pos, true, shift),
+                ],
+                shift,
+            );
+            render(
+                &mut editor,
+                vec![pointer_with(output_pos, false, shift)],
+                shift,
+            );
+            assert_eq!(editor.region.nodes, expected);
+        }
+
+        let from = origin + editor.scene.parts[1].body.center().to_vec2();
+        let to = from + vec2(40.0, 80.0);
+        render(
+            &mut editor,
+            vec![egui::Event::PointerMoved(from), pointer(from, true)],
+            none,
+        );
+        render(&mut editor, vec![egui::Event::PointerMoved(to)], none);
+        assert_eq!(editor.gestures.drag.as_ref().unwrap().delta, Point(40, 80));
+        assert_eq!(editor.circuit, circuit);
+        render(&mut editor, vec![pointer(to, false)], none);
+        assert_eq!(editor.circuit.nodes[0].pos, Point(-120, 80));
+        assert_eq!(editor.circuit.nodes[1].pos, Point(0, 80));
+        assert_eq!(editor.circuit.nodes[2], circuit.nodes[2]);
+        assert_eq!(editor.signal(2), Signal::Bits(1, 1));
+        assert_eq!(editor.undo.len(), 1);
+
+        let moved = editor.circuit.clone();
+        let command = egui::Modifiers::COMMAND;
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        render(&mut editor, vec![key(Key::R, none)], none);
+        assert_eq!(editor.circuit.nodes[1].rotation, 1);
+        assert_eq!(editor.signal(2), Signal::Bits(1, 1));
+        render(&mut editor, vec![key(Key::Z, command)], command);
+        assert_eq!(editor.circuit, moved);
+        render(&mut editor, vec![key(Key::Z, command)], command);
+        assert_eq!(editor.circuit, circuit);
+
+        render(&mut editor, vec![key(Key::A, command)], command);
+        let output = render(&mut editor, vec![egui::Event::Copy], command);
+        let text = output
+            .platform_output
+            .commands
+            .into_iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            })
+            .expect("selection copied to the clipboard");
+        render(
+            &mut editor,
+            vec![egui::Event::PointerGone, egui::Event::Paste(text)],
+            command,
+        );
+        assert_eq!(editor.region.nodes, [3, 4, 5]);
+        assert_eq!(editor.region.wires, [2, 3]);
+        assert_eq!(editor.circuit.nodes[3].pos, Point(-160 + GRID, GRID));
+        render(&mut editor, vec![egui::Event::Cut], command);
+        assert_eq!(editor.circuit, circuit);
+        assert!(!editor.has_selection());
+    }
+}
