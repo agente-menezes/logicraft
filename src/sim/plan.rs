@@ -1,7 +1,6 @@
 use super::{
     OSCILLATION_LIMIT, Signal, Simulator,
     dirty::{Net, Pending},
-    gate,
 };
 use crate::circuit::connections::NetGroups;
 use crate::circuit::{Kind, OSCILLATION_GRACE, mask};
@@ -27,6 +26,14 @@ impl GateFold {
             Self::And => left & right,
             Self::Or => left | right,
             Self::Xor => left ^ right,
+        }
+    }
+
+    fn with_indeterminate_input(self, known: u64, mask: u64) -> Option<u64> {
+        match self {
+            Self::And if known & mask == 0 => Some(0),
+            Self::Or if known == mask => Some(mask),
+            _ => None,
         }
     }
 }
@@ -56,10 +63,16 @@ impl Operation {
             value
         } else {
             let right = nets[self.inputs[1]];
-            let (Signal::Bits(left_value, _), Signal::Bits(right_value, _)) = (left, right) else {
-                return gate(self.kind, self.width, [left, right].into_iter());
-            };
-            self.fold.combine(left_value, right_value)
+            match (left, right) {
+                (Signal::Bits(a, _), Signal::Bits(b, _)) => self.fold.combine(a, b),
+                (Signal::Bits(value, _), _) | (_, Signal::Bits(value, _)) => {
+                    let Some(result) = self.fold.with_indeterminate_input(value, self.mask) else {
+                        return Signal::Unknown;
+                    };
+                    result
+                }
+                _ => return Signal::Unknown,
+            }
         };
         let result = if self.inverted { !result } else { result };
         Signal::Bits(result & self.mask, self.width)
@@ -307,6 +320,7 @@ fn direct_source(kind: Kind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::gate;
     use crate::circuit::{Circuit, Node, Point, Wire};
 
     #[test]

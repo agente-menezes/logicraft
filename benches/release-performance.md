@@ -6,6 +6,22 @@ The current baseline is the `release` branch at `482bca089a7e`
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
 
+## Combinational Plan follow-up
+
+The fifth checkpoint's wide-logic result prompted a focused benchmark of
+Combinational Plan. The same probe ran on Alpha 2, the fifth checkpoint
+(`6ac45c2`), and the fixed two-input evaluator. A four-second macOS stack sample
+showed the general gate evaluator in the planned path. A planned operation now
+uses its known operand to resolve an indeterminate AND or OR input directly.
+
+The probe used eight interleaved rounds and retained the workload's output
+assertions. Times are per simulator update.
+
+| Fixture | Release | Fifth checkpoint | Optimized |
+| --- | ---: | ---: | ---: |
+| Wide logic | 2.411 µs | 2.470 µs | 2.387 µs |
+| Deep dense inverter chains | 2.197 µs | 1.499 µs | 1.458 µs |
+
 ## Fifth profile-guided checkpoint
 
 The five-milestone revision is `0d6c159be9cc`. The optimized revision is
