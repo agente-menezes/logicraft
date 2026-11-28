@@ -2046,8 +2046,9 @@ mod tests {
         ] {
             std::fs::write(file, "<circuit><version>2</version></circuit>").unwrap();
         }
-        editor.example_browser.catalog =
-            Some(crate::digital_examples::Catalog::scan(folder.path()).unwrap());
+        editor
+            .example_browser
+            .set_catalog(crate::digital_examples::Catalog::scan(folder.path()).unwrap());
         let library = locate(&from_analog, "Digital example library…").unwrap();
         let browser = click(&mut editor, library);
         assert!(locate(&browser, "Inverter sample").is_some());
@@ -2075,8 +2076,9 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let original = folder.path().join("Counter sample.dig");
         std::fs::write(&original, "<circuit><version>2</version></circuit>").unwrap();
-        editor.example_browser.catalog =
-            Some(crate::digital_examples::Catalog::scan(folder.path()).unwrap());
+        editor
+            .example_browser
+            .set_catalog(crate::digital_examples::Catalog::scan(folder.path()).unwrap());
         editor.edit(|circuit| {
             circuit
                 .nodes

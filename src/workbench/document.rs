@@ -179,7 +179,7 @@ impl Workbench {
                 ctx.request_repaint();
             }
             Action::InstalledExample(index) => {
-                if let Some(catalog) = &self.example_browser.catalog {
+                if let Some(catalog) = self.example_browser.catalog() {
                     let title = catalog.entries[index].display_title.clone();
                     match catalog.load(index) {
                         Ok(circuit) => self.load(circuit, title, None),
