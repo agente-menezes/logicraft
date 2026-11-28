@@ -49,6 +49,26 @@ impl Members<'_> {
         }
     }
 
+    fn narrow_unsigned<T: TryFrom<u64>>(&mut self, key: &str) -> Result<Option<T>, String> {
+        Ok(self
+            .unsigned(key)?
+            .and_then(|value| T::try_from(value).ok()))
+    }
+
+    fn optional_real_array<const N: usize>(
+        &mut self,
+        key: &str,
+        expected: &str,
+    ) -> Result<Option<[f64; N]>, String> {
+        match self.take(key) {
+            None => Ok(None),
+            Some(value) => match real_array(value) {
+                Some(values) => Ok(Some(values)),
+                None => self.fail(key, expected),
+            },
+        }
+    }
+
     /// An integer clamped into `low..=high`.
     fn clamped(&mut self, key: &str, low: u64, high: u64) -> Result<Option<u64>, String> {
         Ok(self.unsigned(key)?.map(|value| value.clamp(low, high)))
@@ -101,7 +121,7 @@ impl Members<'_> {
         }
     }
 
-    fn finish(self) -> Result<(), String> {
+    fn finish(&self) -> Result<(), String> {
         match self.map.keys().next() {
             None => Ok(()),
             Some(key) => Err(format!("Unknown property “{key}” on {}.", self.owner)),
@@ -116,6 +136,51 @@ fn coordinate(value: &Value) -> Option<i32> {
         .map(|value| value as i32)
 }
 
+fn real_array<const N: usize>(value: Value) -> Option<[f64; N]> {
+    let items: &[Value; N] = value.as_array()?.as_slice().try_into().ok()?;
+    let mut numbers = [0.0; N];
+    for (number, item) in numbers.iter_mut().zip(items) {
+        *number = item.as_f64()?;
+    }
+    Some(numbers)
+}
+
+fn read_op_amp(
+    map: Map<String, Value>,
+    owner: &str,
+) -> Result<crate::analog::op_amp::OpAmpSettings, String> {
+    use crate::analog::op_amp::{Encoding, OpAmpSettings};
+    let mut model = Members { map, owner };
+    if model.unsigned("version")? != Some(1) {
+        return model.fail("version", "1 for a configurable op-amp model");
+    }
+    let source = model.narrow_unsigned("source")?;
+    let revision = model.narrow_unsigned("revision")?;
+    let effects = model.narrow_unsigned("effects")?;
+    let custom = model.boolean("custom")?;
+    let values = model.take("values").and_then(real_array);
+    let common_mode_headroom = model.optional_real_array("commonModeHeadroom", "two numbers")?;
+    let dynamics = model.optional_real_array("dynamics", "three numbers")?;
+    model.finish()?;
+    let (Some(source), Some(revision), Some(effects), Some(custom), Some(values)) =
+        (source, revision, effects, custom, values)
+    else {
+        return model.fail("opAmp", "a complete configurable op-amp model");
+    };
+    let Some(settings) = OpAmpSettings::from_encoding(Encoding {
+        source,
+        revision,
+        effects,
+        custom,
+        values,
+        common_mode_headroom,
+        dynamics,
+    }) else {
+        return model.fail("opAmp", "a supported configurable op-amp model");
+    };
+    Ok(settings)
+}
+
 fn read_semiconductor(
     map: Map<String, Value>,
     owner: &str,
@@ -126,15 +191,9 @@ fn read_semiconductor(
     if model.unsigned("version")? != Some(1) {
         return model.fail("version", "1 for a semiconductor model");
     }
-    let source = model
-        .unsigned("source")?
-        .and_then(|value| u32::try_from(value).ok());
-    let revision = model
-        .unsigned("revision")?
-        .and_then(|value| u16::try_from(value).ok());
-    let effects = model
-        .unsigned("effects")?
-        .and_then(|value| u16::try_from(value).ok());
+    let source = model.narrow_unsigned("source")?;
+    let revision = model.narrow_unsigned("revision")?;
+    let effects = model.narrow_unsigned("effects")?;
     let custom = model.boolean("custom")?;
     let negative = model.boolean("negative")?;
     let values = model.take("values").and_then(|value| {
@@ -402,81 +461,7 @@ impl Scope<'_> {
             if part == AnalogPart::ConfigurableOpAmp
                 && let Some(map) = members.object("opAmp")?
             {
-                let mut model = Members { map, owner: &owner };
-                let read_u16 = |model: &mut Members<'_>, key| {
-                    Ok::<_, String>(
-                        model
-                            .unsigned(key)?
-                            .and_then(|value| u16::try_from(value).ok()),
-                    )
-                };
-                if read_u16(&mut model, "version")? != Some(1) {
-                    return model.fail("version", "1 for a configurable op-amp model");
-                }
-                let source = model
-                    .unsigned("source")?
-                    .and_then(|value| u32::try_from(value).ok());
-                let revision = read_u16(&mut model, "revision")?;
-                let effects =
-                    read_u16(&mut model, "effects")?.and_then(|value| u8::try_from(value).ok());
-                let custom = model.boolean("custom")?;
-                let values = model.take("values").and_then(|value| {
-                    let [a, b, c, d, e] = value.as_array()?.as_slice() else {
-                        return None;
-                    };
-                    Some([
-                        a.as_f64()?,
-                        b.as_f64()?,
-                        c.as_f64()?,
-                        d.as_f64()?,
-                        e.as_f64()?,
-                    ])
-                });
-                let common_mode_headroom = if let Some(value) = model.take("commonModeHeadroom") {
-                    match value.as_array().map(Vec::as_slice) {
-                        Some([high, low]) if high.is_number() && low.is_number() => {
-                            Some([high.as_f64().unwrap(), low.as_f64().unwrap()])
-                        }
-                        _ => return model.fail("commonModeHeadroom", "two numbers"),
-                    }
-                } else {
-                    None
-                };
-                let dynamics = match model.take("dynamics") {
-                    None => None,
-                    Some(value) => {
-                        let fields = value.as_array().and_then(|items| {
-                            let [bandwidth, positive, negative] = items.as_slice() else {
-                                return None;
-                            };
-                            Some([bandwidth.as_f64()?, positive.as_f64()?, negative.as_f64()?])
-                        });
-                        let Some(fields) = fields else {
-                            return model.fail("dynamics", "three numbers");
-                        };
-                        Some(fields)
-                    }
-                };
-                model.finish()?;
-                let (Some(source), Some(revision), Some(effects), Some(custom), Some(values)) =
-                    (source, revision, effects, custom, values)
-                else {
-                    return members.fail("opAmp", "a complete configurable op-amp model");
-                };
-                let encoding = crate::analog::op_amp::Encoding {
-                    source,
-                    revision,
-                    effects,
-                    custom,
-                    values,
-                    common_mode_headroom,
-                    dynamics,
-                };
-                let Some(settings) = crate::analog::op_amp::OpAmpSettings::from_encoding(encoding)
-                else {
-                    return members.fail("opAmp", "a supported configurable op-amp model");
-                };
-                node.analog.set_op_amp(settings);
+                node.analog.set_op_amp(read_op_amp(map, &owner)?);
             }
             if let Some(geometry) = members.take("geometry") {
                 let pins = geometry

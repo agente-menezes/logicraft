@@ -180,7 +180,7 @@ impl Parameter {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OpAmpSettings {
-    values: [u64; 10],
+    values: [u64; Parameter::ALL.len()],
     source_id: u32,
     revision: u16,
     effects: u8,
@@ -342,9 +342,25 @@ impl OpAmpSettings {
             negative,
         ];
         let dynamic_effects = Effect::Bandwidth.mask() | Effect::SlewRate.mask();
-        if effects & !63 != 0
-            || (effects & Effect::CommonMode.mask() != 0 && common_mode_headroom.is_none())
+        if (effects & Effect::CommonMode.mask() != 0 && common_mode_headroom.is_none())
             || (effects & dynamic_effects != 0 && dynamics.is_none())
+        {
+            return None;
+        }
+        Self::from_values(source, revision, effects, custom, values)
+    }
+
+    pub(crate) fn from_values(
+        source: u32,
+        revision: u16,
+        effects: u8,
+        custom: bool,
+        values: [f64; Parameter::ALL.len()],
+    ) -> Option<Self> {
+        let supported = Effect::ALL
+            .into_iter()
+            .fold(0, |mask, effect| mask | effect.mask());
+        if effects & !supported != 0
             || !Parameter::ALL
                 .iter()
                 .zip(values)

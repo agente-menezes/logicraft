@@ -179,12 +179,6 @@ impl Model {
     }
 
     fn write(self, name: &str) -> Value {
-        let fields = |entries: Vec<(&str, f64)>| {
-            entries
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), json!(value)))
-                .collect::<Map<_, _>>()
-        };
         let (effects, parameters, negative): (Vec<_>, _, _) = match self {
             Self::OpAmp(model) => (
                 op::Effect::ALL
@@ -192,11 +186,10 @@ impl Model {
                     .filter(|&effect| model.enabled(effect))
                     .map(op::Effect::library_key)
                     .collect(),
-                fields(
+                write_parameters(
                     op::Parameter::ALL
                         .into_iter()
-                        .map(|parameter| (parameter.library_key(), model.value(parameter)))
-                        .collect(),
+                        .map(|parameter| (parameter.library_key(), model.value(parameter))),
                 ),
                 false,
             ),
@@ -210,11 +203,10 @@ impl Model {
                         .filter(|&effect| model.enabled(effect))
                         .map(sc::Effect::library_key)
                         .collect(),
-                    fields(
+                    write_parameters(
                         family
                             .all_parameters()
-                            .map(|parameter| (parameter.library_key(), model.value(parameter)))
-                            .collect(),
+                            .map(|parameter| (parameter.library_key(), model.value(parameter))),
                     ),
                     model.negative(),
                 )
@@ -240,12 +232,6 @@ impl Model {
             .get("negative")
             .map_or(Some(false), Value::as_bool)
             .ok_or("Expected negative to be a boolean.")?;
-        let read = |parameter: &str| {
-            parameters
-                .get(parameter)
-                .and_then(Value::as_f64)
-                .ok_or_else(|| format!("Expected a number for {parameter}."))
-        };
         let model = if let Some(family) = family.semiconductor() {
             let effects = read_effects(
                 effects,
@@ -255,13 +241,10 @@ impl Model {
                     .copied()
                     .map(|effect| (effect.library_key(), effect.mask())),
             )?;
-            let values = family
-                .all_parameters()
-                .map(|parameter| read(parameter.library_key()))
-                .collect::<Result<Vec<_>, _>>()?;
-            if values.len() != parameters.len() {
-                return Err("The model has unknown parameters.".into());
-            }
+            let values = read_parameters(
+                parameters,
+                family.all_parameters().map(sc::Parameter::library_key),
+            )?;
             sc::Settings::from_encoding(
                 family,
                 sc::Encoding {
@@ -286,38 +269,57 @@ impl Model {
                     .into_iter()
                     .map(|effect| (effect.library_key(), u16::from(effect.mask()))),
             )? as u8;
-            let values = op::Parameter::ALL
-                .into_iter()
-                .map(|parameter| read(parameter.library_key()))
-                .collect::<Result<Vec<_>, _>>()?;
-            if values.len() != parameters.len() {
-                return Err("The model has unknown parameters.".into());
-            }
-            op::OpAmpSettings::from_encoding(op::Encoding {
-                source: id,
-                revision,
-                effects,
-                custom: false,
-                values: values[..5].try_into().unwrap(),
-                common_mode_headroom: Some(values[5..7].try_into().unwrap()),
-                dynamics: Some(values[7..].try_into().unwrap()),
-            })
-            .map(Self::OpAmp)
+            let values = read_parameters(
+                parameters,
+                op::Parameter::ALL
+                    .into_iter()
+                    .map(op::Parameter::library_key),
+            )?;
+            values
+                .try_into()
+                .ok()
+                .and_then(|values| {
+                    op::OpAmpSettings::from_values(id, revision, effects, false, values)
+                })
+                .map(Self::OpAmp)
         };
         model.ok_or_else(|| "The parameter values or combination of effects is invalid.".into())
     }
 }
 
+fn write_parameters(entries: impl Iterator<Item = (&'static str, f64)>) -> Map<String, Value> {
+    entries
+        .map(|(key, value)| (key.to_owned(), json!(value)))
+        .collect()
+}
+
+fn read_parameters(
+    parameters: &Map<String, Value>,
+    keys: impl Iterator<Item = &'static str>,
+) -> Result<Vec<f64>, String> {
+    let values = keys
+        .map(|key| {
+            parameters
+                .get(key)
+                .and_then(Value::as_f64)
+                .ok_or_else(|| format!("Expected a number for {key}."))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if values.len() != parameters.len() {
+        return Err("The model has unknown parameters.".into());
+    }
+    Ok(values)
+}
+
 fn read_effects(
     raw: &[Value],
-    supported: impl Iterator<Item = (&'static str, u16)>,
+    supported: impl Iterator<Item = (&'static str, u16)> + Clone,
 ) -> Result<u16, String> {
-    let supported: Vec<_> = supported.collect();
     raw.iter().try_fold(0, |mask, effect| {
         let name = effect.as_str().ok_or("Expected an effect name.")?;
-        let &(_, bit) = supported
-            .iter()
-            .find(|(key, _)| *key == name)
+        let (_, bit) = supported
+            .clone()
+            .find(|&(key, _)| key == name)
             .ok_or_else(|| format!("Unknown effect {name}."))?;
         if mask & bit != 0 {
             return Err(format!("Effect {name} appears twice."));
@@ -806,6 +808,15 @@ mod tests {
         };
         edited.set_enabled(op::Effect::FiniteGain, true);
         edited.set_value(op::Parameter::Gain, 40_000.0).unwrap();
+        edited
+            .set_value(op::Parameter::HighCommonModeHeadroom, 3.25)
+            .unwrap();
+        edited
+            .set_value(op::Parameter::UnityGainBandwidth, 200_000.0)
+            .unwrap();
+        edited
+            .set_value(op::Parameter::NegativeSlewRate, 0.75)
+            .unwrap();
         catalog
             .put_preset(index, Some(snapshot), "Lab amp", Model::OpAmp(edited))
             .unwrap();
@@ -818,7 +829,10 @@ mod tests {
         assert_eq!(updated.name, "Lab amp");
         assert_eq!(updated.model.id(), snapshot.id());
         assert_eq!(updated.model.revision(), snapshot.revision() + 1);
-        assert_ne!(updated.model, snapshot);
+        assert_eq!(
+            updated.model,
+            Model::OpAmp(edited).as_preset(snapshot.id(), snapshot.revision() + 1)
+        );
         let path = export_folder.path().join("shared.json");
         catalog.export(index, &path).unwrap();
         let mut imported = Catalog::load(Some(other_folder.path().to_owned()));
