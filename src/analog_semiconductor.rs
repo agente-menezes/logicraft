@@ -1085,6 +1085,37 @@ impl Mosfet {
         )
     }
 
+    fn quadratic_triode(
+        &self,
+        gate: f64,
+        drain: f64,
+        denominator: f64,
+        bound: f64,
+    ) -> Option<(f64, f64, f64)> {
+        let gain = self.drain_resistance * self.coefficient;
+        let linear = gain.mul_add(gate, 1.0);
+        let reduced = drain / linear;
+        let curvature = (2.0 * gain / linear) * denominator;
+        let discriminant = (-curvature).mul_add(reduced, 1.0);
+        // Near a small discriminant, the series equation is more sensitive to
+        // rounding in the quadratic coefficients. Keep the bracketed solve there.
+        if discriminant < 0.25 || !discriminant.is_finite() {
+            return None;
+        }
+        let voltage = reduced * (2.0 / (1.0 + discriminant.sqrt()));
+        if !(0.0..=bound).contains(&voltage) {
+            return None;
+        }
+        let (current, gm, gd) = self.triode(gate, voltage, denominator);
+        let residual = self.drain_resistance.mul_add(current, voltage - drain);
+        if residual.abs() <= 8.0 * f64::EPSILON * drain {
+            let divisor = self.drain_resistance.mul_add(gd, 1.0);
+            Some((current, gm / divisor, gd / divisor))
+        } else {
+            None
+        }
+    }
+
     fn channel(&self, gate: f64, drain: f64) -> (f64, f64, f64) {
         let resistance = self.drain_resistance;
         if gate <= 0.0 {
@@ -1109,7 +1140,16 @@ impl Mosfet {
             }
         }
         // Monotonicity bounds the remaining root by both the knee and the drain voltage.
-        let point = solve_series(drain, resistance, drain.min(knee), |voltage| {
+        if resistance == 0.0 {
+            return self.triode(gate, drain, denominator);
+        }
+        let bound = drain.min(knee);
+        if self.modulation == 0.0
+            && let Some(result) = self.quadratic_triode(gate, drain, denominator, bound)
+        {
+            return result;
+        }
+        let point = solve_series(drain, resistance, bound, |voltage| {
             let (current, gm, gd) = self.triode(gate, voltage, denominator);
             (current, gd, gm)
         });
@@ -1343,6 +1383,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn unmodulated_mosfet_triode_retains_the_resistive_derivatives() {
+        use Parameter::*;
+        let mut settings = Settings::new(Family::Mosfet);
+        settings.set_enabled(Effect::FittedChannel, true);
+        settings.set_value(ChannelCoefficient, 2.0).unwrap();
+        settings.set_value(ChannelLengthModulation, 0.0).unwrap();
+        settings.set_value(DrainResistance, 1.0).unwrap();
+        settings.set_value(VelocityFactor, 0.5).unwrap();
+        let Device::Mosfet(mosfet) = Model::new(&settings).inner else {
+            unreachable!();
+        };
+        // A 1.125 V terminal bias gives 0.25 V across the intrinsic channel.
+        let (current, gm, gd) = mosfet.quadratic_triode(2.0, 1.125, 2.0, 1.0).unwrap();
+        assert!((current - 0.875).abs() < 4e-15);
+        assert!((gm - 0.1171875).abs() < 4e-15);
+        assert!((gd - 0.75).abs() < 4e-15);
+        assert_eq!(mosfet.channel(2.0, 0.0), (0.0, 0.0, 0.8));
+
+        settings.set_value(DrainResistance, 1e6).unwrap();
+        let Device::Mosfet(stiff) = Model::new(&settings).inner else {
+            unreachable!();
+        };
+        // Close to the knee at large resistance, the discriminant guard selects iteration.
+        assert!(stiff.quadratic_triode(2.0, 1_999_999.0, 2.0, 1.0).is_none());
     }
 
     #[test]

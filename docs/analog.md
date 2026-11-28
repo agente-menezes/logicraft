@@ -954,6 +954,14 @@ drain bias rose from 56 to 60 ns. Current checksums matched in all
 three cases. Tests compare current and both derivatives with independent
 bisection on either side of the resistive knee.
 
+With channel-length modulation set to zero, the triode load line is
+quadratic. The solver accepts the direct solution only inside the triode
+bracket and after checking its voltage residual. It uses bracketed
+iteration for small discriminants and modulated channels. Against
+`cc3d9f0`, this brought the same IRLZ44N triode fixture from about 60 to
+24 ns per evaluation. Cutoff and saturation stayed near 15 and 23 ns,
+and current checksums matched in all three cases.
+
 Run `cargo bench --locked --bench execution -- --analog-semiconductor`
 for an RC ladder with all three configurable families and terminal charge
 enabled. On the 384-stage fixture, the median step time on Apple silicon
