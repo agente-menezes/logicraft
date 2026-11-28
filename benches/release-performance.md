@@ -6,6 +6,50 @@ The current baseline is the `release` branch at `482bca089a7e`
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
 
+## Shared buses and native saves
+
+A macOS sample of the shared ROM workload showed most time in the dirty
+scheduler and a small share in ROM image lookup. Revision `4eeab9e804ad`
+keeps biased and shared net resolution outside the single-driver loop. It seeds
+the fold from the first driver and preserves the remaining driver order.
+Two inline alternatives improved the planned ROM bus but slowed Changed
+Signals on deep dense logic by more than 4% from `f814e1f`.
+
+| Focused digital fixture | Alpha 2 | `f814e1f` | Outlined resolver |
+| --- | ---: | ---: | ---: |
+| Changed Signals, shared ROM bus | 101.80 ns | 107.50 ns | 100.50 ns |
+| Combinational Plan, shared ROM bus | 107.65 ns | 122.55 ns | 113.15 ns |
+| Changed Signals, deep dense | 10.968 µs | 11.241 µs | 10.571 µs |
+| Combinational Plan, wide logic | 2.516 µs | 2.516 µs | 2.372 µs |
+
+The focused digital probe used eight runs of each build in interleaved order.
+For the planned ROM bus, the sample ranges overlapped Alpha 2 in all eight
+rounds.
+
+In the 30-fixture digital sweep, the ROM bus fell from 104.40 ns to 99.45 ns
+under Changed Signals and from 106.30 ns to 101.75 ns under Combinational Plan.
+Alpha 2 measured 101.20 ns and 101.90 ns respectively. Full Scan's clocked
+display was the largest slower median at 166.15 ns, compared with 149.75 ns
+on `f814e1f` and 156.45 ns on Alpha 2. Its sample ranges overlapped Alpha 2
+in both rounds and `f814e1f` in one. In eight isolated runs the Full Scan
+display medians were 157.00 ns on Alpha 2, 159.10 ns on `f814e1f`, and
+158.20 ns with the outlined resolver. All eight sample ranges overlapped
+both references. The ten application fixture medians stayed within 1.3% of
+`f814e1f` in two interleaved rounds.
+
+Native save in `749b98d` checks the destination directory when the circuit
+references an SD image or a module. It resolves the destination file itself
+for the subcircuit cycle check. A separate eight-round probe timed atomic
+replacement including synchronization. Each saved file matched its in-memory
+encoding byte for byte on these self-contained fixtures.
+
+| Native save fixture | Alpha 2 | `f814e1f` | Selective path resolution |
+| --- | ---: | ---: | ---: |
+| Empty document | 4.578 ms | 4.636 ms | 4.585 ms |
+| 768-component schematic | 4.876 ms | 4.725 ms | 4.687 ms |
+
+Both save fixtures' sample ranges overlapped `f814e1f` in all eight rounds.
+
 ## Runtime scope lookup follow-up
 
 RAM patches and CPU trace commands use the simulator's stored scope offsets
