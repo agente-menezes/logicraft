@@ -613,6 +613,7 @@ struct Mosfet {
     capacitances: [f64; 3],
     gate_source_off: f64,
     gate_source_ramp_zero: f64,
+    gate_source_norm_zero: f64,
     miller_voltage: f64,
     body: Option<Junction>,
     body_resistance: f64,
@@ -690,12 +691,19 @@ impl Model {
                 ]
                 .map(|field| active(Capacitance, field));
                 let gate_source_off = active(Capacitance, GateSourceOffCapacitance);
-                let gate_source_ramp_zero = if capacitances[0] == gate_source_off {
-                    0.0
-                } else {
-                    let offset = -(threshold + 1.0);
-                    0.5 * (offset + offset.hypot(MOSFET_GATE_CHARGE_SMOOTHING))
-                };
+                let (gate_source_ramp_zero, gate_source_norm_zero) =
+                    if capacitances[0] == gate_source_off {
+                        (0.0, 0.0)
+                    } else {
+                        let knee = threshold + 1.0;
+                        let offset = if capacitances[0] < gate_source_off {
+                            knee
+                        } else {
+                            -knee
+                        };
+                        let norm = knee.hypot(MOSFET_GATE_CHARGE_SMOOTHING);
+                        (gate_charge_ramp(offset, norm), norm)
+                    };
                 Device::Mosfet(Mosfet {
                     polarity,
                     coefficient: value(ChannelCoefficient) / resistance_scale,
@@ -706,6 +714,7 @@ impl Model {
                     capacitances,
                     gate_source_off,
                     gate_source_ramp_zero,
+                    gate_source_norm_zero,
                     miller_voltage: value(MillerVoltage),
                     body: enabled(BodyDiode).then(|| junction(value(Ideality))),
                     body_resistance: value(BodyResistance),
@@ -1092,17 +1101,33 @@ impl Mosfet {
 
     fn gate_source_charge(&self, gate: f64, on_capacitance: f64) -> (f64, f64) {
         let off = self.gate_source_off;
-        let delta = on_capacitance - off;
-        if delta == 0.0 {
+        if on_capacitance == off {
             return (off * gate, off);
         }
         let gate_voltage = gate.abs();
         let offset = gate_voltage - (self.threshold + 1.0);
+        let (offset, minimum, span) = if on_capacitance < off {
+            (-offset, on_capacitance, off - on_capacitance)
+        } else {
+            (offset, off, on_capacitance - off)
+        };
         let norm = offset.hypot(MOSFET_GATE_CHARGE_SMOOTHING);
-        let ramp = 0.5 * (offset + norm);
-        let charge = off * gate_voltage + delta * (ramp - self.gate_source_ramp_zero);
-        let slope = off + 0.5 * delta * (1.0 + offset / norm);
+        let ramp = gate_charge_ramp(offset, norm);
+        // Rationalize the difference of the two norms. The mean ramp
+        // fraction stays non-negative for both rising and falling capacitance.
+        let mean = (ramp + self.gate_source_ramp_zero) / (norm + self.gate_source_norm_zero);
+        let charge = span.mul_add(mean, minimum) * gate_voltage;
+        let slope = span.mul_add(ramp / norm, minimum);
         (charge.copysign(gate), slope)
+    }
+}
+
+fn gate_charge_ramp(offset: f64, norm: f64) -> f64 {
+    if offset < 0.0 {
+        let smoothing = MOSFET_GATE_CHARGE_SMOOTHING;
+        (0.25 * smoothing * smoothing) / (0.5 * norm - 0.5 * offset)
+    } else {
+        0.5 * norm + 0.5 * offset
     }
 }
 
@@ -1203,6 +1228,45 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn mosfet_gate_charge_retains_small_and_saturating_signals() {
+        use Parameter::*;
+        let mut settings = Settings::new(Family::Mosfet);
+        settings.set_enabled(Effect::Capacitance, true);
+        settings.set_value(Threshold, 1.5).unwrap();
+        settings.set_value(GateDrainCapacitance, 0.0).unwrap();
+        settings.set_value(DrainSourceCapacitance, 0.0).unwrap();
+
+        // The original charge integral and its slope evaluated in 100-digit decimal arithmetic.
+        for (on, off, gate, expected_charge, expected_slope) in [
+            (
+                1e-9,
+                0.0,
+                1e-20,
+                2.481404895005432e-32,
+                2.481404895005432e-12,
+            ),
+            (1e-9, 0.0, 2.5, 1.1876554735988872e-10, 5e-10),
+            (0.0, 1e-9, 2.5, 2.3812344526401114e-9, 5e-10),
+            (
+                0.0,
+                1e-9,
+                1e16,
+                2.5062344526401112e-9,
+                1.5625000000000008e-43,
+            ),
+        ] {
+            settings.set_value(GateSourceCapacitance, on).unwrap();
+            settings.set_value(GateSourceOffCapacitance, off).unwrap();
+            let model = Model::new(&settings);
+            for sign in [-1.0, 1.0] {
+                let charge = model.charge([sign * gate, 0.0, 0.0]);
+                assert!((charge.values[0] / expected_charge - sign).abs() < 2e-15);
+                assert!((charge.jacobian[0][0] / expected_slope - 1.0).abs() < 2e-15);
             }
         }
     }

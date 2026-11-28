@@ -915,6 +915,15 @@ was a 1 MHz sine at 0.7 V peak and 0.45 V offset through 470 Ω.
 Across three interleaved runs per revision, the digest of the 4,096 base
 voltage, collector voltage, and collector current samples matched.
 
+The MOSFET gate-source charge uses a rationalized integral of the
+capacitance curve. It retains the small-signal term near zero bias and
+avoids subtracting large charge terms when the on-state capacitance is
+smaller than the off-state capacitance. Regression tests check both
+polarities against a 100-digit decimal reference. With off-state
+capacitance of 0 F, on-state capacitance of 1 nF, and gate bias of
+1e-20 V, the previous calculation rounded the charge to zero. The
+reference and the revised calculation give 2.4814e-32 C.
+
 Run `cargo bench --locked --bench execution -- --analog-semiconductor`
 for an RC ladder with all three configurable families and terminal charge
 enabled. On the 384-stage fixture, the median step time on Apple silicon
