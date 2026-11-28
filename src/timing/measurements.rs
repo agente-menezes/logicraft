@@ -1,6 +1,7 @@
 use super::Capture;
 use crate::analog::format_quantity;
-use eframe::egui::{self, Ui};
+use crate::paint::MUTED;
+use eframe::egui::{self, RichText, Ui, vec2};
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -87,51 +88,94 @@ fn measure<T: Capture>(frame: &T, range: Range<usize>, channel: usize) -> Option
     })
 }
 
-pub(super) fn show<T: Capture>(ui: &mut Ui, frame: &T, range: Range<usize>) {
+pub(super) fn show<T: Capture>(
+    ui: &mut Ui,
+    frame: &T,
+    range: Range<usize>,
+    visible: impl Fn(usize) -> bool,
+) {
+    let mut channels = frame
+        .channels()
+        .filter(|(channel, _)| visible(*channel))
+        .filter_map(|(channel, label)| Some((channel, label, frame.trigger_unit(channel)?)))
+        .peekable();
+    if channels.peek().is_none() {
+        ui.label("Add a measurable signal to the scope.");
+        return;
+    }
+    let label_width = (ui.available_width() - 126.0).max(46.0);
     egui::ScrollArea::vertical()
-        .max_height(280.0)
+        .id_salt("scope measurements")
+        .auto_shrink([false, true])
         .show(ui, |ui| {
-            let mut present = false;
-            for (channel, label) in frame.channels() {
-                let Some(unit) = frame.trigger_unit(channel) else {
-                    continue;
-                };
-                present = true;
-                ui.strong(label);
-                if let Some(stats) = measure(frame, range.clone(), channel) {
-                    if T::SUPPORTS_VCD {
-                        if let Some(fraction) = stats.high_fraction {
-                            ui.label(format!("High {:.2}%", fraction * 100.0));
+            if T::SUPPORTS_VCD {
+                egui::Grid::new("digital statistics")
+                    .spacing(vec2(8.0, 4.0))
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for heading in ["Signal", "High", "Frequency"] {
+                            ui.label(RichText::new(heading).small().color(MUTED));
                         }
-                    } else {
-                        ui.label(format!(
-                            "Min {} · Max {}",
-                            format_quantity(stats.min, unit),
-                            format_quantity(stats.max, unit)
-                        ));
-                        ui.label(format!(
-                            "Peak to peak {}",
-                            format_quantity(stats.max - stats.min, unit)
-                        ));
-                        ui.label(format!(
-                            "Mean {} · RMS {}",
-                            format_quantity(stats.mean, unit),
-                            format_quantity(stats.rms, unit)
-                        ));
-                    }
-                    let frequency = stats
-                        .frequency
-                        .map_or_else(|| "—".into(), |hz| format_quantity(hz, "Hz"));
-                    ui.label(format!("Frequency {frequency} · {} samples", stats.count));
-                } else {
-                    ui.label("Waiting for samples…");
+                        ui.end_row();
+                        for (channel, label, _) in channels {
+                            let stats = measure(frame, range.clone(), channel);
+                            let count = stats.as_ref().map_or(0, |stats| stats.count);
+                            ui.allocate_ui_with_layout(
+                                vec2(label_width, 19.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.set_max_width(label_width);
+                                    ui.add(egui::Label::new(label).truncate())
+                                        .on_hover_text(format!("{label} · {count} valid samples"));
+                                },
+                            );
+                            ui.label(
+                                stats
+                                    .as_ref()
+                                    .and_then(|stats| stats.high_fraction)
+                                    .map_or_else(|| "—".into(), |value| {
+                                        format!("{:.2}%", value * 100.0)
+                                    }),
+                            );
+                            ui.label(frequency(stats.as_ref()));
+                            ui.end_row();
+                        }
+                    });
+            } else {
+                for (channel, label, unit) in channels {
+                    ui.push_id(channel, |ui| {
+                        ui.strong(label);
+                        let Some(stats) = measure(frame, range.clone(), channel) else {
+                            ui.label("Waiting for samples…");
+                            return;
+                        };
+                        egui::Grid::new("analog statistics")
+                            .spacing(vec2(8.0, 3.0))
+                            .show(ui, |ui| {
+                                for pair in [
+                                    [("Min", format_quantity(stats.min, unit)), ("Max", format_quantity(stats.max, unit))],
+                                    [("Mean", format_quantity(stats.mean, unit)), ("RMS", format_quantity(stats.rms, unit))],
+                                    [("P–P", format_quantity(stats.max - stats.min, unit)), ("Freq.", frequency(Some(&stats)))],
+                                ] {
+                                    for (name, value) in pair {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(name).small().color(MUTED));
+                                            ui.label(value);
+                                        });
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                    ui.add_space(7.0);
                 }
-                ui.separator();
-            }
-            if !present {
-                ui.label("Add an analog trace or a one-bit digital signal to measure it.");
             }
         });
+}
+
+fn frequency(stats: Option<&Summary>) -> String {
+    stats.and_then(|stats| stats.frequency)
+        .map_or_else(|| "—".into(), |hz| format_quantity(hz, "Hz"))
 }
 
 #[cfg(test)]

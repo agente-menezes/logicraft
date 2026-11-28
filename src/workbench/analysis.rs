@@ -23,6 +23,7 @@ impl Workbench {
         if trace != (self.analysis == Some(Analysis::Timing)) {
             if !trace {
                 self.scope_expanded = false;
+                self.scope_floating = false;
             }
             if self.circuit.analog.is_none() {
                 if !trace {
@@ -158,13 +159,53 @@ impl Workbench {
         panel.frame(panel_frame(PANEL, 13, 5)).show(ui, |ui| {
             // Keep the chosen height even before the first sample arrives.
             ui.take_available_space();
-            self.scope_toolbar(ui);
-            if self.circuit.analog.is_some() {
-                self.analog_scope(ui);
-            } else {
-                self.timing_view.show(ui, &self.sample);
-            }
+            self.scope_contents(ui);
         });
+    }
+
+    pub(super) fn scope_window(&mut self, ctx: &Context) {
+        let title = if self.circuit.analog.is_some() {
+            "Logicraft · Analog scope"
+        } else {
+            "Logicraft · Digital scope"
+        };
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("Logicraft scope"),
+            egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size([1060.0, 540.0])
+                .with_min_inner_size([580.0, 280.0]),
+            |ui, class| {
+                if class != egui::ViewportClass::EmbeddedWindow
+                    && ui.input(|input| input.viewport().close_requested())
+                {
+                    self.scope_floating = false;
+                    return;
+                }
+                egui::CentralPanel::default()
+                    .frame(panel_frame(PANEL, 13, 8))
+                    .show(ui, |ui| self.scope_contents(ui));
+            },
+        );
+        if !self.scope_floating {
+            ctx.request_repaint();
+        }
+    }
+
+    fn scope_contents(&mut self, ui: &mut Ui) {
+        self.scope_toolbar(ui);
+        if self.analysis != Some(Analysis::Timing) {
+            return;
+        }
+        if self.circuit.analog.is_some() {
+            if let Some(live) = &self.sample.analog {
+                self.analog_timing_view.measurement_panel(ui, live);
+            }
+            self.analog_scope(ui);
+        } else {
+            self.timing_view.tools_panel(ui, &self.sample);
+            self.timing_view.show(ui, &self.sample);
+        }
     }
 
     pub(super) fn scope_toolbar(&mut self, ui: &mut Ui) {
@@ -173,14 +214,26 @@ impl Workbench {
         let analog = self.circuit.analog.is_some();
         let action = if analog {
             let live = self.sample.analog.clone().unwrap_or_default();
-            self.analog_timing_view
-                .toolbar(ui, &live, &mut self.scope_expanded)
+            self.analog_timing_view.toolbar(
+                ui,
+                &live,
+                &mut self.scope_expanded,
+                self.scope_floating,
+            )
         } else {
-            self.timing_view
-                .toolbar(ui, &self.sample, &mut self.scope_expanded)
+            self.timing_view.toolbar(
+                ui,
+                &self.sample,
+                &mut self.scope_expanded,
+                self.scope_floating,
+            )
         };
         match action {
             Some(ScopeAction::Close) => self.set_analysis_mode(None),
+            Some(ScopeAction::ToggleDock) => {
+                self.scope_floating = !self.scope_floating;
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            }
             Some(ScopeAction::BrowseSignals) => self.show_analog_signals(),
             Some(ScopeAction::ExportCsv) if analog => self.save_analog_scope_csv(),
             Some(ScopeAction::ExportCsv) => self.save_analysis_csv(Analysis::Timing),

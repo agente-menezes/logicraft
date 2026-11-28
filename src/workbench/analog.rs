@@ -1235,10 +1235,36 @@ mod tests {
             }
             let frame = render(&mut editor, Vec::new());
             let docked = locate(&frame, title).y;
-            click(&mut editor, locate(&frame, "Expand"), no_modifiers);
+            let options = |frame: &egui::FullOutput, toolbar_y: f32| {
+                let dots: Vec<_> = frame
+                    .shapes
+                    .iter()
+                    .filter_map(|entry| match &entry.shape {
+                        egui::Shape::Circle(circle)
+                            if (circle.center.y - toolbar_y).abs() < 4.0
+                                && (circle.radius - 1.36).abs() < 0.01 =>
+                        {
+                            Some(circle.center)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(dots.len(), 3, "scope options button has three dots");
+                dots[1]
+            };
+            click(&mut editor, options(&frame, docked), no_modifiers);
+            let menu = render(&mut editor, Vec::new());
+            click(&mut editor, locate(&menu, "Expand dock"), no_modifiers);
             let expanded = render(&mut editor, Vec::new());
-            assert!(locate(&expanded, title).y < docked - 100.);
-            click(&mut editor, locate(&expanded, "Restore"), no_modifiers);
+            let expanded_y = locate(&expanded, title).y;
+            assert!(expanded_y < docked - 100.);
+            click(&mut editor, options(&expanded, expanded_y), no_modifiers);
+            let menu = render(&mut editor, Vec::new());
+            click(
+                &mut editor,
+                locate(&menu, "Restore dock height"),
+                no_modifiers,
+            );
             let restored = render(&mut editor, Vec::new());
             assert!((locate(&restored, title).y - docked).abs() < 1.0);
         }

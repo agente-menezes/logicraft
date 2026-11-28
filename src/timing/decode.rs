@@ -52,6 +52,31 @@ impl Decoder {
     pub(super) fn enabled(self) -> bool {
         self.protocol != Protocol::Off
     }
+
+    fn valid(self, frame: &SimulationFrame) -> bool {
+        let eligible = |column| frame.trigger_unit(column).is_some();
+        eligible(self.data)
+            && match self.protocol {
+                Protocol::Off => false,
+                Protocol::Uart => true,
+                Protocol::I2c | Protocol::Spi => {
+                    self.data != self.clock
+                        && eligible(self.clock)
+                        && (self.protocol != Protocol::Spi
+                            || self.select.is_none_or(|column| {
+                                column != self.data && column != self.clock && eligible(column)
+                            }))
+                }
+            }
+    }
+}
+
+pub(super) fn protocol_picker(ui: &mut Ui, config: &mut Decoder) {
+    ui.horizontal_wrapped(|ui| {
+        for protocol in [Protocol::Off, Protocol::Uart, Protocol::I2c, Protocol::Spi] {
+            ui.selectable_value(&mut config.protocol, protocol, protocol.label());
+        }
+    });
 }
 
 pub(super) fn settings<'a>(
@@ -59,11 +84,6 @@ pub(super) fn settings<'a>(
     config: &mut Decoder,
     channels: impl Iterator<Item = (usize, &'a str)>,
 ) {
-    ui.horizontal(|ui| {
-        for protocol in [Protocol::Off, Protocol::Uart, Protocol::I2c, Protocol::Spi] {
-            ui.selectable_value(&mut config.protocol, protocol, protocol.label());
-        }
-    });
     let channels: Vec<_> = channels.collect();
     if config.protocol != Protocol::Off {
         let label = match config.protocol {
@@ -329,6 +349,47 @@ fn spi(frame: &SimulationFrame, config: Decoder) -> Vec<Event> {
     events
 }
 
+pub(super) fn events_panel(
+    ui: &mut Ui,
+    frame: &Arc<SimulationFrame>,
+    range: &std::ops::Range<usize>,
+    origin: f64,
+    config: Decoder,
+    cache: &mut Cache,
+) -> Option<usize> {
+    if !config.valid(frame) {
+        if config.enabled() {
+            ui.label("Choose distinct one-bit signals.");
+        } else {
+            ui.label("Choose UART, I²C, or SPI to decode the visible window.");
+        }
+        return None;
+    }
+    let events = cache.events(frame, config);
+    let start = events.partition_point(|event| event.last < range.start);
+    let end = events.partition_point(|event| event.first < range.end).max(start);
+    let events = &events[start..end];
+    if events.is_empty() {
+        ui.label("No complete events in this window.");
+        return None;
+    }
+    let mut selected = None;
+    egui::ScrollArea::vertical().id_salt("protocol events").show_rows(
+        ui, 21.0, events.len(), |ui, rows| {
+            for row in rows {
+                let event = &events[row];
+                let at = format_quantity(frame.event_time(event.first) - origin, "s");
+                let text = egui::RichText::new(format!("{at}   {}", event.label)).monospace();
+                let text = if event.error { text.color(paint::ORANGE) } else { text };
+                if ui.add(egui::Button::new(text).frame(false).truncate()).on_hover_text("Place cursor A at this event").clicked() {
+                    selected = Some(event.first.max(range.start));
+                }
+            }
+        },
+    );
+    selected
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     frame: &Arc<SimulationFrame>,
@@ -338,25 +399,11 @@ pub(super) fn show(
     cache: &mut Cache,
 ) {
     let range = axis.range;
-    let eligible = |column| frame.trigger_unit(column).is_some();
     if config.protocol == Protocol::Off {
         return;
     }
-    let valid = eligible(config.data)
-        && match config.protocol {
-            Protocol::Off => false,
-            Protocol::Uart => true,
-            Protocol::I2c | Protocol::Spi => {
-                config.data != config.clock
-                    && eligible(config.clock)
-                    && (config.protocol != Protocol::Spi
-                        || config.select.is_none_or(|column| {
-                            column != config.data && column != config.clock && eligible(column)
-                        }))
-            }
-        };
-    if !valid {
-        ui.label("Choose distinct single-bit signals under Scope → Decode.");
+    if !config.valid(frame) {
+        ui.label("Choose distinct single-bit signals under Decode.");
         return;
     }
     let events = cache.events(frame, config);
@@ -518,6 +565,74 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["START", "0x50 R ACK", "0x52 NACK", "STOP"]
         );
+    }
+
+    #[test]
+    fn selecting_a_decoder_event_places_the_scope_cursor() {
+        use crate::circuit::{Kind, Node, Point};
+        use crate::runtime::TraceChannel;
+        use crate::timing::{ScopeTool, TimingView};
+
+        let mut frame = SimulationFrame::default();
+        for (index, data) in [true, false, true].into_iter().enumerate() {
+            push(&mut frame, index as f64 * 0.001, &[data, true]);
+        }
+        frame.trace_channels = Arc::new(
+            ["SDA", "SCL"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    TraceChannel::root(index, &Node::new(Kind::Input, Point(0, 0), name))
+                })
+                .collect(),
+        );
+        let frame = Arc::new(frame);
+        let mut view = TimingView {
+            tool: ScopeTool::Decode,
+            decoder: Decoder {
+                protocol: Protocol::I2c,
+                ..Decoder::default()
+            },
+            ..TimingView::default()
+        };
+        let ctx = egui::Context::default();
+        let mut render = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 420.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| view.tools_panel(ui, &frame),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        render(vec![]);
+        let output = render(vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text().ends_with("START") => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("decoded START appears in the scope panel");
+        for pressed in [true, false] {
+            render(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        assert_eq!(view.markers(), [Some(1), None]);
+        assert!(Arc::ptr_eq(view.frozen.as_ref().unwrap(), &frame));
     }
 
     #[test]

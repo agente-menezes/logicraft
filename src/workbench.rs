@@ -276,6 +276,7 @@ pub struct Workbench {
     timing_view: TimingView,
     analog_timing_view: timing::ScopeView<crate::analog::Sample>,
     scope_expanded: bool,
+    scope_floating: bool,
     signals_tab: bool,
     analog_signals: analog_ui::SignalList,
     inspector_pin: Option<Point>,
@@ -384,6 +385,7 @@ impl Workbench {
             timing_view: TimingView::default(),
             analog_timing_view: timing::ScopeView::default(),
             scope_expanded: false,
+            scope_floating: false,
             signals_tab: false,
             analog_signals: analog_ui::SignalList::default(),
             inspector_pin: None,
@@ -1329,7 +1331,11 @@ impl Workbench {
                 });
         }
         if self.analysis == Some(Analysis::Timing) {
-            self.scope_panel(ui);
+            if self.scope_floating {
+                self.scope_window(&ctx);
+            } else {
+                self.scope_panel(ui);
+            }
         } else if self.analysis == Some(Analysis::Truth) && self.module_view().is_none() {
             egui::Panel::bottom("analysis")
                 .default_size(235.0)

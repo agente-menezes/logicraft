@@ -40,7 +40,7 @@ The [6502 reference](../MECHANICS.md#mos-6502) describes the memory map, bus tim
 
 ### Try a serial peripheral
 
-Open **File → Browse examples → Digital → Displays → UART keyboard and terminal**. Click the keyboard component and type. Characters appear on the terminal. Press **Shift+Esc** to release keyboard capture. To inspect the transmission, add the serial wire to the scope and configure UART under **Scope → Decode**.
+Open **File → Browse examples → Digital → Displays → UART keyboard and terminal**. Click the keyboard component and type. Characters appear on the terminal. Press **Shift+Esc** to release keyboard capture. To inspect the transmission, add the serial wire to the scope and choose **Decode → UART**. Click a decoded byte to locate it on the waveform.
 
 ## Measure an analog circuit
 
