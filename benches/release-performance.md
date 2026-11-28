@@ -6,6 +6,54 @@ The current baseline is the `release` branch at `482bca089a7e`
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
 
+## Third profile-guided checkpoint
+
+The five-milestone checkpoint is `cc76bd9a54ef`. The optimized revision is
+`a17daac72b9a`. macOS `sample` collected application and analog throughput
+stacks at 1 ms intervals for up to four seconds each. Spatial-index
+partitioning was the most frequent application stack leaf. Computing
+rectangle centers once for each index build removed that work from the
+partition comparator and preserved candidate order.
+
+The application harness ran three times per revision in varied order.
+
+| Application fixture | Release | Five milestones | Optimized | Change vs release |
+| --- | ---: | ---: | ---: | ---: |
+| Native decode | 645.92 µs | 470.43 µs | 472.49 µs | −26.9% |
+| Native encode | 356.58 µs | 357.50 µs | 360.72 µs | +1.2% |
+| Legacy circuit import | 57.75 µs | 57.66 µs | 57.48 µs | −0.5% |
+| Canvas scene construction | 300.40 µs | 291.75 µs | 164.93 µs | −45.1% |
+| Canvas candidate query | 299.8 ns | 297.5 ns | 293.4 ns | −2.1% |
+| Patch 16,384 RAM words | 182.18 µs | 22.26 µs | 22.70 µs | −87.5% |
+
+Scene construction improved 43.5% from the five-milestone revision. The
+fixture covers headless spatial indexing and scene geometry.
+
+The PCM history check ran the release and optimized history implementations
+in the same optimized Rust process, with eight alternating pairs. Each run
+timed 30,000 writes of 256 samples and 32 snapshots of a full 30-second
+history. The harness verified identical snapshot samples across a wrap.
+
+| PCM history operation | Release | Optimized | Time change |
+| --- | ---: | ---: | ---: |
+| Write 256 samples | 357.8 ns | 354.1 ns | −1.0% |
+| Read a full history | 913.9 µs | 261.9 µs | −71.3% |
+
+The digital suite ran in two alternating pairs. Full Scan's clocked-display
+fixture had the largest slower median at 4.7%, with overlapping sample ranges
+in both pairs.
+
+| Digital fixture | Release | Optimized | Time change |
+| --- | ---: | ---: | ---: |
+| Combinational Plan, deep dense | 2.175 µs | 1.471 µs | −32.4% |
+| Changed signals, 6502 with tracing | 208.9 ns | 199.5 ns | −4.5% |
+| Full Scan, clocked display | 154.5 ns | 161.7 ns | +4.7% |
+
+The analog speed suite ran in three alternating pairs and Newton ran in two.
+All 20 raw analog speed medians changed by about 1% or less. Both paced analog
+workers stayed within 1% of their 200,000 steps/s target. All six Newton
+medians stayed within 0.9% of the release.
+
 ## Second profile-guided checkpoint
 
 The five-milestone checkpoint is `6963e790d304` and the optimized revision is
