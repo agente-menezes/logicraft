@@ -411,6 +411,7 @@ struct Engine {
     network: bool,
     clocks: Clocks,
     timing: Arc<Vec<TraceChannel>>,
+    timing_limit: usize,
     trace: VecDeque<TraceSample>,
     capture_trace: bool,
     trace_capacity: usize,
@@ -438,12 +439,14 @@ impl Engine {
             Simulator::with_kernel(&circuit, DEFAULT_DIGITAL_KERNEL)
         };
         let peripherals = Peripherals::build(&mut sim, Peripherals::default(), network, false);
+        let timing = timing_channels(&circuit);
         Self {
             analog_flow: false,
             analog,
             analog_wall_time: 0.0,
             clocks: Clocks::new(&circuit),
-            timing: Arc::new(timing_channels(&circuit)),
+            timing_limit: timing.len() + MAX_ADDED_NET_TRACES,
+            timing: Arc::new(timing),
             circuit,
             sim,
             audio: None,
@@ -643,7 +646,7 @@ impl Engine {
                 };
                 if let Some(scope) = scope
                     && let Some(net) = self.sim.read_net(scope, point)
-                    && self.timing.len() < timing_indices(&self.circuit).count() + 128
+                    && self.timing.len() < self.timing_limit
                 {
                     let target = TraceTarget::Net {
                         scope,
@@ -732,7 +735,9 @@ impl Engine {
             self.paused_at = None;
         }
         self.clocks = clocks;
-        self.timing = Arc::new(timing_channels(&circuit));
+        let timing = timing_channels(&circuit);
+        self.timing_limit = timing.len() + MAX_ADDED_NET_TRACES;
+        self.timing = Arc::new(timing);
         self.sim = if self.analog.is_some() {
             Simulator::with_kernel(&Circuit::default(), self.sim.kernel())
         } else if let Some(positions) = positions.as_ref().filter(|_| !was_analog) {
@@ -1078,27 +1083,60 @@ fn run_worker(
     }
 }
 
-fn timing_channels(circuit: &Circuit) -> Vec<TraceChannel> {
-    timing_indices(circuit)
-        .map(|index| TraceChannel::root(index, &circuit.nodes[index]))
-        .collect()
-}
+const MAX_ADDED_NET_TRACES: usize = 128;
 
-pub fn timing_indices(circuit: &Circuit) -> impl Iterator<Item = usize> {
+fn timing_channels(circuit: &Circuit) -> Vec<TraceChannel> {
     circuit
         .nodes
         .iter()
         .enumerate()
         .filter_map(|(index, node)| {
-            let kind = node.kind;
-            (kind.shows_live_signal() || kind.button() || kind.stores_data()).then_some(index)
+            node.kind
+                .has_automatic_trace()
+                .then(|| TraceChannel::root(index, node))
         })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::examples::Example;
+
+    #[test]
+    fn replacing_a_circuit_recomputes_the_limit_for_manual_net_traces() {
+        use crate::circuit::Wire;
+
+        let point = |index: usize| Point(index as i32 * 80, 0);
+        let mut circuit = Circuit::default();
+        circuit.wires = (0..=MAX_ADDED_NET_TRACES)
+            .map(|index| Wire(point(index), point(index) + Point(40, 0)))
+            .collect();
+        let mut runtime = Runtime::manual(circuit.clone());
+        let add_traces = |runtime: &mut Runtime| {
+            for index in 0..=MAX_ADDED_NET_TRACES {
+                runtime.send(Command::TraceNet {
+                    instance: Vec::new(),
+                    point: point(index),
+                    label: index.to_string(),
+                });
+            }
+        };
+        add_traces(&mut runtime);
+        assert_eq!(current(&runtime).trace_channels.len(), MAX_ADDED_NET_TRACES);
+
+        circuit
+            .nodes
+            .push(Node::new(Kind::Input, Point(0, 80), "Automatic"));
+        runtime.send(Command::Replace {
+            circuit,
+            preserve: false,
+        });
+        add_traces(&mut runtime);
+        let frame = current(&runtime);
+        assert_eq!(frame.trace_channels.len(), MAX_ADDED_NET_TRACES + 1);
+        assert_eq!(frame.trace_channels[0].label, "Automatic");
+    }
 
     #[test]
     fn digital_history_resizes_keep_samples_and_timestamps_aligned() {

@@ -494,6 +494,9 @@ impl Kind {
     pub(crate) fn shows_live_signal(self) -> bool {
         self.live_source() || self.sink() && self != Self::MatrixDisplay
     }
+    pub(crate) fn has_automatic_trace(self) -> bool {
+        self.shows_live_signal() || self.button() || self.stores_data()
+    }
     pub fn button(self) -> bool {
         matches!(self, Self::Button | Self::ResetButton)
     }

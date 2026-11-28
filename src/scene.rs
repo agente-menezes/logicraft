@@ -61,7 +61,7 @@ impl Scene {
     pub fn new(circuit: &Circuit) -> Self {
         let mut bounds = Rect::NOTHING;
         let mut signals = Vec::new();
-        let timing = crate::runtime::timing_indices(circuit).collect();
+        let mut timing = Vec::new();
         let parts: Vec<_> = circuit
             .nodes
             .iter()
@@ -69,6 +69,9 @@ impl Scene {
             .map(|(index, node)| {
                 if node.kind.shows_live_signal() {
                     signals.push(index);
+                }
+                if node.kind.has_automatic_trace() {
+                    timing.push(index);
                 }
                 let body = paint::node_rect(&View::WORLD, node);
                 bounds = bounds.union(body);
