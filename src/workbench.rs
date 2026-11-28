@@ -275,6 +275,8 @@ pub struct Workbench {
     analysis: Option<Analysis>,
     timing_view: TimingView,
     analog_timing_view: timing::ScopeView<crate::analog::Sample>,
+    /// The scope trigger last sent to the simulation worker.
+    worker_trigger: Option<crate::runtime::TriggerSpec>,
     scope_expanded: bool,
     scope_floating: bool,
     signals_tab: bool,
@@ -384,6 +386,7 @@ impl Workbench {
             analysis: None,
             timing_view: TimingView::default(),
             analog_timing_view: timing::ScopeView::default(),
+            worker_trigger: None,
             scope_expanded: false,
             scope_floating: false,
             signals_tab: false,
@@ -821,6 +824,19 @@ impl Workbench {
     fn sample_simulation(&mut self) {
         if let Some(sample) = self.runtime.sample() {
             self.sample = sample;
+        }
+    }
+
+    /// Keeps the worker's trigger in step with the active scope's settings.
+    fn sync_scope_trigger(&mut self) {
+        let trigger = if self.circuit.analog.is_some() {
+            self.analog_timing_view.worker_trigger()
+        } else {
+            self.timing_view.worker_trigger()
+        };
+        if trigger != self.worker_trigger {
+            self.worker_trigger = trigger;
+            self.runtime.send(Command::SetTrigger(trigger));
         }
     }
 
@@ -1263,6 +1279,7 @@ impl Workbench {
             self.shortcuts(&ctx);
         }
         let now = ctx.input(|input| input.time);
+        self.sync_scope_trigger();
         #[cfg(test)]
         self.advance_clocks(now);
         self.sample_simulation();

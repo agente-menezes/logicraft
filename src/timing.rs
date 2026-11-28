@@ -5,7 +5,9 @@ mod trigger_panel;
 
 use crate::circuit::Signal;
 use crate::paint::{self, BG, BLUE, BORDER, DIM, Icon, MUTED, ORANGE, TEXT};
-use crate::runtime::{HISTORY_LENGTH, MAX_HISTORY_LENGTH, SimulationFrame, TraceChannel};
+use crate::runtime::{
+    HISTORY_LENGTH, MAX_HISTORY_LENGTH, SimulationFrame, TraceChannel, TriggerSpec,
+};
 use crate::ui::{bar_button_sized, divider, icon_button};
 use acquisition::{Acquisition, Mode, Persistence, Sweep};
 use eframe::egui::{self, Align2, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
@@ -35,6 +37,10 @@ pub trait Capture {
     fn trigger_value(&self, index: usize, channel: usize) -> Option<f64>;
     fn trigger_unit(&self, channel: usize) -> Option<&'static str>;
     fn capacity(&self) -> usize;
+    /// The latest record the simulation worker retained for its trigger.
+    fn triggered(&self) -> Option<&crate::runtime::Triggered<Self>>
+    where
+        Self: Sized;
 
     fn sample_count(&self) -> usize;
     fn channels(&self) -> impl Iterator<Item = (usize, &str)>;
@@ -75,6 +81,10 @@ impl Capture for SimulationFrame {
 
     fn sample_count(&self) -> usize {
         self.trace.len()
+    }
+
+    fn triggered(&self) -> Option<&crate::runtime::Triggered<Self>> {
+        self.triggered.as_ref()
     }
 
     fn capacity(&self) -> usize {
@@ -118,6 +128,10 @@ impl Capture for crate::analog::Sample {
 
     fn sample_count(&self) -> usize {
         self.trace.len()
+    }
+
+    fn triggered(&self) -> Option<&crate::runtime::Triggered<Self>> {
+        self.triggered.as_ref()
     }
 
     fn capacity(&self) -> usize {
@@ -165,6 +179,11 @@ pub struct ScopeView<T> {
 }
 
 impl<T: Capture> ScopeView<T> {
+    /// The edge trigger the simulation worker should evaluate for this view.
+    pub(crate) fn worker_trigger(&self) -> Option<TriggerSpec> {
+        self.acquisition.worker_trigger()
+    }
+
     pub fn frame<'a>(&'a self, live: &'a Arc<T>) -> &'a Arc<T> {
         self.frozen
             .as_ref()

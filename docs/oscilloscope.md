@@ -58,13 +58,16 @@ primer](https://www.tek.com/en/documents/primer/oscilloscope-systems-and-control
 
 | Stage | Work | Verification |
 | --- | --- | --- |
-| Acquisition | Move trigger detection to the simulation worker, retain trigger events across UI snapshots, add segmented captures, and expose time and voltage per division. | A one-shot pulse or serial packet remains capturable at simulation rates above the UI's snapshot rate. Identical time and voltage divisions persist across runs. |
+| Acquisition | Add segmented captures that retain every trigger event between UI snapshots, and expose time and voltage per division. | Each packet in a burst is retained at simulation rates above the UI's snapshot rate. Identical time and voltage divisions persist across runs. |
 | Trigger types | Add pulse width, glitch, level window, digital pattern and protocol-field triggers. | Fixtures exercise exact threshold boundaries, minimum pulse widths, incomplete packets and pause/rearm behavior. |
 | Display and measurement | Add per-channel vertical scale and offset, intensity density, min/max envelope downsampling, reference traces, spectrum view and saved measurement ranges. | Known sine, square and noisy signals match expected amplitudes, timing and spectrum. Large captures remain interactive. |
 | Protocol analysis | Add simultaneous decoder lanes, UART framing variants, multi-lane SPI, extended I²C addressing, and decoder search and export. | Protocol fixtures and known-good captures produce the same decoded words and distinguish incomplete or invalid frames. |
 
-The current trigger scanner works from the retained simulation snapshots.
-Digital history counts simulator updates and analog history counts recorded
-samples. A short event that enters and leaves the ring between UI snapshots
-can escape detection. This is the reason for worker-side acquisition and
-segmented records in the next stage.
+The simulation worker evaluates the edge trigger on every recorded sample.
+When the post-trigger samples complete, it retains that record for the scope,
+so a one-shot pulse is captured after it has left the live history. Digital
+history counts simulator updates and analog history counts recorded samples.
+The worker holds one record until it publishes the next snapshot, about 120
+times per second. Further edges in that interval are acquired only while they
+remain in the live history, and holdoff is applied when the scope accepts a
+record. Segmented records in the next stage remove this limit.

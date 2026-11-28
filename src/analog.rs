@@ -458,6 +458,8 @@ pub struct Sample {
     pub pin_currents: Vec<[f64; PORTS]>,
     pub trace_channels: TraceChannels,
     pub trace: VecDeque<TraceRow>,
+    /// The latest record retained by the worker's trigger.
+    pub triggered: Option<crate::runtime::Triggered<Sample>>,
 }
 
 impl Sample {
@@ -1645,6 +1647,10 @@ impl Solver {
         false
     }
 
+    pub(crate) fn latest_trace(&self) -> Option<&TraceRow> {
+        self.trace_history.rows.back()
+    }
+
     pub fn trace_channels(&self) -> &TraceChannels {
         &self.trace_history.channels
     }
@@ -1795,6 +1801,7 @@ impl Solver {
             floating: self.floating,
             trace_channels: self.trace_history.channels.clone(),
             trace: self.trace_history.rows.clone(),
+            triggered: None,
         }
     }
 }

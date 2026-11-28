@@ -1,4 +1,5 @@
 use super::Capture;
+use crate::runtime::TriggerSpec;
 use std::{collections::VecDeque, ops::Range, sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -85,6 +86,9 @@ pub(super) struct Acquisition<T> {
     last_edge: Option<(f64, f64)>,
     arm_after: Option<f64>,
     last_frame: std::sync::Weak<T>,
+    last_worker_record: std::sync::Weak<T>,
+    /// Counts resets so worker records from an earlier arming are ignored.
+    arming: u64,
 }
 
 impl<T> Default for Acquisition<T> {
@@ -98,6 +102,8 @@ impl<T> Default for Acquisition<T> {
             last_edge: None,
             arm_after: None,
             last_frame: std::sync::Weak::new(),
+            last_worker_record: std::sync::Weak::new(),
+            arming: 0,
         }
     }
 }
@@ -113,6 +119,7 @@ impl<T: Capture> Acquisition<T> {
             trigger: self.trigger,
             persistence: self.persistence,
             arm_after,
+            arming: self.arming + 1,
             ..Self::default()
         };
     }
@@ -138,32 +145,20 @@ impl<T: Capture> Acquisition<T> {
             self.advance_live(frame, now, live_width);
             return;
         }
-        if (mode != Mode::Single || self.latest.is_none())
-            && !self.last_frame.ptr_eq(&Arc::downgrade(frame))
-        {
+        // The worker retains a record when its trigger fires, so an edge that
+        // leaves the live history between two UI frames is still acquired.
+        let worker_record = frame
+            .triggered()
+            .filter(|record| record.arming == self.arming)
+            .map(|record| Arc::clone(&record.frame))
+            .filter(|record| !self.last_worker_record.ptr_eq(&Arc::downgrade(record)));
+        if let Some(record) = worker_record {
+            self.last_worker_record = Arc::downgrade(&record);
+            self.accept(&record, now);
+        }
+        if !self.last_frame.ptr_eq(&Arc::downgrade(frame)) {
             self.last_frame = Arc::downgrade(frame);
-            if let Some(sweep) = self.acquire(frame, now) {
-                if T::SUPPORTS_VCD && self.digital_time_span.is_none() {
-                    let start = frame.event_time(sweep.range.start);
-                    let edge = frame.event_time(sweep.edge);
-                    let end = frame.event_time(sweep.range.end - 1);
-                    if end > start {
-                        let tail = (end - start) / (sweep.range.len() - 1) as f64;
-                        let before = self.trigger.pretrigger as f64 * 0.01;
-                        let pre_span = if before > 0.0 {
-                            (edge - start) / before
-                        } else {
-                            0.0
-                        };
-                        let post_span = (end + tail - edge) / (1.0 - before);
-                        self.digital_time_span = Some(pre_span.max(post_span));
-                    }
-                }
-                self.last_edge = Some((frame.event_key(sweep.edge), frame.event_time(sweep.edge)));
-                if let Some(previous) = self.latest.replace(sweep) {
-                    self.remember(previous, now);
-                }
-            }
+            self.accept(frame, now);
         }
         if mode == Mode::Auto
             && self
@@ -174,6 +169,78 @@ impl<T: Capture> Acquisition<T> {
             let previous = self.latest.take().unwrap();
             let retired_at = previous.acquired_at + AUTO_TIMEOUT;
             self.remember(previous, retired_at);
+        }
+    }
+
+    fn accept(&mut self, frame: &Arc<T>, now: f64) {
+        if self.trigger.mode == Mode::Single && self.latest.is_some() {
+            return;
+        }
+        let Some(sweep) = self.acquire(frame, now) else {
+            return;
+        };
+        if T::SUPPORTS_VCD && self.digital_time_span.is_none() {
+            let start = frame.event_time(sweep.range.start);
+            let edge = frame.event_time(sweep.edge);
+            let end = frame.event_time(sweep.range.end - 1);
+            if end > start {
+                let tail = (end - start) / (sweep.range.len() - 1) as f64;
+                let before = self.trigger.pretrigger as f64 * 0.01;
+                let pre_span = if before > 0.0 {
+                    (edge - start) / before
+                } else {
+                    0.0
+                };
+                let post_span = (end + tail - edge) / (1.0 - before);
+                self.digital_time_span = Some(pre_span.max(post_span));
+            }
+        }
+        self.last_edge = Some((frame.event_key(sweep.edge), frame.event_time(sweep.edge)));
+        if let Some(previous) = self.latest.replace(sweep) {
+            self.remember(previous, now);
+        }
+    }
+
+    /// The edge trigger for the simulation worker. Live mode needs none.
+    pub fn worker_trigger(&self) -> Option<TriggerSpec> {
+        let trigger = self.trigger;
+        if trigger.mode == Mode::Live {
+            return None;
+        }
+        let (before, after) = Self::split(trigger);
+        let (level, band) = Self::threshold(trigger);
+        Some(TriggerSpec {
+            channel: trigger.channel,
+            rising: match trigger.edge {
+                Edge::Rising => Some(true),
+                Edge::Falling => Some(false),
+                Edge::Either => None,
+            },
+            level,
+            band,
+            before,
+            after,
+            single: trigger.mode == Mode::Single,
+            arming: self.arming,
+        })
+    }
+
+    /// Samples before the edge and from the edge onward.
+    fn split(trigger: Trigger) -> (usize, usize) {
+        let width = if trigger.samples == 0 {
+            T::DEFAULT_SWEEP
+        } else {
+            trigger.samples
+        };
+        let before = width * trigger.pretrigger / 100;
+        (before, width - before)
+    }
+
+    fn threshold(trigger: Trigger) -> (f64, f64) {
+        if T::SUPPORTS_VCD {
+            (0.5, 0.0)
+        } else {
+            (trigger.level, trigger.hysteresis * 0.5)
         }
     }
 
@@ -232,21 +299,11 @@ impl<T: Capture> Acquisition<T> {
 
     fn acquire(&self, frame: &Arc<T>, now: f64) -> Option<Sweep<T>> {
         let trigger = self.trigger;
-        let width = if trigger.samples == 0 {
-            T::DEFAULT_SWEEP
-        } else {
-            trigger.samples
-        };
-        if frame.sample_count() < width {
+        let (before, after) = Self::split(trigger);
+        if frame.sample_count() < before + after {
             return None;
         }
-        let before = width * trigger.pretrigger / 100;
-        let after = width - before;
-        let (level, band) = if T::SUPPORTS_VCD {
-            (0.5, 0.0)
-        } else {
-            (trigger.level, trigger.hysteresis * 0.5)
-        };
+        let (level, band) = Self::threshold(trigger);
         let mut previous = None;
         let mut found = None;
         for index in 0..=frame.sample_count() - after {
@@ -365,6 +422,47 @@ mod tests {
         capture.persistence = Persistence::Fade;
         capture.advance(&later, 1.0, None);
         assert!(capture.past.is_empty());
+    }
+
+    #[test]
+    fn worker_record_keeps_a_pulse_that_left_the_live_history() {
+        use crate::circuit::{Circuit, Kind, Node, Point};
+        use crate::runtime::{Command, HISTORY_LENGTH, Runtime};
+
+        let mut circuit = Circuit::default();
+        circuit.nodes.push(Node::new(Kind::Input, Point(0, 0), "Pulse"));
+        circuit.nodes.push(Node::new(Kind::Input, Point(0, 100), "Busy"));
+        let mut runtime = Runtime::manual(circuit);
+        runtime.send(Command::ShowTrace(true));
+        let mut capture = Acquisition::<SimulationFrame>::default();
+        capture.trigger.mode = Mode::Normal;
+        capture.trigger.samples = 8;
+        runtime.send(Command::SetTrigger(capture.worker_trigger()));
+        for _ in 0..4 {
+            runtime.send(Command::ToggleInput(1));
+        }
+        runtime.send(Command::ToggleInput(0));
+        runtime.send(Command::ToggleInput(0));
+        for _ in 0..HISTORY_LENGTH * 2 {
+            runtime.send(Command::ToggleInput(1));
+        }
+        let live = runtime.sample().unwrap();
+        assert_eq!(live.sample_count(), HISTORY_LENGTH);
+        assert!((0..live.sample_count()).all(|index| live.trigger_value(index, 0) == Some(0.0)));
+
+        capture.advance(&live, 0.0, None);
+        let sweep = capture.triggered_sweep().expect("the worker kept the pulse");
+        assert_eq!(sweep.range.len(), 8);
+        assert_eq!(sweep.edge - sweep.range.start, 2);
+        assert_eq!(sweep.frame.trigger_value(sweep.edge - 1, 0), Some(0.0));
+        assert_eq!(sweep.frame.trigger_value(sweep.edge, 0), Some(1.0));
+
+        // A record requested by an earlier arming is not acquired again.
+        capture.reset(None);
+        capture.advance(&live, 0.1, None);
+        assert!(capture.triggered_sweep().is_none());
+        runtime.send(Command::SetTrigger(capture.worker_trigger()));
+        assert!(runtime.sample().unwrap().triggered.is_none());
     }
 
     #[test]
