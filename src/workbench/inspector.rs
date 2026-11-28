@@ -1664,35 +1664,6 @@ impl Workbench {
     }
 }
 
-// The Inspector already scrolls as a whole. Reserve the full row area and
-// only create widgets inside its clip so large lists keep one scrollbar.
-pub(super) fn panel_rows(
-    ui: &mut Ui,
-    id: &'static str,
-    count: usize,
-    height: f32,
-    mut draw: impl FnMut(&mut Ui, usize),
-) {
-    let spacing = ui.spacing().item_spacing.y;
-    let step = height + spacing;
-    let total = (count as f32 * step - spacing).max(0.0);
-    let (block, _) = ui.allocate_exact_size(vec2(ui.available_width(), total), Sense::hover());
-    let clip = ui.clip_rect().intersect(block);
-    if clip.is_negative() || count == 0 {
-        return;
-    }
-    let first = (((clip.top() - block.top()) / step).floor() as usize).min(count);
-    let last = (((clip.bottom() - block.top()) / step).ceil() as usize).min(count);
-    let bounds = Rect::from_min_max(
-        pos2(block.left(), block.top() + first as f32 * step),
-        pos2(block.right(), block.bottom()),
-    );
-    let mut rows = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(bounds));
-    for index in first..last {
-        rows.push_id(index, |ui| draw(ui, index));
-    }
-}
-
 fn pin_role(output: bool, bidirectional: bool) -> (&'static str, Color32) {
     if bidirectional {
         ("INOUT", TEXT)

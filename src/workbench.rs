@@ -26,7 +26,7 @@ use crate::terminal::{self, KeyboardMode};
 use crate::timing::{self, TimingView};
 use crate::ui::{
     TabStrip, bar_button, bar_button_sized, card_frame, divider, focus_outline, icon_button,
-    panel_frame, section, segments, settings_card, settings_window, text, visible_rows,
+    panel_frame, panel_rows, section, segments, settings_card, settings_window, text, visible_rows,
 };
 use eframe::egui::{
     self, Align, Align2, Color32, Context, FontId, Frame, Key, Layout, Margin, Painter,
@@ -58,7 +58,7 @@ use document::Action;
 mod example_browser;
 #[path = "workbench/inspector.rs"]
 mod inspector;
-use inspector::{clock_controls, fast_clock, panel_rows, toggling_label};
+use inspector::{clock_controls, fast_clock, toggling_label};
 
 #[path = "workbench/library.rs"]
 mod library;

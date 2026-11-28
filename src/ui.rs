@@ -18,19 +18,52 @@ pub(crate) fn visible_rows(
     let top = ui.cursor().top();
     let spacing = ui.spacing().item_spacing.y;
     let stride = height + spacing;
-    let first = (((ui.clip_rect().top() - top) / stride).floor() as usize).min(count);
-    let end = (((ui.clip_rect().bottom() - top) / stride).ceil() as usize).clamp(first, count);
+    let visible = clipped_rows(ui.clip_rect(), top, stride, count);
     let skip = |ui: &mut Ui, rows| {
         if rows > 0 {
             ui.allocate_space(vec2(0.0, stride * rows as f32 - spacing));
             ui.skip_ahead_auto_ids(rows - 1);
         }
     };
-    skip(ui, first);
-    for row in first..end {
+    skip(ui, visible.start);
+    let after = count - visible.end;
+    for row in visible {
         draw(ui, row);
     }
-    skip(ui, count - end);
+    skip(ui, after);
+}
+
+/// Render clipped rows inside an already scrolling panel.
+pub(crate) fn panel_rows(
+    ui: &mut Ui,
+    id: &'static str,
+    count: usize,
+    height: f32,
+    mut draw: impl FnMut(&mut Ui, usize),
+) {
+    let spacing = ui.spacing().item_spacing.y;
+    let step = height + spacing;
+    let total = (count as f32 * step - spacing).max(0.0);
+    let (block, _) = ui.allocate_exact_size(vec2(ui.available_width(), total), Sense::hover());
+    let clip = ui.clip_rect().intersect(block);
+    if clip.is_negative() || count == 0 {
+        return;
+    }
+    let visible = clipped_rows(clip, block.top(), step, count);
+    let bounds = Rect::from_min_max(
+        pos2(block.left(), block.top() + visible.start as f32 * step),
+        pos2(block.right(), block.bottom()),
+    );
+    let mut rows = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(bounds));
+    for index in visible {
+        rows.push_id(index, |ui| draw(ui, index));
+    }
+}
+
+fn clipped_rows(clip: Rect, top: f32, stride: f32, count: usize) -> std::ops::Range<usize> {
+    let first = (((clip.top() - top) / stride).floor() as usize).min(count);
+    let end = (((clip.bottom() - top) / stride).ceil() as usize).clamp(first, count);
+    first..end
 }
 
 /// Fit equally sized tabs before moving the excess into the menu.
