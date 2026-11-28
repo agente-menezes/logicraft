@@ -60,10 +60,7 @@ fn held_sample(branch: &Branch, time: f64, step: f64) -> f64 {
         Part::Schmitt | Part::InvertingSchmitt => {
             branch.schmitt_output_for(sampled_control(branch) != 0, step)
         }
-        Part::DelayBuffer => {
-            let (level, ..) = branch.delayed_level_for(sampled_control(branch) != 0, step);
-            if level { branch.extra[1] } else { 0.0 }
-        }
+        Part::DelayBuffer => branch.delay_output_for(sampled_control(branch) != 0, step),
         _ => branch.source_voltage(time),
     }
 }
@@ -517,8 +514,8 @@ impl RegionControl {
             }
             Self::Delay(input) => {
                 let reading = input.sample(branches, time, step);
-                reading.above(branch.extra[0])?;
-                Some(reading.voltage > branch.extra[0])
+                reading.above(branch.delay_threshold())?;
+                Some(branch.delay_high_for(reading.voltage))
             }
             Self::TriState { enable, data } => {
                 let threshold = branch.extra[2] * 0.5;

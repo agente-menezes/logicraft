@@ -2,6 +2,41 @@
 use super::{Branch, Part, Settings, Stamp, Stamping, current_agrees, difference, stamp_current};
 use std::f64::consts::TAU;
 
+struct DelayState {
+    level: bool,
+    input: bool,
+    elapsed: f64,
+}
+
+impl DelayState {
+    fn next(self, input: bool, step: f64, delay: f64) -> Self {
+        let elapsed = if input != self.level && input == self.input {
+            self.elapsed + step
+        } else {
+            0.0
+        };
+        let level = if elapsed + 1e-15 >= delay {
+            input
+        } else {
+            self.level
+        };
+        Self {
+            level,
+            input,
+            elapsed: if level == input { 0.0 } else { elapsed },
+        }
+    }
+
+    fn history(self) -> [f64; 4] {
+        [
+            f64::from(self.level),
+            f64::from(self.input),
+            self.elapsed,
+            0.0,
+        ]
+    }
+}
+
 pub(super) struct Line {
     waves: Vec<[f64; 2]>,
     cursor: usize,
@@ -505,8 +540,8 @@ impl Branch {
                 stamp_current(rhs, self.terminals, -g * drive);
             }
             Part::DelayBuffer => {
-                let (level, ..) = self.delayed_level(solution, settings);
-                rhs[self.source.unwrap()] = if level { self.extra[1] } else { 0.0 };
+                let input = self.delay_high_for(difference(self.controls, solution));
+                rhs[self.source.unwrap()] = self.delay_output_for(input, settings.step());
             }
             Part::Schmitt | Part::InvertingSchmitt => {
                 rhs[self.source.unwrap()] = self.schmitt_output(solution, settings)
@@ -538,7 +573,8 @@ impl Branch {
             }
             Part::TriStateBuffer => self.tristate_drive(before) == self.tristate_drive(after),
             Part::DelayBuffer => {
-                self.delayed_level(before, settings).0 == self.delayed_level(after, settings).0
+                let level = |solution| self.delay_state(solution, settings).level;
+                level(before) == level(after)
             }
             Part::Schmitt | Part::InvertingSchmitt => {
                 self.schmitt_output(before, settings) == self.schmitt_output(after, settings)
@@ -660,11 +696,11 @@ impl Branch {
                 g.mul_add(voltage - drive, pull)
             }
             Part::DelayBuffer => {
-                let (level, input, elapsed) = sampled_region.map_or_else(
-                    || self.delayed_level(solution, settings),
-                    |input| self.delayed_level_for(input != 0, settings.step()),
+                let state = sampled_region.map_or_else(
+                    || self.delay_state(solution, settings),
+                    |input| self.delay_state_for(input != 0, settings.step()),
                 );
-                self.state = [f64::from(level), f64::from(input), elapsed, 0.0];
+                self.state = state.history();
                 solution[self.source.unwrap()]
             }
             Part::Schmitt | Part::InvertingSchmitt => {
@@ -885,28 +921,36 @@ impl Branch {
         )
     }
 
-    fn delayed_level(&self, solution: &[f64], settings: Settings) -> (bool, bool, f64) {
-        self.delayed_level_for(
-            difference(self.controls, solution) > self.extra[0],
+    pub(super) fn delay_threshold(&self) -> f64 {
+        self.extra[0]
+    }
+
+    pub(super) fn delay_high_for(&self, input: f64) -> bool {
+        input > self.delay_threshold()
+    }
+
+    pub(super) fn delay_output_for(&self, input: bool, step: f64) -> f64 {
+        if self.delay_state_for(input, step).level {
+            self.extra[1]
+        } else {
+            0.0
+        }
+    }
+
+    fn delay_state(&self, solution: &[f64], settings: Settings) -> DelayState {
+        self.delay_state_for(
+            self.delay_high_for(difference(self.controls, solution)),
             settings.step(),
         )
     }
 
-    pub(super) fn delayed_level_for(&self, input: bool, step: f64) -> (bool, bool, f64) {
-        let level = self.state[0] != 0.0;
-        if input == level {
-            return (level, input, 0.0);
+    fn delay_state_for(&self, input: bool, step: f64) -> DelayState {
+        DelayState {
+            level: self.state[0] != 0.0,
+            input: self.state[1] != 0.0,
+            elapsed: self.state[2],
         }
-        let elapsed = if input == (self.state[1] != 0.0) {
-            self.state[2] + step
-        } else {
-            0.0
-        };
-        if elapsed + 1e-15 >= self.value * 1e-6 {
-            (input, input, 0.0)
-        } else {
-            (level, input, elapsed)
-        }
+        .next(input, step, self.value * 1e-6)
     }
 
     // The upstream comparator drives its 2.5 V switch from a gain-100,000 op-amp.
