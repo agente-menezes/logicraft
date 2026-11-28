@@ -1,4 +1,4 @@
-use super::{Integration, Part, Solver};
+use super::{Integration, Part, Solver, exact::StoragePlan};
 use crate::circuit::{Circuit, Kind, Node, Point};
 use std::f64::consts::TAU;
 
@@ -1867,7 +1867,7 @@ fn hybrid_fuse_latches_and_carries_capacitor_state_into_the_open_region() {
     ]);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut solver = solve(&circuit);
-    assert!(solver.exact_switched.is_some());
+    assert!(matches!(solver.exact, Some(StoragePlan::Switched(_))));
     let dt = solver.settings.step();
     let mut voltage = 0.0;
     let mut current: f64 = 0.0;
@@ -1913,7 +1913,7 @@ fn hybrid_spark_gap_reuses_regions_without_reusing_old_periodic_state() {
         }
         circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
         let mut solver = solve(&circuit);
-        assert!(solver.exact_switched.is_some());
+        assert!(matches!(solver.exact, Some(StoragePlan::Switched(_))));
         let mut voltage: f64 = 0.0;
         let mut other_voltage = 0.0;
         let mut closed = false;
@@ -1953,7 +1953,7 @@ fn hybrid_protection_fallback_updates_fuse_heat_only_once() {
     let mut numerical = solve(&circuit);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
-    assert!(hybrid.exact_switched.is_some());
+    assert!(matches!(hybrid.exact, Some(StoragePlan::Switched(_))));
     for _ in 0..12 {
         let expected = step(&mut numerical);
         let actual = step(&mut hybrid);
@@ -1995,7 +1995,7 @@ fn hybrid_voltage_controlled_switches_integrate_sampled_contacts_and_report_pin_
             ]);
             circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
             let mut solver = solve(&circuit);
-            assert!(solver.exact_switched.is_some());
+            assert!(matches!(solver.exact, Some(StoragePlan::Switched(_))));
             let dt = solver.settings.step();
             let mut voltage = 0.0;
             let mut time = 0.0;
@@ -2050,7 +2050,7 @@ fn hybrid_voltage_controlled_switch_uses_numerical_solver_for_dynamic_control() 
     let mut numerical = solve(&circuit);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
-    assert!(hybrid.exact_switched.is_none());
+    assert!(!matches!(hybrid.exact, Some(StoragePlan::Switched(_))));
     for _ in 0..16 {
         step(&mut numerical);
         step(&mut hybrid);
@@ -2084,7 +2084,9 @@ fn hybrid_divider_control_resumes_after_a_threshold_ambiguous_sample() {
     let mut numerical = solve(&circuit);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
-    assert!(hybrid.exact_switched.is_some() && hybrid.newton_reduction_pending);
+    assert!(
+        matches!(hybrid.exact, Some(StoragePlan::Switched(_))) && hybrid.newton_reduction_pending
+    );
     let dt = hybrid.settings.step();
     let on = 0.01;
     let bleed = 1e-10;
@@ -2150,7 +2152,7 @@ fn hybrid_tri_state_buffer_integrates_both_enable_regions_and_data_levels() {
     ]);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
-    assert!(hybrid.exact_switched.is_some());
+    assert!(matches!(hybrid.exact, Some(StoragePlan::Switched(_))));
     let dt = hybrid.settings.step();
     let mut time = 0.0_f64;
     let mut capacitor = 0.0;
@@ -2188,7 +2190,7 @@ fn hybrid_tri_state_buffer_falls_back_for_storage_coupled_data() {
     let mut numerical = solve(&circuit);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
-    assert!(hybrid.exact_switched.is_none());
+    assert!(!matches!(hybrid.exact, Some(StoragePlan::Switched(_))));
     for _ in 0..16 {
         step(&mut numerical);
         step(&mut hybrid);
@@ -2227,7 +2229,7 @@ fn hybrid_feed_forward_buffers_match_delay_history_and_closed_form_load() {
         let mut numerical = solve(&circuit);
         circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
         let mut hybrid = solve(&circuit);
-        assert!(hybrid.exact_switched.is_some());
+        assert!(matches!(hybrid.exact, Some(StoragePlan::Switched(_))));
         let decay = (-hybrid.settings.step() / 5e-6).exp();
         let mut load = 0.0;
         let mut levels = [false; 2];
@@ -2268,7 +2270,7 @@ fn hybrid_sampled_control_cycle_stays_on_the_numerical_solver() {
     let mut numerical = solve(&circuit);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
-    assert!(hybrid.exact_switched.is_none());
+    assert!(!matches!(hybrid.exact, Some(StoragePlan::Switched(_))));
     for _ in 0..16 {
         step(&mut numerical);
         step(&mut hybrid);
@@ -2298,7 +2300,7 @@ fn hybrid_delay_buffer_rejects_short_pulses_and_preserves_pending_delay_on_rebui
         let mut numerical = solve(&circuit);
         circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
         let mut hybrid = solve(&circuit);
-        assert!(hybrid.exact_switched.is_some());
+        assert!(matches!(hybrid.exact, Some(StoragePlan::Switched(_))));
         let decay = (-hybrid.settings.step() / 5e-6).exp();
         let mut capacitor = 0.0;
         let mut high_seen = false;
@@ -2347,7 +2349,7 @@ fn hybrid_schmitt_preserves_hysteresis_and_slew_in_a_loaded_output() {
         ]);
         circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
         let mut solver = solve(&circuit);
-        assert!(solver.exact_switched.is_some());
+        assert!(matches!(solver.exact, Some(StoragePlan::Switched(_))));
         let dt = solver.settings.step();
         let mut time = 0.0_f64;
         let mut latch = false;
@@ -2392,7 +2394,7 @@ fn hybrid_schmitt_uses_the_numerical_companion_for_an_imposed_capacitor_voltage(
     let mut reference = solve(&circuit);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
-    assert!(hybrid.exact_switched.is_some());
+    assert!(matches!(hybrid.exact, Some(StoragePlan::Switched(_))));
     for _ in 0..16 {
         step(&mut reference);
         step(&mut hybrid);
@@ -2425,7 +2427,7 @@ fn hybrid_open_collector_comparator_integrates_the_sampled_differential_region()
     ]);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut solver = solve(&circuit);
-    assert!(solver.exact_switched.is_some());
+    assert!(matches!(solver.exact, Some(StoragePlan::Switched(_))));
     let dt = solver.settings.step();
     let mut voltage = 0.0;
     let mut time = 0.0;
@@ -2463,7 +2465,7 @@ fn hybrid_comparator_uses_numerical_solver_for_an_input_with_storage() {
     let mut numerical = solve(&circuit);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
-    assert!(hybrid.exact_switched.is_none());
+    assert!(!matches!(hybrid.exact, Some(StoragePlan::Switched(_))));
     for _ in 0..16 {
         step(&mut numerical);
         step(&mut hybrid);
@@ -2629,7 +2631,10 @@ fn hybrid_variable_resistors_follow_their_sampled_state_and_exact_rc_response() 
         ]);
         circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
         let mut solver = solve(&circuit);
-        assert!(solver.exact_variable.is_some(), "{kind:?}");
+        assert!(
+            matches!(solver.exact, Some(StoragePlan::Variable(_))),
+            "{kind:?}"
+        );
         let dt = solver.settings.step();
         let mut state: f64 = if kind == Part::Lamp { 300.0 } else { 0.0 };
         let first_state = state;
@@ -2715,7 +2720,10 @@ fn hybrid_variable_resistors_integrate_two_poles_with_sine_and_triangle_drives()
             ]);
             circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
             let mut solver = solve(&circuit);
-            assert!(solver.exact_variable.is_some(), "{kind:?}");
+            assert!(
+                matches!(solver.exact, Some(StoragePlan::Variable(_))),
+                "{kind:?}"
+            );
             let dt = solver.settings.step();
             let first_state = if kind == Part::Lamp { 300.0 } else { 0.0 };
             let mut state = first_state;
@@ -2790,7 +2798,9 @@ fn hybrid_variable_resistor_uses_numerical_fallback_for_large_rank_one_updates()
     let mut numerical = solve(&circuit);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
-    assert!(hybrid.exact_variable.is_some() && hybrid.newton_reduction_pending);
+    assert!(
+        matches!(hybrid.exact, Some(StoragePlan::Variable(_))) && hybrid.newton_reduction_pending
+    );
     for _ in 0..16 {
         let expected = step(&mut numerical);
         let actual = step(&mut hybrid);
@@ -2834,7 +2844,7 @@ fn hybrid_coupled_variable_resistor_restarts_after_a_numerical_step() {
     let mut numerical = solve(&circuit);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut hybrid = solve(&circuit);
-    assert!(hybrid.exact_variable.is_some());
+    assert!(matches!(hybrid.exact, Some(StoragePlan::Variable(_))));
     step(&mut hybrid);
     assert!(hybrid.newton_reduction_pending);
 
@@ -2881,7 +2891,7 @@ fn hybrid_series_memristor_and_inductor_use_a_finite_reference_resistance() {
     let mut circuit = circuit(vec![rail(INPUT, 2.0), device, inductor]);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
     let mut solver = solve(&circuit);
-    assert!(solver.exact_variable.is_some());
+    assert!(matches!(solver.exact, Some(StoragePlan::Variable(_))));
     let dt = solver.settings.step();
     let mut fraction: f64 = 0.0;
     let mut current: f64 = 0.0;
@@ -3153,7 +3163,7 @@ fn hybrid_relay_integrates_coil_and_both_contact_loads_across_pull_in_and_releas
                 circuit.nodes[1] = rail(coil, drive);
                 solver = solver.after_switch(&circuit);
             }
-            assert!(solver.exact_switched.is_some());
+            assert!(matches!(solver.exact, Some(StoragePlan::Switched(_))));
             for position in positions {
                 expected_coil = drive / 20.0 + (expected_coil - drive / 20.0) * coil_decay;
                 let sample = step(&mut solver);
@@ -3227,7 +3237,7 @@ fn hybrid_saturating_transformer_matches_frozen_inductance_reference() {
         circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
         let mut solver = solve(&circuit);
         if variable {
-            assert!(solver.exact_variable.is_some());
+            assert!(matches!(solver.exact, Some(StoragePlan::Variable(_))));
         } else {
             assert!(solver.exact.is_some());
         }

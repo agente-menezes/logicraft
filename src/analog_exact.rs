@@ -9,7 +9,7 @@ mod periodic;
 mod ports;
 #[path = "analog_exact_variable.rs"]
 mod variable;
-pub(super) use variable::VariablePlan;
+use variable::VariablePlan;
 
 // These devices contribute a fixed algebraic stamp at a given switch position.
 pub(super) fn linear_algebraic(branch: &Branch) -> bool {
@@ -119,6 +119,42 @@ pub(super) fn storage_count(branch: &Branch) -> usize {
         Part::Transformer => 2,
         Part::TappedTransformer | Part::Crystal => 3,
         _ => 0,
+    }
+}
+
+pub(super) enum StoragePlan {
+    Linear(Box<Plan>),
+    Switched(Box<SwitchedPlan>),
+    Variable(Box<VariablePlan>),
+}
+
+impl StoragePlan {
+    pub(super) fn new(
+        matrix: &Matrix,
+        branches: &[Option<Branch>],
+        indices: &[usize],
+        settings: Settings,
+    ) -> Option<Self> {
+        let mut switches = Vec::new();
+        let mut resistance = None;
+        for (index, branch) in branches.iter().enumerate() {
+            let Some(branch) = branch else { continue };
+            let kind = branch.kind;
+            if held_switch(kind) || controlled_switch(kind) {
+                switches.push(index);
+            } else if held_resistance(kind) && resistance.replace(index).is_some() {
+                return None;
+            }
+        }
+        match (switches.is_empty(), resistance) {
+            (true, None) => Plan::new(matrix, branches, indices, settings)
+                .map(|plan| Self::Linear(Box::new(plan))),
+            (false, None) => SwitchedPlan::new(matrix, indices, branches, switches)
+                .map(|plan| Self::Switched(Box::new(plan))),
+            (true, Some(device)) => VariablePlan::new(matrix, branches, indices, device, settings)
+                .map(|plan| Self::Variable(Box::new(plan))),
+            (false, Some(_)) => None,
+        }
     }
 }
 

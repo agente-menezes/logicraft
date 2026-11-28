@@ -1065,9 +1065,7 @@ pub struct Solver {
     points: Arc<HashMap<Point, Option<usize>>>,
     base: Matrix,
     factor: Option<Lu>,
-    exact: Option<Box<exact::Plan>>,
-    exact_switched: Option<Box<exact::SwitchedPlan>>,
-    exact_variable: Option<Box<exact::VariablePlan>>,
+    exact: Option<exact::StoragePlan>,
     exact_op_amp: Option<Box<op_amp::ExactDrive>>,
     reduce_diode: bool,
     diode_reduction: Option<Box<diode_reduction::Reduction>>,
@@ -1114,8 +1112,6 @@ impl Solver {
             base: Matrix::zero(0),
             factor: None,
             exact: None,
-            exact_switched: None,
-            exact_variable: None,
             exact_op_amp: None,
             reduce_diode,
             diode_reduction: None,
@@ -1610,45 +1606,7 @@ impl Solver {
         self.candidate.resize(size, 0.0);
         self.correction.resize(size, 0.0);
         if let Some(indices) = exact_branches {
-            let devices: Vec<_> = self
-                .branches
-                .iter()
-                .enumerate()
-                .filter_map(|(index, branch)| {
-                    let kind = branch.as_ref()?.kind;
-                    (exact::held_switch(kind) || exact::controlled_switch(kind)).then_some(index)
-                })
-                .collect();
-            let variable: Vec<_> = self
-                .branches
-                .iter()
-                .enumerate()
-                .filter_map(|(index, branch)| {
-                    exact::held_resistance(branch.as_ref()?.kind).then_some(index)
-                })
-                .collect();
-            match variable.as_slice() {
-                [] if devices.is_empty() => {
-                    self.exact = exact::Plan::new(&matrix, &self.branches, &indices, self.settings)
-                        .map(Box::new);
-                }
-                [] => {
-                    self.exact_switched =
-                        exact::SwitchedPlan::new(&matrix, &indices, &self.branches, devices)
-                            .map(Box::new);
-                }
-                &[device] if devices.is_empty() => {
-                    self.exact_variable = exact::VariablePlan::new(
-                        &matrix,
-                        &self.branches,
-                        &indices,
-                        device,
-                        self.settings,
-                    )
-                    .map(Box::new);
-                }
-                _ => {}
-            }
+            self.exact = exact::StoragePlan::new(&matrix, &self.branches, &indices, self.settings);
             for index in indices {
                 let branch = self.branches[index].as_ref().unwrap();
                 matrix.conductance(branch.terminals, branch.conductance);
@@ -1668,7 +1626,7 @@ impl Solver {
             }
         }
         if !self.nonlinear {
-            if self.exact.is_none() {
+            if !matches!(self.exact, Some(exact::StoragePlan::Linear(_))) {
                 self.factor = Some(matrix.factor_cached().ok_or_else(|| {
                     if self.branches.iter().flatten().any(|branch| {
                         branch.op_amp.is_some_and(|model| model.gain().is_none())
@@ -1691,10 +1649,7 @@ impl Solver {
                 .map(Box::new);
             }
             if hybrid && self.diode_reduction.is_none() {
-                if self.exact.is_some()
-                    || self.exact_switched.is_some()
-                    || self.exact_variable.is_some()
-                {
+                if self.exact.is_some() {
                     self.newton_reduction_pending = true;
                 } else {
                     self.newton_reduction =
@@ -1754,54 +1709,58 @@ impl Solver {
             return false;
         }
         let time_step = self.settings.step();
-        let held_models_prepared = self.exact_switched.is_some() || self.exact_variable.is_some();
-        let exact = if let Some(plan) = &mut self.exact {
-            let ready = plan.ready(&self.branches, self.time);
-            let step = if ready {
-                plan.advance(
-                    &mut self.branches,
-                    &self.lines,
-                    &mut self.candidate,
-                    self.time,
-                    time_step,
-                )
-            } else {
-                None
-            };
-            if step.is_none() {
-                if ready || self.factor.is_some() {
-                    self.exact = None;
+        use exact::StoragePlan;
+
+        let held_models_prepared = matches!(
+            self.exact,
+            Some(StoragePlan::Switched(_) | StoragePlan::Variable(_))
+        );
+        let exact = match &mut self.exact {
+            Some(StoragePlan::Linear(plan)) => {
+                let ready = plan.ready(&self.branches, self.time);
+                let step = if ready {
+                    plan.advance(
+                        &mut self.branches,
+                        &self.lines,
+                        &mut self.candidate,
+                        self.time,
+                        time_step,
+                    )
+                } else {
+                    None
+                };
+                if step.is_none() {
+                    if ready || self.factor.is_some() {
+                        self.exact = None;
+                    }
+                    if !self.nonlinear && self.factor.is_none() {
+                        self.factor = self.base.factor_cached();
+                    }
+                    if !self.nonlinear && self.factor.is_none() {
+                        self.error = Some(SINGULAR_CIRCUIT);
+                        return false;
+                    }
                 }
-                if !self.nonlinear && self.factor.is_none() {
-                    self.factor = self.base.factor_cached();
-                }
-                if !self.nonlinear && self.factor.is_none() {
-                    self.error = Some(SINGULAR_CIRCUIT);
-                    return false;
-                }
+                step
             }
-            step
-        } else if let Some(plan) = &mut self.exact_switched {
-            plan.advance(
+            Some(StoragePlan::Switched(plan)) => plan.advance(
                 &mut self.branches,
                 &self.lines,
                 &mut self.candidate,
                 self.time,
                 self.settings,
-            )
-        } else if let Some(plan) = &mut self.exact_variable {
-            plan.advance(
+            ),
+            Some(StoragePlan::Variable(plan)) => plan.advance(
                 &mut self.branches,
                 &self.lines,
                 &mut self.candidate,
                 self.time,
                 self.settings,
-            )
-        } else if let Some(plan) = &self.exact_op_amp {
-            plan.advance(&self.branches, &mut self.candidate, time_step)
-                .then_some(self.time + time_step)
-        } else {
-            None
+            ),
+            None => self.exact_op_amp.as_ref().and_then(|plan| {
+                plan.advance(&self.branches, &mut self.candidate, time_step)
+                    .then_some(self.time + time_step)
+            }),
         };
         if exact.is_none() && !self.solve_numeric_step(held_models_prepared) {
             return false;
