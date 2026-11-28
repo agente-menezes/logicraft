@@ -307,8 +307,8 @@ impl Motion {
     pub fn new(circuit: &Circuit, scene: &Scene, region: &Region) -> Self {
         let mut moving = BTreeSet::new();
         let mut fixed_pins = BTreeSet::new();
-        for (index, part) in scene.parts.iter().enumerate() {
-            let pins = part.pins.iter().map(|&(_, point)| point);
+        for index in 0..scene.parts.len() {
+            let pins = scene.pins(index).iter().map(|&(_, point)| point);
             if region.contains(Selected::Node(index)) {
                 moving.extend(pins);
             } else {

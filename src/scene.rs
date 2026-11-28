@@ -4,13 +4,13 @@ use eframe::egui::emath::TSTransform;
 use eframe::egui::epaint::{TessellationOptions, Tessellator};
 use eframe::egui::{self, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 pub struct PartGeometry {
     pub body: Rect,
     pub extent: Rect,
-    pub pins: Vec<(Pin, Point)>,
+    pin_range: Range<usize>,
     pub primary_pin: Option<Point>,
     pub label_chars: usize,
 }
@@ -44,6 +44,7 @@ pub struct Scene {
     pub junctions: Vec<(Point, usize)>,
     pub signals: Vec<usize>,
     pub timing: Vec<usize>,
+    pins: Vec<(Pin, Point)>,
     max_label_chars: usize,
     part_index: BoundsIndex,
     wire_index: BoundsIndex,
@@ -62,6 +63,7 @@ impl Scene {
         let mut bounds = Rect::NOTHING;
         let mut signals = Vec::new();
         let mut timing = Vec::new();
+        let mut pins = Vec::new();
         let parts: Vec<_> = circuit
             .nodes
             .iter()
@@ -76,41 +78,42 @@ impl Scene {
                 let body = paint::node_rect(&View::WORLD, node);
                 bounds = bounds.union(body);
                 let mut extent = body;
-                let pins: Vec<_> = node
-                    .positioned_pins()
-                    .inspect(|&(_, point)| {
+                let pin_start = pins.len();
+                pins.extend(node.positioned_pins().inspect(|&(_, point)| {
                         extent.extend_with(world_pos(point));
-                    })
-                    .collect();
-                let primary_pin = pins
+                }));
+                let pin_range = pin_start..pins.len();
+                let part_pins = &pins[pin_range.clone()];
+                let primary_pin = part_pins
                     .iter()
                     .find(|(pin, _)| pin.output)
-                    .or_else(|| pins.first())
+                    .or_else(|| part_pins.first())
                     .map(|(_, point)| *point);
                 PartGeometry {
                     body,
                     extent,
-                    pins,
+                    pin_range,
                     primary_pin,
                     label_chars: node.display_label().chars().count(),
                 }
             })
             .collect();
-        let mut connections = HashMap::new();
+        let mut endpoints = Vec::with_capacity(circuit.wires.len() * 2);
         let wires: Vec<_> = circuit
             .wires
             .iter()
             .map(|wire| {
-                *connections.entry(wire.0).or_insert(0) += 1;
-                *connections.entry(wire.1).or_insert(0) += 1;
+                endpoints.extend([wire.0, wire.1]);
                 let extent = Rect::from_two_pos(world_pos(wire.0), world_pos(wire.1));
                 bounds = bounds.union(extent);
                 extent
             })
             .collect();
-        let junctions: Vec<_> = connections
-            .into_iter()
-            .filter(|&(_, count)| count >= 2)
+        endpoints.sort_unstable();
+        let junctions: Vec<_> = endpoints
+            .chunk_by(|a, b| a == b)
+            .filter(|group| group.len() >= 2)
+            .map(|group| (group[0], group.len()))
             .collect();
         let part_index = BoundsIndex::new(parts.len(), |index| parts[index].extent);
         let wire_index = BoundsIndex::new(wires.len(), |index| wires[index]);
@@ -125,12 +128,17 @@ impl Scene {
             junctions,
             signals,
             timing,
+            pins,
             max_label_chars,
             part_index,
             wire_index,
             junction_index,
             map: RefCell::default(),
         }
+    }
+
+    pub fn pins(&self, index: usize) -> &[(Pin, Point)] {
+        &self.pins[self.parts[index].pin_range.clone()]
     }
 
     pub fn parts_in(&self, area: Rect) -> Candidates {
@@ -391,6 +399,26 @@ impl DoubleEndedIterator for Candidates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn junctions_count_shared_endpoints_and_skip_interior_crossings() {
+        use crate::circuit::Wire;
+
+        let center = Point(-20, 0);
+        let lower = Point(-20, 20);
+        let circuit = Circuit {
+            wires: vec![
+                Wire(Point(-40, 0), center),
+                Wire(center, Point(40, 0)),
+                Wire(center, lower),
+                Wire(Point(20, -20), Point(20, 20)),
+                Wire(lower, Point(20, 20)),
+            ],
+            ..Default::default()
+        };
+        let scene = Scene::new(&circuit);
+        assert_eq!(scene.junctions, [(center, 3), (lower, 2), (Point(20, 20), 2)]);
+    }
 
     #[test]
     fn navigation_map_reuses_symbol_geometry_and_invalidates_on_rescale() {

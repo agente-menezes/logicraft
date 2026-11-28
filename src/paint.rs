@@ -2855,12 +2855,12 @@ mod tests {
         assert_eq!(scene.parts.len(), 4);
         assert!(scene.wires.len() > 2);
         assert!(scene.bounds.width() > 300.0);
-        for part in &scene.parts {
+        for (index, part) in scene.parts.iter().enumerate() {
             assert!(part.body.width() <= 40.0);
             assert!(part.body.height() <= 40.0);
             assert!(part.extent.contains_rect(part.body));
             assert!(
-                part.pins
+                scene.pins(index)
                     .iter()
                     .all(|&(_, point)| part.extent.contains(crate::scene::world_pos(point)))
             );

@@ -68,6 +68,19 @@ fn measure_circuitjs_import() {
     });
 }
 
+fn measure_canvas_junctions(mut circuit: Circuit) {
+    for [first, second] in circuit.wires.as_chunks_mut::<2>().0 {
+        let contact = first.1;
+        second.0 = contact;
+    }
+    let scene = Scene::new(&circuit);
+    assert_eq!(scene.junctions.len(), 256);
+    assert!(scene.junctions.iter().all(|&(_, count)| count == 2));
+    measure("canvas-junction-scene", circuit.nodes.len(), 192, || {
+        black_box(Scene::new(black_box(&circuit)));
+    });
+}
+
 fn measure_nested_edit() {
     let dir = tempfile::tempdir().unwrap();
     let child_path = dir.path().join("Register.logicraft");
@@ -200,4 +213,5 @@ fn main() {
         turn ^= 1;
     });
     measure_circuitjs_import();
+    measure_canvas_junctions(circuit);
 }

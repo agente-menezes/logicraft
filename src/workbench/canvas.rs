@@ -152,8 +152,8 @@ impl Workbench {
             .parts_in(Rect::from_pos(point).expand(radius))
             .filter(|&index| scene.parts[index].extent.expand(radius).contains(point))
             .flat_map(|index| {
-                scene.parts[index]
-                    .pins
+                scene
+                    .pins(index)
                     .iter()
                     .map(move |&(pin, position)| (index, pin, position))
             })
@@ -237,7 +237,7 @@ impl Workbench {
                         scene.parts_in(Rect::from_pos(position)).rfind(|&index| {
                             let part = &scene.parts[index];
                             part.extent.contains(position)
-                                && part.pins.iter().any(|(_, pin)| *pin == p)
+                                && scene.pins(index).iter().any(|(_, pin)| *pin == p)
                         })
                     })
                     .map(Selected::Node)
@@ -1071,7 +1071,7 @@ impl Workbench {
         let dragged_pins: HashSet<_> = drag
             .and_then(|drag| drag.single_node)
             .into_iter()
-            .flat_map(|index| scene.parts[index].pins.iter().map(|&(_, pin)| pin))
+            .flat_map(|index| scene.pins(index).iter().map(|&(_, pin)| pin))
             .collect();
         let delta_for = |index| {
             drag.filter(|drag| drag.region.contains(Selected::Node(index)))
