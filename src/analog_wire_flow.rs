@@ -51,6 +51,7 @@ impl Topology {
         let mut order = vec![0; adjacency.len()];
         let mut low = order.clone();
         let mut time = 0;
+        let mut stack = Vec::new();
         // The virtual ground is visited first so grounded subtrees drain through
         // it. An explicit stack also handles long routes without stack growth.
         for root in 0..adjacency.len() {
@@ -60,7 +61,7 @@ impl Topology {
             time += 1;
             order[root] = time;
             low[root] = time;
-            let mut stack = vec![(root, root, 0)];
+            stack.push((root, root, 0));
             while let Some((node, parent, next)) = stack.last_mut() {
                 let (a, p) = (*node, *parent);
                 if let Some(&b) = adjacency[a].get(*next) {
