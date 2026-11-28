@@ -20,7 +20,7 @@ impl Reduction {
             .filter_map(|(index, branch)| Some((index, branch.as_ref()?)))
             .filter(|(_, branch)| branch.nonlinear());
         let (diode, branch) = nonlinear.next()?;
-        if !matches!(branch.kind, Part::Diode | Part::Led)
+        if !matches!(branch.kind, Part::Diode | Part::Led | Part::Varactor)
             || nonlinear.next().is_some()
             || branch.terminals[0] == branch.terminals[1]
         {
@@ -61,9 +61,24 @@ impl Reduction {
         }
         let branch = branches[self.diode].as_ref().unwrap();
         let open_voltage = difference(branch.terminals, candidate);
-        let Some(current) = port_current(branch, open_voltage, self.resistance) else {
+        let conductance = if branch.kind == Part::Varactor {
+            branch.conductance
+        } else {
+            0.0
+        };
+        // The capacitor companion changes at each step. Eliminate it in
+        // the scalar port equation before solving the junction current.
+        let denominator = self.resistance.mul_add(conductance, 1.0);
+        if !(1.0..=1e8).contains(&denominator) {
+            return false;
+        }
+        let loaded_voltage = open_voltage / denominator;
+        let loaded_resistance = self.resistance / denominator;
+        let Some(junction_current) = port_current(branch, loaded_voltage, loaded_resistance) else {
             return false;
         };
+        let expected_voltage = (-loaded_resistance).mul_add(junction_current, loaded_voltage);
+        let current = conductance.mul_add(expected_voltage, junction_current);
         for (value, &response) in candidate.iter_mut().zip(&self.response) {
             *value = (-current).mul_add(response, *value);
         }
@@ -71,13 +86,19 @@ impl Reduction {
         for attempt in 0..=2 {
             let voltage = difference(branch.terminals, candidate);
             let (current, slope) = diode_at(branch, voltage);
+            let current = conductance.mul_add(voltage, current);
+            let slope = conductance + slope;
             self.loaded_rhs.copy_from_slice(rhs);
             stamp_current(&mut self.loaded_rhs, branch.terminals, current);
             if self
                 .factor
                 .check_residual(matrix, &self.loaded_rhs, candidate, correction)
             {
-                return true;
+                // Large rank-one subtractions can hide an inaccurate port
+                // voltage behind small full-system residuals.
+                return conductance == 0.0
+                    || (voltage - expected_voltage).abs()
+                        <= 1e-12 * (1.0 + expected_voltage.abs());
             }
             if attempt == 2 || !self.factor.kernel.solve(correction) {
                 return false;

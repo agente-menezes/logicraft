@@ -2728,10 +2728,11 @@ mod tests {
     fn exact_rc_rl_uses_trapezoidal_for_unsupported_or_singular_ports() {
         let mut circuit = series(Part::DcRail, Part::Capacitor);
         circuit.nodes[1] = node(Part::Varactor, A);
+        circuit.nodes.push(node(Part::Diode, B));
         let mut trapezoidal = solve(&circuit);
         circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
         let mut fallback = solve(&circuit);
-        assert!(fallback.exact.is_none());
+        assert!(fallback.exact.is_none() && fallback.diode_reduction.is_none());
         for _ in 0..64 {
             assert!(trapezoidal.advance() && fallback.advance());
             assert_eq!(trapezoidal.solution, fallback.solution);

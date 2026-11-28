@@ -545,6 +545,110 @@ fn analog_workloads(compare_diode_reduction: bool) {
     }
 }
 
+fn analog_varactor_workloads() {
+    use analog::{Integration, Part, Solver};
+    use std::f64::consts::TAU;
+
+    let frequency = 850_000.0;
+    let feed = 150.0;
+    let leakage = 1.7e-7;
+    let junction = 0.8058;
+    let capacitance = 30.0;
+    print_columns();
+    for (stages, steps) in [(1, 4096), (96, 512), (384, 96)] {
+        let mut circuit = Circuit::analog_circuit();
+        circuit.analog.as_mut().unwrap().step_ns = 5;
+        let point = |stage| Point(80 * stage, 0);
+        let mut source = Node::new(Kind::Analog(Part::AcRail), point(0), "");
+        source.analog.set_frequency(frequency);
+        source.analog.set_value(Part::AcRail, 1.2);
+        source.analog.set_extra(Part::AcRail, 0, -0.35);
+        circuit.nodes.push(source);
+        for stage in 0..stages {
+            let mut resistor = Node::new(Kind::Analog(Part::Resistor), point(stage), "");
+            resistor
+                .analog
+                .set_value(Part::Resistor, feed / f64::from(stages));
+            circuit.nodes.push(resistor);
+        }
+        let mut varactor = Node::new(Kind::Analog(Part::Varactor), point(stages), "");
+        varactor.analog.set_value(Part::Varactor, capacitance);
+        varactor.analog.set_extra(Part::Varactor, 0, leakage);
+        varactor.analog.set_extra(Part::Varactor, 1, 2.0);
+        varactor.analog.set_extra(Part::Varactor, 2, junction);
+        circuit.nodes.extend([
+            varactor,
+            Node::new(Kind::Analog(Part::Ground), point(stages + 1), ""),
+        ]);
+        for (integration, label) in [
+            (Integration::Trapezoidal, "trap"),
+            (Integration::ExactRcRl, "hybrid"),
+        ] {
+            let settings = analog::Settings {
+                integration,
+                ..circuit.analog.unwrap()
+            };
+            let name = format!("varactor-{stages}-{label}");
+            let setup = || Solver::new(black_box(&circuit), settings);
+            let mut solver = setup();
+            let dt = settings.step();
+            let mut voltage = 0.0_f64;
+            let mut displacement = 0.0;
+            let mut voltage_error = 0.0_f64;
+            let mut current_error = 0.0_f64;
+            for index in 0..512 {
+                let drive = -0.35 + 1.2 * (TAU * frequency * (dt * f64::from(index))).sin();
+                let diode = |v: f64| leakage * (v / (2.0 * 0.025865)).exp_m1();
+                let g = 2e-12 * capacitance / (dt * (1.0 - voltage.min(0.0) / junction).sqrt());
+                let mut low: f64 = -3.0;
+                let mut high = 3.0;
+                // Independent bisection of KCL at the sampled trapezoidal companion.
+                for _ in 0..56 {
+                    let v = low.midpoint(high);
+                    let drawn = diode(v) + g * (v - voltage) - displacement;
+                    if drawn > (drive - v) / feed {
+                        high = v;
+                    } else {
+                        low = v;
+                    }
+                }
+                let next = low.midpoint(high);
+                displacement = g * (next - voltage) - displacement;
+                voltage = next;
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+                let sample = solver.sample_with_flow(false);
+                voltage_error =
+                    voltage_error.max((sample.voltage(point(stages)).unwrap() - voltage).abs());
+                let current = sample.currents[stages as usize + 1].unwrap();
+                current_error =
+                    current_error.max((current - (displacement + diode(voltage))).abs());
+            }
+            if integration == Integration::ExactRcRl {
+                assert!(
+                    voltage_error < 1e-11 && current_error < 1e-12,
+                    "{name}: {voltage_error} V, {current_error} A"
+                );
+            }
+            println!("{name} validation: max error {voltage_error:.3e} V, {current_error:.3e} A");
+            measure(&name, circuit.nodes.len(), setup, |solver| {
+                for _ in 0..steps {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                black_box(solver.sample_with_flow(false));
+                steps
+            });
+        }
+    }
+}
+
 fn analog_newton_workloads(configurable: bool) {
     use analog::{Integration, Part, Solver};
 
@@ -1871,6 +1975,10 @@ fn main() {
     }
     if std::env::args().any(|arg| arg == "--analog-diode-reduction") {
         analog_workloads(true);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-varactor") {
+        analog_varactor_workloads();
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-newton-reduction") {

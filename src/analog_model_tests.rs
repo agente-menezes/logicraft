@@ -1966,6 +1966,91 @@ fn hybrid_protection_fallback_updates_fuse_heat_only_once() {
 }
 
 #[test]
+fn hybrid_varactor_reduces_the_changing_capacitance_and_preserves_history() {
+    let frequency = 850_000.0;
+    let mut source = valued(Part::AcRail, &[INPUT], 1.2);
+    source.analog.set_frequency(frequency);
+    source.analog.set_extra(Part::AcRail, 0, -0.35);
+    let circuit = circuit(vec![
+        source,
+        valued(Part::Resistor, &[INPUT, OUTPUT], 150.0),
+        valued(Part::Varactor, &[OUTPUT, GND], 30.0),
+    ]);
+    for integration in [Integration::Trapezoidal, Integration::BackwardEuler] {
+        let settings = super::Settings {
+            integration,
+            step_ns: 5,
+        };
+        let mut numerical = Solver::new(&circuit, settings);
+        let mut reduced = Solver::experimental_diode_reduction(&circuit, settings);
+        assert!(reduced.diode_reduction.is_some());
+        let mut min_voltage = 0.0_f64;
+        let mut max_voltage = 0.0_f64;
+        let mut min_conductance = f64::INFINITY;
+        let mut max_conductance = 0.0_f64;
+        for index in 0..512 {
+            let expected = step(&mut numerical);
+            let actual = step(&mut reduced);
+            // The prepared conductance and the latest companion RHS remain
+            // available after acceptance. Check the reduction can certify them.
+            assert!(reduced.solve_reduced_diode(), "sample {index}");
+            let voltage = actual.voltage(OUTPUT).unwrap();
+            near(voltage, expected.voltage(OUTPUT).unwrap(), 3e-9);
+            near(
+                actual.currents[2].unwrap(),
+                expected.currents[2].unwrap(),
+                1e-10,
+            );
+            near(
+                actual.currents[2].unwrap(),
+                (actual.voltage(INPUT).unwrap() - voltage) / 150.0,
+                1e-13,
+            );
+            let conductance = reduced.branches[2].as_ref().unwrap().conductance;
+            min_conductance = min_conductance.min(conductance);
+            max_conductance = max_conductance.max(conductance);
+            min_voltage = min_voltage.min(voltage);
+            max_voltage = max_voltage.max(voltage);
+        }
+        assert!(min_voltage < -1.0 && max_voltage > 0.4);
+        assert!(min_conductance < 0.7 * max_conductance);
+        let mut rebuilt = reduced.after_switch(&circuit);
+        let old = step(&mut reduced);
+        let rebuilt = step(&mut rebuilt);
+        near(
+            rebuilt.voltage(OUTPUT).unwrap(),
+            old.voltage(OUTPUT).unwrap(),
+            1e-13,
+        );
+        near(
+            rebuilt.currents[2].unwrap(),
+            old.currents[2].unwrap(),
+            1e-13,
+        );
+    }
+}
+
+#[test]
+fn hybrid_varactor_falls_back_when_the_companion_dominates_the_open_port() {
+    let mut circuit = circuit(vec![
+        rail(INPUT, -2.0),
+        valued(Part::Resistor, &[INPUT, OUTPUT], 1e6),
+        valued(Part::Varactor, &[OUTPUT, GND], 1e6),
+    ]);
+    circuit.analog.as_mut().unwrap().step_ns = 1;
+    let mut numerical = solve(&circuit);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.diode_reduction.is_some());
+    for _ in 0..16 {
+        step(&mut numerical);
+        step(&mut hybrid);
+        assert_eq!(hybrid.solution, numerical.solution);
+        assert!(!hybrid.solve_reduced_diode());
+    }
+}
+
+#[test]
 fn hybrid_variable_resistors_follow_their_sampled_state_and_exact_rc_response() {
     let load = 100.0;
     for (kind, rating) in [(Part::Lamp, 5.0), (Part::Memristor, 10.0)] {

@@ -90,6 +90,32 @@ forward and reverse bias, capacitor history across switch events, and
 fallback when the open-port matrix is singular or there are multiple
 junctions.
 
+#### Varactor port reduction
+
+For a single varactor, Hybrid uses the same sampled capacitance and
+displacement-current history as the numerical solver. It eliminates the
+capacitor companion conductance from the scalar port equation before solving
+the junction current. The cached linear factorization then recovers the
+terminal voltages and currents. Hybrid checks the full circuit residual and
+the recovered port voltage. It uses full Newton if the open-port system is
+singular or the conductance update is ill-conditioned.
+
+Run `cargo bench --locked --bench execution -- --analog-varactor` for a
+30 pF varactor with a 150 Ω feed, an 850 kHz sine with DC bias, and a 5 ns
+step. An independent bracketed bisection of the sampled companion equation
+supplies the voltage and current reference. These are median step times on
+Apple silicon over nine runs.
+
+| Feed resistors | Full Newton (µs/step) | Hybrid (µs/step) | Speedup |
+| --- | ---: | ---: | ---: |
+| 1 | 0.739 | 0.238 | 3.1× |
+| 96 | 87.39 | 4.69 | 18.6× |
+| 384 | 1,946.08 | 46.25 | 42.1× |
+
+At 384 resistors, peak varactor-voltage error fell from 1.35 nV to 0.80 pV
+and current error fell from 27.8 pA to 1.71 fA. Setup took 0.15 ms and
+0.86 ms, respectively. These errors are against the same time discretization.
+
 #### Reduced Newton systems
 
 For several nonlinear ports, Hybrid factors the unchanged linear block once.
