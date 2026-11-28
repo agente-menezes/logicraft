@@ -183,38 +183,188 @@ struct RegionDevice {
 
 enum SwitchControl {
     Ground,
-    Source { index: usize, sign: f64 },
+    Source(ControlSource),
+    Divider(Divider),
 }
 
-impl SwitchControl {
-    fn new(pin: Option<usize>, branches: &[Option<Branch>]) -> Option<Self> {
-        let Some(pin) = pin else {
-            return Some(Self::Ground);
-        };
-        let node = Some(pin);
+#[derive(Clone, Copy)]
+struct ControlSource {
+    index: usize,
+    sign: f64,
+}
+
+impl ControlSource {
+    fn new(pin: usize, branches: &[Option<Branch>]) -> Option<Self> {
         branches.iter().enumerate().find_map(|(index, source)| {
-            let source = source.as_ref()?;
-            if !source.kind.is_voltage_source() || source.kind == Part::Battery {
-                return None;
-            }
-            source.source?;
-            let sign = if source.terminals == [node, None] {
-                1.0
-            } else if source.terminals == [None, node] {
-                -1.0
-            } else {
-                return None;
-            };
-            Some(Self::Source { index, sign })
+            let (node, source) = Self::boundary(index, source.as_ref()?)?;
+            (node == pin).then_some(source)
         })
     }
 
-    fn sample(&self, branches: &[Option<Branch>], time: f64) -> f64 {
-        match *self {
-            Self::Ground => 0.0,
-            Self::Source { index, sign } => {
-                sign * branches[index].as_ref().unwrap().source_voltage(time)
+    fn boundary(index: usize, source: &Branch) -> Option<(usize, Self)> {
+        if !source.kind.is_voltage_source() || source.kind == Part::Battery {
+            return None;
+        }
+        source.source?;
+        let (node, sign) = match source.terminals {
+            [Some(node), None] => (node, 1.0),
+            [None, Some(node)] => (node, -1.0),
+            _ => return None,
+        };
+        Some((node, Self { index, sign }))
+    }
+
+    fn voltage(self, branches: &[Option<Branch>], time: f64) -> f64 {
+        self.sign * branches[self.index].as_ref().unwrap().source_voltage(time)
+    }
+}
+
+struct Divider {
+    inputs: Vec<(ControlSource, f64)>,
+    error_gain: f64,
+}
+
+impl Divider {
+    fn new(matrix: &Matrix, branches: &[Option<Branch>], pin: usize) -> Option<Self> {
+        let size = matrix.size;
+        let mut sources = vec![None; size];
+        let mut blocked = vec![false; size];
+        for (index, branch) in branches.iter().enumerate() {
+            let Some(branch) = branch else { continue };
+            if let Some((node, source)) = ControlSource::boundary(index, branch) {
+                sources[node].get_or_insert(source);
             }
+            match branch.kind {
+                Part::Resistor
+                | Part::Potentiometer
+                | Part::Photoresistor
+                | Part::Thermistor
+                | Part::Probe
+                | Part::DifferentialProbe
+                | Part::AnalogOutput
+                | Part::Ground => continue,
+                _ => {}
+            }
+            let controls = match branch.kind {
+                Part::AnalogSwitch => [None, None],
+                Part::AnalogSwitchSpdt => [branch.controls[0], None],
+                _ => branch.controls,
+            };
+            for node in branch
+                .terminals
+                .into_iter()
+                .chain(controls)
+                .chain([branch.source, branch.op_amp_drive, branch.sense_source])
+                .chain(
+                    [branch.secondary, branch.internal]
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|(pins, _)| pins),
+                )
+                .flatten()
+            {
+                blocked[node] = true;
+            }
+        }
+        // Walk the passive divider, stopping at independently imposed voltages.
+        // Only the unclamped nodes must be isolated from storage and switch stamps.
+        let mut included = vec![false; size];
+        let mut nodes = vec![pin];
+        included[pin] = true;
+        let mut row = 0;
+        while row < nodes.len() {
+            let node = nodes[row];
+            if blocked[node] {
+                return None;
+            }
+            for (other, &value) in matrix.cells[node * size..(node + 1) * size]
+                .iter()
+                .enumerate()
+            {
+                if value == 0.0 || other == node {
+                    continue;
+                }
+                if value > 0.0 || value != matrix.cells[other * size + node] {
+                    return None;
+                }
+                if !included[other] && sources[other].is_none() {
+                    included[other] = true;
+                    nodes.push(other);
+                }
+            }
+            row += 1;
+        }
+        let mut internal = Matrix::zero(nodes.len());
+        for (row, &node) in nodes.iter().enumerate() {
+            for (column, &other) in nodes.iter().enumerate() {
+                internal.add(Some(row), Some(column), matrix.cells[node * size + other]);
+            }
+        }
+        // The passive nodal matrix is symmetric. One checked solve gives
+        // the transfer from every boundary voltage by reciprocity.
+        let mut rhs = vec![0.0; nodes.len()];
+        let mut response = rhs.clone();
+        let mut residual = rhs.clone();
+        rhs[0] = 1.0;
+        let mut factor = internal.factor()?;
+        if !factor.solve_checked(&internal, &rhs, &mut response, &mut residual)
+            || response.iter().any(|&value| value < 0.0)
+        {
+            return None;
+        }
+        let mut weights = vec![0.0; size];
+        let mut amplification = 0.0;
+        for (&node, &resistance) in nodes.iter().zip(&response) {
+            amplification = matrix.cells[node * size + node].mul_add(resistance, amplification);
+            for (column, weight) in weights.iter_mut().enumerate() {
+                if sources[column].is_some() {
+                    *weight = (-matrix.cells[node * size + column]).mul_add(resistance, *weight);
+                }
+            }
+        }
+        let total = weights.iter().sum::<f64>();
+        let error_gain = 128.0 * f64::EPSILON * amplification;
+        if !(0.0..=1e-7).contains(&error_gain) || !(0.0..=1.0 + error_gain).contains(&total) {
+            return None;
+        }
+        let inputs = sources
+            .into_iter()
+            .zip(weights)
+            .filter_map(|(source, weight)| source.zip((weight != 0.0).then_some(weight)))
+            .collect();
+        Some(Self { inputs, error_gain })
+    }
+
+    fn voltage(&self, branches: &[Option<Branch>], time: f64, threshold: f64) -> Option<f64> {
+        let mut voltage = 0.0;
+        let mut scale = threshold.abs().max(1.0);
+        for &(source, weight) in &self.inputs {
+            let value = source.voltage(branches, time);
+            scale = scale.max(value.abs());
+            voltage = weight.mul_add(value, voltage);
+        }
+        (voltage.is_finite() && (voltage - threshold).abs() > self.error_gain * scale)
+            .then_some(voltage)
+    }
+}
+
+impl SwitchControl {
+    fn new(pin: Option<usize>, branches: &[Option<Branch>], matrix: &Matrix) -> Option<Self> {
+        let Some(pin) = pin else {
+            return Some(Self::Ground);
+        };
+        if let Some(source) = ControlSource::new(pin, branches) {
+            Some(Self::Source(source))
+        } else {
+            Divider::new(matrix, branches, pin).map(Self::Divider)
+        }
+    }
+
+    fn sample(&self, branches: &[Option<Branch>], time: f64, threshold: f64) -> Option<f64> {
+        match self {
+            Self::Ground => Some(0.0),
+            Self::Source(source) => Some(source.voltage(branches, time)),
+            Self::Divider(divider) => divider.voltage(branches, time, threshold),
         }
     }
 }
@@ -234,9 +384,11 @@ impl SwitchedPlan {
             .map(|index| {
                 let branch = branches[index].as_ref()?;
                 let control = match branch.kind {
-                    Part::AnalogSwitch => Some(SwitchControl::new(branch.controls[0], branches)?),
+                    Part::AnalogSwitch => {
+                        Some(SwitchControl::new(branch.controls[0], branches, matrix)?)
+                    }
                     Part::AnalogSwitchSpdt => {
-                        Some(SwitchControl::new(branch.controls[1], branches)?)
+                        Some(SwitchControl::new(branch.controls[1], branches, matrix)?)
                     }
                     _ => None,
                 };
@@ -262,11 +414,16 @@ impl SwitchedPlan {
         settings: Settings,
     ) -> Option<f64> {
         let mut pattern = 0;
+        let mut resolved = true;
         for (slot, device) in self.devices.iter().enumerate() {
             let region = if let Some(control) = &device.control {
-                let voltage = control.sample(branches, time);
                 let branch = branches[device.index].as_ref().unwrap();
-                u64::from(branch.switch_selected(voltage))
+                if let Some(voltage) = control.sample(branches, time, branch.extra[1]) {
+                    u64::from(branch.switch_selected(voltage))
+                } else {
+                    resolved = false;
+                    0
+                }
             } else {
                 let branch = branches[device.index].as_mut().unwrap();
                 branch.prepare_model(settings);
@@ -277,6 +434,16 @@ impl SwitchedPlan {
                 }
             };
             pattern |= u128::from(region) << (2 * slot);
+        }
+        if !resolved {
+            if let Some(plan) = self
+                .regions
+                .front_mut()
+                .and_then(|region| region.plan.as_mut())
+            {
+                plan.restart();
+            }
+            return None;
         }
         if self
             .regions

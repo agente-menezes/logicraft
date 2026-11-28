@@ -1429,9 +1429,22 @@ fn analog_relay_workloads() {
     }
 }
 
-fn analog_protection_workloads(controlled: bool) {
+#[derive(Clone, Copy)]
+enum Protection {
+    SparkGap,
+    DirectSwitch,
+    DividerSwitch,
+}
+
+fn analog_protection_workloads(protection: Protection) {
     use analog::{Integration, Part, Solver};
 
+    let controlled = !matches!(protection, Protection::SparkGap);
+    let family = match protection {
+        Protection::SparkGap => "spark-gap",
+        Protection::DirectSwitch => "controlled-switch",
+        Protection::DividerSwitch => "divider-switch",
+    };
     print_columns();
     for stages in [1, 96, 384] {
         let mut circuit = Circuit::analog_circuit();
@@ -1448,11 +1461,14 @@ fn analog_protection_workloads(controlled: bool) {
         }
         let frequency = 19_000.0;
         let switch = if controlled {
-            let mut gate = Node::new(
-                Kind::Analog(Part::SquareRail),
-                Point(stages * 80 + 40, 40),
-                "",
-            );
+            let control = Point(stages * 80 + 40, 40);
+            let derived = matches!(protection, Protection::DividerSwitch);
+            let gate_point = if derived {
+                control.add(Point(0, 80))
+            } else {
+                control
+            };
+            let mut gate = Node::new(Kind::Analog(Part::SquareRail), gate_point, "");
             gate.analog.set_frequency(frequency);
             gate.analog.set_value(Part::SquareRail, 2.5);
             gate.analog.set_extra(Part::SquareRail, 0, 2.5);
@@ -1461,6 +1477,22 @@ fn analog_protection_workloads(controlled: bool) {
             switch.analog.set_value(Part::AnalogSwitch, 100.0);
             switch.analog.set_extra(Part::AnalogSwitch, 0, 1e9);
             switch.analog.set_extra(Part::AnalogSwitch, 3, 0.0);
+            if derived {
+                let resistor = |offset| {
+                    let mut resistor = Node::new(Kind::Analog(Part::Resistor), control, "");
+                    resistor
+                        .analog
+                        .set_geometry(Part::Resistor, &[Point(0, 0), offset]);
+                    resistor.analog.set_value(Part::Resistor, 1000.0);
+                    resistor
+                };
+                circuit.nodes.extend([
+                    resistor(Point(0, 80)),
+                    resistor(Point(80, 0)),
+                    Node::new(Kind::Analog(Part::Ground), control.add(Point(80, 0)), ""),
+                ]);
+                switch.analog.set_extra(Part::AnalogSwitch, 1, 1.25);
+            }
             switch
         } else {
             let mut gap = make(Part::SparkGap, stages);
@@ -1483,11 +1515,6 @@ fn analog_protection_workloads(controlled: bool) {
             let mut settings = circuit.analog.unwrap();
             settings.integration = integration;
             let setup = || Solver::new(black_box(&circuit), settings);
-            let family = if controlled {
-                "controlled-switch"
-            } else {
-                "spark-gap"
-            };
             let name = format!("{family}-{stages}-{suffix}");
             let mut solver = setup();
             let mut voltage_error = 0.0_f64;
@@ -2087,11 +2114,15 @@ fn main() {
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-protection") {
-        analog_protection_workloads(false);
+        analog_protection_workloads(Protection::SparkGap);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-controlled-switch") {
-        analog_protection_workloads(true);
+        analog_protection_workloads(Protection::DirectSwitch);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--analog-divider-switch") {
+        analog_protection_workloads(Protection::DividerSwitch);
         return;
     }
     if std::env::args().any(|arg| arg == "--analog-relay") {

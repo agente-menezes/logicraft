@@ -493,11 +493,17 @@ Solver setup took 0.18 ms for trapezoidal and 0.19 ms for Hybrid.
 
 Hybrid caches the contact regions of voltage-controlled SPST and SPDT
 switches when the control is grounded or driven directly by an independent
-ideal voltage source. It samples the control at the beginning of each
-timestep, holds the selected contact resistances for the interval, and
-integrates compatible storage analytically. Reported currents and SPDT
-position use the same contacts, including on a step whose endpoint control
-has already changed. Circuit-derived controls and rejected analytical
+ideal voltage source. Passive resistive control networks also qualify when
+their unclamped nodes are isolated from storage and switched loads. Hybrid
+uses one checked solve to find the control voltage's weight for each source.
+The divider can share ideal rails with the rest of the circuit.
+
+Hybrid samples the control at the beginning of each timestep, holds the
+selected contact resistances for the interval, and integrates compatible
+storage analytically. Reported currents and SPDT position use the same
+contacts, including on a step whose endpoint control has already changed.
+Controls close enough to their threshold for divider rounding to matter,
+controls coupled to storage or switched loads, and rejected analytical
 steps use the numerical solver.
 
 Run `cargo bench --locked --bench execution -- --analog-controlled-switch`
@@ -516,6 +522,14 @@ At 384 feed resistors, peak voltage error fell from 1.84 V with trapezoidal
 integration to 2.28 pV with Hybrid. Peak switch-current error fell from
 6.98 mA to 0.60 fA. The reference holds contacts for each 5 µs step, so
 these errors measure integration within a contact region.
+
+Run `cargo bench --locked --bench execution -- --analog-divider-switch`
+for the same switch driven through two 1 kΩ divider resistors. At 384 feed
+resistors, median Hybrid step time fell from 15.32 µs with reduced Newton
+to 5.21 µs with analytical stepping. Full trapezoidal Newton took 930 µs.
+Peak errors against the closed-form recurrence fell from 1.84 V and 6.98 mA
+to 2.28 pV and 0.60 fA. The divider tests also cover two sources and
+resumption after a numerical step at the switch threshold.
 
 #### Relays
 

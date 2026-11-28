@@ -2037,7 +2037,7 @@ fn hybrid_voltage_controlled_switches_integrate_sampled_contacts_and_report_pin_
 }
 
 #[test]
-fn hybrid_voltage_controlled_switch_uses_numerical_solver_for_derived_control() {
+fn hybrid_voltage_controlled_switch_uses_numerical_solver_for_dynamic_control() {
     let control = Point(220, 0);
     let mut circuit = circuit(vec![
         rail(INPUT, 5.0),
@@ -2045,6 +2045,7 @@ fn hybrid_voltage_controlled_switch_uses_numerical_solver_for_derived_control() 
         valued(Part::Resistor, &[control, GND], 200.0),
         valued(Part::AnalogSwitch, &[INPUT, OUTPUT, control], 100.0),
         valued(Part::Capacitor, &[OUTPUT, GND], 0.01),
+        valued(Part::Capacitor, &[control, GND], 0.02),
     ]);
     let mut numerical = solve(&circuit);
     circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
@@ -2055,6 +2056,71 @@ fn hybrid_voltage_controlled_switch_uses_numerical_solver_for_derived_control() 
         step(&mut hybrid);
         assert_eq!(hybrid.solution, numerical.solution);
     }
+}
+
+#[test]
+fn hybrid_divider_control_resumes_after_a_threshold_ambiguous_sample() {
+    let gate = Point(220, 0);
+    let bias = Point(320, 0);
+    let middle = Point(420, 0);
+    let control = Point(520, 0);
+    let frequency = 19_000.0;
+    let mut clock = valued(Part::SquareRail, &[gate], 2.5);
+    clock.analog.set_frequency(frequency);
+    clock.analog.set_extra(Part::SquareRail, 0, 2.5);
+    let mut switch = valued(Part::AnalogSwitch, &[INPUT, OUTPUT, control], 100.0);
+    switch.analog.set_extra(Part::AnalogSwitch, 1, -0.6);
+    let mut circuit = circuit(vec![
+        clock,
+        rail(bias, -3.0),
+        rail(INPUT, 5.0),
+        valued(Part::Resistor, &[gate, middle], 100.0),
+        valued(Part::Resistor, &[bias, middle], 100.0),
+        valued(Part::Resistor, &[middle, control], 100.0),
+        valued(Part::Resistor, &[control, GND], 100.0),
+        switch,
+        valued(Part::Capacitor, &[OUTPUT, GND], 0.05),
+    ]);
+    let mut numerical = solve(&circuit);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut hybrid = solve(&circuit);
+    assert!(hybrid.exact_switched.is_some() && hybrid.newton_reduction_pending);
+    let dt = hybrid.settings.step();
+    let on = 0.01;
+    let bleed = 1e-10;
+    let equilibrium = 5.0 * on / (on + bleed);
+    let decay = (-dt * (on + bleed) / 50e-9).exp();
+    let mut previous = 0.0;
+    let mut fallback = false;
+    let mut resumed = false;
+    for _ in 0..64 {
+        if (frequency * hybrid.time).rem_euclid(1.0) <= 0.5 {
+            let actual = step(&mut hybrid);
+            near(
+                actual.voltage(OUTPUT).unwrap(),
+                equilibrium + (previous - equilibrium) * decay,
+                3e-12,
+            );
+            previous = actual.voltage(OUTPUT).unwrap();
+            resumed |= fallback;
+        } else {
+            numerical.branches.clone_from(&hybrid.branches);
+            numerical.solution.clone_from(&hybrid.solution);
+            numerical.time = hybrid.time;
+            let expected = step(&mut numerical);
+            let actual = step(&mut hybrid);
+            assert!(!hybrid.newton_reduction_pending);
+            near(
+                actual.voltage(OUTPUT).unwrap(),
+                expected.voltage(OUTPUT).unwrap(),
+                1e-12,
+            );
+            near(actual.voltage(control).unwrap(), -0.6, 1e-13);
+            previous = actual.voltage(OUTPUT).unwrap();
+            fallback = true;
+        }
+    }
+    assert!(fallback && resumed);
 }
 
 #[test]
