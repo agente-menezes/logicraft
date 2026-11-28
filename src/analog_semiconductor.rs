@@ -616,7 +616,7 @@ impl JunctionBias {
             current,
             slope,
             ..
-        } = solve_series(terminal_voltage, resistance, |voltage| {
+        } = solve_series(terminal_voltage, resistance, terminal_voltage, |voltage| {
             let (current, slope) = law(voltage);
             (current, slope, ())
         });
@@ -866,6 +866,7 @@ struct SeriesPoint<T> {
 fn solve_series<T>(
     voltage: f64,
     resistance: f64,
+    bound: f64,
     law: impl Fn(f64) -> (f64, f64, T),
 ) -> SeriesPoint<T> {
     let evaluate = |voltage| {
@@ -880,9 +881,9 @@ fn solve_series<T>(
     if resistance == 0.0 || voltage == 0.0 {
         return evaluate(voltage);
     }
-    let mut low = voltage.min(0.0);
-    let mut high = voltage.max(0.0);
-    let mut point = evaluate(voltage.clamp(-1.0, 1.0));
+    let mut low = bound.min(0.0);
+    let mut high = bound.max(0.0);
+    let mut point = evaluate(bound.clamp(-1.0, 1.0));
     // The residual is a voltage drop. A one-volt floor can hide the entire
     // drop in a low-bias circuit with appreciable series resistance.
     let tolerance = 8.0 * f64::EPSILON * voltage.abs();
@@ -1051,41 +1052,69 @@ impl Bjt {
 }
 
 impl Mosfet {
-    fn channel(&self, gate: f64, drain: f64) -> (f64, f64, f64) {
-        if gate <= 0.0 {
-            return (drain * CHANNEL_LEAKAGE, 0.0, CHANNEL_LEAKAGE);
-        }
-        let denominator = self.compression.mul_add(gate, 1.0);
-        let saturation = gate / denominator;
+    fn triode(&self, gate: f64, drain: f64, denominator: f64) -> (f64, f64, f64) {
         let modulation = self.modulation.mul_add(drain, 1.0);
         let coefficient = self.coefficient;
-        if drain < saturation {
-            let intrinsic = coefficient * drain * (gate - 0.5 * drain * denominator);
-            let gate_slope = coefficient * drain * (1.0 - 0.5 * drain * self.compression);
-            let drain_slope = coefficient * (gate - drain * denominator);
-            (
-                intrinsic * modulation,
-                gate_slope * modulation,
-                drain_slope * modulation + intrinsic * self.modulation,
-            )
+        let intrinsic = coefficient * drain * (gate - 0.5 * drain * denominator);
+        let gate_slope = coefficient * drain * (1.0 - 0.5 * drain * self.compression);
+        let drain_slope = coefficient * (gate - drain * denominator);
+        (
+            intrinsic * modulation,
+            gate_slope * modulation,
+            drain_slope * modulation + intrinsic * self.modulation,
+        )
+    }
+
+    fn saturation(&self, gate: f64, drain: f64, denominator: f64, knee: f64) -> (f64, f64, f64) {
+        let modulation = self.modulation.mul_add(drain, 1.0);
+        let coefficient = self.coefficient;
+        let intrinsic = 0.5 * coefficient * gate * knee;
+        let saturation_slope = denominator.recip().powi(2);
+        let gate_slope = 0.5 * coefficient * (knee + gate * saturation_slope);
+        let channel = intrinsic * self.modulation;
+        let floor = (CHANNEL_LEAKAGE - channel).max(0.0);
+        let floor_derivative = if floor > 0.0 {
+            -gate_slope * self.modulation
         } else {
-            let intrinsic = 0.5 * coefficient * gate * saturation;
-            let saturation_slope = denominator.recip().powi(2);
-            let gate_slope = 0.5 * coefficient * (saturation + gate * saturation_slope);
-            let channel = intrinsic * self.modulation;
-            let floor = (CHANNEL_LEAKAGE - channel).max(0.0);
-            let floor_derivative = if floor > 0.0 {
-                -gate_slope * self.modulation
-            } else {
-                0.0
-            };
-            (
-                intrinsic * modulation + (drain - saturation) * floor,
-                gate_slope * modulation + (drain - saturation) * floor_derivative
-                    - saturation_slope * floor,
-                channel + floor,
-            )
+            0.0
+        };
+        (
+            intrinsic * modulation + (drain - knee) * floor,
+            gate_slope * modulation + (drain - knee) * floor_derivative - saturation_slope * floor,
+            channel + floor,
+        )
+    }
+
+    fn channel(&self, gate: f64, drain: f64) -> (f64, f64, f64) {
+        let resistance = self.drain_resistance;
+        if gate <= 0.0 {
+            let conductance = CHANNEL_LEAKAGE / resistance.mul_add(CHANNEL_LEAKAGE, 1.0);
+            return (conductance * drain, 0.0, conductance);
         }
+        let denominator = self.compression.mul_add(gate, 1.0);
+        let knee = gate / denominator;
+        if drain >= knee {
+            // The terminal voltage must supply the resistive drop at the knee.
+            let (knee_current, _, slope) = self.saturation(gate, knee, denominator, knee);
+            let headroom = (-resistance).mul_add(knee_current, drain - knee);
+            if headroom >= 0.0 {
+                let divisor = resistance.mul_add(slope, 1.0);
+                let voltage = if resistance == 0.0 {
+                    drain
+                } else {
+                    knee + headroom / divisor
+                };
+                let (current, gm, gd) = self.saturation(gate, voltage, denominator, knee);
+                return (current, gm / divisor, gd / divisor);
+            }
+        }
+        // Monotonicity bounds the remaining root by both the knee and the drain voltage.
+        let point = solve_series(drain, resistance, drain.min(knee), |voltage| {
+            let (current, gm, gd) = self.triode(gate, voltage, denominator);
+            (current, gd, gm)
+        });
+        let divisor = resistance.mul_add(point.slope, 1.0);
+        (point.current, point.detail / divisor, point.slope / divisor)
     }
 
     fn body_pins(&self) -> [usize; 2] {
@@ -1124,18 +1153,9 @@ impl Mosfet {
         };
         let gate = p * (voltages[0] - voltages[source]) - self.threshold;
         let drain_voltage = p * (voltages[drain] - voltages[source]);
-        let SeriesPoint {
-            current,
-            slope: gd,
-            detail: gm,
-            ..
-        } = solve_series(drain_voltage, self.drain_resistance, |voltage| {
-            let (current, gm, gd) = self.channel(gate, voltage);
-            (current, gd, gm)
-        });
-        let divisor = self.drain_resistance.mul_add(gd, 1.0);
-        let mut jacobian = [gm / divisor, 0.0, 0.0];
-        jacobian[drain] = gd / divisor;
+        let (current, gm, gd) = self.channel(gate, drain_voltage);
+        let mut jacobian = [gm, 0.0, 0.0];
+        jacobian[drain] = gd;
         jacobian[source] = -jacobian[0] - jacobian[drain];
         let mut eval = Evaluation::default();
         eval.transfer(drain, source, p * current, jacobian);
@@ -1326,9 +1346,62 @@ mod tests {
     }
 
     #[test]
+    fn mosfet_channel_load_line_matches_bisection_across_the_resistive_knee() {
+        use Parameter::*;
+        for resistance in [0.0173, 100.0, 1e6] {
+            let mut settings = Settings::from_preset(Family::Mosfet, Preset::Irlz44n).unwrap();
+            settings.set_value(DrainResistance, resistance).unwrap();
+            let Device::Mosfet(mosfet) = Model::new(&settings).inner else {
+                unreachable!();
+            };
+            let resistance = mosfet.drain_resistance;
+            let leakage = CHANNEL_LEAKAGE / (1.0 + resistance * CHANNEL_LEAKAGE);
+            assert_eq!(mosfet.channel(0.0, 5.0), (5.0 * leakage, 0.0, leakage));
+
+            let gate = 2.0;
+            let denominator = mosfet.compression.mul_add(gate, 1.0);
+            let knee = gate / denominator;
+            let intrinsic = |drain| {
+                if drain < knee {
+                    mosfet.triode(gate, drain, denominator)
+                } else {
+                    mosfet.saturation(gate, drain, denominator, knee)
+                }
+            };
+            let terminal_knee = resistance.mul_add(intrinsic(knee).0, knee);
+            for drain in [
+                knee,
+                terminal_knee * 0.999,
+                terminal_knee * 1.001,
+                terminal_knee * 2.0,
+            ] {
+                let (mut low, mut high) = (0.0_f64, drain);
+                for _ in 0..100 {
+                    let trial = low.midpoint(high);
+                    if resistance.mul_add(intrinsic(trial).0, trial) < drain {
+                        low = trial;
+                    } else {
+                        high = trial;
+                    }
+                }
+                let (expected, gm, gd) = intrinsic(low.midpoint(high));
+                let divisor = resistance.mul_add(gd, 1.0);
+                let (actual, actual_gm, actual_gd) = mosfet.channel(gate, drain);
+                for (actual, expected) in [
+                    (actual, expected),
+                    (actual_gm, gm / divisor),
+                    (actual_gd, gd / divisor),
+                ] {
+                    assert!((actual - expected).abs() <= 2e-12 * expected.abs().max(1e-12));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn series_resistance_resolves_voltage_drops_at_tiny_bias() {
         for voltage in [-1e-300_f64, 1e-300] {
-            let point = solve_series(voltage, 1e6, |inner| (0.01 * inner, 0.01, ()));
+            let point = solve_series(voltage, 1e6, voltage, |inner| (0.01 * inner, 0.01, ()));
             let expected = voltage / 10_001.0;
             assert!((point.voltage / expected - 1.0).abs() < 4e-15);
             assert_eq!(point.current, 0.01 * point.voltage);

@@ -943,6 +943,17 @@ capacitance of 0 F, on-state capacitance of 1 nF, and gate bias of
 1e-20 V, the previous calculation rounded the charge to zero. The
 reference and the revised calculation give 2.4814e-32 C.
 
+The MOSFET channel solves its affine cutoff and saturation equations
+directly, including the internal drain resistance. The terminal
+saturation knee includes the resistor drop at the intrinsic knee. Below
+that value the solver brackets the nonlinear triode equation at the
+intrinsic knee. Against `cc2af73` on Apple silicon, IRLZ44N channel-only
+DC evaluations near 5 V drain bias fell from about 241 to 15 ns in
+cutoff and from 32 to 22 ns in saturation. The triode case near 0.1 V
+drain bias rose from 56 to 60 ns. Current checksums matched in all
+three cases. Tests compare current and both derivatives with independent
+bisection on either side of the resistive knee.
+
 Run `cargo bench --locked --bench execution -- --analog-semiconductor`
 for an RC ladder with all three configurable families and terminal charge
 enabled. On the 384-stage fixture, the median step time on Apple silicon
