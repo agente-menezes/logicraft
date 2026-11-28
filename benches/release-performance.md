@@ -6,6 +6,19 @@ The current baseline is the `release` branch at `482bca089a7e`
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
 
+## Digital trace snapshot packing
+
+Published digital traces store samples in one contiguous buffer. The
+standalone benchmark compared Alpha 2's per-row cloning with contiguous
+packing. Eight alternating pairs packed the same rows and checked that the
+resulting samples matched. The fixture measures sample copying and allocation
+at publication.
+
+| Capture shape | Release | Contiguous | Time change |
+| --- | ---: | ---: | ---: |
+| 96 rows × 8 channels | 2.003 µs | 0.449 µs | −77.6% |
+| 2,048 rows × 16 channels | 75.004 µs | 14.186 µs | −81.1% |
+
 ## Fourth profile-guided checkpoint
 
 The five-milestone checkpoint is `e81d3ff7e12e`. The optimized revision is

@@ -331,10 +331,9 @@ mod tests {
     fn digital(first: u64, levels: &[u8]) -> Arc<SimulationFrame> {
         let mut frame = SimulationFrame::default();
         frame.updates = first + levels.len() as u64 - 1;
-        frame.trace = levels
-            .iter()
-            .map(|&level| vec![Signal::Bits(level.into(), 1)])
-            .collect();
+        for &level in levels {
+            frame.trace.push(&[Signal::Bits(level.into(), 1)]);
+        }
         frame.trace_times = (first..=frame.updates)
             .map(|row| row as f64 * 0.001)
             .collect();

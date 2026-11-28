@@ -1218,7 +1218,9 @@ mod tests {
     fn capture(updates: u64, rows: Vec<Vec<Signal>>) -> Arc<SimulationFrame> {
         let mut frame = SimulationFrame::default();
         frame.updates = updates;
-        frame.trace = rows.into();
+        for row in rows {
+            frame.trace.push(&row);
+        }
         Arc::new(frame)
     }
 

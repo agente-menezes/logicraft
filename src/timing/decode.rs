@@ -186,7 +186,7 @@ fn uart(frame: &SimulationFrame, config: Decoder) -> Vec<Event> {
                 .partition_point(|time| *time <= start + offset * period)
                 .saturating_sub(1)
         };
-        if start + 9.5 * period > *times.back().unwrap() {
+        if start + 9.5 * period > *times.last().unwrap() {
             break;
         }
         let mut byte = 0u8;
@@ -453,12 +453,12 @@ mod tests {
     use crate::circuit::Signal;
 
     fn push(frame: &mut SimulationFrame, time: f64, bits: &[bool]) {
-        frame.trace_times.push_back(time);
-        frame.trace.push_back(
-            bits.iter()
-                .map(|&high| Signal::Bits(u64::from(high), 1))
-                .collect(),
-        );
+        frame.trace_times.push(time);
+        let row: Vec<_> = bits
+            .iter()
+            .map(|&high| Signal::Bits(u64::from(high), 1))
+            .collect();
+        frame.trace.push(&row);
     }
 
     #[test]

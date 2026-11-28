@@ -55,13 +55,16 @@ impl TraceChannel {
     }
 }
 
+mod trace_rows;
+pub use trace_rows::TraceRows;
+
 #[derive(Clone, Default)]
 pub struct SimulationFrame {
     pub analog: Option<Arc<analog::Sample>>,
     pub signals: SignalView,
-    pub trace: VecDeque<Vec<Signal>>,
+    pub trace: TraceRows,
     pub trace_channels: Arc<Vec<TraceChannel>>,
-    pub trace_times: VecDeque<f64>,
+    pub trace_times: Vec<f64>,
     pub trace_capacity: usize,
     pub instructions: Option<VecDeque<Instruction>>,
     pub updates: u64,
@@ -84,9 +87,7 @@ impl SimulationFrame {
             if column < preview.trace_channels.len() {
                 Arc::make_mut(&mut preview.trace_channels).remove(column);
             }
-            for row in &mut preview.trace {
-                row.remove(column);
-            }
+            preview.trace.remove_column(column);
         }
         preview
     }
@@ -956,11 +957,11 @@ impl Engine {
 
     fn frame(&self) -> SimulationFrame {
         let (trace_times, trace) = if self.capture_trace {
-            let mut times = VecDeque::with_capacity(self.trace.len());
-            let mut rows = VecDeque::with_capacity(self.trace.len());
+            let mut times = Vec::with_capacity(self.trace.len());
+            let mut rows = TraceRows::with_capacity(self.trace.len(), self.timing.len());
             for sample in &self.trace {
-                times.push_back(sample.time);
-                rows.push_back(sample.values.clone());
+                times.push(sample.time);
+                rows.push(&sample.values);
             }
             (times, rows)
         } else {
@@ -1159,7 +1160,7 @@ mod tests {
         assert_eq!(shortened.trace.len(), HISTORY_LENGTH);
         assert_eq!(shortened.trace_times.len(), HISTORY_LENGTH);
         assert_eq!(shortened.trace.back(), full.trace.back());
-        assert_eq!(shortened.trace_times.back(), full.trace_times.back());
+        assert_eq!(shortened.trace_times.last(), full.trace_times.last());
     }
 
     #[test]
@@ -1507,7 +1508,7 @@ mod tests {
                 &frame.trace.back().unwrap()[2..],
                 &[Signal::Bits(0, 1), Signal::Bits(0, 1)]
             );
-            assert_eq!(frame.trace_times.back(), Some(&0.001));
+            assert_eq!(frame.trace_times.last(), Some(&0.001));
             let mut edited = circuit.clone();
             edited.nodes.remove(0);
             runtime.send(Command::Replace {
@@ -1561,13 +1562,13 @@ mod tests {
                 frame.signals.read_node(index + 1, node),
             );
         }
-        assert_eq!(preview.trace[0].as_slice(), &frame.trace[0][1..]);
+        assert_eq!(&preview.trace[0], &frame.trace[0][1..]);
         let powered_wire = circuit.wires[0].0;
         assert_eq!(preview.signals.at(powered_wire), Signal::Bits(1, 1));
 
         remaining.nodes.remove(0);
         let preview = preview.without_node(0, remaining.nodes.len() + 1, Some(0));
-        assert_eq!(preview.trace[0].as_slice(), &frame.trace[0][2..]);
+        assert_eq!(&preview.trace[0], &frame.trace[0][2..]);
         assert_eq!(
             preview.signals.read_node(2, &remaining.nodes[2]),
             Signal::Bits(1, 1),

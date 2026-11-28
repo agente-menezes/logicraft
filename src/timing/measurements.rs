@@ -151,8 +151,8 @@ mod tests {
             (0.6, 0),
             (0.9, 1),
         ] {
-            frame.trace_times.push_back(time);
-            frame.trace.push_back(vec![Signal::Bits(bit, 1)]);
+            frame.trace_times.push(time);
+            frame.trace.push(&[Signal::Bits(bit, 1)]);
         }
         let summary = measure(&frame, 0..frame.trace.len(), 0).unwrap();
         assert!((summary.frequency.unwrap() - 2.5).abs() < 1e-9);
