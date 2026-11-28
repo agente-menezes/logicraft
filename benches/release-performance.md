@@ -6,6 +6,16 @@ The current baseline is the `release` branch at `482bca089a7e`
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
 
+## Runtime scope lookup follow-up
+
+RAM patches and CPU trace commands use the simulator's stored scope offsets
+in `339a1d3438ad`. The indexed lookup rejects a node that belongs to a
+different instance. A separate four-round probe patched one word in a RAM
+bank after 8,192 annotations and checked the live value after each patch.
+The median was 9.22 µs on Alpha 2, 6.97 µs on `593b169`, and 29.80 ns with
+indexed lookup. The probe times the command and value check after circuit
+setup.
+
 ## Seventh profile-guided checkpoint
 
 A macOS stack sample at 1 ms intervals on `571ad2e` showed canvas rebuild
