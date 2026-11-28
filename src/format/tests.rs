@@ -366,18 +366,24 @@ fn a_definition_that_contains_itself_is_reported_on_the_component() {
 #[test]
 fn external_files_resolve_relative_to_the_referring_file_and_detect_cycles() {
     let folder = tempfile::tempdir().unwrap();
-    let parts = folder.path().join("parts");
+    let directory = folder.path().canonicalize().unwrap();
+    let parts = directory.join("parts");
     std::fs::create_dir(&parts).unwrap();
     let leaf = parts.join("Leaf.logicraft");
     inverter("Y").save(&leaf).unwrap();
     let mut top = Circuit::default();
+    let mut card = Node::new(Kind::SdCard, Point(0, 120), "Storage");
+    card.sd_card.image = directory.join("storage.img").to_string_lossy().into_owned();
+    top.nodes.push(card);
     top.nodes.push(subcircuit::component(
         crate::import::module(&leaf).unwrap(),
         Point(0, 0),
     ));
-    let top_path = folder.path().join("Top.logicraft");
+    let top_path = directory.join("Top.logicraft");
+    assert!(top.save(&leaf).unwrap_err().contains("reference itself"));
     top.save(&top_path).unwrap();
     let text = std::fs::read_to_string(&top_path).unwrap();
+    assert!(text.contains(r#""sdImage": "storage.img""#), "{text}");
     assert!(
         text.contains("\"file\": \"parts/Leaf.logicraft\""),
         "{text}"

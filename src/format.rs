@@ -165,22 +165,27 @@ impl Circuit {
 
     /// Saves the native document, replacing `path` atomically.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let directory = atomic_file::parent_directory(path);
-        let canonical_directory = directory.canonicalize().ok();
-        let target = path.canonicalize().ok().or_else(|| {
-            canonical_directory
-                .as_ref()
-                .zip(path.file_name())
-                .map(|(dir, name)| dir.join(name))
-        });
-        if let Some(target) = target
-            && self
-                .nodes
-                .iter()
-                .filter_map(|node| node.module.as_ref())
-                .any(|module| module.depends_on(&target))
-        {
-            return Err("Saving here would make a subcircuit reference itself.".into());
+        let first_reference = self
+            .nodes
+            .iter()
+            .position(|node| node.module.is_some() || !node.sd_card.image.is_empty());
+        let canonical_directory = first_reference
+            .and_then(|_| atomic_file::parent_directory(path).canonicalize().ok());
+        let referenced_nodes = first_reference.map_or(&[][..], |start| &self.nodes[start..]);
+        let mut modules = referenced_nodes
+            .iter()
+            .filter_map(|node| node.module.as_deref())
+            .peekable();
+        if modules.peek().is_some() {
+            let target = path.canonicalize().ok().or_else(|| {
+                canonical_directory
+                    .as_ref()
+                    .zip(path.file_name())
+                    .map(|(directory, name)| directory.join(name))
+            });
+            if target.is_some_and(|target| modules.any(|module| module.depends_on(&target))) {
+                return Err("Saving here would make a subcircuit reference itself.".into());
+            }
         }
         let text = write_document(
             self,
