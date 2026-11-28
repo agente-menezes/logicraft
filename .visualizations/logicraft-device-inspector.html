@@ -1,0 +1,362 @@
+<div id="lc-inspector-demo">
+  <div class="lc-window">
+    <header class="lc-bar"><strong>Logicraft</strong><span>Characterization bench</span><span class="lc-paused">⏸ Paused</span></header>
+    <div class="lc-layout">
+      <section class="lc-workspace" aria-label="Analog bench">
+        <div class="lc-circuit"><div class="lc-circuit-name"></div><canvas role="img" aria-label="Schematic of the selected device"></canvas></div>
+        <div class="lc-parts" aria-label="Select a component"></div>
+      </section>
+      <section class="lc-inspector" aria-label="Component inspector">
+        <header class="lc-inspector-title"><span>Inspector</span><span class="lc-instance"></span></header>
+        <div class="lc-content">
+          <div class="lc-part-title"><h2></h2><span class="lc-updated" aria-live="polite"></span></div>
+          <div class="lc-preset"><label>Model preset <select class="lc-select lc-model"></select></label><button type="button" class="lc-clear">Disable all effects</button></div>
+          <div class="lc-effects"></div>
+          <section class="lc-curves" aria-label="Characteristic curves">
+            <div class="lc-curve-head"><h3>Characteristic curves</h3><label class="lc-check"><input class="lc-reference" type="checkbox" checked>Reference overlay</label></div>
+            <label class="lc-plot-label">Plot <select class="lc-select lc-plot"></select></label>
+            <div class="lc-conditions"><label>Junction temp. (°C) <input class="lc-temp" type="number" value="25" min="-55" max="150"></label><label><span class="lc-bias-label"></span><input class="lc-bias" type="number"></label></div>
+            <div class="lc-chart"><svg role="img" aria-label="Device characteristic curve"></svg></div>
+            <div class="lc-plot-note" hidden></div>
+            <div class="lc-legend"><span><i></i>Configured model</span><span class="lc-ref-key"><i></i>Illustrative reference</span><output class="lc-readout"></output></div>
+          </section>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+<style>
+#lc-inspector-demo {color-scheme:light dark; --window:light-dark(#f7f9fc,#101824); --panel:light-dark(#fff,#172333); --canvas:light-dark(#edf2f8,#0d1520); --field:light-dark(#f1f5fa,#101b29); --text:light-dark(#17263b,#ecf3fc); --sub:light-dark(#536780,#a3b5cc); --border:light-dark(#c9d5e3,#314359); --grid:light-dark(#d7dfeb,#26374c); --blue:light-dark(#245fb4,#89bafe); --select:light-dark(#e3efff,#233954); --amber:light-dark(#8d581a,#f4bc73); --plot:light-dark(#fcfdff,#101b29); color:var(--text); font:14px/1.4 system-ui,sans-serif; font-variant-numeric:tabular-nums; }
+#lc-inspector-demo * {box-sizing:border-box}
+#lc-inspector-demo .lc-window {border:1px solid var(--border); border-radius:12px; overflow:hidden; background:var(--window)}
+#lc-inspector-demo .lc-bar {display:flex; align-items:center; gap:15px; padding:12px 17px; border-bottom:1px solid var(--border)}
+#lc-inspector-demo .lc-bar strong {letter-spacing:.015em}
+#lc-inspector-demo .lc-bar span {color:var(--sub);font-size:12px}
+#lc-inspector-demo .lc-paused {margin-left:auto; white-space:nowrap}
+#lc-inspector-demo .lc-layout {display:grid; grid-template-columns:minmax(0,1fr) 276px}
+#lc-inspector-demo .lc-workspace {min-width:0;display:flex;flex-direction:column;background:var(--canvas)}
+#lc-inspector-demo .lc-circuit {position:relative;flex:1;min-height:280px;background-image:radial-gradient(var(--border) .8px,transparent .8px);background-size:16px 16px}
+#lc-inspector-demo .lc-circuit-name {position:absolute;top:14px;left:16px;background:var(--canvas);color:var(--sub);padding:4px 7px;font-size:12px}
+#lc-inspector-demo canvas {position:absolute;width:100%;height:100%;inset:0}
+#lc-inspector-demo .lc-parts {display:flex;flex-wrap:wrap;gap:6px;padding:12px;background:var(--window);border-top:1px solid var(--border)}
+#lc-inspector-demo button,#lc-inspector-demo input,#lc-inspector-demo select {font:inherit; color:inherit}
+#lc-inspector-demo button,#lc-inspector-demo input[type=number],#lc-inspector-demo select {border:1px solid var(--border);background:var(--field);border-radius:5px;padding:5px 8px;min-width:0}
+#lc-inspector-demo button[aria-pressed=true] {background:var(--select);border-color:var(--blue);color:var(--blue)}
+#lc-inspector-demo button:hover:not(:disabled) {border-color:var(--blue)}
+#lc-inspector-demo button:disabled,#lc-inspector-demo input:disabled {opacity:.5}
+#lc-inspector-demo input[type=checkbox] {accent-color:var(--blue)}
+#lc-inspector-demo .lc-inspector {min-width:0;border-left:1px solid var(--border);background:var(--panel)}
+#lc-inspector-demo .lc-inspector-title {display:flex;align-items:center;justify-content:space-between;padding:9px 15px;border-bottom:1px solid var(--border);color:var(--sub);font-size:12px}
+#lc-inspector-demo .lc-instance {color:var(--blue)}
+#lc-inspector-demo .lc-content {padding:13px 15px 15px;display:grid;gap:11px;min-width:0;grid-template-columns:minmax(0,1fr)}
+#lc-inspector-demo h2,#lc-inspector-demo h3 {margin:0;font-weight:600;line-height:1.25}
+#lc-inspector-demo h2 {font-size:19px}
+#lc-inspector-demo h3 {font-size:14px}
+#lc-inspector-demo .lc-part-title,#lc-inspector-demo .lc-curve-head,#lc-inspector-demo .lc-legend {display:flex;justify-content:space-between;align-items:center;gap:6px 12px;flex-wrap:wrap}
+#lc-inspector-demo .lc-updated,#lc-inspector-demo .lc-legend,#lc-inspector-demo .lc-check {color:var(--sub);font-size:12px}
+#lc-inspector-demo .lc-preset {display:grid;grid-template-columns:minmax(0,1fr);gap:5px;justify-items:start}
+#lc-inspector-demo .lc-preset label {width:100%}
+#lc-inspector-demo .lc-preset label,#lc-inspector-demo .lc-plot-label,#lc-inspector-demo .lc-conditions label,#lc-inspector-demo .lc-param {display:grid;gap:3px;color:var(--sub);font-size:12px;min-width:0}
+#lc-inspector-demo .lc-preset select,#lc-inspector-demo .lc-plot-label select,#lc-inspector-demo input[type=number] {color:var(--text);width:100%}
+#lc-inspector-demo .lc-clear {font-size:12px;white-space:normal}
+#lc-inspector-demo .lc-effects {border-top:1px solid var(--border)}
+#lc-inspector-demo .lc-effect {display:grid;grid-template-columns:minmax(0,1fr) 78px;gap:5px;align-items:center;padding:5px 0;border-bottom:1px solid var(--border)}
+#lc-inspector-demo .lc-effect label:first-child {display:flex;gap:7px;align-items:center}
+#lc-inspector-demo .lc-effect .lc-param {grid-template-columns:minmax(0,1fr) auto;align-items:center}
+#lc-inspector-demo .lc-effect .lc-param input {padding-inline:3px;appearance:textfield}
+#lc-inspector-demo .lc-effect .lc-param input::-webkit-inner-spin-button {appearance:none}
+#lc-inspector-demo .lc-unit {min-width:24px}
+#lc-inspector-demo .lc-curves {display:grid;gap:8px}
+#lc-inspector-demo .lc-check {display:flex;align-items:center;gap:4px}
+#lc-inspector-demo .lc-conditions {display:grid;gap:5px}
+#lc-inspector-demo .lc-conditions label {grid-template-columns:minmax(0,1fr) 62px;align-items:center}
+#lc-inspector-demo .lc-chart {border:1px solid var(--border);border-radius:5px;background:var(--plot);min-width:0}
+#lc-inspector-demo .lc-chart svg {display:block;width:100%;height:216px;overflow:hidden}
+#lc-inspector-demo .lc-chart svg text {font-size:11px;fill:var(--sub)}
+#lc-inspector-demo .lc-chart svg .axis-title {fill:var(--text)}
+#lc-inspector-demo .lc-chart svg .grid {stroke:var(--grid)}
+#lc-inspector-demo .lc-chart svg .axis {stroke:var(--sub)}
+#lc-inspector-demo .lc-chart svg .model-line {fill:none;stroke:var(--blue);stroke-width:2.4}
+#lc-inspector-demo .lc-chart svg .reference-line {fill:none;stroke:var(--amber);stroke-width:1.7;stroke-dasharray:5 4}
+#lc-inspector-demo .lc-chart svg .cursor {stroke:var(--sub);stroke-dasharray:2 3}
+#lc-inspector-demo .lc-chart svg .value-dot {fill:var(--blue);stroke:var(--plot);stroke-width:1.5}
+#lc-inspector-demo .lc-legend {justify-content:flex-start}
+#lc-inspector-demo .lc-legend span {display:inline-flex;align-items:center;gap:5px}
+#lc-inspector-demo .lc-legend [hidden] {display:none}
+#lc-inspector-demo .lc-legend i {width:15px;border-top:2px solid var(--blue)}
+#lc-inspector-demo .lc-ref-key i {border-top:2px dashed var(--amber)}
+#lc-inspector-demo .lc-readout {width:100%;min-height:1em;color:var(--text)}
+#lc-inspector-demo .lc-plot-note {font-size:12px;color:var(--sub)}
+@media(max-width:850px) {#lc-inspector-demo .lc-layout{grid-template-columns:minmax(0,1fr) 245px}}
+@media(max-width:490px) {#lc-inspector-demo .lc-layout{grid-template-columns:1fr} #lc-inspector-demo .lc-circuit{display:none} #lc-inspector-demo .lc-inspector{border-left:0} #lc-inspector-demo .lc-parts{border-top:0;border-bottom:1px solid var(--border)}}
+@media(max-width:390px) {#lc-inspector-demo .lc-bar{gap:7px;padding-inline:10px} #lc-inspector-demo .lc-content{padding-inline:9px} #lc-inspector-demo .lc-parts{padding:8px}}
+@media(pointer:coarse) {#lc-inspector-demo button,#lc-inspector-demo input[type=number],#lc-inspector-demo select {min-height:40px} #lc-inspector-demo .lc-effect label:first-child,#lc-inspector-demo .lc-check{min-height:40px}}
+</style>
+<script>
+(() => {
+  const root = document.getElementById('lc-inspector-demo');
+  const get = (selector) => root.querySelector(selector);
+  const devices = {
+    op: {title:'Operational amplifier', short:'Op-amp', id:'U1', part:'LM101A', fixture:'Output stage test', bias:['Supply (±V)',15,5,20],
+      effects:[['clip','Output swing',1.2,'V','Rail headroom (V)'],['limit','Current limiting',25,'mA','Output current limit (mA)'],['slew','Slew-rate limiting',0.5,'V/µs','Slew rate (V/µs)'],['gain','Finite open-loop gain',160,'kV/V','Open-loop gain (kV/V)']],
+      plots:[['swing','Output swing vs. output current'],['frequency','Full-power response']]},
+    diode: {title:'Switching diode', short:'Diode', id:'D1', part:'1N4148', fixture:'Forward and reverse bias test', bias:['Reverse bias (V)',10,1,60],
+      effects:[['series','Series resistance',0.8,'Ω','Series resistance (Ω)'],['cap','Junction capacitance',4,'pF','Zero-bias capacitance (pF)'],['charge','Stored charge',4,'ns','Recovery time scale (ns)'],['temp','Temperature dependence',2,'mV/°C','Forward voltage shift (mV/°C)']],
+      plots:[['forward','Forward current vs. voltage'],['capacitance','Capacitance vs. reverse bias'],['recovery','Reverse recovery']]},
+    bjt: {title:'NPN transistor', short:'BJT', id:'Q1', part:'2N3904', fixture:'Common-emitter test', bias:['Collector supply (V)',5,1,20],
+      effects:[['gain','Current-dependent gain',190,'V/V','Peak current gain'],['cap','Terminal capacitance',4,'pF','Terminal capacitance (pF)'],['charge','Saturation recovery',120,'ns','Storage time scale (ns)'],['temp','Temperature dependence',0.22,'%/°C','Gain coefficient (%/°C)']],
+      plots:[['beta','Current gain vs. collector current'],['bjtoutput','Collector characteristics'],['turnoff','Turn-off after saturation']]},
+    mos: {title:'N-channel MOSFET', short:'MOSFET', id:'Q2', part:'Power MOSFET example', fixture:'Low-side switch test', bias:['Drain supply (V)',24,5,60],
+      effects:[['fit','Fitted channel response',2.7,'V','Threshold voltage (V)'],['charge','Voltage-dependent gate charge',27,'nC','Gate charge scale (nC)'],['body','Body-diode conduction',0.85,'V','Body-diode knee (V)'],['temp','Temperature dependence',0.42,'%/°C','On-resistance coefficient (%/°C)']],
+      plots:[['transfer','Drain current vs. gate voltage'],['mosoutput','Drain characteristics'],['gate','Gate voltage vs. charge']]}
+  };
+  const states = {};
+  let active = 'op', hover = null, geometry, curveData;
+  const model = get('.lc-model'), plot = get('.lc-plot'), temp = get('.lc-temp'), bias = get('.lc-bias');
+  const reference = get('.lc-reference'), svg = get('.lc-chart svg'), readout = get('.lc-readout');
+  const canvas = get('canvas');
+  const option = (value, label) => new Option(label,value);
+  const spec = () => devices[active];
+  const state = () => states[active];
+  function config(key, preset) {
+    return Object.fromEntries(devices[key].effects.map(([name,,value]) => [name,{enabled:preset !== 'ideal' && !(preset === 'generic' && ['charge','temp','fit'].includes(name)),value:preset === 'generic' ? Math.round(value * 0.8 * 100) / 100 : value}]));
+  }
+  for (const [key,device] of Object.entries(devices)) {
+    states[key] = {preset:'part',effects:config(key,'part'),plot:device.plots[0][0],temperature:25,bias:device.bias[1],reference:true};
+    const button = document.createElement('button');
+    button.type='button'; button.dataset.device=key; button.textContent=`${device.id} · ${device.short}`;
+    button.onclick=() => {active=key; display();};
+    get('.lc-parts').append(button);
+  }
+  function display() {
+    const d=spec(), s=state();
+    get('.lc-part-title h2').textContent=d.title;
+    get('.lc-instance').textContent=d.id;
+    get('.lc-circuit-name').textContent=d.fixture;
+    root.querySelectorAll('[data-device]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.device===active)));
+    model.replaceChildren(option('part',d.part),option('generic','Generic'));
+    if(active==='op') model.append(option('ideal','Ideal'));
+    model.append(option('custom','Custom')); model.options[model.options.length-1].disabled=true;
+    plot.replaceChildren(...d.plots.map(([key,label])=>option(key,label))); plot.value=s.plot;
+    temp.value=s.temperature; bias.value=s.bias; [,,bias.min,bias.max]=d.bias;
+    get('.lc-bias-label').textContent=d.bias[0]; reference.checked=s.reference;
+    effectRows(); update(); drawCircuit();
+  }
+  function effectRows() {
+    const list=get('.lc-effects'); list.replaceChildren();
+    for(const [key,label,,unit,field] of spec().effects) {
+      const row=document.createElement('div'); row.className='lc-effect';
+      row.innerHTML='<label><input type="checkbox" role="switch"><span></span></label><label class="lc-param"><input type="number" min="0.01" max="10000" step="any"><span class="lc-unit"></span></label>';
+      const toggle=row.querySelector('input[type=checkbox]'), value=row.querySelector('input[type=number]');
+      const effect=state().effects[key];
+      toggle.checked=effect.enabled; value.value=effect.value; value.disabled=!effect.enabled;
+      row.querySelector('label span').textContent=label;
+      row.querySelector('.lc-unit').textContent=unit; value.setAttribute('aria-label',field);
+      toggle.onchange=()=>{effect.enabled=toggle.checked; value.disabled=!toggle.checked; modified();};
+      value.oninput=()=>{if(value.validity.valid && value.value!==''){effect.value=value.valueAsNumber; modified();}};
+      value.onblur=()=>{value.value=effect.value;};
+      list.append(row);
+    }
+  }
+  function modified(){state().preset='custom'; update();}
+  function update(){
+    const s=state();
+    model.value=s.preset;
+    const count=Object.values(s.effects).filter(effect=>effect.enabled).length;
+    get('.lc-updated').textContent=count ? `${count} effects enabled` : active==='op' ? 'Ideal behavior' : 'Baseline conduction';
+    get('.lc-clear').disabled=!count;
+    drawChart();
+  }
+  model.onchange=()=>{state().preset=model.value; state().effects=config(active,model.value); effectRows(); update();};
+  get('.lc-clear').onclick=()=>{Object.values(state().effects).forEach(effect=>effect.enabled=false); effectRows(); modified();};
+  plot.onchange=()=>{state().plot=plot.value; hover=null; drawChart();};
+  reference.onchange=()=>{state().reference=reference.checked; drawChart();};
+  for(const [input,key] of [[temp,'temperature'],[bias,'bias']]) {
+    input.oninput=()=>{if(input.validity.valid && input.value!==''){state()[key]=input.valueAsNumber; drawChart();}};
+    input.onblur=()=>{input.value=state()[key];};
+  }
+  function chartDefinition() {
+    const s=state(), t=s.temperature-25, v=s.bias;
+    const selected=config(active,'part');
+    const scaled=(e,k,defaultValue=0)=>e[k]?.enabled ? e[k].value : defaultValue;
+    const d={range:[0,1,0,1], x:'',y:'', xu:'',yu:'', log:false, note:'', f:null, ref:null};
+    const assign=(range,x,y,xu,yu,f,log=false)=>Object.assign(d,{range,x,y,xu,yu,log,f,ref:f});
+    switch(s.plot) {
+      case 'swing': {
+        const volts=Math.max(v+2,16);
+        assign([0,40,0,volts],'Output current (mA)','Output swing (V)','mA','V',(x,e)=>{
+          const headroom=scaled(e,'clip'), maxCurrent=scaled(e,'limit',Infinity)*(1-0.003*Math.max(0,t));
+          if(x>maxCurrent)return NaN;
+          const swing=headroom ? Math.max(0,v-headroom-0.075*x) : Infinity;
+          const limit=Number.isFinite(maxCurrent) ? Math.max(0,(maxCurrent-x)*7) : Infinity;
+          return Math.min(swing,limit);
+        });
+        if(!s.effects.clip.enabled && s.effects.limit.enabled) d.note='Voltage swing unbounded below the current limit';
+        break;
+      }
+      case 'frequency':
+        assign([1000,1000000,0,Math.max(v*2,22)],'Frequency (Hz)','Output swing into 1 kΩ (Vpp)','Hz','Vpp',(x,e)=>Math.min(
+          e.clip.enabled ? 2*Math.max(0,v-e.clip.value) : Infinity,
+          e.limit.enabled ? e.limit.value*2 : Infinity,
+          e.slew.enabled ? e.slew.value*1e6/(Math.PI*x) : Infinity),true); break;
+      case 'forward':
+        assign([0.4,1.1,0,120],'Forward voltage (V)','Forward current (mA)','V','mA',(x,e)=>{
+          const shift=scaled(e,'temp')*t/1000, resistance=scaled(e,'series');
+          let lo=0, hi=0.9;
+          for(let k=0;k<24;k++){const i=(lo+hi)/2;if(0.6-shift+0.05*Math.log(Math.max(i,1e-12)/0.002)+i*resistance>x)hi=i;else lo=i;}
+          return 1000*(lo+hi)/2;
+        }); break;
+      case 'capacitance':
+        assign([0,Math.max(20,v),0,Math.max(5,s.effects.cap.value*1.2)],'Reverse voltage (V)','Capacitance (pF)','V','pF',(x,e)=>scaled(e,'cap')/Math.sqrt(1+x/0.8)); break;
+      case 'recovery':
+        assign([0,20,-Math.max(34,3*v),12],'Time (ns)','Diode current (mA)','ns','mA',(x,e)=>{
+          const time=scaled(e,'charge');
+          if(x<3)return 10;
+          return time ? -3*v*Math.min(1,(x-3)/0.65)*Math.exp(-Math.max(0,x-3.65)/time) : 0;
+        }); break;
+      case 'beta':
+        assign([0.1,100,0,Math.max(250,s.effects.gain.value*1.5)],'Collector current (mA)','Current gain','mA','',(x,e)=>{
+          const gain=scaled(e,'gain',100)*(1+scaled(e,'temp')*t/100);
+          return e.gain.enabled ? gain/(1+0.4/x+x/42) : gain;
+        },true); break;
+      case 'bjtoutput':
+        assign([0,v,0,Math.max(22,s.effects.gain.value*0.17)],'VCE (V)','Collector current (mA)','V','mA',(x,e)=>{
+          const gain=scaled(e,'gain',100)*(1+scaled(e,'temp')*t/100);
+          return 0.1*gain*(1-Math.exp(-x/0.12));
+        }); break;
+      case 'turnoff':
+        assign([0,350,0,Math.max(15,3*v)],'Time (ns)','Collector current (mA)','ns','mA',(x,e)=>{
+          const delay=scaled(e,'charge'); const fall=scaled(e,'cap')*2;
+          if(x<30+delay)return 2.5*v;
+          return fall ? 2.5*v*Math.exp(-(x-30-delay)/fall) : 0;
+        }); break;
+      case 'transfer':
+        assign([0,10,0,65],'Gate–source voltage (V)','Drain current (A)','V','A',(x,e)=>{
+          const threshold=scaled(e,'fit',3.2), thermal=Math.max(0.3,1+scaled(e,'temp')*t/100);
+          return Math.min(65,2.3*Math.pow(Math.max(0,x-threshold),2)*(v/24)**0.18/thermal);
+        }); break;
+      case 'mosoutput':
+        assign([0,v,0,65],'Drain–source voltage (V)','Drain current (A)','V','A',(x,e)=>{
+          const overdrive=Math.max(0,6-scaled(e,'fit',3.2)); const triode=Math.min(x,overdrive);
+          return 6*(2*overdrive*triode-triode*triode)*(1+0.008*x)/Math.max(0.3,1+scaled(e,'temp')*t/100);
+        }); break;
+      case 'gate':
+        assign([0,Math.max(40,s.effects.charge.value*1.4),0,11],'Gate charge (nC)','Gate–source voltage (V)','nC','V',(x,e)=>{
+          const q=scaled(e,'charge'); if(!q)return NaN;
+          const mildDrainDependence=Math.log2(v/24)*0.12;
+          const z=x/q;
+          return z<0.24 ? 4.3*z/0.24 : z<0.68+mildDrainDependence ? 4.3+(z-0.24)*1.1 : Math.min(11,4.3+(0.44+mildDrainDependence)*1.1+(z-0.68-mildDrainDependence)*13);
+        });
+        if(!s.effects.charge.enabled)d.note='Gate charge effect disabled';
+        break;
+    }
+    const fn=d.f;
+    d.f=(x)=>fn(x,s.effects);
+    d.ref=(x)=>{const y=fn(x,selected); return Number.isFinite(y) ? y*(0.91+0.07*Math.cos(x/(d.range[1]-d.range[0])*3))+0.025*(d.range[3]-d.range[2])*Math.sin(Math.PI*(x-d.range[0])/(d.range[1]-d.range[0])) : NaN;};
+    if(active==='op' && !Number.isFinite(d.f(d.range[0])) && !s.effects.limit.enabled) d.note='Unlimited in this model';
+    return d;
+  }
+  const number=(value)=>Math.abs(value)>=1e6 ? `${+(value/1e6).toPrecision(3)}M` : Math.abs(value)>=1000 ? `${+(value/1000).toPrecision(3)}k` : `${+value.toPrecision(3)}`;
+  function drawChart() {
+    const width=svg.clientWidth, height=svg.clientHeight;
+    if(!width || !height)return;
+    const d=chartDefinition(); curveData=d;
+    const [xmin,xmax,ymin,ymax]=d.range;
+    const x0=width<260?39:53,x1=width-16,y0=30,y1=height-43;
+    const abscissa=(f)=>d.log ? xmin*(xmax/xmin)**f : xmin+(xmax-xmin)*f;
+    const position=(x)=>x0+(x1-x0)*(d.log ? Math.log(x/xmin)/Math.log(xmax/xmin) : (x-xmin)/(xmax-xmin));
+    const ordinate=(y)=>y1-(y1-y0)*(y-ymin)/(ymax-ymin);
+    geometry={x0,x1,y0,y1,abscissa,ordinate};
+    svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
+    svg.setAttribute('aria-label',`${d.y} versus ${d.x}. ${d.note || 'Configured model and optional illustrative reference.'}`);
+    const tickCount=width<260 ? 3 : width<320 ? 4 : 5;
+    const xTicks=d.log ? Array.from({length:Math.round(Math.log10(xmax/xmin))+1},(_,i)=>xmin*10**i) : Array.from({length:tickCount},(_,i)=>abscissa(i/(tickCount-1)));
+    const yTicks=ymin<0 ? [ymin,ymin/2,0,ymax] : [0,ymax/4,ymax/2,3*ymax/4,ymax];
+    const gridX=xTicks.map(x=>`<line class="grid" x1="${position(x)}" y1="${y0}" x2="${position(x)}" y2="${y1}"/><text x="${position(x)}" y="${y1+16}" text-anchor="middle">${number(x)}</text>`);
+    const gridY=yTicks.map(y=>`<line class="grid" x1="${x0}" y1="${ordinate(y)}" x2="${x1}" y2="${ordinate(y)}"/><text x="${x0-7}" y="${ordinate(y)+4}" text-anchor="end">${number(y)}</text>`);
+    function path(fn) {
+      let trail='', pen=false;
+      for(let i=0;i<=144;i++) {
+        const x=abscissa(i/144), y=fn(x);
+        if(!Number.isFinite(y)){pen=false;continue;}
+        trail+=`${pen?'L':'M'}${position(x).toFixed(2)},${ordinate(y).toFixed(2)}`; pen=true;
+      }
+      return trail;
+    }
+    svg.innerHTML=`<defs><clipPath id="lc-plot-mask"><rect x="${x0}" y="${y0}" width="${x1-x0}" height="${y1-y0}"/></clipPath></defs>
+      ${gridX.join('')}${gridY.join('')}<line class="axis" x1="${x0}" y1="${y0}" x2="${x0}" y2="${y1}"/><line class="axis" x1="${x0}" y1="${y1}" x2="${x1}" y2="${y1}"/>
+      <text class="axis-title" x="${x0}" y="17">${d.y}</text><text class="axis-title" x="${(x0+x1)/2}" y="${height-8}" text-anchor="middle">${d.x}</text>
+      <g clip-path="url(#lc-plot-mask)">${state().reference?`<path class="reference-line" d="${path(d.ref)}"/>`:''}<path class="model-line" d="${path(d.f)}"/><g class="lc-cursor-mark"/></g>`;
+    const note=get('.lc-plot-note'); note.textContent=d.note; note.hidden=!d.note;
+    get('.lc-ref-key').hidden=!state().reference;
+    showCursor();
+  }
+  function showCursor() {
+    const cursor=svg.querySelector('.lc-cursor-mark');
+    if(!cursor)return;
+    if(hover===null){cursor.replaceChildren();readout.value='';return;}
+    const {x0,x1,y0,y1,abscissa,ordinate}=geometry;
+    const x=abscissa(hover), y=curveData.f(x), px=x0+(x1-x0)*hover;
+    cursor.innerHTML=`<line class="cursor" x1="${px}" x2="${px}" y1="${y0}" y2="${y1}"/>${Number.isFinite(y)?`<circle class="value-dot" cx="${px}" cy="${ordinate(y)}" r="3.8"/>`:''}`;
+    readout.value=Number.isFinite(y) ? `${number(x)} ${curveData.xu} · ${number(y)} ${curveData.yu}` : `${number(x)} ${curveData.xu} · ${y===Infinity?'Unbounded':'Unavailable'}`;
+  }
+  function moveCursor(event) {
+    if(!geometry)return;
+    const {x0,x1}=geometry;
+    hover=Math.max(0,Math.min(1,(event.clientX-svg.getBoundingClientRect().left-x0)/(x1-x0)));
+    showCursor();
+  }
+  svg.addEventListener('pointermove',moveCursor);
+  svg.addEventListener('pointerdown',moveCursor);
+  svg.addEventListener('pointerleave',()=>{hover=null;showCursor();});
+  function drawCircuit() {
+    const width=canvas.clientWidth,height=canvas.clientHeight;
+    if(!width || !height)return;
+    const ratio=window.devicePixelRatio || 1;
+    canvas.width=width*ratio; canvas.height=height*ratio;
+    const ctx=canvas.getContext('2d');
+    const colors={wire:getComputedStyle(get('.lc-circuit-name')).color,selected:getComputedStyle(get('.lc-instance')).color,text:getComputedStyle(root).color,back:getComputedStyle(get('.lc-circuit-name')).backgroundColor};
+    const scale=Math.min((width-22)/330,1.38);
+    ctx.setTransform(ratio*scale,0,0,ratio*scale,(width-320*scale)*ratio/2,(height-245*scale)*ratio/2);
+    ctx.lineCap='round'; ctx.lineJoin='round';
+    const line=(points,color=colors.wire,weight=1.8)=>{ctx.strokeStyle=color;ctx.lineWidth=weight;ctx.beginPath();for(const [i,[x,y]] of points.entries()) i?ctx.lineTo(x,y):ctx.moveTo(x,y);ctx.stroke();};
+    const label=(text,x,y,color=colors.text)=>{ctx.fillStyle=color;ctx.font='12px system-ui';ctx.textAlign='center';ctx.fillText(text,x,y);};
+    const dot=(x,y)=>{ctx.fillStyle=colors.wire;ctx.beginPath();ctx.arc(x,y,3,0,Math.PI*2);ctx.fill();};
+    const ground=(x,y)=>{line([[x,y],[x,y+9]]);line([[x-10,y+9],[x+10,y+9]]);line([[x-6,y+13],[x+6,y+13]]);line([[x-2,y+17],[x+2,y+17]]);};
+    const resistor=(x,y)=>line([[x,y],[x,y+9],[x-5,y+14],[x+5,y+20],[x-5,y+26],[x+5,y+32],[x-5,y+38],[x,y+43],[x,y+52]]);
+    if(active==='op') {
+      line([[45,108],[113,108]]); line([[113,142],[92,142],[92,197],[224,197],[224,125],[278,125]]); dot(224,125);
+      line([[188,125],[224,125]],colors.selected,2);
+      line([[113,82],[113,168],[188,125],[113,82]],colors.selected,2.4);
+      line([[144,100],[144,56]]);line([[145,150],[145,180]]);
+      label('Vin',57,97);label('+',125,112,colors.selected);label('−',125,146,colors.selected);label('Vout',266,113);
+      label('+V',144,48);label('−V',145,193);label(spec().id,157,78,colors.selected);
+      resistor(276,125);ground(276,177);label('RL',292,153);
+    } else if(active==='diode') {
+      line([[46,114],[126,114]]);line([[183,114],[255,114]]);
+      line([[126,94],[126,134],[166,114],[126,94]],colors.selected,2.4);
+      line([[168,92],[168,136]],colors.selected,2.4);line([[168,114],[183,114]],colors.selected,2.4);
+      resistor(255,114);ground(255,166);
+      label('Vbias',59,102);label('RL',273,142);label(spec().id,147,79,colors.selected);
+    } else {
+      const mos=active==='mos';
+      line([[45,124],[mos?133:147,124]]); line([[178,95],[178,86]]);resistor(178,34);label('VDD',178,23);
+      line([[178,88],[263,88]]);dot(178,88);label('Vout',247,77);
+      if(mos) {
+        line([[133,103],[133,145]],colors.selected,2.4);line([[147,101],[147,147]],colors.selected,2.4);
+        line([[147,101],[178,101],[178,95]],colors.selected,2.4);line([[147,147],[178,147],[178,163]],colors.selected,2.4);
+      } else {
+        line([[147,99],[147,151]],colors.selected,2.4);line([[147,113],[178,95]],colors.selected,2.4);
+        line([[147,135],[178,153],[178,163]],colors.selected,2.4);
+        line([[167,147],[174,155],[174,145]],colors.selected,2.4);
+      }
+      ground(178,164);label(mos?'VGS':'Base drive',65,111);label('RL',197,62);label(spec().id,208,133,colors.selected);
+    }
+    label(spec().part,160,224,colors.selected);
+  }
+  display();
+  const size=new ResizeObserver(()=>{drawChart();drawCircuit();});
+  size.observe(svg); size.observe(canvas);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change',drawCircuit);
+})();
+</script>
