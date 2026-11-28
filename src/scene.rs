@@ -295,8 +295,9 @@ impl BoundsIndex {
             };
         }
         let mut order: Vec<_> = (0..length).collect();
+        let centers: Vec<_> = (0..length).map(|index| bounds(index).center()).collect();
         let mut branches = Vec::new();
-        Self::build(&mut branches, &mut order, 0, &bounds);
+        Self::build(&mut branches, &mut order, 0, &bounds, &centers);
         Self {
             length,
             order,
@@ -309,6 +310,7 @@ impl BoundsIndex {
         order: &mut [usize],
         start: usize,
         bounds: &impl Fn(usize) -> Rect,
+        centers: &[Pos2],
     ) {
         let extent = order
             .iter()
@@ -327,14 +329,14 @@ impl BoundsIndex {
         let middle = order.len() / 2;
         order.select_nth_unstable_by(middle, |&a, &b| {
             let axis = |entry| {
-                let center = bounds(entry).center();
+                let center: Pos2 = centers[entry];
                 if horizontal { center.x } else { center.y }
             };
             axis(a).total_cmp(&axis(b)).then_with(|| a.cmp(&b))
         });
         let (left, right) = order.split_at_mut(middle);
-        Self::build(branches, left, start, bounds);
-        Self::build(branches, right, start + middle, bounds);
+        Self::build(branches, left, start, bounds, centers);
+        Self::build(branches, right, start + middle, bounds, centers);
         branches[index].escape = branches.len();
     }
 
