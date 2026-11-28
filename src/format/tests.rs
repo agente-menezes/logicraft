@@ -20,14 +20,13 @@ fn reread(circuit: &Circuit) -> Circuit {
 
 #[test]
 fn kind_identifiers_are_unique_and_pinned() {
-    let ids: Vec<String> = all_kinds().map(kind_id).collect();
-    let unique: HashSet<&String> = ids.iter().collect();
+    let ids: Vec<&str> = all_kinds().map(kind_id).collect();
+    let unique: HashSet<_> = ids.iter().copied().collect();
     assert_eq!(unique.len(), ids.len());
     for kind in all_kinds() {
-        assert_eq!(kind_from_id(&kind_id(kind)), Some(kind));
+        assert_eq!(kind_from_id(kind_id(kind)), Some(kind));
     }
-    // Renaming a `Kind` variant renames it in every saved file. Bump
-    // `VERSION` and migrate before changing an entry here.
+    // These spellings are part of the version 1 schema.
     for (kind, id) in [
         (Kind::Input, "input"),
         (Kind::And, "and"),

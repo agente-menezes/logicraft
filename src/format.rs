@@ -41,25 +41,7 @@ type Object = Vec<(&'static str, Value)>;
 // Kind identifiers
 // ---------------------------------------------------------------------------
 
-fn lower_first(name: &str) -> String {
-    let mut text = String::with_capacity(name.len());
-    let mut chars = name.chars();
-    if let Some(first) = chars.next() {
-        text.extend(first.to_lowercase());
-    }
-    text.push_str(chars.as_str());
-    text
-}
-
-/// The native identifier of a component kind, such as `and`, `jkFlipFlop` or
-/// `analog.resistor`.
-pub fn kind_id(kind: Kind) -> String {
-    match kind {
-        Kind::Analog(part) => format!("analog.{}", lower_first(&format!("{part:?}"))),
-        other => lower_first(&format!("{other:?}")),
-    }
-}
-
+#[cfg(test)]
 pub(crate) fn all_kinds() -> impl Iterator<Item = Kind> {
     Kind::IO
         .iter()
@@ -69,12 +51,6 @@ pub(crate) fn all_kinds() -> impl Iterator<Item = Kind> {
         .copied()
         .chain([Kind::Test, Kind::Subcircuit, Kind::Other])
         .chain(AnalogPart::ALL.iter().copied().map(Kind::Analog))
-}
-
-fn kind_from_id(id: &str) -> Option<Kind> {
-    static KINDS: LazyLock<HashMap<String, Kind>> =
-        LazyLock::new(|| all_kinds().map(|kind| (kind_id(kind), kind)).collect());
-    KINDS.get(id).copied()
 }
 
 // ---------------------------------------------------------------------------
@@ -212,10 +188,13 @@ impl Circuit {
     }
 }
 
+mod kinds;
 pub(crate) mod paths;
 mod read;
 mod write;
 
+use kinds::kind_from_id;
+pub use kinds::kind_id;
 pub(crate) use read::read_rgb;
 use read::{Files, read_document};
 use write::write_document;
