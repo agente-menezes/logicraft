@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(table.rows.len(), 1024);
         let ctx = Context::default();
         let render = |offset| {
-            ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(250.0, 220.0))),
                     ..Default::default()
@@ -346,7 +346,9 @@ mod tests {
                     }
                     truth_rows(ui, &table);
                 },
-            )
+            );
+            output.textures_delta.clear();
+            output
         };
         let contains = |frame: &egui::FullOutput, value| {
             frame.shapes.iter().any(|entry| {
