@@ -2,7 +2,7 @@
 
 Logicraft is a desktop schematic editor and simulator for learning, prototyping, and debugging circuits. Draw gates and buses, build a small computer around a MOS 6502, or study how a filter or amplifier responds to an input. Digital and analog projects share the editor and instrumentation, with a separate simulator for each circuit type.
 
-Logicraft is built for fast simulation. On two published analog fixtures, its Hybrid solver cut step time by **179–183×** while keeping peak voltage error below **1 pV** against the fixture references. The digital engine skips unchanged logic so you can run and inspect larger circuits without repeatedly evaluating the entire design. [Benchmark results and methodology](docs/performance.md)
+Logicraft is built for fast simulation and faithful waveforms. Its Hybrid analog solver uses closed-form updates on supported circuits to avoid numerical artifacts such as false ringing. On two benchmark circuits it ran **179–183× faster** than Logicraft’s Trapezoidal mode. The digital engine skips unchanged logic so you can run and inspect larger circuits without repeatedly evaluating the entire design.
 
 > **Public alpha.** Expect bugs, gaps in the component library, and changes to the UI and file format. Keep copies of original designs and verify imported circuits before relying on their results. Each circuit is digital or analog. Mixed-signal co-simulation is outside the alpha's scope.
 
@@ -10,7 +10,20 @@ Logicraft is built for fast simulation. On two published analog fixtures, its Hy
 
 ![Logicraft on macOS showing a half-adder with live logic values and the component Inspector](docs/screenshots/half-adder.png)
 
-## Solver speed and accuracy
+## Waveform fidelity at the same timestep
+
+These two ideal circuits have monotonic analytical responses. At a **5 µs timestep**, CircuitJS1 introduced ringing in both. Logicraft Hybrid matched both analytical waveforms within **1 pV** at the same sample times.
+
+| Circuit | Analytical voltage | CircuitJS1 at 5 µs | Logicraft Hybrid at 5 µs |
+| --- | --- | --- | --- |
+| RC charging | Rises toward 5 V | Overshoots to **5.612 V** | Rises toward 5 V |
+| RL step | Decays from 5 V toward 0 V | Dips to **−0.612 V** | Decays toward 0 V |
+
+[![RC and RL step responses showing CircuitJS1 ringing and Logicraft Hybrid matching the analytical curves](docs/screenshots/circuitjs-ringing.png)](docs/circuitjs-fidelity.md)
+
+Logicraft’s Trapezoidal mode reproduced the ringing. Reducing CircuitJS1’s timestep to **0.1 µs** removed it. [Circuit files, peak errors, and replay commands](docs/circuitjs-fidelity.md)
+
+## Solver benchmarks
 
 For analog projects, open the toolbar’s **Solver** panel and select **Hybrid** under **Integration method**. Hybrid uses closed-form stepping for supported dynamics and reduces selected nonlinear solves to smaller systems. It checks the results and falls back to numerical solving when needed. For digital projects, **Changed signals** is the default. Choose **Combinational plan** in the same panel to evaluate eligible gate regions in dependency order. [Analog solver](docs/analog.md#hybrid-nonlinear-solving) · [Simulation settings](docs/user-guide.md#configure-simulation)
 
@@ -21,8 +34,6 @@ For analog projects, open the toolbar’s **Solver** panel and select **Hybrid**
 | First-order RC response | 10.5 µs/step | 2.43 µs/step | **4.3×** | 1.40 V → 2.36 pV |
 
 These are headless comparisons of Logicraft solver modes on the same fixtures on Apple M1 Pro. The fixture references quantify solver error for the modeled circuit under the tested conditions. In a separate digital benchmark, Logicraft’s unpaced worker reached **338 kHz** on the imported Crazy Small CPU example. [Reproduction commands and head-to-head Digital result](docs/performance.md)
-
-At a 5 µs timestep, CircuitJS1 overshoots a 5 V supply in a simple RC circuit and reverses the voltage across an inductor in an RL circuit. Logicraft Hybrid follows both analytical waveforms at the same sample times. [Circuit files and waveform comparison](docs/circuitjs-fidelity.md)
 
 ## Configurable device models
 
@@ -37,7 +48,7 @@ Set a datasheet-based preset and control each supported effect in the Inspector.
 | [Digital](https://github.com/hneemann/Digital) | Digital logic teaching and design, with circuit test cases and VHDL/Verilog export. | Build around a MOS 6502 and inspect ROM, RAM, instructions, and peripheral signals in the same editor. Import supported `.dig` circuits and `.fsm` state machines to get started. |
 | [Logisim](https://www.cburch.com/logisim/) | The original teaching simulator for gates, truth tables, and hierarchical digital circuits. | Follow changes over time with triggered captures and VCD export. The `.circ` importer targets Logisim-evolution files. |
 | [Logisim-evolution](https://github.com/logisim-evolution/logisim-evolution) | Digital logic education and design with a chronogram, test vectors, and FPGA workflows. | Debug supported UART, SPI, and I²C signals as decoded transactions alongside the waveforms. Move between separate digital and analog projects in the same editor. |
-| [Falstad / CircuitJS1](https://github.com/pfalstad/circuitjs1) | In-browser circuit exploration with interactive examples, scopes, and a broad part library. | Use Hybrid stepping on supported analog circuits and inspect per-device effects with datasheet overlays. Work on separate digital projects in the same desktop editor. Import supported analog text exports and save them as editable JSON schematics. |
+| [Falstad / CircuitJS1](https://github.com/pfalstad/circuitjs1) | In-browser circuit exploration with interactive examples, scopes, and a broad part library. | Use Hybrid to preserve the expected waveform at the same timestep on supported circuits. Inspect per-device effects with datasheet overlays, or import supported analog text exports as editable schematics. [RC and RL comparison](docs/circuitjs-fidelity.md) |
 
 Logicraft's focus is schematic simulation and debugging. HDL export and FPGA deployment are outside the alpha's scope. For details on which parts and settings transfer, see [File format and import coverage](docs/file-format.md#importers).
 
@@ -75,6 +86,7 @@ Development and release checks focus on macOS on Apple silicon. The app uses wgp
 | [User guide](docs/user-guide.md) | Editing, running the example circuits, and importing existing designs. |
 | [Oscilloscope guide](docs/oscilloscope.md) | Trigger modes, measurements, protocol decoding, and acquisition limits. |
 | [Digital component reference](MECHANICS.md) | Gates, buses, chip packages, peripherals, and the 6502 memory map. |
+| [CircuitJS1 waveform fidelity](docs/circuitjs-fidelity.md) | Same-timestep comparisons against analytical RC and RL responses. |
 | [Solver benchmarks](docs/performance.md) | Measured speed, numerical error, setup cost, and reproduction commands. |
 | [Analog simulation](docs/analog.md) and [device models](docs/op-amp-models.md) | Supported components, model settings, solver behavior, and verification. |
 | [File format and import coverage](docs/file-format.md) | Native JSON format, external file coverage, and known import gaps. |
