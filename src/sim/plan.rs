@@ -57,8 +57,9 @@ impl Plan {
                 {
                     return None;
                 }
-                let (inputs, outputs) =
-                    connections.pins[index].split_at(connections.input_counts[index]);
+                let pins = &connections.pins[index];
+                let inputs = pins.inputs();
+                let outputs = pins.outputs();
                 let [output] = *outputs else {
                     return None;
                 };

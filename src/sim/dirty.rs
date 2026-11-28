@@ -83,7 +83,8 @@ impl DirtyScheduler {
         }
         let mut active_nodes = Vec::new();
         for (index, pins) in connections.pins.iter().enumerate() {
-            let (inputs, outputs) = pins.split_at(connections.input_counts[index]);
+            let inputs = pins.inputs();
+            let outputs = pins.outputs();
             if !outputs.is_empty()
                 || matches!(
                     sim.nodes[index].node.kind,
@@ -137,7 +138,7 @@ impl DirtyScheduler {
             for node in self.pending.drain() {
                 evaluator.evaluate(node, &nodes[node], &mut outputs[node]);
                 let connections = &evaluator.view.connections;
-                let output_nets = &connections.pins[node][connections.input_counts[node]..];
+                let output_nets = connections.pins[node].outputs();
                 for &net in output_nets {
                     self.resolve.insert(net);
                 }
