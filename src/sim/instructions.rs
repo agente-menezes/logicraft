@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 const LIMIT: usize = 512;
 
-pub fn push_bounded<T>(queue: &mut VecDeque<T>, limit: usize, value: T) {
+fn push_bounded<T>(queue: &mut VecDeque<T>, limit: usize, value: T) {
     if queue.len() == limit {
         queue.pop_front();
     }

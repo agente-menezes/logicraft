@@ -3,7 +3,6 @@ use crate::audio::{AudioMonitor, AudioStatus, REFILL_INTERVAL, SpeakerOutput};
 use crate::circuit::{Circuit, Kind, Node, NumberFormat, Point, Signal};
 use crate::keypad::KeypadMode;
 use crate::peripherals::Peripherals;
-use crate::sim::instructions::push_bounded;
 use crate::sim::{Instruction, Kernel, SignalView, Simulator, TruthTable};
 use std::collections::VecDeque;
 use std::sync::{
@@ -312,6 +311,11 @@ impl Clock {
     }
 }
 
+struct TraceSample {
+    time: f64,
+    values: Vec<Signal>,
+}
+
 struct Engine {
     analog_flow: bool,
     analog: Option<analog::Solver>,
@@ -324,8 +328,7 @@ struct Engine {
     clocks: Vec<Clock>,
     unpaced_clocks: Vec<usize>,
     timing: Arc<Vec<TraceChannel>>,
-    trace_times: VecDeque<f64>,
-    trace: VecDeque<Vec<Signal>>,
+    trace: VecDeque<TraceSample>,
     capture_trace: bool,
     trace_capacity: usize,
     updates: u64,
@@ -359,7 +362,6 @@ impl Engine {
             clocks: automatic_clocks(&circuit),
             unpaced_clocks: unpaced_clocks(&circuit),
             timing: Arc::new(timing_channels(&circuit)),
-            trace_times: VecDeque::with_capacity(HISTORY_LENGTH),
             circuit,
             sim,
             audio: None,
@@ -552,7 +554,6 @@ impl Engine {
                 self.trace_capacity = depth.clamp(HISTORY_LENGTH, MAX_HISTORY_LENGTH);
                 let excess = self.trace.len().saturating_sub(self.trace_capacity);
                 self.trace.drain(..excess);
-                self.trace_times.drain(..excess);
             }
             Command::TraceNet {
                 instance,
@@ -727,7 +728,6 @@ impl Engine {
 
     fn reset_trace(&mut self, now: f64) {
         self.trace.clear();
-        self.trace_times.clear();
         self.record(now);
     }
 
@@ -735,23 +735,18 @@ impl Engine {
         if !self.capture_trace || self.timing.is_empty() {
             return;
         }
-        let mut sample = if self.trace.len() == self.trace_capacity {
-            self.trace.pop_front().unwrap()
+        let time = self.trace.back().map_or(now, |last| now.max(last.time));
+        let mut values = if self.trace.len() == self.trace_capacity {
+            self.trace.pop_front().unwrap().values
         } else {
             Vec::with_capacity(self.timing.len())
         };
-        sample.clear();
-        sample.extend(self.timing.iter().map(|channel| match channel.target {
+        values.clear();
+        values.extend(self.timing.iter().map(|channel| match channel.target {
             TraceTarget::Root(index) => self.sim.read_node(index, &self.circuit.nodes[index]),
             TraceTarget::Net(scope, point) => self.sim.scoped_at(scope, point),
         }));
-        self.trace.push_back(sample);
-        let now = self
-            .trace_times
-            .back()
-            .copied()
-            .map_or(now, |last| now.max(last));
-        push_bounded(&mut self.trace_times, self.trace_capacity, now);
+        self.trace.push_back(TraceSample { time, values });
     }
 
     fn advance(&mut self, now: f64, stop: Option<Instant>) -> Option<f64> {
@@ -885,25 +880,28 @@ impl Engine {
     }
 
     fn frame(&self) -> SimulationFrame {
+        let (trace_times, trace) = if self.capture_trace {
+            let mut times = VecDeque::with_capacity(self.trace.len());
+            let mut rows = VecDeque::with_capacity(self.trace.len());
+            for sample in &self.trace {
+                times.push_back(sample.time);
+                rows.push_back(sample.values.clone());
+            }
+            (times, rows)
+        } else {
+            Default::default()
+        };
         SimulationFrame {
             analog: self
                 .analog
                 .as_ref()
                 .map(|solver| Arc::new(solver.sample_with_flow(self.analog_flow))),
             signals: self.sim.signal_view(),
-            trace: if self.capture_trace {
-                self.trace.clone()
-            } else {
-                VecDeque::new()
-            },
+            trace,
             trace_channels: Arc::clone(&self.timing),
             trace_capacity: self.trace_capacity,
             instructions: self.sim.instructions().cloned(),
-            trace_times: if self.capture_trace {
-                self.trace_times.clone()
-            } else {
-                VecDeque::new()
-            },
+            trace_times,
             updates: self.updates,
             clock_limited: self.clock_limited,
             audio_status: self
