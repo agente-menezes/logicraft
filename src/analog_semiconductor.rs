@@ -611,8 +611,15 @@ struct JunctionBias {
 
 impl JunctionBias {
     fn resolve(terminal_voltage: f64, resistance: f64, law: impl Fn(f64) -> (f64, f64)) -> Self {
-        let voltage = series_voltage(terminal_voltage, resistance, &law);
-        let (current, slope) = law(voltage);
+        let SeriesPoint {
+            voltage,
+            current,
+            slope,
+            ..
+        } = solve_series(terminal_voltage, resistance, |voltage| {
+            let (current, slope) = law(voltage);
+            (current, slope, ())
+        });
         Self {
             voltage,
             current,
@@ -847,19 +854,42 @@ impl Model {
     }
 }
 
-// The internal voltage of a monotone current law in series with a resistance.
+struct SeriesPoint<T> {
+    voltage: f64,
+    current: f64,
+    slope: f64,
+    detail: T,
+}
+
+// The operating point of a monotone current law in series with a resistance.
 // Bracketing preserves a valid iterate across a junction or channel knee.
-fn series_voltage(voltage: f64, resistance: f64, law: impl Fn(f64) -> (f64, f64)) -> f64 {
+fn solve_series<T>(
+    voltage: f64,
+    resistance: f64,
+    law: impl Fn(f64) -> (f64, f64, T),
+) -> SeriesPoint<T> {
+    let evaluate = |voltage| {
+        let (current, slope, detail) = law(voltage);
+        SeriesPoint {
+            voltage,
+            current,
+            slope,
+            detail,
+        }
+    };
     if resistance == 0.0 || voltage == 0.0 {
-        return voltage;
+        return evaluate(voltage);
     }
     let mut low = voltage.min(0.0);
     let mut high = voltage.max(0.0);
-    let mut inner = voltage.clamp(-1.0, 1.0);
+    let mut point = evaluate(voltage.clamp(-1.0, 1.0));
+    // The residual is a voltage drop. A one-volt floor can hide the entire
+    // drop in a low-bias circuit with appreciable series resistance.
+    let tolerance = 8.0 * f64::EPSILON * voltage.abs();
     for _ in 0..80 {
-        let (current, slope) = law(inner);
-        let residual = resistance.mul_add(current, inner - voltage);
-        if residual.abs() <= 8.0 * f64::EPSILON * voltage.abs().max(1.0) {
+        let inner = point.voltage;
+        let residual = resistance.mul_add(point.current, inner - voltage);
+        if residual.abs() <= tolerance {
             break;
         }
         if residual > 0.0 {
@@ -867,16 +897,16 @@ fn series_voltage(voltage: f64, resistance: f64, law: impl Fn(f64) -> (f64, f64)
         } else {
             low = inner;
         }
-        let next = inner - residual / resistance.mul_add(slope, 1.0);
+        let next = inner - residual / resistance.mul_add(point.slope, 1.0);
         let midpoint = low.midpoint(high);
         let guarded = next > low && next < high && (next - inner).abs() < 0.75 * (high - low);
         let next = if guarded { next } else { midpoint };
         if next == inner {
             break;
         }
-        inner = next;
+        point = evaluate(next);
     }
-    inner
+    point
 }
 
 impl Diode {
@@ -1094,11 +1124,15 @@ impl Mosfet {
         };
         let gate = p * (voltages[0] - voltages[source]) - self.threshold;
         let drain_voltage = p * (voltages[drain] - voltages[source]);
-        let internal = series_voltage(drain_voltage, self.drain_resistance, |voltage| {
-            let (current, _, slope) = self.channel(gate, voltage);
-            (current, slope)
+        let SeriesPoint {
+            current,
+            slope: gd,
+            detail: gm,
+            ..
+        } = solve_series(drain_voltage, self.drain_resistance, |voltage| {
+            let (current, gm, gd) = self.channel(gate, voltage);
+            (current, gd, gm)
         });
-        let (current, gm, gd) = self.channel(gate, internal);
         let divisor = self.drain_resistance.mul_add(gd, 1.0);
         let mut jacobian = [gm / divisor, 0.0, 0.0];
         jacobian[drain] = gd / divisor;
@@ -1289,6 +1323,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn series_resistance_resolves_voltage_drops_at_tiny_bias() {
+        for voltage in [-1e-300_f64, 1e-300] {
+            let point = solve_series(voltage, 1e6, |inner| (0.01 * inner, 0.01, ()));
+            let expected = voltage / 10_001.0;
+            assert!((point.voltage / expected - 1.0).abs() < 4e-15);
+            assert_eq!(point.current, 0.01 * point.voltage);
+        }
+
+        use Parameter::*;
+        let mut settings = Settings::new(Family::Diode);
+        settings.disable_all();
+        settings.set_enabled(Effect::SeriesResistance, true);
+        settings.set_enabled(Effect::ReverseLeakage, true);
+        settings.set_value(Resistance, 1e6).unwrap();
+        settings.set_value(SaturationCurrent, 1e-24).unwrap();
+        settings.set_value(Ideality, 1.0).unwrap();
+        settings.set_value(ReverseLeakageAt20, 0.001).unwrap();
+        settings.set_value(LeakagePower, 0.5).unwrap();
+        let model = Model::new(&settings);
+        let evaluation = model.dc([-1e-20, 0.0, 0.0]);
+        // Independent bisection of V = Vj + R * I(Vj) in 110-digit decimal arithmetic.
+        let expected_current = -9.928858227669775e-27;
+        let expected_slope = 9.928858227669776e-7;
+        assert!((evaluation.values[0] / expected_current - 1.0).abs() < 4e-15);
+        assert!((evaluation.jacobian[0][0] / expected_slope - 1.0).abs() < 4e-15);
     }
 
     #[test]

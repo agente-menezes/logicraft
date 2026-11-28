@@ -173,6 +173,15 @@ with Trapezoidal and 2.68 µs with Hybrid, down from 3.45 and 3.77 µs. The
 Hybrid case stayed near 12.0 µs. Reported peak waveform errors matched in
 all six configurations.
 
+The internal series-resistance solve scales its residual tolerance with
+terminal voltage and reuses the final current and derivatives. For a
+diode with 1 MΩ series resistance and −1e-20 V terminal bias, the old
+one-volt tolerance floor overestimated current magnitude by a factor of
+about 141. The revised current agrees with 110-digit decimal bisection
+within 4e-15 relative error. Against `c6030a8`, the one-resistor 1N4148
+Hybrid fixture went from 2.65 to 2.48 µs per step. The reported peak
+current error fell from 0.288 to 0.284 fA.
+
 #### Reduced Newton systems
 
 For several nonlinear ports, Hybrid factors the unchanged linear block once.
