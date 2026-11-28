@@ -5,16 +5,11 @@ use crate::analog::waveform::Segment;
 const MAX_PHASE_CLASSES: u32 = 16;
 
 pub(super) struct Periodic {
-    shape: Piecewise,
-    segments: Vec<Segment>,
+    wave: Waveform,
     generator: Vec<f64>,
     width: usize,
     full_step: Vec<f64>,
     cycles: Vec<Cycle>,
-    frequency: f64,
-    step_cycles: f64,
-    phase_offset: f64,
-    start_phase: f64,
     grid: Option<(u32, u32)>,
     fractional: Option<Fractional>,
     cached: Vec<PhaseStep>,
@@ -36,18 +31,93 @@ struct Fractional {
 }
 
 pub(super) struct AdaptivePeriodic {
+    wave: Waveform,
+    flow: AdaptiveFlow,
+    cycle_flow: Vec<f64>,
+    squared_flow: Vec<f64>,
+}
+
+struct AdaptiveFlow {
+    width: usize,
+    generator: Vec<f64>,
+    exponential: Exponential,
+    duration: Option<f64>,
+}
+
+struct Waveform {
     shape: Piecewise,
     segments: Vec<Segment>,
     frequency: f64,
     phase_offset: f64,
     step_cycles: f64,
     start_phase: f64,
-    width: usize,
-    generator: Vec<f64>,
-    exponential: Exponential,
-    flow_duration: Option<f64>,
-    cycle_flow: Vec<f64>,
-    squared_flow: Vec<f64>,
+}
+
+impl Waveform {
+    fn new(shape: Piecewise, frequency: f64, phase_offset: f64, step_cycles: f64) -> Self {
+        Self {
+            shape,
+            segments: shape.segments(),
+            frequency,
+            phase_offset,
+            step_cycles,
+            start_phase: 0.0,
+        }
+    }
+
+    fn restart(&mut self, origin: f64) {
+        self.start_phase = (self.frequency * origin + self.phase_offset)
+            .rem_euclid(1.0)
+            .min(1.0_f64.next_down());
+    }
+
+    fn phase_at(&self, index: u64) -> f64 {
+        (self.start_phase + (index as f64 * self.step_cycles.fract()).fract()).fract()
+    }
+
+    // Visit the nonempty affine pieces within one period. Slopes are in
+    // units of the outer timestep, and durations are in waveform cycles.
+    fn for_each_ramp(
+        &self,
+        mut phase: f64,
+        mut remaining: f64,
+        mut visit: impl FnMut(f64, f64, f64) -> Option<()>,
+    ) -> Option<()> {
+        let mut start = 0.0;
+        for &Segment { end, value, slope } in &self.segments {
+            if remaining <= 0.0 {
+                break;
+            }
+            if phase < end {
+                let available = end - phase;
+                let value = slope.mul_add(phase - start, value);
+                visit(remaining.min(available), value, slope * self.step_cycles)?;
+                phase = end;
+                remaining -= available;
+            }
+            start = end;
+        }
+        Some(())
+    }
+}
+
+fn apply_ramp(flow: &[f64], value: f64, slope: f64, kick: &mut [f64], next: &mut [f64]) {
+    let count = kick.len();
+    for (output, row) in next.iter_mut().zip(flow.chunks_exact(count + 2)) {
+        *output =
+            row[count + 1].mul_add(slope, row[count].mul_add(value, dot(&row[..count], kick)));
+    }
+    kick.copy_from_slice(next);
+}
+
+fn apply_cycle(flow: &[f64], offset: &[f64], kick: &[f64], next: &mut [f64]) {
+    for ((value, row), &shift) in next
+        .iter_mut()
+        .zip(flow.chunks_exact(kick.len()))
+        .zip(offset)
+    {
+        *value = dot(row, kick) + shift;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -72,16 +142,13 @@ impl AdaptivePeriodic {
         let width = count + 2;
         let cycle_cells = if step_cycles >= 1.0 { count * count } else { 0 };
         Some(Self {
-            shape,
-            segments: shape.segments(),
-            frequency,
-            phase_offset,
-            step_cycles,
-            start_phase: 0.0,
-            width,
-            generator: vec![0.0; width * width],
-            exponential: Exponential::new(width),
-            flow_duration: None,
+            wave: Waveform::new(shape, frequency, phase_offset, step_cycles),
+            flow: AdaptiveFlow {
+                width,
+                generator: vec![0.0; width * width],
+                exponential: Exponential::new(width),
+                duration: None,
+            },
             cycle_flow: vec![0.0; cycle_cells],
             squared_flow: vec![0.0; cycle_cells],
         })
@@ -97,21 +164,17 @@ impl AdaptivePeriodic {
         forcing: &mut [f64],
     ) -> Option<f64> {
         if index == 0 {
-            self.start_phase = (self.frequency * origin + self.phase_offset)
-                .rem_euclid(1.0)
-                .min(1.0_f64.next_down());
+            self.wave.restart(origin);
         }
-        let phase_at =
-            |index| (self.start_phase + (index as f64 * self.step_cycles.fract()).fract()).fract();
-        let phase = phase_at(index);
-        let endpoint = phase_at(index + 1);
+        let phase = self.wave.phase_at(index);
+        let endpoint = self.wave.phase_at(index + 1);
         let count = forcing.len();
         if count == 0 {
-            return Some(self.shape.value(endpoint));
+            return Some(self.wave.shape.value(endpoint));
         }
         // Equal-length segments share the same transition for these frozen
         // dynamics, even when the voltage and slope differ.
-        self.flow_duration = None;
+        self.flow.duration = None;
         let mut kick = [0.0; MAX_STATES];
         let mut next = [0.0; MAX_STATES];
         let model = FrozenDynamics {
@@ -119,10 +182,10 @@ impl AdaptivePeriodic {
             width: dynamics_width,
             drive,
         };
-        let leading = if phase == 0.0 && self.step_cycles > 1.0 {
+        let leading = if phase == 0.0 && self.wave.step_cycles > 1.0 {
             0.0
         } else {
-            self.step_cycles.min(1.0 - phase)
+            self.wave.step_cycles.min(1.0 - phase)
         };
         self.integrate(
             phase,
@@ -131,7 +194,7 @@ impl AdaptivePeriodic {
             &mut kick[..count],
             &mut next[..count],
         )?;
-        let remaining = self.step_cycles - leading;
+        let remaining = self.wave.step_cycles - leading;
         if remaining >= 1.0 {
             self.complete_cycles(
                 remaining.floor() as u64,
@@ -150,66 +213,23 @@ impl AdaptivePeriodic {
                 return None;
             }
         }
-        Some(self.shape.value(endpoint))
+        Some(self.wave.shape.value(endpoint))
     }
 
     fn integrate(
         &mut self,
-        mut phase: f64,
-        mut remaining: f64,
+        phase: f64,
+        duration: f64,
         model: FrozenDynamics<'_>,
         kick: &mut [f64],
         next: &mut [f64],
     ) -> Option<()> {
-        let count = kick.len();
-        let mut start = 0.0;
-        for index in 0..self.segments.len() {
-            if remaining <= 0.0 {
-                break;
-            }
-            let Segment { end, value, slope } = self.segments[index];
-            if phase < end {
-                let available = end - phase;
-                self.flow(remaining.min(available), model)?;
-                let value = slope.mul_add(phase - start, value);
-                let slope = slope * self.step_cycles;
-                for (output, row) in next
-                    .iter_mut()
-                    .zip(self.exponential.flow.chunks_exact(self.width))
-                {
-                    *output = row[count + 1]
-                        .mul_add(slope, row[count].mul_add(value, dot(&row[..count], kick)));
-                }
-                kick.copy_from_slice(next);
-                phase = end;
-                remaining -= available;
-            }
-            start = end;
-        }
-        Some(())
-    }
-
-    fn flow(&mut self, duration: f64, model: FrozenDynamics<'_>) -> Option<()> {
-        if self.flow_duration == Some(duration) {
-            return Some(());
-        }
-        let count = self.width - 2;
-        let fraction = duration / self.step_cycles;
-        for ((row, dynamics), &gain) in self
-            .generator
-            .chunks_exact_mut(self.width)
-            .zip(model.rows.chunks_exact(model.width))
-            .zip(model.drive)
-        {
-            for (entry, &coefficient) in row[..count].iter_mut().zip(dynamics) {
-                *entry = coefficient * fraction;
-            }
-            row[count] = gain * fraction;
-        }
-        self.generator[count * self.width + count + 1] = fraction;
-        self.exponential.compute(&self.generator, self.width)?;
-        self.flow_duration = Some(duration);
-        Some(())
+        self.wave
+            .for_each_ramp(phase, duration, |span, value, slope| {
+                let flow = self.flow.at(span, self.wave.step_cycles, model)?;
+                apply_ramp(flow, value, slope, kick, next);
+                Some(())
+            })
     }
 
     fn complete_cycles(
@@ -222,11 +242,12 @@ impl AdaptivePeriodic {
         let count = kick.len();
         let mut offset = [0.0; MAX_STATES];
         self.integrate(0.0, 1.0, model, &mut offset[..count], next)?;
-        self.flow(1.0, model)?;
+        let width = self.flow.width;
+        let flow = self.flow.at(1.0, self.wave.step_cycles, model)?;
         for (output, row) in self
             .cycle_flow
             .chunks_exact_mut(count)
-            .zip(self.exponential.flow.chunks_exact(self.width))
+            .zip(flow.chunks_exact(width))
         {
             output.copy_from_slice(&row[..count]);
         }
@@ -234,26 +255,14 @@ impl AdaptivePeriodic {
         // compositions. Dynamics are frozen for the whole timestep.
         loop {
             if periods & 1 != 0 {
-                for ((value, row), &shift) in next
-                    .iter_mut()
-                    .zip(self.cycle_flow.chunks_exact(count))
-                    .zip(&offset)
-                {
-                    *value = dot(row, kick) + shift;
-                }
+                apply_cycle(&self.cycle_flow, &offset, kick, next);
                 kick.copy_from_slice(next);
             }
             periods >>= 1;
             if periods == 0 {
                 break;
             }
-            for ((value, row), &shift) in next
-                .iter_mut()
-                .zip(self.cycle_flow.chunks_exact(count))
-                .zip(&offset)
-            {
-                *value = dot(row, &offset[..count]) + shift;
-            }
+            apply_cycle(&self.cycle_flow, &offset, &offset[..count], next);
             offset[..count].copy_from_slice(next);
             product(
                 &self.cycle_flow,
@@ -264,6 +273,30 @@ impl AdaptivePeriodic {
             std::mem::swap(&mut self.cycle_flow, &mut self.squared_flow);
         }
         Some(())
+    }
+}
+
+impl AdaptiveFlow {
+    fn at(&mut self, duration: f64, step_cycles: f64, model: FrozenDynamics<'_>) -> Option<&[f64]> {
+        if self.duration != Some(duration) {
+            let count = self.width - 2;
+            let fraction = duration / step_cycles;
+            for ((row, dynamics), &gain) in self
+                .generator
+                .chunks_exact_mut(self.width)
+                .zip(model.rows.chunks_exact(model.width))
+                .zip(model.drive)
+            {
+                for (entry, &coefficient) in row[..count].iter_mut().zip(dynamics) {
+                    *entry = coefficient * fraction;
+                }
+                row[count] = gain * fraction;
+            }
+            self.generator[count * self.width + count + 1] = fraction;
+            self.exponential.compute(&self.generator, self.width)?;
+            self.duration = Some(duration);
+        }
+        Some(&self.exponential.flow)
     }
 }
 
@@ -303,16 +336,11 @@ impl Periodic {
             None
         };
         let mut source = Self {
-            shape,
-            segments: shape.segments(),
+            wave: Waveform::new(shape, frequency, phase_offset, step_cycles),
             generator,
             width,
             full_step,
             cycles: Vec::new(),
-            frequency,
-            step_cycles,
-            phase_offset,
-            start_phase: 0.0,
             grid,
             fractional,
             cached: Vec::new(),
@@ -333,12 +361,8 @@ impl Periodic {
                 let previous = source.cycles.last()?;
                 let mut flow = vec![0.0; count * count];
                 product(&previous.flow, &previous.flow, &mut flow, count);
-                let kick = previous
-                    .flow
-                    .chunks_exact(count)
-                    .zip(&previous.kick)
-                    .map(|(row, &kick)| dot(row, &previous.kick) + kick)
-                    .collect();
+                let mut kick = vec![0.0; count];
+                apply_cycle(&previous.flow, &previous.kick, &previous.kick, &mut kick);
                 source.cycles.push(Cycle { flow, kick });
                 periods >>= 1;
             }
@@ -349,14 +373,12 @@ impl Periodic {
     pub(super) fn advance(&mut self, origin: f64, index: u64, forcing: &mut [f64]) -> Option<f64> {
         if index == 0 {
             self.cached.clear();
-            self.start_phase = (self.frequency * origin + self.phase_offset)
-                .rem_euclid(1.0)
-                .min(1.0_f64.next_down());
+            self.wave.restart(origin);
             // A commensurate waveform returns to the same set of phase
             // classes. Prepare their integrals once per topology segment.
             if let Some((classes, increment)) = self.grid {
                 let phase_at = |index| {
-                    (self.start_phase
+                    (self.wave.start_phase
                         + f64::from((index * increment) % classes) / f64::from(classes))
                     .fract()
                 };
@@ -368,7 +390,7 @@ impl Periodic {
         }
         let computed;
         let step = if self.cached.is_empty() {
-            computed = self.phase_step(self.phase_at(index), self.phase_at(index + 1))?;
+            computed = self.phase_step(self.wave.phase_at(index), self.wave.phase_at(index + 1))?;
             &computed
         } else {
             &self.cached[(index % self.cached.len() as u64) as usize]
@@ -379,19 +401,15 @@ impl Periodic {
         Some(step.sample)
     }
 
-    fn phase_at(&self, index: u64) -> f64 {
-        (self.start_phase + (index as f64 * self.step_cycles.fract()).fract()).fract()
-    }
-
     fn phase_step(&self, phase: f64, endpoint: f64) -> Option<PhaseStep> {
         let count = self.width - 2;
         let mut kick = [0.0; MAX_STATES];
         let mut scratch = [0.0; MAX_STATES];
         let before_wrap = 1.0 - phase;
-        if self.step_cycles <= before_wrap {
+        if self.wave.step_cycles <= before_wrap {
             self.integrate(
                 phase,
-                self.step_cycles,
+                self.wave.step_cycles,
                 &mut kick[..count],
                 &mut scratch[..count],
             )?;
@@ -402,17 +420,16 @@ impl Periodic {
                 &mut kick[..count],
                 &mut scratch[..count],
             )?;
-            let left = self.step_cycles - before_wrap;
+            let left = self.wave.step_cycles - before_wrap;
             let periods = left.floor() as u64;
             for (bit, cycle) in self.cycles.iter().enumerate() {
                 if periods & (1 << bit) != 0 {
-                    for ((next, row), &added) in scratch
-                        .iter_mut()
-                        .zip(cycle.flow.chunks_exact(count))
-                        .zip(&cycle.kick)
-                    {
-                        *next = dot(row, &kick[..count]) + added;
-                    }
+                    apply_cycle(
+                        &cycle.flow,
+                        &cycle.kick,
+                        &kick[..count],
+                        &mut scratch[..count],
+                    );
                     std::mem::swap(&mut kick, &mut scratch);
                 }
             }
@@ -422,29 +439,20 @@ impl Periodic {
             .all(|value| value.is_finite())
             .then_some(PhaseStep {
                 kick,
-                sample: self.shape.value(endpoint),
+                sample: self.wave.shape.value(endpoint),
             })
     }
 
     fn integrate(
         &self,
-        mut phase: f64,
-        mut duration: f64,
+        phase: f64,
+        duration: f64,
         kick: &mut [f64],
         scratch: &mut [f64],
     ) -> Option<()> {
-        let count = kick.len();
-        let mut start = 0.0;
-        for segment in &self.segments {
-            if duration <= 0.0 {
-                break;
-            }
-            if phase < segment.end {
-                let available = segment.end - phase;
-                let span = duration.min(available);
-                let fraction = span / self.step_cycles;
-                let value = segment.slope.mul_add(phase - start, segment.value);
-                let slope = segment.slope * self.step_cycles;
+        self.wave
+            .for_each_ramp(phase, duration, |span, value, slope| {
+                let fraction = span / self.wave.step_cycles;
                 if let Some(fractional) = self.fractional.as_ref().filter(|_| fraction < 1.0) {
                     fractional.apply(&self.generator, fraction, value, slope, kick);
                 } else {
@@ -455,22 +463,14 @@ impl Periodic {
                         generated = self.flow(span)?;
                         &generated
                     };
-                    for (output, row) in scratch.iter_mut().zip(flow.chunks_exact(self.width)) {
-                        *output = row[count + 1]
-                            .mul_add(slope, row[count].mul_add(value, dot(&row[..count], kick)));
-                    }
-                    kick.copy_from_slice(scratch);
+                    apply_ramp(flow, value, slope, kick, scratch);
                 }
-                phase = segment.end;
-                duration -= available;
-            }
-            start = segment.end;
-        }
-        Some(())
+                Some(())
+            })
     }
 
     fn flow(&self, duration: f64) -> Option<Vec<f64>> {
-        let fraction = duration / self.step_cycles;
+        let fraction = duration / self.wave.step_cycles;
         exponential(
             self.generator
                 .iter()
