@@ -44,6 +44,8 @@ mod parts;
 pub mod semiconductor;
 #[path = "analog_semiconductor_solver.rs"]
 mod semiconductor_solver;
+#[path = "analog_sparse_lu.rs"]
+mod sparse_lu;
 #[path = "analog_transistors.rs"]
 mod transistors;
 #[path = "analog_waveform.rs"]
@@ -779,6 +781,26 @@ impl Matrix {
         })
     }
 
+    fn factor_cached(&self) -> Option<Lu> {
+        let mut factor = self.factor()?;
+        if self.size >= DENSE_KERNEL_MIN_SIZE {
+            let sparse = match &factor.kernel {
+                LuKernel::Portable { matrix, swaps } => {
+                    sparse_lu::Factor::new(swaps, &[], |row, column| {
+                        matrix.cells[row * matrix.size + column]
+                    })
+                }
+                #[cfg(target_os = "macos")]
+                LuKernel::Accelerate(kernel) => kernel.sparse(),
+                LuKernel::Sparse(_) => unreachable!(),
+            };
+            if let Some(sparse) = sparse {
+                factor.kernel = LuKernel::Sparse(sparse);
+            }
+        }
+        Some(factor)
+    }
+
     fn row_maxima(&self) -> Option<Vec<f64>> {
         if self.cells.iter().any(|v| !v.is_finite()) {
             return None;
@@ -921,6 +943,7 @@ enum LuKernel {
     },
     #[cfg(target_os = "macos")]
     Accelerate(accelerate::Factor),
+    Sparse(sparse_lu::Factor),
 }
 
 impl Lu {
@@ -941,8 +964,13 @@ impl Lu {
         if self.refine(matrix, rhs, x, correction) {
             return true;
         }
-        #[cfg(target_os = "macos")]
-        if matches!(self.kernel, LuKernel::Accelerate(_))
+        let use_portable = match self.kernel {
+            LuKernel::Portable { .. } => false,
+            #[cfg(target_os = "macos")]
+            LuKernel::Accelerate(_) => true,
+            LuKernel::Sparse(_) => true,
+        };
+        if use_portable
             && let Some(kernel) = matrix
                 .row_maxima()
                 .and_then(|scales| matrix.factor_portable(scales))
@@ -984,6 +1012,7 @@ impl LuKernel {
             Self::Portable { matrix, swaps } => (matrix, swaps),
             #[cfg(target_os = "macos")]
             Self::Accelerate(factor) => return factor.solve(x),
+            Self::Sparse(factor) => return factor.solve(x),
         };
         let n = matrix.size;
         for (k, &pivot) in swaps.iter().enumerate() {
@@ -1629,7 +1658,7 @@ impl Solver {
         }
         if !self.nonlinear {
             if self.exact.is_none() {
-                self.factor = Some(matrix.factor().ok_or_else(|| {
+                self.factor = Some(matrix.factor_cached().ok_or_else(|| {
                     if self.branches.iter().flatten().any(|branch| {
                         branch.op_amp.is_some_and(|model| model.gain().is_none())
                     }) {
@@ -1729,7 +1758,7 @@ impl Solver {
                     self.exact = None;
                 }
                 if !self.nonlinear && self.factor.is_none() {
-                    self.factor = self.base.factor();
+                    self.factor = self.base.factor_cached();
                 }
                 if !self.nonlinear && self.factor.is_none() {
                     self.error = Some(SINGULAR_CIRCUIT);
@@ -2507,9 +2536,7 @@ mod tests {
         assert_eq!(correction, [0.0; 3]);
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn lapack_solves_unsymmetric_equations_and_refines_with_the_same_scales() {
+    fn scaled_cyclic_matrix() -> (Matrix, [f64; 64], [f64; 64]) {
         const N: usize = 64;
         let mut matrix = Matrix::zero(N);
         let expected: [f64; N] = std::array::from_fn(|i| (i % 7) as f64 - 3.0);
@@ -2520,6 +2547,14 @@ mod tests {
             matrix.add(Some(i), Some(column), 8.0 * scale);
             scale * (expected[i] + 8.0 * expected[column])
         });
+        (matrix, rhs, expected)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn lapack_solves_unsymmetric_equations_and_refines_with_the_same_scales() {
+        let (matrix, rhs, expected) = scaled_cyclic_matrix();
+        const N: usize = 64;
         let mut factor = matrix.factor().unwrap();
         assert!(matches!(factor.kernel, LuKernel::Accelerate(_)));
         let mut solution = [0.0; N];
@@ -2541,6 +2576,53 @@ mod tests {
         assert!(factor.kernel.solve(&mut correction));
         approx(correction[0], -0.125, 1e-14);
         assert!(correction[1..].iter().all(|v| v.abs() < 1e-14));
+    }
+
+    #[test]
+    fn cached_sparse_lu_keeps_pivots_row_scales_and_checked_residuals() {
+        let (mut matrix, rhs, expected) = scaled_cyclic_matrix();
+        const N: usize = 64;
+        let LuKernel::Portable {
+            matrix: portable,
+            swaps,
+        } = matrix
+            .factor_portable(matrix.row_maxima().unwrap())
+            .unwrap()
+        else {
+            unreachable!();
+        };
+        let sparse =
+            sparse_lu::Factor::new(&swaps, &[], |row, column| portable.cells[row * N + column])
+                .unwrap();
+        let mut solution = rhs;
+        assert!(sparse.solve(&mut solution));
+        for (actual, expected) in solution.into_iter().zip(expected) {
+            approx(actual, expected, 1e-14);
+        }
+
+        let mut cached = matrix.factor_cached().unwrap();
+        assert!(matches!(cached.kernel, LuKernel::Sparse(_)));
+        let mut solution = [0.0; N];
+        let mut correction = [0.0; N];
+        assert!(cached.solve_checked(&matrix, &rhs, &mut solution, &mut correction));
+        assert!(matches!(cached.kernel, LuKernel::Sparse(_)));
+        for (actual, expected) in solution.into_iter().zip(expected) {
+            approx(actual, expected, 1e-14);
+        }
+        solution[N - 1] -= 0.125;
+        assert!(!cached.check_residual(&matrix, &rhs, &solution, &mut correction));
+        assert!(cached.kernel.solve(&mut correction));
+        approx(correction[N - 1], 0.125, 1e-14);
+        assert!(correction[..N - 1].iter().all(|v| v.abs() < 1e-14));
+
+        matrix.cells.fill(1.0);
+        for i in 0..N {
+            matrix.add(Some(i), Some(i), 2.0);
+        }
+        assert!(!matches!(
+            matrix.factor_cached().unwrap().kernel,
+            LuKernel::Sparse(_)
+        ));
     }
 
     #[test]

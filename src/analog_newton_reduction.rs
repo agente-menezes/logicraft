@@ -97,7 +97,7 @@ impl Reduction {
                 *cell = coefficient(full_row, full_column);
             }
         }
-        let mut linear_factor = linear_block.factor()?;
+        let mut linear_factor = linear_block.factor_cached()?;
         let mut linear_rhs = vec![0.0; linear.len()];
         let mut linear_bias = vec![0.0; linear.len()];
         let mut correction = vec![0.0; linear.len()];

@@ -27,7 +27,7 @@ impl Reduction {
             return None;
         }
 
-        let mut factor = matrix.factor()?;
+        let mut factor = matrix.factor_cached()?;
         let mut response = vec![0.0; matrix.size];
         let mut loaded_rhs = vec![0.0; matrix.size];
         stamp_current(&mut loaded_rhs, branch.terminals, -1.0);

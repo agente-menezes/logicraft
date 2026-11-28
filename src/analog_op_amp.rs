@@ -955,7 +955,7 @@ impl ExactDrive {
         if model.has_limits() {
             amplifier.stamp_op_amp(&mut clamped, Constraint::TrackDrive);
         }
-        let mut factor = clamped.factor()?;
+        let mut factor = clamped.factor_cached()?;
         let mut rhs = vec![0.0; base.size];
         let mut bias = vec![0.0; base.size];
         let mut response = vec![0.0; base.size];

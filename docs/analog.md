@@ -145,6 +145,34 @@ The largest differences from full Newton across those fixtures were 1.61 fV
 and 0.27 fA. Setup on the 384-stage circuit took about 1.14 ms for the reduced
 solver and 0.39 ms for full Newton.
 
+#### Sparse solves for cached factorizations
+
+Large factors that the solver reuses now store the nonzero triangular
+coefficients when at most one eighth of the off-diagonal entries are filled.
+The solver keeps the original pivots, scaling, and full-equation residual
+checks. Checked solves can retry with the portable dense factorization.
+The change applies to linear companion steps, single-junction and reduced
+Newton solves, and the checked solves used to build analytical transitions.
+Factors built for a single Newton iteration use the existing dense kernels.
+
+The table compares the cached solves before and after sparse storage. Step
+times are medians of nine runs on Apple silicon.
+
+| Fixture | Dense factors (µs/step) | Sparse factors (µs/step) | Speedup |
+| --- | ---: | ---: | ---: |
+| Linear ladder, 96 RC stages | 6.83 | 4.41 | 1.5× |
+| Linear ladder, 384 RC stages | 56.84 | 19.09 | 3.0× |
+| Varactor, 96 feed resistors | 4.65 | 2.48 | 1.9× |
+| Varactor, 384 feed resistors | 46.19 | 11.02 | 4.2× |
+| MOSFET/Zener, 96 RC stages | 14.24 | 11.80 | 1.2× |
+| MOSFET/Zener, 384 RC stages | 88.95 | 52.95 | 1.7× |
+
+Run `cargo bench --locked --bench execution` with `-- --analog`,
+`-- --analog-varactor`, or `-- --analog-newton-reduction` for these fixtures.
+At 384 stages the varactor still agreed with the independent scalar reference
+within 0.81 pV and 1.71 fA. The MOSFET/Zener fixture agreed with full Newton
+within 0.92 fV and 0.24 fA.
+
 ### Exact linear integration
 
 Select **Solver → Hybrid** for a linear circuit with one capacitor or

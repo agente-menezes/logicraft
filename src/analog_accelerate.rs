@@ -1,6 +1,6 @@
 //! Apple's LP64 LAPACK interface, including support for macOS versions before 13.3.
 
-use super::ResidualRows;
+use super::{ResidualRows, sparse_lu};
 use std::ffi::c_char;
 
 #[link(name = "Accelerate", kind = "framework")]
@@ -84,6 +84,18 @@ impl Factor {
             columns,
             pivots,
             row_scales,
+        })
+    }
+
+    pub(super) fn sparse(&self) -> Option<sparse_lu::Factor> {
+        let size = self.row_scales.len();
+        let swaps: Vec<_> = self
+            .pivots
+            .iter()
+            .map(|&pivot| (pivot - 1) as usize)
+            .collect();
+        sparse_lu::Factor::new(&swaps, &self.row_scales, |row, column| {
+            self.columns[column * size + row]
         })
     }
 

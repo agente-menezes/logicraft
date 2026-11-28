@@ -286,7 +286,7 @@ impl Clamped {
             }
         }
         replace_open_winding_rows(base, &mut matrix, &mut ports, branches, settings)?;
-        let factor = matrix.factor()?;
+        let factor = matrix.factor_cached()?;
         Some(Self {
             ports,
             members,
