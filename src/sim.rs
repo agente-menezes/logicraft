@@ -31,6 +31,12 @@ use mos6502::Cpu;
 type NetPoint = (usize, Point);
 type ScopedNode = (usize, usize);
 
+#[derive(Clone, Copy)]
+pub(crate) enum SignalTarget {
+    Source(usize),
+    Net(usize),
+}
+
 pub struct SpeakerTap {
     pub net: usize,
     pub gain: f32,
@@ -2157,13 +2163,24 @@ impl SignalView {
     }
 
     pub fn read_node(&self, index: usize, node: &Node) -> Signal {
+        self.sample_target(self.node_target(index, node))
+    }
+
+    pub(crate) fn node_target(&self, index: usize, node: &Node) -> Option<SignalTarget> {
+        let index = self.root_index(index)?;
         if node.kind.live_source() && node.bidirectional != Some(true) {
-            return self.source_value(index);
+            Some(SignalTarget::Source(index))
+        } else {
+            self.connections.pins.get(index)?.primary_net.map(SignalTarget::Net)
         }
-        self.root_index(index)
-            .and_then(|index| self.connections.pins.get(index))
-            .and_then(|pins| pins.primary_net)
-            .map_or(Signal::Z, |net| self.nets[net])
+    }
+
+    pub(crate) fn sample_target(&self, target: Option<SignalTarget>) -> Signal {
+        match target {
+            Some(SignalTarget::Source(index)) => self.sources.get(index).copied().unwrap_or(Signal::Z),
+            Some(SignalTarget::Net(index)) => self.nets[index],
+            None => Signal::Z,
+        }
     }
     pub fn conflicts(&self) -> usize {
         self.nets.iter().filter(|&&s| s == Signal::Conflict).count()

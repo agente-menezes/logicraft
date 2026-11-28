@@ -1,5 +1,70 @@
 use crate::circuit::Signal;
+use std::collections::VecDeque;
 use std::ops::{Index, Range};
+
+#[derive(Default)]
+pub(super) struct TraceHistory {
+    times: VecDeque<f64>,
+    values: Vec<Signal>,
+    width: usize,
+    first: usize,
+}
+
+impl TraceHistory {
+    pub(super) fn push(
+        &mut self,
+        time: f64,
+        capacity: usize,
+        values: impl ExactSizeIterator<Item = Signal>,
+    ) {
+        if self.times.is_empty() {
+            self.width = values.len();
+        }
+        debug_assert_eq!(values.len(), self.width);
+        let time = self.times.back().map_or(time, |&previous| time.max(previous));
+        if self.times.len() == capacity {
+            self.times.pop_front();
+            let start = self.first * self.width;
+            for (slot, value) in self.values[start..start + self.width].iter_mut().zip(values) {
+                *slot = value;
+            }
+            self.first += 1;
+            if self.first == capacity {
+                self.first = 0;
+            }
+        } else {
+            debug_assert_eq!(self.first, 0);
+            if self.values.capacity() - self.values.len() < self.width {
+                let remaining = (capacity - self.times.len()) * self.width;
+                let growth = self.values.capacity().max(self.width).min(remaining);
+                self.values.reserve_exact(growth);
+            }
+            self.values.extend(values);
+        }
+        self.times.push_back(time);
+    }
+
+    pub(super) fn trim(&mut self, capacity: usize) {
+        let excess = self.times.len().saturating_sub(capacity);
+        self.values.rotate_left(self.first * self.width);
+        self.first = 0;
+        self.times.drain(..excess);
+        self.values.drain(..excess * self.width);
+        self.values.shrink_to(capacity * self.width);
+        self.times.shrink_to(capacity);
+    }
+
+    pub(super) fn snapshot(&self) -> (Vec<f64>, TraceRows) {
+        let (newest, oldest) = self.values.split_at(self.first * self.width);
+        let mut values = Vec::with_capacity(self.values.len());
+        values.extend_from_slice(oldest);
+        values.extend_from_slice(newest);
+        (
+            self.times.iter().copied().collect(),
+            TraceRows { values, width: self.width, len: self.times.len() },
+        )
+    }
+}
 
 /// A published digital capture has the same channels in every row.
 #[derive(Clone, Default)]
@@ -10,14 +75,7 @@ pub struct TraceRows {
 }
 
 impl TraceRows {
-    pub(super) fn with_capacity(rows: usize, width: usize) -> Self {
-        Self {
-            values: Vec::with_capacity(rows * width),
-            width,
-            len: 0,
-        }
-    }
-
+    #[cfg(test)]
     pub(crate) fn push(&mut self, values: &[Signal]) {
         if self.len == 0 {
             self.width = values.len();
@@ -86,6 +144,25 @@ impl Index<usize> for TraceRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_history_keeps_multichannel_rows_aligned_after_trimming() {
+        let row = |index: u64| [Signal::Bits(index, 8), Signal::Z, Signal::Conflict];
+        let mut history = TraceHistory::default();
+        for index in 0..13 {
+            history.push(index as f64, 5, row(index).into_iter());
+        }
+        let (times, full) = history.snapshot();
+        assert_eq!(times, [8.0, 9.0, 10.0, 11.0, 12.0]);
+        assert!(full.iter().zip(8..13).all(|(values, index)| values == row(index)));
+
+        history.trim(3);
+        history.push(11.0, 3, row(13).into_iter());
+        let (times, trimmed) = history.snapshot();
+        assert_eq!(times, [11.0, 12.0, 12.0]);
+        assert!(trimmed.iter().zip(11..14).all(|(values, index)| values == row(index)));
+        assert_eq!(full[0], row(8));
+    }
 
     #[test]
     fn removing_the_last_channel_keeps_the_rows_addressable() {

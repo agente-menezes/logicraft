@@ -3,7 +3,7 @@ use crate::audio::{AudioMonitor, AudioStatus, REFILL_INTERVAL, SpeakerOutput};
 use crate::circuit::{Circuit, Kind, Node, NumberFormat, Point, Signal};
 use crate::keypad::KeypadMode;
 use crate::peripherals::Peripherals;
-use crate::sim::{Instruction, Kernel, SignalView, Simulator, TruthTable};
+use crate::sim::{Instruction, Kernel, SignalTarget, SignalView, Simulator, TruthTable};
 use std::collections::VecDeque;
 use std::sync::{
     Arc, Mutex,
@@ -57,6 +57,7 @@ impl TraceChannel {
 
 mod trace_rows;
 pub use trace_rows::TraceRows;
+use trace_rows::TraceHistory;
 
 #[derive(Clone, Default)]
 pub struct SimulationFrame {
@@ -397,11 +398,6 @@ impl Clocks {
     }
 }
 
-struct TraceSample {
-    time: f64,
-    values: Vec<Signal>,
-}
-
 struct Engine {
     analog_flow: bool,
     analog: Option<analog::Solver>,
@@ -413,8 +409,9 @@ struct Engine {
     network: bool,
     clocks: Clocks,
     timing: Arc<Vec<TraceChannel>>,
+    trace_readers: Vec<Option<SignalTarget>>,
     timing_limit: usize,
-    trace: VecDeque<TraceSample>,
+    trace: TraceHistory,
     capture_trace: bool,
     trace_capacity: usize,
     updates: u64,
@@ -441,7 +438,7 @@ impl Engine {
             Simulator::with_kernel(&circuit, DEFAULT_DIGITAL_KERNEL)
         };
         let peripherals = Peripherals::build(&mut sim, Peripherals::default(), network, false);
-        let timing = timing_channels(&circuit);
+        let (timing, trace_readers) = timing_channels(&circuit, &sim);
         Self {
             analog_flow: false,
             analog,
@@ -449,12 +446,13 @@ impl Engine {
             clocks: Clocks::new(&circuit),
             timing_limit: timing.len() + MAX_ADDED_NET_TRACES,
             timing: Arc::new(timing),
+            trace_readers,
             circuit,
             sim,
             audio: None,
             peripherals,
             network,
-            trace: VecDeque::with_capacity(HISTORY_LENGTH),
+            trace: TraceHistory::default(),
             capture_trace: false,
             trace_capacity: HISTORY_LENGTH,
             updates: 0,
@@ -633,8 +631,7 @@ impl Engine {
             }
             Command::TraceDepth(depth) => {
                 self.trace_capacity = depth.clamp(HISTORY_LENGTH, MAX_HISTORY_LENGTH);
-                let excess = self.trace.len().saturating_sub(self.trace_capacity);
-                self.trace.drain(..excess);
+                self.trace.trim(self.trace_capacity);
             }
             Command::TraceNet {
                 instance,
@@ -661,6 +658,7 @@ impl Engine {
                             bits: net.width().unwrap_or(1),
                             format: NumberFormat::Automatic,
                         });
+                        self.trace_readers.push(Some(SignalTarget::Net(net.index)));
                         self.reset_trace(now);
                     }
                 }
@@ -737,9 +735,6 @@ impl Engine {
             self.paused_at = None;
         }
         self.clocks = clocks;
-        let timing = timing_channels(&circuit);
-        self.timing_limit = timing.len() + MAX_ADDED_NET_TRACES;
-        self.timing = Arc::new(timing);
         self.sim = if self.analog.is_some() {
             Simulator::with_kernel(&Circuit::default(), self.sim.kernel())
         } else if let Some(positions) = positions.as_ref().filter(|_| !was_analog) {
@@ -748,6 +743,10 @@ impl Engine {
         } else {
             Simulator::with_kernel(&circuit, self.sim.kernel())
         };
+        let (timing, readers) = timing_channels(&circuit, &self.sim);
+        self.timing_limit = timing.len() + MAX_ADDED_NET_TRACES;
+        self.timing = Arc::new(timing);
+        self.trace_readers = readers;
         self.peripherals = Peripherals::build(
             &mut self.sim,
             std::mem::take(&mut self.peripherals),
@@ -804,7 +803,7 @@ impl Engine {
     }
 
     fn reset_trace(&mut self, now: f64) {
-        self.trace.clear();
+        self.trace = TraceHistory::default();
         self.record(now);
     }
 
@@ -812,18 +811,8 @@ impl Engine {
         if !self.capture_trace || self.timing.is_empty() {
             return;
         }
-        let time = self.trace.back().map_or(now, |last| now.max(last.time));
-        let mut values = if self.trace.len() == self.trace_capacity {
-            self.trace.pop_front().unwrap().values
-        } else {
-            Vec::with_capacity(self.timing.len())
-        };
-        values.clear();
-        values.extend(self.timing.iter().map(|channel| match channel.target {
-            TraceTarget::Root(index) => self.sim.read_node(index, &self.circuit.nodes[index]),
-            TraceTarget::Net { net, .. } => self.sim.net_signal(net),
-        }));
-        self.trace.push_back(TraceSample { time, values });
+        let values = self.trace_readers.iter().map(|&target| self.sim.sample_target(target));
+        self.trace.push(now, self.trace_capacity, values);
     }
 
     fn shift_schedules(&mut self, by: f64) {
@@ -957,13 +946,7 @@ impl Engine {
 
     fn frame(&self) -> SimulationFrame {
         let (trace_times, trace) = if self.capture_trace {
-            let mut times = Vec::with_capacity(self.trace.len());
-            let mut rows = TraceRows::with_capacity(self.trace.len(), self.timing.len());
-            for sample in &self.trace {
-                times.push(sample.time);
-                rows.push(&sample.values);
-            }
-            (times, rows)
+            self.trace.snapshot()
         } else {
             Default::default()
         };
@@ -1085,14 +1068,17 @@ fn run_worker(
     }
 }
 
-fn timing_channels(circuit: &Circuit) -> Vec<TraceChannel> {
+fn timing_channels(
+    circuit: &Circuit,
+    sim: &Simulator,
+) -> (Vec<TraceChannel>, Vec<Option<SignalTarget>>) {
     circuit
         .nodes
         .iter()
         .enumerate()
         .filter(|(_, node)| node.kind.has_automatic_trace())
-        .map(|(index, node)| TraceChannel::root(index, node))
-        .collect()
+        .map(|(index, node)| (TraceChannel::root(index, node), sim.node_target(index, node)))
+        .unzip()
 }
 
 #[cfg(test)]
@@ -1159,8 +1145,9 @@ mod tests {
         let shortened = current(&runtime);
         assert_eq!(shortened.trace.len(), HISTORY_LENGTH);
         assert_eq!(shortened.trace_times.len(), HISTORY_LENGTH);
-        assert_eq!(shortened.trace.back(), full.trace.back());
-        assert_eq!(shortened.trace_times.last(), full.trace_times.last());
+        let start = full.trace.len() - HISTORY_LENGTH;
+        assert!(shortened.trace.iter().eq(full.trace.range(start..full.trace.len())));
+        assert_eq!(shortened.trace_times, full.trace_times[start..]);
     }
 
     #[test]
