@@ -230,17 +230,7 @@ impl Workbench {
     pub(super) fn save(&mut self, as_new: bool) -> bool {
         let (format, extension) = ("Logicraft circuit", crate::format::EXTENSION);
         let path = if as_new || self.path.is_none() {
-            rfd::FileDialog::new()
-                .add_filter(format, &[extension])
-                .set_file_name(format!("{}.{extension}", self.title))
-                .save_file()
-                .map(|path| {
-                    if path.extension().is_none() {
-                        path.with_extension(extension)
-                    } else {
-                        path
-                    }
-                })
+            pick_save_path(&self.title, format, extension)
         } else {
             self.path.clone()
         };
@@ -262,6 +252,28 @@ impl Workbench {
                 false
             }
         }
+    }
+
+    pub(super) fn save_analysis_file(
+        &mut self,
+        contents: impl AsRef<[u8]>,
+        label: &str,
+        filter: &str,
+        extension: &str,
+    ) {
+        let name = format!("{} - {label}", self.title);
+        let Some(path) = pick_save_path(&name, filter, extension) else {
+            return;
+        };
+        let result =
+            crate::atomic_file::write_with(&path, crate::atomic_file::Publish::Replace, |file| {
+                use std::io::Write;
+                file.write_all(contents.as_ref())
+            });
+        self.notice = Some(match result {
+            Ok(_) => format!("{} exported.", extension.to_ascii_uppercase()),
+            Err(error) => format!("Could not export {label}. {}", error.source),
+        });
     }
 
     pub(super) fn save_changes_dialog(&mut self, ctx: &Context) {
@@ -475,4 +487,18 @@ fn file_title(path: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
+}
+
+fn pick_save_path(stem: &str, filter: &str, extension: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter(filter, &[extension])
+        .set_file_name(format!("{stem}.{extension}"))
+        .save_file()
+        .map(|path| {
+            if path.extension().is_none() {
+                path.with_extension(extension)
+            } else {
+                path
+            }
+        })
 }
