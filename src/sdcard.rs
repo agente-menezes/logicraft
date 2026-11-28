@@ -362,7 +362,7 @@ fn open_image(path: &Path, capacity: u64) -> io::Result<File> {
             "Choose an image file before accessing the card.",
         ));
     }
-    match symlink_metadata(path) {
+    let metadata = match symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             match atomic_file::write_with(path, Publish::Create, |image| {
                 lock_image(image)?;
@@ -373,14 +373,17 @@ fn open_image(path: &Path, capacity: u64) -> io::Result<File> {
                 Ok(file) => return Ok(file),
                 Err(error)
                     if matches!(error.operation, Operation::Publish)
-                        && error.source.kind() == io::ErrorKind::AlreadyExists => {}
+                        && error.source.kind() == io::ErrorKind::AlreadyExists =>
+                {
+                    symlink_metadata(path)?
+                }
                 Err(error) => return Err(error.source),
             }
         }
         Err(error) => return Err(error),
-        Ok(_) => {}
-    }
-    if !symlink_metadata(path)?.is_file() {
+        Ok(metadata) => metadata,
+    };
+    if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "The SD image must be a regular file.",
@@ -470,6 +473,20 @@ mod tests {
         assert!(open_image(&path, 2048).is_err());
         assert_eq!(path.metadata().unwrap().len(), 1024);
         assert!(open_image(&path, 1024).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn image_open_rejects_a_symlink_to_a_regular_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = directory.path().join("card.img");
+        let link = directory.path().join("linked.img");
+        drop(open_image(&image, 1024).unwrap());
+        std::os::unix::fs::symlink(&image, &link).unwrap();
+        assert_eq!(
+            open_image(&link, 1024).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 
     #[cfg(unix)]
