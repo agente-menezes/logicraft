@@ -14,11 +14,11 @@ use crate::matrix::{MAX_MATRIX_SIZE, MatrixProtocol, MatrixSettings};
 use crate::package::{MAX_PACKAGE_PINS, parse_pin_spacing};
 use crate::rom::{MAX_ADDRESS_BITS, RomImage};
 use crate::sdcard::{MAX_SIZE_MIB, Settings as SdSettings};
-use crate::subcircuit::Module;
+use crate::subcircuit::{Module, REFERENCE_LIMIT, References};
 use crate::terminal::{BAUD_RANGE, COLUMNS, KeyboardMode, ROWS, TerminalSettings};
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -40,12 +40,12 @@ pub fn load(path: &Path) -> Result<(Circuit, Report), String> {
 
 pub(super) fn load_source(source: &Source) -> Result<(Circuit, Report), String> {
     let mut loader = Loader::for_path(&source.path);
-    let circuit = loader.read(&source.path, Some(&source.text))?;
+    let circuit = loader.read_root(&source.path, Some(&source.text))?;
     Ok((circuit, loader.report))
 }
 
 pub(super) fn module_source(source: &Source) -> Result<Arc<Module>, String> {
-    Loader::for_path(&source.path).read_module(&source.path, Some(&source.text))
+    Loader::for_path(&source.path).read_module(&source.path, Some(&source.text), None)
 }
 
 /// Reads one Digital circuit document without resolving subcircuit files.
@@ -792,7 +792,6 @@ fn coordinate(node: roxmltree::Node<'_, '_>, name: &str) -> Option<i32> {
 
 pub struct Loader {
     library: PathBuf,
-    active: HashSet<PathBuf>,
     cache: HashMap<PathBuf, Arc<Module>>,
     files_by_name: Option<HashMap<String, Option<PathBuf>>>,
     installed_library: Option<PathBuf>,
@@ -823,7 +822,6 @@ impl Loader {
     fn with_library(library: &Path, installed_library: Option<PathBuf>) -> Self {
         Self {
             library: library.to_owned(),
-            active: HashSet::new(),
             cache: HashMap::new(),
             files_by_name: None,
             installed_library,
@@ -841,19 +839,40 @@ impl Loader {
 
     pub fn circuit(&mut self, path: &Path) -> Result<Circuit, String> {
         let canonical = path.canonicalize().map_err(|e| e.to_string())?;
-        self.read(&canonical, None)
+        self.read_root(&canonical, None)
     }
 
+    #[cfg(any(test, feature = "internals"))]
     pub fn module(&mut self, path: &Path) -> Result<Arc<Module>, String> {
-        let canonical = path.canonicalize().map_err(|e| e.to_string())?;
-        self.read_module(&canonical, None)
+        self.module_at(path, None)
     }
 
-    fn read_module(&mut self, canonical: &Path, text: Option<&str>) -> Result<Arc<Module>, String> {
+    fn module_at(
+        &mut self,
+        path: &Path,
+        parent: Option<&References<'_>>,
+    ) -> Result<Arc<Module>, String> {
+        let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+        self.read_module(&canonical, None, parent)
+    }
+
+    fn read_module(
+        &mut self,
+        canonical: &Path,
+        text: Option<&str>,
+        parent: Option<&References<'_>>,
+    ) -> Result<Arc<Module>, String> {
         if let Some(module) = self.cache.get(canonical) {
             return Ok(Arc::clone(module));
         }
-        let circuit = self.read(canonical, text)?;
+        let circuit = if let Some(parent) = parent {
+            let references = parent
+                .file(canonical)
+                .map_err(|_| "Circular or excessively deep subcircuit reference.")?;
+            self.read(canonical, text, &references)?
+        } else {
+            self.read_root(canonical, text)?
+        };
         let mut module = Module::from_circuit(canonical.to_owned(), circuit)?;
         module.embedded = true;
         let module = Arc::new(module);
@@ -885,45 +904,49 @@ impl Loader {
             .and_then(Clone::clone)
     }
 
-    fn read(&mut self, canonical: &Path, text: Option<&str>) -> Result<Circuit, String> {
-        if self.active.len() >= 32 || !self.active.insert(canonical.to_owned()) {
-            return Err("Circular or excessively deep subcircuit reference.".into());
-        }
-        let result = (|| {
-            let xml = match text {
-                Some(text) => Cow::Borrowed(text),
-                None => Cow::Owned(super::read_text(canonical)?),
-            };
-            let (mut circuit, report) = parse(&xml)?;
-            self.report.merge(report);
-            let parent = canonical.parent().unwrap_or(Path::new("."));
-            for node in &mut circuit.nodes {
-                if node.kind == Kind::SdCard && !node.sd_card.image.is_empty() {
-                    let image = Path::new(&node.sd_card.image);
-                    if image.is_relative() {
-                        node.sd_card.image = parent.join(image).to_string_lossy().into_owned();
-                    }
-                }
-                if node.kind != Kind::Subcircuit || node.module.is_some() {
-                    continue;
-                }
-                let module = if let Some(path) = self.resolve(parent, &node.original_id) {
-                    self.module(&path)
-                } else {
-                    crate::chips::find(&node.original_id)
-                        .map(crate::chips::definition)
-                        .ok_or_else(|| format!("Could not find subcircuit {}.", node.original_id))
-                };
-                match module {
-                    Ok(definition) => node.module = Some(definition),
-                    Err(error) => node.module_error = Some(error),
+    fn read_root(&mut self, canonical: &Path, text: Option<&str>) -> Result<Circuit, String> {
+        // Digital's file limit includes its root document.
+        let references = References::root(Some(canonical), REFERENCE_LIMIT - 1);
+        self.read(canonical, text, &references)
+    }
+
+    fn read(
+        &mut self,
+        canonical: &Path,
+        text: Option<&str>,
+        references: &References<'_>,
+    ) -> Result<Circuit, String> {
+        let xml = match text {
+            Some(text) => Cow::Borrowed(text),
+            None => Cow::Owned(super::read_text(canonical)?),
+        };
+        let (mut circuit, report) = parse(&xml)?;
+        self.report.merge(report);
+        let parent = canonical.parent().unwrap_or(Path::new("."));
+        for node in &mut circuit.nodes {
+            if node.kind == Kind::SdCard && !node.sd_card.image.is_empty() {
+                let image = Path::new(&node.sd_card.image);
+                if image.is_relative() {
+                    node.sd_card.image = parent.join(image).to_string_lossy().into_owned();
                 }
             }
-            apply_stored_roms(&mut circuit, &xml)?;
-            Ok(circuit)
-        })();
-        self.active.remove(canonical);
-        result
+            if node.kind != Kind::Subcircuit || node.module.is_some() {
+                continue;
+            }
+            let module = if let Some(path) = self.resolve(parent, &node.original_id) {
+                self.module_at(&path, Some(references))
+            } else {
+                crate::chips::find(&node.original_id)
+                    .map(crate::chips::definition)
+                    .ok_or_else(|| format!("Could not find subcircuit {}.", node.original_id))
+            };
+            match module {
+                Ok(definition) => node.module = Some(definition),
+                Err(error) => node.module_error = Some(error),
+            }
+        }
+        apply_stored_roms(&mut circuit, &xml)?;
+        Ok(circuit)
     }
 }
 

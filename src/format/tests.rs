@@ -1,6 +1,7 @@
 use super::write::{Writer, inline_object};
 use super::*;
 use crate::subcircuit;
+use std::collections::HashSet;
 
 fn domain_of(kind: Kind) -> Circuit {
     if matches!(kind, Kind::Analog(_)) {

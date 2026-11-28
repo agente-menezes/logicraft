@@ -193,9 +193,7 @@ enum Definition {
 /// State shared by every document opened for one top-level circuit.
 #[derive(Default)]
 pub(super) struct Files {
-    pub(super) active: HashSet<PathBuf>,
     cache: HashMap<PathBuf, Result<Arc<Module>, String>>,
-    depth: usize,
 }
 
 /// One document: its embedded definitions and the folder that relative
@@ -207,7 +205,11 @@ struct Scope<'a> {
 }
 
 impl Scope<'_> {
-    fn definition(&mut self, name: &str) -> Result<Arc<Module>, String> {
+    fn definition(
+        &mut self,
+        name: &str,
+        references: &References<'_>,
+    ) -> Result<Arc<Module>, String> {
         match self.definitions.get_mut(name) {
             None => Err(format!("The definition “{name}” is missing.")),
             Some(Definition::Ready(result)) => result.clone(),
@@ -216,12 +218,20 @@ impl Scope<'_> {
                 let Definition::Pending(value) = std::mem::replace(slot, Definition::Active) else {
                     unreachable!()
                 };
-                let result = self.nested(|scope| {
-                    let circuit = scope.circuit(value, &format!("definition “{name}”"), false)?;
-                    let mut module = Module::from_circuit(PathBuf::from(name), circuit)?;
-                    module.embedded = true;
-                    Ok(Arc::new(module))
-                });
+                let result = references
+                    .embedded()
+                    .map_err(|_| "Subcircuits are nested too deeply.".to_owned())
+                    .and_then(|references| {
+                        let circuit = self.circuit(
+                            value,
+                            &format!("definition “{name}”"),
+                            false,
+                            &references,
+                        )?;
+                        let mut module = Module::from_circuit(PathBuf::from(name), circuit)?;
+                        module.embedded = true;
+                        Ok(Arc::new(module))
+                    });
                 self.definitions
                     .insert(name.into(), Definition::Ready(result.clone()));
                 result
@@ -229,20 +239,11 @@ impl Scope<'_> {
         }
     }
 
-    fn nested<T>(
+    fn file(
         &mut self,
-        read: impl FnOnce(&mut Self) -> Result<T, String>,
-    ) -> Result<T, String> {
-        if self.files.depth >= MAX_DEPTH {
-            return Err("Subcircuits are nested too deeply.".into());
-        }
-        self.files.depth += 1;
-        let result = read(self);
-        self.files.depth -= 1;
-        result
-    }
-
-    fn file(&mut self, reference: &str) -> Result<Arc<Module>, String> {
+        reference: &str,
+        references: &References<'_>,
+    ) -> Result<Arc<Module>, String> {
         let missing = || format!("Could not find subcircuit {reference}.");
         let directory = self.directory.clone().ok_or_else(missing)?;
         let path = directory
@@ -252,20 +253,27 @@ impl Scope<'_> {
         if let Some(result) = self.files.cache.get(&path) {
             return result.clone();
         }
-        if !self.files.active.insert(path.clone()) {
-            return Err("A subcircuit file refers back to itself.".into());
-        }
-        let result = self.nested(|scope| {
-            let text = read_text(&path)?;
-            let circuit = read_document(&text, path.parent(), scope.files)?;
-            Module::from_circuit(path.clone(), circuit).map(Arc::new)
-        });
-        self.files.active.remove(&path);
+        let result = match references.file(&path) {
+            Err(ReferenceError::Cycle) => {
+                return Err("A subcircuit file refers back to itself.".into());
+            }
+            Err(ReferenceError::Depth) => Err("Subcircuits are nested too deeply.".into()),
+            Ok(references) => (|| {
+                let text = read_text(&path)?;
+                let circuit = read_document(&text, path.parent(), self.files, &references)?;
+                Module::from_circuit(path.clone(), circuit).map(Arc::new)
+            })(),
+        };
         self.files.cache.insert(path, result.clone());
         result
     }
 
-    fn node(&mut self, value: Value, index: usize) -> Result<Node, String> {
+    fn node(
+        &mut self,
+        value: Value,
+        index: usize,
+        references: &References<'_>,
+    ) -> Result<Node, String> {
         let Value::Object(map) = value else {
             return Err(format!("Component {} must be an object.", index + 1));
         };
@@ -296,10 +304,10 @@ impl Scope<'_> {
                 }
                 (None, Some(name), None) => {
                     node.original_id = name.clone();
-                    self.definition(&name)
+                    self.definition(&name, references)
                 }
                 (None, None, Some(reference)) => {
-                    let resolved = self.file(&reference);
+                    let resolved = self.file(&reference, references);
                     // A resolved reference is rewritten from the module's path
                     // on save. An unresolved one is kept as written.
                     node.original_id = match &resolved {
@@ -697,7 +705,13 @@ impl Scope<'_> {
         Ok(node)
     }
 
-    fn circuit(&mut self, value: Value, owner: &str, top: bool) -> Result<Circuit, String> {
+    fn circuit(
+        &mut self,
+        value: Value,
+        owner: &str,
+        top: bool,
+        references: &References<'_>,
+    ) -> Result<Circuit, String> {
         let Value::Object(map) = value else {
             return Err(format!("The {owner} must be an object."));
         };
@@ -771,7 +785,7 @@ impl Scope<'_> {
             Some(Value::Array(components)) => {
                 circuit.nodes.reserve(components.len());
                 for (index, component) in components.into_iter().enumerate() {
-                    circuit.nodes.push(self.node(component, index)?);
+                    circuit.nodes.push(self.node(component, index, references)?);
                 }
             }
             None => {}
@@ -815,6 +829,7 @@ pub(super) fn read_document(
     text: &str,
     directory: Option<&Path>,
     files: &mut Files,
+    references: &References<'_>,
 ) -> Result<Circuit, String> {
     let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|error| format!("The file is not valid JSON: {error}."))?;
@@ -844,6 +859,6 @@ pub(super) fn read_document(
         directory: directory.map(Path::to_owned),
         definitions,
     };
-    let circuit = scope.circuit(Value::Object(map), "document", true)?;
+    let circuit = scope.circuit(Value::Object(map), "document", true, references)?;
     Ok(circuit)
 }

@@ -13,11 +13,11 @@ use crate::matrix::{MAX_MATRIX_SIZE, MatrixProtocol, MatrixSettings};
 use crate::package::{MAX_PACKAGE_PINS, MAX_PIN_SPACING};
 use crate::rom::{MAX_ADDRESS_BITS, RomImage};
 use crate::sdcard::MAX_SIZE_MIB;
-use crate::subcircuit::Module;
+use crate::subcircuit::{Module, REFERENCE_LIMIT, ReferenceError, References};
 use crate::terminal::{BAUD_RANGE, COLUMNS, KeyboardMode, ROWS};
 use serde_json::{Map, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fmt::Write as _,
     io::{Read as _, Write as _},
     path::{Path, PathBuf},
@@ -29,8 +29,6 @@ pub const VERSION: u64 = 1;
 pub const EXTENSION: &str = "logicraft";
 /// Largest document, in bytes, that a reader accepts.
 pub const MAX_FILE_BYTES: u64 = 64 << 20;
-/// Deepest chain of subcircuits, counting files and embedded definitions.
-const MAX_DEPTH: usize = 32;
 const MAX_COORDINATE: i64 = 10_000_000;
 /// Integers above this value are written as hexadecimal strings, because
 /// other JSON tools read numbers as IEEE doubles.
@@ -163,9 +161,13 @@ impl Source {
     }
 
     pub(crate) fn native(&self) -> Result<Circuit, String> {
-        let mut files = Files::default();
-        files.active.insert(self.path.clone());
-        read_document(&self.text, self.path.parent(), &mut files)
+        let references = References::root(Some(&self.path), REFERENCE_LIMIT);
+        read_document(
+            &self.text,
+            self.path.parent(),
+            &mut Files::default(),
+            &references,
+        )
     }
 }
 
@@ -178,7 +180,8 @@ impl Circuit {
 
     /// Reads a native document. References to other files stay unresolved.
     pub fn from_json(text: &str) -> Result<Self, String> {
-        read_document(text, None, &mut Files::default())
+        let references = References::root(None, REFERENCE_LIMIT);
+        read_document(text, None, &mut Files::default(), &references)
     }
 
     /// Opens a native `.logicraft` file and the files it references.
