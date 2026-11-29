@@ -4009,6 +4009,10 @@ fn analog_multiport(
         analog_relay_symbol(painter, pins, zoom, stroke, leads, position);
         return;
     }
+    if matches!(part, AnalogPart::Scr | AnalogPart::Triac) {
+        analog_thyristor_symbol(painter, pins, zoom, stroke, leads, part == AnalogPart::Triac);
+        return;
+    }
     if part.is_gate() {
         analog_gate_symbol(painter, pins, zoom, stroke, leads, part);
         return;
@@ -4195,6 +4199,41 @@ fn analog_gate_symbol(
 
 /// Draws a rectangular chip body inside its pins, with each pin named at the
 /// edge it enters.
+/// A diode symbol with a gate lead for an SCR, or two opposed diodes for a
+/// triac.
+fn analog_thyristor_symbol(
+    painter: &Painter,
+    pins: &[Pos2],
+    zoom: f32,
+    stroke: Stroke,
+    leads: &[AnalogLead],
+    triac: bool,
+) {
+    let [first, second, gate] = [pins[0], pins[1], pins[2]];
+    let span = second - first;
+    let along = span.normalized();
+    let size = (9.0 * zoom).min(span.length() * 0.25).max(1.0);
+    let across = along.rot90() * size;
+    let centre = first.lerp(second, 0.5);
+    let (near, far) = (centre - along * size, centre + along * size);
+    leads[0].draw(painter, [first, near]);
+    leads[1].draw(painter, [far, second]);
+    let triangle = |base: Pos2, tip: Pos2, side: Vec2| {
+        painter.add(Shape::closed_line(vec![base - side, base + side, tip], stroke));
+    };
+    if triac {
+        triangle(near - across * 0.5, far - across * 0.5, across * 0.5);
+        triangle(far + across * 0.5, near + across * 0.5, across * 0.5);
+        painter.line_segment([near - across, near + across], stroke);
+    } else {
+        triangle(near, far, across);
+    }
+    painter.line_segment([far - across, far + across], stroke);
+    // The gate joins the end of the bar on its side.
+    let side = if (gate - far).dot(across) < 0.0 { -1.0 } else { 1.0 };
+    leads[2].draw(painter, [gate, far + across * side]);
+}
+
 /// A coil box between the coil pins and one moving contact per pole. A
 /// thin line links the coil to each contact it moves.
 fn analog_relay_symbol(
@@ -4437,6 +4476,10 @@ fn analog_transistor_symbol(
         .min(0.32 * outputs.distance(pins[0]))
         .min(0.55 * pins[1].distance(pins[2]));
     let center = body - axis * size * 0.25;
+    // A MOSFET's optional body pin enters between drain and source.
+    if let (Some(pin), Some(lead)) = (pins.get(3), leads.get(3)) {
+        lead.draw(painter, [*pin, center + axis * size * 0.45]);
+    }
     if part == AnalogPart::Triode {
         painter.circle_stroke(center, size * 1.1, outline);
         let grid = center - axis * size * 0.45;

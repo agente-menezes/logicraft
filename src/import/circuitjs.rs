@@ -208,6 +208,47 @@ fn leakage(forward_drop: f64) -> f64 {
     1.0 / ((forward_drop / (2.0 * THERMAL_VOLTAGE)).exp() - 1.0)
 }
 
+/// The second terminal and the gate of an SCR or triac, in CircuitJS1
+/// units. The element is forced onto one axis. The gate sits 32 units
+/// beside it, a whole number of grid steps back from the second terminal.
+fn thyristor_posts(raw: [i64; 4], exact_length: bool, snap: bool) -> Option<[[i64; 2]; 2]> {
+    let [x1, y1, x2, y2] = raw;
+    let (dx, dy) = (x2 - x1, y2 - y1);
+    let horizontal = dx.abs() > dy.abs();
+    let side = if horizontal {
+        -dx.signum() * dy.signum()
+    } else {
+        dy.signum() * dx.signum()
+    };
+    let side = if side == 0 { 1.0 } else { side as f64 };
+    let (end, unit) = if horizontal {
+        ([x2, y1], [dx.signum() as f64, 0.0])
+    } else {
+        ([x1, y2], [0.0, dy.signum() as f64])
+    };
+    let axis = dx.abs().max(dy.abs()) as f64;
+    let length = if exact_length {
+        axis
+    } else {
+        (dx as f64).hypot(dy as f64)
+    };
+    let lead = (length - 16.0) / 2.0;
+    let reach = 16.0 + lead % 16.0;
+    if axis == 0.0 || lead < reach {
+        return None;
+    }
+    let back = axis * (lead - reach) / length;
+    let gate = [
+        end[0] as f64 - unit[0] * back + 32.0 * side * unit[1],
+        end[1] as f64 - unit[1] * back - 32.0 * side * unit[0],
+    ]
+    .map(|value| {
+        let value = (value + 0.48).floor() as i64;
+        if snap { (value + 7) & !15 } else { value }
+    });
+    Some([end, gate])
+}
+
 fn element_name(kind: &str) -> String {
     let name = match kind {
         "I" => "inverter",
@@ -372,7 +413,7 @@ impl Reader {
             "n", "m", "187", "181", "175", "j", "159", "155", "156", "165", "T", "171", "178",
             "179", "402", "211", "160", "182", "183", "176", "A", "370", "164", "400", "173",
             "169", "430", "203", "418", "207", "425", "426", "163", "168", "193", "184", "185",
-            "167", "166", "419", "157", "405",
+            "167", "166", "419", "157", "405", "177", "206",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -657,17 +698,19 @@ impl Reader {
                 node.analog.set_value(part, p.or(3, 100.0));
             }
             "f" => {
-                if flags & 64 != 0 {
-                    self.report
-                        .unsupported("CircuitJS1 MOSFET with a body terminal");
-                    return Ok(());
-                }
                 let p_channel = flags & 1 != 0;
                 let part = if p_channel { Part::Pmos } else { Part::Nmos };
                 let flip = (flags & 8 != 0) != p_channel;
                 let offset = if flip { -side } else { side } * direction;
-                let pins = [a, beside(a, b, b, offset), beside(a, b, b, -offset)];
-                let node = self.part(part, &pins);
+                let mut pins = vec![a, beside(a, b, b, offset), beside(a, b, b, -offset)];
+                // Flag 64 adds a body terminal at the second point.
+                let body = flags & 64 != 0;
+                if body {
+                    pins.push(b);
+                }
+                let node = self.configured(part, &pins, |node| {
+                    node.analog.set_structure(part, 0, u8::from(body));
+                });
                 node.analog.set_value(part, p.or(1, 0.02));
                 node.analog.set_extra(part, 0, p.or(0, 1.5));
                 node.analog.set_extra(part, 2, f64::from(flags & 32 != 0));
@@ -1466,6 +1509,35 @@ impl Reader {
                         self.part(Part::Led, &[Point(start.0 - half, y), Point(start.0, y + half)]);
                     }
                 }
+            }
+            "177" | "206" => {
+                // An SCR stores two voltages before its trigger current,
+                // holding current and gate resistance. A triac stores the
+                // three values and its state.
+                let (part, skip, resistance) = if kind == "177" {
+                    (Part::Scr, 2, 50.0)
+                } else {
+                    (Part::Triac, 0, 100.0)
+                };
+                let raw: [i64; 4] = std::array::from_fn(|index| tokens[index].parse().unwrap_or(0));
+                // An SCR measures its length along the drawn diagonal
+                // unless flag 1 is set, and snaps its gate to the grid.
+                let scr = kind == "177";
+                let Some([end, gate]) = thyristor_posts(raw, !scr || flags & 1 != 0, scr) else {
+                    self.report
+                        .unsupported(&format!("{} shorter than its symbol", element_name(kind)));
+                    return Ok(());
+                };
+                let point = |[x, y]: [i64; 2]| Point(scale(x), scale(y));
+                let node = self.part(part, &[a, point(end), point(gate)]);
+                // Amperes to milliamperes without a binary rounding tail.
+                let milli = |index: usize, default: f64| {
+                    p.number(index)
+                        .map_or(default, |amperes| (amperes * 1e12).round() / 1e9)
+                };
+                node.analog.set_value(part, milli(skip, 10.0));
+                node.analog.set_extra(part, 0, milli(skip + 1, 8.2));
+                node.analog.set_extra(part, 1, p.or(skip + 2, resistance));
             }
             "164" => {
                 // Tokens: the bit count, an optional high voltage, one stored
@@ -2636,6 +2708,60 @@ mod tests {
             .collect();
         // LEDs are added column by column, so column 2 row 1 is the last.
         assert_eq!(lit, [5]);
+    }
+
+    #[test]
+    fn thyristors_keep_their_gate_position_and_latch() {
+        use crate::analog::Solver;
+        // A 12 V supply, a 1 kΩ load and an SCR with its gate switch open.
+        let text = "$ 1 5.0E-6 10 50 5.0\nR 384 96 384 64 0 0 40 12 0\nr 384 160 384 96 0 1000\n\
+             177 384 160 368 288 0 0 0\ng 384 288 384 320 0\ns 352 256 256 256 0 1 false\n\
+             r 256 256 256 96 0 470\nw 256 96 384 96 0\n\
+             206 1360 272 1312 528 0 0.011 0.008 100 false";
+        let (mut circuit, report) = parse(text).unwrap();
+        assert!(report.is_empty(), "{:?}", report.lines());
+        let scr = &circuit.nodes[2];
+        assert_eq!(scr.kind, Kind::Analog(Part::Scr));
+        assert_eq!(
+            (scr.analog.value(), scr.analog.extra(0), scr.analog.extra(1)),
+            (10.0, 8.2, 50.0)
+        );
+        // The gate meets the switch that CircuitJS1 draws to it.
+        let gate = scr.transform(scr.pins()[2].offset);
+        assert_eq!(gate, Point(440, 320));
+        let triac = circuit.nodes.last().unwrap();
+        assert_eq!(triac.kind, Kind::Analog(Part::Triac));
+        assert_eq!(
+            (triac.analog.value(), triac.analog.extra(0), triac.analog.extra(1)),
+            (11.0, 8.0, 100.0)
+        );
+        // The gate meets the diac that CircuitJS1 draws to it at (1328, 432).
+        assert_eq!(triac.transform(triac.pins()[2].offset), Point(1660, 540));
+        let reread = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(reread, circuit);
+
+        let anode = Point(480, 200);
+        let run = |solver: &mut Solver| {
+            for _ in 0..20 {
+                assert!(solver.advance());
+            }
+            solver.sample().voltage(anode).unwrap()
+        };
+        let mut solver = Solver::new(&circuit, circuit.analog.unwrap());
+        assert!(run(&mut solver) > 11.9, "blocks until triggered");
+        // Closing the gate switch fires it. It stays on after the switch
+        // opens because the load current exceeds the holding current.
+        let switch = circuit
+            .nodes
+            .iter()
+            .position(|node| node.kind == Kind::Analog(Part::Switch))
+            .unwrap();
+        circuit.nodes[switch].initial = 1;
+        solver = solver.after_switch(&circuit);
+        assert!(run(&mut solver) < 1.0);
+        circuit.nodes[switch].initial = 0;
+        solver = solver.after_switch(&circuit);
+        assert!(run(&mut solver) < 1.0);
     }
 
     #[test]

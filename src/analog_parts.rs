@@ -142,6 +142,8 @@ catalog! {
     Dac => ("dac", "Digital-to-analog converter", "DAC"),
     NumericDisplay => ("numericDisplay", "Numeric display", "123"),
     SevenSegment => ("sevenSegment", "Seven-segment display", "7SEG"),
+    Scr => ("scr", "Silicon-controlled rectifier", "SCR"),
+    Triac => ("triac", "Triac", "TRIAC"),
 }
 
 #[derive(Clone, Copy)]
@@ -501,6 +503,7 @@ impl Part {
             Self::NumericDisplay => "decimal hex octal readout digits",
             Self::SevenSegment => "7 segment led digit display",
             Self::SparkGap => "diac breakover",
+            Self::Scr | Self::Triac => "thyristor latch gate dimmer",
             Self::Timer555 => "ne555 lm555 astable monostable oscillator",
             Self::Speaker => "audio output sound loudspeaker",
             _ => "",
@@ -589,6 +592,8 @@ impl Part {
                 Self::Zener,
                 Self::TunnelDiode,
                 Self::Varactor,
+                Self::Scr,
+                Self::Triac,
                 Self::Led,
                 Self::Lamp,
                 Self::Optocoupler,
@@ -708,6 +713,16 @@ impl Part {
                 (Point(3 * GRID, GRID), "S"),
             ],
             Self::ConfigurableDiode => &[(START, "Anode"), (END, "Cathode")],
+            Self::Scr => &[
+                (START, "Anode"),
+                (END, "Cathode"),
+                (Point(2 * GRID, 2 * GRID), "Gate"),
+            ],
+            Self::Triac => &[
+                (START, "MT2"),
+                (END, "MT1"),
+                (Point(2 * GRID, 2 * GRID), "Gate"),
+            ],
             Self::Triode => &[
                 (START, "Grid"),
                 (Point(3 * GRID, -GRID), "Plate"),
@@ -905,6 +920,7 @@ impl Part {
             Self::Ccvs => ("Transresistance (Ω)", 2.0, -1e9..=1e9),
             Self::Schmitt | Self::InvertingSchmitt => ("Slew rate (V/ns)", 0.5, 1e-9..=1e6),
             Self::LogicInput => ("High voltage (V)", 5.0, -1e4..=1e4),
+            Self::Scr | Self::Triac => ("Gate trigger current (mA)", 10.0, 1e-6..=1e6),
             Self::Speaker => ("Full-scale voltage (V)", 5.0, 1e-3..=1e4),
             _ => return None,
         })
@@ -1203,6 +1219,22 @@ impl Part {
                 }
             }
             Self::NumericDisplay => const { &[field("Threshold (V)", 2.5, -1e4, 1e4)] },
+            Self::Scr => {
+                const {
+                    &[
+                        field("Holding current (mA)", 8.2, 0.0, 1e6),
+                        field("Gate resistance (Ω)", 50.0, 1e-3, 1e9),
+                    ]
+                }
+            }
+            Self::Triac => {
+                const {
+                    &[
+                        field("Holding current (mA)", 8.2, 0.0, 1e6),
+                        field("Gate resistance (Ω)", 100.0, 1e-3, 1e9),
+                    ]
+                }
+            }
             Self::SevenSegment => {
                 const {
                     &[
@@ -1502,6 +1534,7 @@ impl Part {
     pub fn compound_current_pin(self) -> Option<usize> {
         match self {
             Self::Ndarlington | Self::Pdarlington => Some(1),
+            Self::Scr | Self::Triac => Some(0),
             Self::Optocoupler | Self::Norton | Self::OpAmp741 => Some(2),
             Self::Ota => Some(4),
             Self::Dpdt | Self::CrossSwitch | Self::MakeBeforeBreak => Some(0),
@@ -1576,6 +1609,8 @@ impl Part {
                 Some("into collector")
             }
             Self::Triode => Some("into plate"),
+            Self::Scr => Some("into anode"),
+            Self::Triac => Some("into MT2"),
             Self::Nmos | Self::Pmos | Self::Njfet | Self::Pjfet => Some("into drain"),
             Self::Vcvs | Self::Vccs | Self::Ccvs | Self::Cccs => Some("Out + to Out −"),
             Self::CciiPlus | Self::CciiMinus => Some("X to ground"),

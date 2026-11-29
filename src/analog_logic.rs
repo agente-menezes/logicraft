@@ -138,6 +138,9 @@ pub(super) struct Device {
     inhibit_pin: Option<usize>,
     /// A counter's value.
     pub count: u16,
+    /// A thyristor's gate resistance in ohms. Its trigger and holding
+    /// currents in amperes take the place of the two thresholds.
+    resistance: f64,
     /// Levels read on the previous step, for input hysteresis.
     pub levels: u16,
     /// Bit 0 holds the stored output, bit 1 the previous clock level and
@@ -173,6 +176,7 @@ impl Device {
                 variant: false,
                 direction_pin: None,
                 inhibit_pin: None,
+                resistance: 0.0,
                 count: 0,
                 levels: 0,
                 state: 0,
@@ -196,13 +200,20 @@ impl Device {
         } else {
             0
         };
+        let thyristor = matches!(kind, Part::Scr | Part::Triac);
+        let (rising, falling) = if thyristor {
+            (analog.value() * 1e-3, analog.extra(0) * 1e-3)
+        } else {
+            (profile.rising, profile.falling)
+        };
         Self {
             kind,
             pins,
             pin_count,
             outputs,
-            rising: profile.rising,
-            falling: profile.falling,
+            rising,
+            falling,
+            resistance: if thyristor { analog.extra(1) } else { 0.0 },
             active_low: (kind.is_flip_flop() || matches!(kind, Part::Counter | Part::Register))
                 && analog.extra(3) != 0.0,
             falling_edge: matches!(kind, Part::JkFlipFlop | Part::Counter)
@@ -246,6 +257,23 @@ impl Device {
                     contact.closed = position == Some(index as u64 % 2);
                 }
             }
+            return;
+        }
+        if matches!(self.kind, Part::Scr | Part::Triac) {
+            // Pins: anode or MT2, cathode or MT1, gate.
+            let Some(switch) = &mut branches[self.outputs[0]] else {
+                return;
+            };
+            let gate = (voltage(2) - voltage(1)) / self.resistance;
+            let main = switch.last_current;
+            let (trigger, holding) = (self.rising, self.falling);
+            let conducting = if self.kind == Part::Scr {
+                // Gate current and forward current both keep the device on.
+                gate / trigger + main / holding > 1.0
+            } else {
+                gate.abs() > trigger || switch.closed && main.abs() >= holding
+            };
+            switch.closed = conducting;
             return;
         }
         if self.kind == Part::Timer555 {

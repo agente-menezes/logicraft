@@ -4239,3 +4239,37 @@ fn d_flip_flop_toggles_when_its_option_is_set() {
     };
     assert_eq!([1, 1, 0, 1].map(&mut pulse), [true, false, false, true]);
 }
+
+#[test]
+fn mosfet_body_pin_separates_the_body_junctions_from_the_source() {
+    let (gate, drain, source, body) = (Point(0, 0), Point(60, -20), Point(60, 20), Point(60, 0));
+    let build = |part: Part, body_volts: f64, drain_volts: f64| {
+        let mut mosfet = Node::new(Kind::Analog(part), gate, "");
+        mosfet.analog.set_structure(part, 0, 1);
+        mosfet.analog.set_geometry(part, &[gate, drain, source, body]);
+        let load = Point(200, -20);
+        circuit(vec![
+            rail(gate, 0.0),
+            rail(load, drain_volts),
+            valued(Part::Resistor, &[load, drain], 1000.0),
+            valued(Part::Resistor, &[source, GND], 1000.0),
+            rail(body, body_volts),
+            mosfet,
+        ])
+    };
+    // With the gate off, an N-channel body at ground blocks both junctions.
+    let off = build(Part::Nmos, 0.0, 5.0);
+    assert_eq!(Circuit::from_json(&off.to_json()).unwrap(), off);
+    assert_eq!(off.nodes[5].pins().len(), 4);
+    let sample = step(&mut solve(&off));
+    near(sample.voltage(drain).unwrap(), 5.0, 0.01);
+    near(sample.voltage(source).unwrap(), 0.0, 0.01);
+    // A body above the source forward-biases the body-source junction.
+    let sample = step(&mut solve(&build(Part::Nmos, 3.0, 5.0)));
+    assert!((1.5..2.6).contains(&sample.voltage(source).unwrap()));
+    // A P-channel body conducts from the channel ends into a lower body.
+    let sample = step(&mut solve(&build(Part::Pmos, -3.0, 0.0)));
+    assert!(sample.voltage(drain).unwrap() < -1.0);
+    let sample = step(&mut solve(&build(Part::Pmos, 5.0, 0.0)));
+    near(sample.voltage(drain).unwrap(), 0.0, 0.01);
+}

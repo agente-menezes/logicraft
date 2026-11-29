@@ -1365,6 +1365,9 @@ impl Solver {
                             outputs[2 * pole] = compound.child(4 * pole - 1);
                         }
                     }
+                    // The switch in the main path.
+                    Some(compound) if kind == Part::Scr => outputs[0] = compound.child(0),
+                    Some(compound) if kind == Part::Triac => outputs[0] = compound.child(2),
                     None if kind.is_gate() => {}
                     _ => return None,
                 }

@@ -23,12 +23,17 @@ pub(super) struct Compound {
 /// Pin ids of a part whose expansion numbers its pins from one.
 const SEQUENTIAL: [usize; PORTS] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 
+/// First net id an expansion with sequential pins can use internally.
+const INTERNAL: usize = PORTS + 1;
+
 /// The pin that reports a packaged part's current, when this node expands
 /// into children.
 fn current_pin(kind: Part, analog: Parameters) -> Option<usize> {
     match kind {
         // A single-pole relay is one primitive.
         Part::Relay => (analog.relay_poles() > 1).then_some(0),
+        // A MOSFET with a body pin adds the two body junctions.
+        Part::Nmos | Part::Pmos => (analog.structure(kind, 0) != 0).then_some(1),
         // LED segments return through the common pin, which comes last.
         Part::SevenSegment => {
             (analog.structure(kind, 1) != 0).then(|| analog.pins(kind).len() - 1)
@@ -261,6 +266,47 @@ pub(super) fn expand(
                         parameters.set_extra(Part::NotGate, 1, source.extra(1));
                     });
                 }
+            }
+            Part::Nmos | Part::Pmos => {
+                // Pins: 1 gate, 2 drain, 3 source, 4 body. The channel
+                // conducts either way, and the body forms a junction with
+                // each end of it.
+                let source = node.analog;
+                expansion.add(kind, &[1, 2, 3], |parameters| {
+                    *parameters = source;
+                    parameters.set_structure(kind, 0, 0);
+                    parameters.set_extra(kind, 2, 0.0);
+                });
+                if source.extra(2) != 0.0 {
+                    for end in [2, 3] {
+                        let pins = if kind == Part::Nmos { [4, end] } else { [end, 4] };
+                        expansion.add(Part::Diode, &pins, |_| {});
+                    }
+                }
+            }
+            Part::Scr | Part::Triac => {
+                // Pins: 1 anode or MT2, 2 cathode or MT1, 3 gate. The main
+                // path is a switch in series with one diode, or two for a
+                // triac. The solver's logic device closes the switch, which
+                // never fires or releases by itself.
+                let source = node.analog;
+                let switch = |expansion: &mut Expansion<'_>, pins: [usize; 2], on: f64| {
+                    expansion.add(Part::SparkGap, &pins, |parameters| {
+                        parameters.value = f64::INFINITY.to_bits();
+                        parameters.set_extra(Part::SparkGap, 0, on);
+                        parameters.set_extra(Part::SparkGap, 1, 1e6);
+                        parameters.set_extra(Part::SparkGap, 2, 0.0);
+                    });
+                };
+                if kind == Part::Scr {
+                    switch(&mut expansion, [1, INTERNAL], 0.0105);
+                    expansion.add(Part::Diode, &[INTERNAL, 2], |_| {});
+                } else {
+                    expansion.add(Part::Diode, &[1, INTERNAL], |_| {});
+                    expansion.add(Part::Diode, &[INTERNAL, 1], |_| {});
+                    switch(&mut expansion, [INTERNAL, 2], 0.01);
+                }
+                expansion.value(Part::Resistor, &[3, 2], source.extra(1));
             }
             Part::SevenSegment => {
                 // One LED per segment between its pin and the common pin.
