@@ -1,14 +1,64 @@
 # Logicraft
 
-Logicraft is a desktop schematic editor and simulator for learning, prototyping, and debugging circuits. Draw gates and buses, build a small computer around a MOS 6502, or study how a filter or amplifier responds to an input. Digital and analog projects share the editor and instrumentation, with a separate simulator for each circuit type.
+Logicraft is a desktop schematic editor and simulator for digital logic and
+analog circuits. Build a circuit from gates, run firmware on a MOS 6502, or
+measure how a filter responds to a changing input. Digital and analog
+schematics share the editor, Inspector, and scope. Each circuit runs in
+one simulation domain.
 
-Logicraft is built for fast simulation and faithful waveforms. Its Hybrid analog solver uses closed-form updates on supported circuits to avoid numerical artifacts such as false ringing. On two benchmark circuits it ran **about 178× faster** than Logicraft’s Trapezoidal mode. The digital engine skips unchanged logic so you can run and inspect larger circuits without repeatedly evaluating the entire design.
-
-> **Public alpha.** Expect bugs, gaps in the component library, and changes to the UI and file format. Keep copies of original designs and verify imported circuits before relying on their results. Each circuit is digital or analog. Mixed-signal co-simulation is outside the alpha's scope.
+> **Public alpha.** Expect gaps in import and component coverage, and changes
+> to the UI and file format. Keep the original files when converting a design.
 
 > **AI development disclosure.** I use AI coding agents to develop Logicraft. I respect anyone who chooses to avoid software developed this way, and I want you to know how Logicraft was built before you decide whether to use it.
 
-![Logicraft on macOS showing a half-adder with live logic values and the component Inspector](docs/screenshots/half-adder.png)
+[![Half-adder in the Logicraft workbench, with input A high, Sum high, and the XOR Inspector showing its live pin values](docs/screenshots/half-adder.png)](docs/screenshots/half-adder.png)
+
+## Try it
+
+From the repository root, run with stable Rust. The desktop build was verified
+with Rust 1.99.0.
+
+```sh
+cargo run --release --locked
+```
+
+The app opens a half-adder. Click inputs **A** and **B** to change **Sum** and
+**Carry**. Press **F9** for the truth table, **F6** for the scope, or **Space**
+to pause and resume.
+
+| Try this | Open it from **File → Browse examples** |
+| --- | --- |
+| Watch firmware increment the byte at `$0200` in RAM | **Digital → Processors → MOS 6502 with RAM and ROM** |
+| Type into a simulated serial terminal | **Digital → Displays → UART keyboard and terminal** |
+| Compare an RC filter’s input and output voltages | **Analog → RC filter with live scope** |
+
+Use **File → Import…** for supported Digital circuits and state machines
+(`.dig`, `.fsm`), Logisim-evolution projects (`.circ`), and CircuitJS1 text
+exports. Review import diagnostics and check the converted circuit before
+saving it as a `.logicraft` file. [Import coverage](docs/file-format.md#importers)
+
+Desktop validation focuses on Apple silicon macOS. CI is configured to run
+the workspace tests on macOS, Linux, and Windows. [CI workflow](.github/workflows/ci.yml)
+
+## Inspect a running circuit
+
+The scope supports edge triggers, cursors, measurements, and CSV export.
+Digital captures also support VCD export and decoding for UART, I²C, and SPI.
+[Oscilloscope guide](docs/oscilloscope.md)
+
+| MOS 6502 system | RC low-pass filter |
+| --- | --- |
+| [![MOS 6502 connected to firmware ROM and RAM, with live bus values in the Inspector](docs/screenshots/mos-6502.png)](docs/screenshots/mos-6502.png) | [![RC low-pass schematic and analog scope showing a smaller, phase-shifted output and the measurement panel](docs/screenshots/rc-filter.png)](docs/screenshots/rc-filter.png) |
+| The Inspector shows the address and data bus values and opens the instruction trace. | The scope measures the input and output at the two ends of R1. |
+
+### Configurable device models
+
+The Inspector exposes presets and per-device effects for op-amps, diodes,
+BJTs, and MOSFETs. Examples include junction capacitance and charge storage
+for the **1N4148**, gain roll-off and saturation recovery for the **2N3904**,
+and gate charge and body-diode recovery for the **IRLZ44N**. Characteristic
+plots can overlay typical datasheet points when the fixture conditions match.
+[Device models, fit results, and Inspector screenshots](docs/op-amp-models.md#implemented-preset-fits)
 
 ## Waveform fidelity at the same timestep
 
@@ -25,7 +75,17 @@ Logicraft’s Trapezoidal mode reproduced the ringing. Reducing CircuitJS1’s t
 
 ## Solver benchmarks
 
-For analog projects, open the toolbar’s **Solver** panel and select **Hybrid** under **Integration method**. Hybrid uses closed-form stepping for supported dynamics and reduces selected nonlinear solves to smaller systems. It checks the results and falls back to numerical solving when needed. For digital projects, **Changed signals** is the default. Choose **Combinational plan** in the same panel to evaluate eligible gate regions in dependency order. [Analog solver](docs/analog.md#hybrid-nonlinear-solving) · [Simulation settings](docs/user-guide.md#configure-simulation)
+Choose **Solver → Integration method → Hybrid** for closed-form integration
+and reduced nonlinear solves on eligible analog circuits. Hybrid checks its
+solutions and uses numerical solving when the circuit or step requires it.
+Digital circuits use **Changed signals** by default. **Combinational plan**
+also evaluates eligible gate regions in dependency order.
+[Analog solver](docs/analog.md#hybrid-nonlinear-solving) ·
+[Digital kernels](docs/simulation-kernels.md)
+
+The table reports headless measurements at revision `526fda6dc9d0`. Each
+pair used the same circuit and timestep. Peak voltage error is measured
+against the fixture’s analytical or independent numerical reference.
 
 | Analog benchmark | Trapezoidal | Hybrid | Speedup | Peak voltage error, Trapezoidal → Hybrid |
 | --- | ---: | ---: | ---: | ---: |
@@ -33,57 +93,16 @@ For analog projects, open the toolbar’s **Solver** panel and select **Hybrid**
 | Varactor under AC drive | 1,965 µs/step | 11.06 µs/step | **177.6×** | 1.35 nV → 0.80 pV |
 | First-order RC response | 10.55 µs/step | 2.53 µs/step | **4.18×** | 1.40 V → 2.36 pV |
 
-These are headless comparisons of Logicraft solver modes on the same fixtures. In the Crazy Small CPU replay, Logicraft’s Changed signals kernel took **1.077 µs per settled edge** versus **1.164 µs** for Digital v0.31. The sample ranges overlapped. The separate Logicraft worker run reached a median of **409 kHz** with snapshot sampling. [Benchmark methodology and reproduction commands](docs/performance.md)
-
-## Configurable device models
-
-Set a datasheet-based preset and control each supported effect in the Inspector. The 1N4148 diode models junction capacitance, charge storage, reverse leakage, and temperature dependence. The 2N3904 BJT adds current-dependent gain and saturation recovery. The IRLZ44N MOSFET models voltage-dependent charge, the Miller plateau, and body-diode recovery. Characteristic curves use the same model equations as simulation and can overlay typical datasheet data at matching conditions. [Device models, fit errors, and screenshots](docs/op-amp-models.md#implemented-preset-fits)
-
-[![Logicraft Inspector for an IRLZ44N MOSFET showing model-effect switches and the simulated gate-charge curve overlaid on the Infineon reference](docs/screenshots/irlz44n-mosfet.png)](docs/screenshots/irlz44n-mosfet.png)
-
-## How it compares
-
-| Tool | Where it fits | Where Logicraft helps |
-| --- | --- | --- |
-| [Digital](https://github.com/hneemann/Digital) | Digital logic teaching and design, with circuit test cases and VHDL/Verilog export. | Build around a MOS 6502 and inspect ROM, RAM, instructions, and peripheral signals in the same editor. Import supported `.dig` circuits and `.fsm` state machines to get started. |
-| [Logisim](https://www.cburch.com/logisim/) | The original teaching simulator for gates, truth tables, and hierarchical digital circuits. | Follow changes over time with triggered captures and VCD export. The `.circ` importer targets Logisim-evolution files. |
-| [Logisim-evolution](https://github.com/logisim-evolution/logisim-evolution) | Digital logic education and design with a chronogram, test vectors, and FPGA workflows. | Debug supported UART, SPI, and I²C signals as decoded transactions alongside the waveforms. Move between separate digital and analog projects in the same editor. |
-| [Falstad / CircuitJS1](https://github.com/pfalstad/circuitjs1) | In-browser circuit exploration with interactive examples, scopes, and a broad part library. | Use Hybrid to preserve the expected waveform at the same timestep on supported circuits. Inspect per-device effects with datasheet overlays, or import supported analog text exports as editable schematics. [RC and RL comparison](docs/circuitjs-fidelity.md) |
-
-Logicraft's focus is schematic simulation and debugging. HDL export and FPGA deployment are outside the alpha's scope. For details on which parts and settings transfer, see [File format and import coverage](docs/file-format.md#importers).
-
-## Try it
-
-From the repository root, with a recent stable Rust toolchain (verified on Rust 1.99.0):
-
-```sh
-cargo run --release --locked
-```
-
-The app opens a half-adder. Click either input to see the sum and carry update, or press **F9** to open the truth table. Press **F6** for the scope and **Space** to pause or resume simulation.
-
-| Try this | Open it from **File → Browse examples** |
-| --- | --- |
-| Run a 6502 system with a changing value in RAM | **Digital → Processors → MOS 6502 with RAM and ROM** |
-| Type into a serial terminal | **Digital → Displays → UART keyboard and terminal** |
-| Compare a filter's input and output voltages | **Analog → RC filter with live scope** |
-
-Use **File → Import…** to convert a supported Digital, Logisim-evolution, or CircuitJS1 file. Review any omissions, check the circuit against its original behavior, and save it as a new `.logicraft` file. [Import coverage](docs/file-format.md#importers)
-
-Development and release checks focus on macOS on Apple silicon. The app uses wgpu and includes Linux and Windows support paths, with validation for those platforms still pending.
-
-## Screenshots
-
-| Digital system | Analog scope |
-| --- | --- |
-| ![MOS 6502 connected to RAM, ROM, and address decoding on the Logicraft schematic canvas](docs/screenshots/mos-6502.png) | ![RC low-pass circuit and oscilloscope showing its input and output voltage traces](docs/screenshots/rc-filter.png) |
-| The built-in 6502 system exposes the address and data buses between the CPU and memory. | The scope compares the filter’s input with its attenuated, phase-shifted output. |
+In the separate **Crazy Small CPU** replay, Logicraft’s Changed signals
+kernel took a median **1.077 µs** per settled edge and Digital v0.31 took
+**1.164 µs**, with overlapping sample ranges. The paced worker and editor
+have separate performance measurements. [Methodology and replay commands](docs/performance.md)
 
 ## Documentation
 
-Start with the [user guide](docs/user-guide.md) and [oscilloscope
-guide](docs/oscilloscope.md). The [documentation index](docs/README.md) links
-to the file format, solver references, benchmarks, and development guides.
+- [User guide](docs/user-guide.md) for editing, examples, and imports.
+- [Digital component reference](MECHANICS.md) for gates, buses, processors, and peripherals.
+- [Documentation index](docs/README.md) for the file format, solver references, performance records, and development guides.
 
 ## License and attribution
 
