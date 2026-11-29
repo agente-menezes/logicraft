@@ -111,7 +111,11 @@ impl Workbench {
                     }
                     ui.add_space(11.0);
                 }
-                self.signal_inspector(ui);
+                // The circuit's signals belong to the Signals tab. The
+                // Inspector lists them only while nothing is selected.
+                if self.signals_tab || self.selected.is_none() && self.region.is_empty() {
+                    self.signal_inspector(ui);
+                }
                 if self.signals_tab {
                     ui.add_space(10.0);
                     if ui.button("Open timing view").clicked() {
