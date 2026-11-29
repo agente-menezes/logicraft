@@ -42,7 +42,12 @@ impl Workbench {
         self.analysis = mode;
     }
 
-    fn write_analysis_csv(&self, analysis: Analysis, csv: &mut dyn Write) -> io::Result<()> {
+    fn write_analysis_csv(
+        &self,
+        analysis: Analysis,
+        output: &mut dyn Write,
+    ) -> io::Result<()> {
+        let mut csv = csv_writer(output);
         match analysis {
             Analysis::Truth => {
                 let table = self
@@ -50,12 +55,9 @@ impl Workbench {
                     .as_ref()
                     .and_then(|table| table.as_ref().ok())
                     .ok_or_else(|| io::Error::other("The truth table is unavailable."))?;
-                csv_row(csv, table.inputs.iter().chain(&table.outputs))?;
+                csv.write_record(table.inputs.iter().chain(&table.outputs))?;
                 for (inputs, outputs) in &table.rows {
-                    csv_row(
-                        csv,
-                        inputs.iter().chain(outputs).map(|signal| signal.display()),
-                    )?;
+                    csv.write_record(inputs.iter().chain(outputs).map(|signal| signal.display()))?;
                 }
             }
             Analysis::Timing => {
@@ -63,8 +65,7 @@ impl Workbench {
                 if frame.trace_channels.is_empty() || frame.trace.is_empty() {
                     return Err(io::Error::other("The timing capture is empty."));
                 }
-                csv_row(
-                    csv,
+                csv.write_record(
                     std::iter::once("Update").chain(
                         frame
                             .trace_channels
@@ -75,15 +76,14 @@ impl Workbench {
                 let range = self.timing_view.export_range(frame.trace.len());
                 let first_update = scope::first_update(frame) + range.start as u64;
                 for (row, sample) in frame.trace.range(range).enumerate() {
-                    csv_row(
-                        csv,
+                    csv.write_record(
                         std::iter::once((first_update + row as u64).to_string())
                             .chain(sample.iter().map(|signal| signal.display())),
                     )?;
                 }
             }
         }
-        Ok(())
+        csv.flush()
     }
 
     fn save_analysis_csv(&mut self, analysis: Analysis) {
@@ -343,29 +343,10 @@ fn truth_rows(ui: &mut Ui, table: &TruthTable) {
         });
 }
 
-pub(super) fn csv_row(
-    csv: &mut dyn Write,
-    cells: impl IntoIterator<Item = impl AsRef<str>>,
-) -> io::Result<()> {
-    for (index, cell) in cells.into_iter().enumerate() {
-        if index != 0 {
-            csv.write_all(b",")?;
-        }
-        let cell = cell.as_ref();
-        if cell.contains([',', '"', '\r', '\n']) {
-            csv.write_all(b"\"")?;
-            for (index, part) in cell.split('"').enumerate() {
-                if index != 0 {
-                    csv.write_all(b"\"\"")?;
-                }
-                csv.write_all(part.as_bytes())?;
-            }
-            csv.write_all(b"\"")?;
-        } else {
-            csv.write_all(cell.as_bytes())?;
-        }
-    }
-    csv.write_all(b"\r\n")
+pub(super) fn csv_writer(output: &mut dyn Write) -> csv::Writer<&mut dyn Write> {
+    csv::WriterBuilder::new()
+        .terminator(csv::Terminator::CRLF)
+        .from_writer(output)
 }
 
 #[cfg(test)]
@@ -444,10 +425,7 @@ mod tests {
             editor.write_analysis_csv(analysis, &mut bytes).unwrap();
             String::from_utf8(bytes).unwrap()
         };
-        let mut header = Vec::new();
-        csv_row(&mut header, [r#"A,"left""#, "B", "SUM", "CARRY"]).unwrap();
-        let header = String::from_utf8(header).unwrap();
-        assert_eq!(header, concat!(r#""A,""left""",B,SUM,CARRY"#, "\r\n"));
+        let header = concat!(r#""A,""left""",B,SUM,CARRY"#, "\r\n");
         assert_eq!(
             capture(&editor, Analysis::Truth),
             format!("{header}0,0,0,0\r\n0,1,1,0\r\n1,0,1,0\r\n1,1,0,1\r\n")

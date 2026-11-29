@@ -1171,7 +1171,7 @@ The **Speaker** in **Meters & probes** plays a node voltage through the computer
 - **Audio buffer** absorbs scheduling gaps and adds delay. Speakers share the largest buffer.
 - The output is AC-coupled, so a constant voltage is silent.
 
-Sound is correct only while the simulation keeps up with real time. A circuit that runs slower than real time produces gaps. Host audio is available on macOS.
+Sound is correct only while the simulation keeps up with real time. A circuit that runs slower than real time produces gaps. Host audio uses the default output device on macOS, Linux, and Windows.
 
 ## Solver throughput and runtime pacing
 

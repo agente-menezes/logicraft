@@ -1,16 +1,16 @@
 use crate::circuit::{DEFAULT_SPEAKER_BUFFER_MS, Signal};
 use crate::sim::{Simulator, SpeakerTap};
-use std::sync::atomic::{AtomicBool, AtomicI16, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI16, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 const SAMPLE_RATE: u32 = 48_000;
 const SAMPLE_PERIOD: f64 = 1.0 / SAMPLE_RATE as f64;
 const OUTPUT_GAIN: f32 = 0.20;
-const HISTORY_FRAMES: usize = 30 * SAMPLE_RATE as usize;
+const HISTORY_SECONDS: usize = 30;
 const HISTORY_MARGIN: usize = 4_096;
 const HISTORY_WRITE_BATCH: usize = 256;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
 const FADE_FRAMES: usize = 64;
 pub const REFILL_INTERVAL: Duration = Duration::from_millis(4);
 
@@ -31,20 +31,26 @@ fn ring_spans<T>(ring: &[T], start: usize, count: usize) -> (&[T], &[T]) {
 struct PcmHistory {
     samples: Box<[AtomicI16]>,
     written: AtomicUsize,
+    rate: u32,
 }
 
 impl Default for PcmHistory {
     fn default() -> Self {
-        Self {
-            samples: (0..HISTORY_FRAMES + HISTORY_MARGIN)
-                .map(|_| AtomicI16::new(0))
-                .collect(),
-            written: AtomicUsize::new(0),
-        }
+        Self::new(SAMPLE_RATE)
     }
 }
 
 impl PcmHistory {
+    fn new(rate: u32) -> Self {
+        Self {
+            samples: (0..HISTORY_SECONDS * rate as usize + HISTORY_MARGIN)
+                .map(|_| AtomicI16::new(0))
+                .collect(),
+            written: AtomicUsize::new(0),
+            rate,
+        }
+    }
+
     fn extend(&self, data: &[f32]) {
         let mut start = self.written.load(Ordering::Relaxed);
         for block in data.chunks(HISTORY_WRITE_BATCH) {
@@ -63,7 +69,7 @@ impl PcmHistory {
     fn snapshot(&self) -> Vec<i16> {
         for _ in 0..3 {
             let end = self.written.load(Ordering::Acquire);
-            let start = end.saturating_sub(HISTORY_FRAMES);
+            let start = end.saturating_sub(self.samples.len() - HISTORY_MARGIN);
             let (first, second) = ring_spans(&self.samples, start, end - start);
             let samples = first
                 .iter()
@@ -83,8 +89,7 @@ impl PcmHistory {
 #[derive(Default)]
 pub struct AudioMonitor {
     generated: OnceLock<PcmHistory>,
-    delivered: OnceLock<PcmHistory>,
-    uses_device: AtomicBool,
+    delivered: Mutex<Option<Arc<PcmHistory>>>,
     oscillator_frames: AtomicUsize,
     underflows: AtomicUsize,
     dropped: AtomicUsize,
@@ -100,24 +105,23 @@ impl AudioMonitor {
     }
 
     pub fn recent_wav(&self) -> Option<Vec<u8>> {
-        let history = if self.uses_device.load(Ordering::Acquire) {
-            self.delivered.get()
-        } else {
-            self.generated.get()
-        }?;
+        let delivered = self.delivered.lock().unwrap().clone();
+        let history = delivered.as_deref().or_else(|| self.generated.get())?;
         let samples = history.snapshot();
-        (!samples.is_empty()).then(|| listening_wav(samples))
+        (!samples.is_empty()).then(|| listening_wav(samples, history.rate))
     }
 
     #[cfg(test)]
     pub fn capture_diagnostics(&self, folder: &std::path::Path) -> (usize, usize, usize) {
+        let delivered = self.delivered.lock().unwrap().clone();
         for (name, history) in [
-            ("generated.wav", &self.generated),
-            ("played.wav", &self.delivered),
+            ("generated.wav", self.generated.get()),
+            ("played.wav", delivered.as_deref()),
         ] {
-            let samples = history.get().unwrap().snapshot();
+            let Some(history) = history else { continue };
+            let samples = history.snapshot();
             if !samples.is_empty() {
-                std::fs::write(folder.join(name), wav(&samples)).unwrap();
+                std::fs::write(folder.join(name), wav(&samples, history.rate)).unwrap();
             }
         }
         let oscillator_frames = self.oscillator_frames.load(Ordering::Relaxed);
@@ -125,7 +129,7 @@ impl AudioMonitor {
         let dropped = self.dropped.load(Ordering::Relaxed);
         eprintln!(
             "device={} oscillator_frames={} underruns={} discarded_samples={}",
-            self.uses_device.load(Ordering::Acquire),
+            delivered.is_some(),
             oscillator_frames,
             underflows,
             dropped,
@@ -138,9 +142,9 @@ fn pcm16(sample: f32) -> i16 {
     (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
 }
 
-fn listening_wav(mut samples: Vec<i16>) -> Vec<u8> {
+fn listening_wav(mut samples: Vec<i16>, rate: u32) -> Vec<u8> {
     // A saved excerpt may begin or end at any phase of the running signal.
-    let fade_frames = (SAMPLE_RATE as usize / 200).min(samples.len().div_ceil(2));
+    let fade_frames = (rate as usize / 200).min(samples.len().div_ceil(2));
     for offset in 0..fade_frames {
         let fraction = offset as f32 / fade_frames as f32;
         let gain = fraction * fraction * (3.0 - 2.0 * fraction);
@@ -148,10 +152,10 @@ fn listening_wav(mut samples: Vec<i16>) -> Vec<u8> {
             samples[index] = (f32::from(samples[index]) * gain).round() as i16;
         }
     }
-    wav(&samples)
+    wav(&samples, rate)
 }
 
-fn wav(samples: &[i16]) -> Vec<u8> {
+fn wav(samples: &[i16], rate: u32) -> Vec<u8> {
     let size = (samples.len() * 2) as u32;
     let mut file = Vec::with_capacity(size as usize + 44);
     file.extend_from_slice(b"RIFF");
@@ -160,8 +164,8 @@ fn wav(samples: &[i16]) -> Vec<u8> {
     file.extend_from_slice(&16u32.to_le_bytes());
     file.extend_from_slice(&1u16.to_le_bytes()); // PCM
     file.extend_from_slice(&1u16.to_le_bytes()); // Mono
-    file.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    file.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
+    file.extend_from_slice(&rate.to_le_bytes());
+    file.extend_from_slice(&(rate * 2).to_le_bytes());
     file.extend_from_slice(&2u16.to_le_bytes());
     file.extend_from_slice(&16u16.to_le_bytes());
     file.extend_from_slice(b"data");
@@ -266,7 +270,7 @@ impl Oscillator {
         }
     }
 
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
     fn sample(&mut self) -> f32 {
         // Integrate the high interval, including any complete cycles within the sample.
         let end = self.phase + self.cycles_per_sample;
@@ -314,7 +318,7 @@ impl Default for PlaybackBuffer {
     }
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[derive(Default)]
 struct PlaybackCursor {
     ready: bool,
@@ -350,7 +354,7 @@ impl PlaybackBuffer {
         pending.len() - keep
     }
 
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
     fn read(&self, output: &mut [f32], reader: &mut PlaybackCursor) -> bool {
         let mut head = self.head.load(Ordering::Relaxed);
         // Keep rendering with the last complete control message if the worker is publishing one.
@@ -405,7 +409,7 @@ impl PlaybackBuffer {
     }
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
 impl PlaybackCursor {
     fn reconfigure(&mut self, control: PlaybackControl) {
         self.generation = control.generation;
@@ -438,7 +442,7 @@ impl PlaybackCursor {
     }
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn fade_to_silence(output: &mut [f32], last: f32) {
     for (index, slot) in output.iter_mut().enumerate() {
         *slot = last * (1.0 - (index as f32 / FADE_FRAMES as f32).min(1.0));
@@ -522,27 +526,25 @@ impl SpeakerOutput {
             self.device = None;
         } else if self.device.is_none() {
             self.monitor.generated.get_or_init(PcmHistory::default);
-            self.monitor.delivered.get_or_init(PcmHistory::default);
             self.device = Some(host::Output::open(
                 Arc::clone(&self.samples),
                 Arc::clone(&self.monitor),
             ));
-            if self.available() {
-                self.monitor.uses_device.store(true, Ordering::Release);
-            }
         }
     }
 
     pub fn status(&self, running: bool) -> AudioStatus {
         match self.device {
-            Some(Err(())) => AudioStatus::Unavailable,
+            Some(_) if !self.available() => AudioStatus::Unavailable,
             Some(Ok(_)) if running => AudioStatus::Playing,
             _ => AudioStatus::Idle,
         }
     }
 
     pub fn available(&self) -> bool {
-        matches!(self.device, Some(Ok(_)))
+        self.device
+            .as_ref()
+            .is_some_and(|device| device.as_ref().is_ok_and(host::Output::available))
     }
 
     pub fn producing(&self) -> bool {
@@ -636,215 +638,10 @@ impl SpeakerOutput {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod host {
-    use super::{AudioMonitor, PlaybackCursor, PlaybackMode, SAMPLE_RATE, Samples};
-    use std::ffi::c_void;
-    use std::ptr::{null, null_mut};
-    use std::sync::atomic::Ordering;
-    use std::sync::{Arc, Mutex};
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+mod host;
 
-    const BYTES_PER_BUFFER: u32 = 256 * size_of::<f32>() as u32;
-
-    type Queue = *mut c_void;
-    type Status = i32;
-    #[repr(C)]
-    struct Format {
-        rate: f64,
-        id: u32,
-        flags: u32,
-        bytes_per_packet: u32,
-        frames_per_packet: u32,
-        bytes_per_frame: u32,
-        channels: u32,
-        bits_per_channel: u32,
-        reserved: u32,
-    }
-
-    #[repr(C)]
-    struct Buffer {
-        capacity: u32,
-        data: *mut c_void,
-        size: u32,
-        user_data: *mut c_void,
-        packet_capacity: u32,
-        packets: *mut c_void,
-        packet_count: u32,
-    }
-
-    #[link(name = "AudioToolbox", kind = "framework")]
-    unsafe extern "C" {
-        fn AudioQueueNewOutput(
-            format: *const Format,
-            callback: unsafe extern "C" fn(*mut c_void, Queue, *mut Buffer),
-            user_data: *mut c_void,
-            run_loop: *const c_void,
-            run_loop_mode: *const c_void,
-            flags: u32,
-            queue: *mut Queue,
-        ) -> Status;
-        fn AudioQueueAllocateBuffer(queue: Queue, size: u32, buffer: *mut *mut Buffer) -> Status;
-        fn AudioQueueEnqueueBuffer(
-            queue: Queue,
-            buffer: *mut Buffer,
-            count: u32,
-            packets: *const c_void,
-        ) -> Status;
-        fn AudioQueueStart(queue: Queue, start: *const c_void) -> Status;
-        fn AudioQueueDispose(queue: Queue, immediate: u8) -> Status;
-    }
-
-    struct CallbackState {
-        samples: Samples,
-        monitor: Arc<AudioMonitor>,
-        cursor: Mutex<PlaybackCursor>,
-        #[cfg(test)]
-        played: std::sync::atomic::AtomicUsize,
-    }
-
-    pub(super) struct Output {
-        queue: Queue,
-        state: *mut CallbackState,
-    }
-
-    impl Output {
-        pub(super) fn open(samples: Samples, monitor: Arc<AudioMonitor>) -> Result<Self, ()> {
-            let format = Format {
-                rate: f64::from(SAMPLE_RATE),
-                id: u32::from_be_bytes(*b"lpcm"),
-                flags: (1 << 0) | (1 << 3), // Native-endian packed floating point
-                bytes_per_packet: 4,
-                frames_per_packet: 1,
-                bytes_per_frame: 4,
-                channels: 1,
-                bits_per_channel: 32,
-                reserved: 0,
-            };
-            let mut queue = null_mut();
-            let state = Box::into_raw(Box::new(CallbackState {
-                samples,
-                monitor,
-                cursor: Mutex::default(),
-                #[cfg(test)]
-                played: std::sync::atomic::AtomicUsize::new(0),
-            }));
-            // SAFETY: The format and out pointer are valid for this call. The boxed
-            // context stays alive until synchronous disposal. A null run loop
-            // requests callbacks on AudioQueue's own thread.
-            let status = unsafe {
-                AudioQueueNewOutput(&format, refill, state.cast(), null(), null(), 0, &mut queue)
-            };
-            if status != 0 {
-                // SAFETY: Creation failed, so no queue owns the context pointer.
-                unsafe { drop(Box::from_raw(state)) };
-                return Err(());
-            }
-            let stream = Self { queue, state };
-            for _ in 0..3 {
-                let mut buffer = null_mut();
-                // SAFETY: The queue is live and the out pointer is writable.
-                if unsafe { AudioQueueAllocateBuffer(queue, BYTES_PER_BUFFER, &mut buffer) } != 0 {
-                    return Err(());
-                }
-                // SAFETY: Successful allocation supplies a live buffer and writable
-                // storage for its full capacity. Initialize it before borrowing it as PCM.
-                unsafe {
-                    (*buffer)
-                        .data
-                        .cast::<u8>()
-                        .write_bytes(0, (*buffer).capacity as usize)
-                };
-                // SAFETY: The PCM storage is initialized and aligned. AudioQueue has
-                // yet to receive this buffer or start playback.
-                if unsafe { fill(state, queue, buffer) } != 0 {
-                    return Err(());
-                }
-            }
-            // SAFETY: The queue is valid and has primed buffers. Null starts it immediately.
-            if unsafe { AudioQueueStart(queue, null()) } != 0 {
-                return Err(());
-            }
-            Ok(stream)
-        }
-    }
-
-    impl Drop for Output {
-        fn drop(&mut self) {
-            // SAFETY: Output owns the live queue. Immediate disposal waits for callbacks.
-            if unsafe { AudioQueueDispose(self.queue, 1) } == 0 {
-                // SAFETY: Disposal succeeded, so callbacks can no longer reach the box.
-                unsafe { drop(Box::from_raw(self.state)) };
-            }
-        }
-    }
-
-    unsafe extern "C" fn refill(context: *mut c_void, queue: Queue, buffer: *mut Buffer) {
-        // SAFETY: AudioQueue supplies the registered live context and a returned
-        // buffer which it leaves writable until it is enqueued again.
-        unsafe { fill(context.cast(), queue, buffer) };
-    }
-
-    // The state must outlive this call. The buffer must belong to the live queue
-    // and be exclusively writable until reenqueueing, with initialized, aligned PCM storage.
-    unsafe fn fill(state: *mut CallbackState, queue: Queue, buffer: *mut Buffer) -> Status {
-        // SAFETY: The caller provides exclusive access to the live buffer.
-        let buffer_ref = unsafe { &mut *buffer };
-        let frames = buffer_ref.capacity as usize / size_of::<f32>();
-        // SAFETY: Storage is initialized before the first fill and remains initialized
-        // on reuse. The whole frames fit within the aligned allocation.
-        let data = unsafe { std::slice::from_raw_parts_mut(buffer_ref.data.cast::<f32>(), frames) };
-        // SAFETY: The caller keeps the initialized context alive. It uses interior synchronization.
-        let state = unsafe { &*state };
-        // This cursor is used only by the host callback. The simulation worker never
-        // acquires its lock, and publishes audio with a separate single-producer ring.
-        {
-            let mut cursor = state.cursor.lock().unwrap();
-            if state.samples.read(data, &mut cursor) {
-                state.monitor.underflows.fetch_add(1, Ordering::Relaxed);
-            }
-            if matches!(cursor.mode, PlaybackMode::Oscillator(_)) {
-                state
-                    .monitor
-                    .oscillator_frames
-                    .fetch_add(frames, Ordering::Release);
-            }
-            if let Some(history) = state.monitor.delivered.get() {
-                history.extend(data);
-            }
-            #[cfg(test)]
-            if cursor.ready {
-                state.played.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        buffer_ref.size = (frames * size_of::<f32>()) as u32;
-        // SAFETY: The buffer belongs to the live queue and writes have ended.
-        unsafe { AudioQueueEnqueueBuffer(queue, buffer, 0, null()) }
-    }
-
-    #[test]
-    fn host_audio_queue_consumes_samples_on_the_default_output() {
-        if std::env::var_os("LOGICRAFT_AUDIO_DEVICE_CHECK").is_none() {
-            return;
-        }
-        let samples = Samples::default();
-        let output =
-            Output::open(samples.clone(), Arc::default()).expect("open default audio output");
-        samples.push(&[0.0; 2_048]);
-        let start = std::time::Instant::now();
-        // SAFETY: Output retains the boxed state for this test. The callback
-        // shares the counter through atomic operations.
-        let played = unsafe { &(*output.state).played };
-        while played.load(Ordering::Relaxed) == 0 {
-            assert!(
-                start.elapsed().as_secs_f64() < 2.0,
-                "audio callback did not consume PCM"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 mod host {
     pub(super) struct Output;
 
@@ -854,6 +651,10 @@ mod host {
             _: std::sync::Arc<super::AudioMonitor>,
         ) -> Result<Self, ()> {
             Err(())
+        }
+
+        pub(super) fn available(&self) -> bool {
+            false
         }
     }
 }
@@ -912,7 +713,7 @@ mod tests {
         history.extend(&samples);
 
         let snapshot = history.snapshot();
-        assert_eq!(snapshot.len(), HISTORY_FRAMES);
+        assert_eq!(snapshot.len(), HISTORY_SECONDS * SAMPLE_RATE as usize);
         assert_eq!(
             &snapshot[snapshot.len() - samples.len()..],
             &samples.map(pcm16)
@@ -984,7 +785,7 @@ mod tests {
         );
         if let Some(path) = std::env::var_os("LOGICRAFT_556_RENDER_CAPTURE") {
             let pcm: Vec<_> = actual.iter().map(|sample| pcm16(*sample)).collect();
-            std::fs::write(path, listening_wav(pcm)).unwrap();
+            std::fs::write(path, listening_wav(pcm, SAMPLE_RATE)).unwrap();
         }
 
         let last = reader.last;
@@ -1025,7 +826,7 @@ mod tests {
     #[test]
     fn listening_wav_fades_clip_edges_and_preserves_interior_samples() {
         let source: Vec<_> = (1..=600).collect();
-        let wav = listening_wav(source.clone());
+        let wav = listening_wav(source.clone(), SAMPLE_RATE);
         let samples: Vec<_> = wav[44..]
             .as_chunks::<2>()
             .0

@@ -18,6 +18,9 @@ logicraft-analog = { path = "../logicraft-analog" }
 logicraft-circuit = { path = "../logicraft-circuit" }
 logicraft-digital = { path = "../logicraft-digital" }
 
+[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
+cpal = "0.18.2"
+
 [dev-dependencies]
 logicraft-formats = { path = "../logicraft-formats" }
 proptest.workspace = true

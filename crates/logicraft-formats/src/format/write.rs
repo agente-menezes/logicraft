@@ -5,18 +5,28 @@ fn choice(value: impl NativeChoice) -> Value {
     value.native_id().into()
 }
 
-impl<Effects: Into<Value>> ModelHeader<Effects> {
-    fn write(self, values: Value) -> Value {
-        let effects: Value = self.effects.into();
-        serde_json::json!({
-            "version": MODEL_VERSION,
-            "source": self.source,
-            "revision": self.revision,
-            "effects": effects,
-            "custom": self.custom,
-            "values": values,
-        })
-    }
+#[derive(serde::Serialize)]
+struct ModelPayload<Effects, Values, Details> {
+    version: u64,
+    #[serde(flatten)]
+    header: ModelHeader<Effects>,
+    values: Values,
+    #[serde(flatten)]
+    details: Details,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpAmpDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    common_mode_headroom: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dynamics: Option<[f64; 3]>,
+}
+
+#[derive(serde::Serialize)]
+struct SemiconductorDetails {
+    negative: bool,
 }
 
 fn integer(value: u64) -> Value {
@@ -28,7 +38,7 @@ fn integer(value: u64) -> Value {
 }
 
 fn point(Point(x, y): Point) -> Value {
-    Value::from(vec![x, y])
+    serde_json::json!(WirePoint(x, y))
 }
 
 fn rgb([r, g, b]: [u8; 3]) -> Value {
@@ -208,33 +218,39 @@ impl Writer<'_> {
                 && (explicit || analog.op_amp() != fresh.op_amp())
             {
                 let encoding = analog.op_amp().encoding();
-                let mut model = ModelHeader {
-                    source: encoding.source,
-                    revision: encoding.revision,
-                    effects: encoding.effects,
-                    custom: encoding.custom,
-                }
-                .write(serde_json::json!(encoding.values));
-                if let Some(headroom) = encoding.common_mode_headroom {
-                    model["commonModeHeadroom"] = serde_json::json!(headroom);
-                }
-                if let Some(dynamics) = encoding.dynamics {
-                    model["dynamics"] = serde_json::json!(dynamics);
-                }
+                let model = serde_json::json!(ModelPayload {
+                    version: MODEL_VERSION,
+                    header: ModelHeader {
+                        source: encoding.source,
+                        revision: encoding.revision,
+                        effects: encoding.effects,
+                        custom: encoding.custom,
+                    },
+                    values: encoding.values,
+                    details: OpAmpDetails {
+                        common_mode_headroom: encoding.common_mode_headroom,
+                        dynamics: encoding.dynamics,
+                    },
+                });
                 object.push(("opAmp", model));
             }
             if let Some(settings) = node.semiconductor_settings()
                 && (explicit || node.semiconductor.is_some())
             {
                 let encoding = settings.encoding();
-                let mut model = ModelHeader {
-                    source: encoding.source,
-                    revision: encoding.revision,
-                    effects: encoding.effects,
-                    custom: encoding.custom,
-                }
-                .write(serde_json::json!(encoding.values));
-                model["negative"] = encoding.negative.into();
+                let model = serde_json::json!(ModelPayload {
+                    version: MODEL_VERSION,
+                    header: ModelHeader {
+                        source: encoding.source,
+                        revision: encoding.revision,
+                        effects: encoding.effects,
+                        custom: encoding.custom,
+                    },
+                    values: encoding.values,
+                    details: SemiconductorDetails {
+                        negative: encoding.negative,
+                    },
+                });
                 object.push(("semiconductor", model));
             }
             if !part.structure().is_empty() {

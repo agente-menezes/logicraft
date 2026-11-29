@@ -42,12 +42,16 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 type Object = Vec<(&'static str, Value)>;
 
 /// Fields shared by the two versioned device-model payloads.
+#[derive(serde::Serialize)]
 struct ModelHeader<Effects> {
     source: u32,
     revision: u16,
     effects: Effects,
     custom: bool,
 }
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct WirePoint(i32, i32);
 
 const MODEL_VERSION: u64 = 1;
 

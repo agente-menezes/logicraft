@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 
 mod analysis;
 mod app;
-use analysis::{Analysis, csv_row};
+use analysis::{Analysis, csv_writer};
 use app::{configure, shortcut_menu, toolbar_button};
 
 mod analog_ui;

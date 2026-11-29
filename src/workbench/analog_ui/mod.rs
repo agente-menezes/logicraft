@@ -1,8 +1,8 @@
 use super::{
     Align2, AnalogPart, Analysis, Arc, BG, BLUE, BORDER, Circuit, Color32, Command, Context, DIM,
     HashMap, Icon, Kind, MINT, MUTED, Node, ORANGE, Painter, Point, Pos2, Rect, Response, RichText,
-    Selected, Sense, Stroke, TEXT, Ui, Workbench, csv_row, egui, format_quantity, icon, inspector,
-    label, model_inspector, paint, panel_rows, pos2, scope, section, text, vec2,
+    Selected, Sense, Stroke, TEXT, Ui, Workbench, csv_writer, egui, format_quantity, icon,
+    inspector, label, model_inspector, paint, panel_rows, pos2, scope, section, text, vec2,
 };
 use crate::analog::{MAX_SWITCH_THROWS, Sample, TRACE_CHANNELS, TraceChannel, TraceTarget};
 use crate::storage::model_library::Model;
@@ -10,7 +10,10 @@ use crate::widgets::{
     Form, Property, SIGNAL_ROW_HEIGHT, SIGNAL_SECTION_GAP, SignalMarker, SignalRow, SignalValue,
     hint, inspector_card, signal_list, warning,
 };
-use std::io::{self, Write};
+use std::{
+    fmt::Write as _,
+    io::{self, Write},
+};
 mod analog_signals;
 pub(super) use analog_signals::SignalList;
 pub(super) mod model_libraries;
@@ -1040,7 +1043,7 @@ fn paint_scope_line(painter: &Painter, line: Vec<Pos2>, stroke: Stroke) {
 }
 
 fn scope_csv(
-    csv: &mut dyn Write,
+    output: &mut dyn Write,
     sample: &Sample,
     range: std::ops::Range<usize>,
 ) -> io::Result<()> {
@@ -1050,25 +1053,29 @@ fn scope_csv(
         .enumerate()
         .filter_map(|(slot, channel)| channel.as_ref().map(|channel| (slot, channel)))
         .collect::<Vec<_>>();
-    csv_row(
-        csv,
+    let mut csv = csv_writer(output);
+    csv.write_record(
         std::iter::once("Time (s)".to_owned()).chain(channels.iter().map(|(_, channel)| {
             let unit = channel.target.unit();
             let name = if unit == "V" { "Voltage" } else { "Current" };
             format!("{name} {} ({unit})", channel.label)
         })),
     )?;
+    let mut field = String::new();
     for row in sample.trace.range(range) {
-        write!(csv, "{}", row.time)?;
+        field.clear();
+        write!(field, "{}", row.time).unwrap();
+        csv.write_field(&field)?;
         for &(slot, _) in &channels {
-            csv.write_all(b",")?;
+            field.clear();
             if let Some(value) = row.values[slot] {
-                write!(csv, "{value}")?;
+                write!(field, "{value}").unwrap();
             }
+            csv.write_field(&field)?;
         }
-        csv.write_all(b"\r\n")?;
+        csv.write_record(None::<&str>)?;
     }
-    Ok(())
+    csv.flush()
 }
 
 pub(super) fn voltage_color(voltage: f64) -> Color32 {

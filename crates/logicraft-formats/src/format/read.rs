@@ -262,10 +262,9 @@ fn read_semiconductor(
 }
 
 fn read_point(value: &Value) -> Option<Point> {
-    match value.as_array()?.as_slice() {
-        [x, y] => Some(Point(coordinate(x)?, coordinate(y)?)),
-        _ => None,
-    }
+    let WirePoint(x, y) = serde::Deserialize::deserialize(value).ok()?;
+    let valid = |value| (-MAX_COORDINATE..=MAX_COORDINATE).contains(&i64::from(value));
+    (valid(x) && valid(y)).then_some(Point(x, y))
 }
 
 pub(crate) fn read_rgb(text: &str) -> Option<[u8; 3]> {

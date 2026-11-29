@@ -16,7 +16,8 @@ one simulation domain.
 ## Try it
 
 From the repository root, run with stable Rust. The desktop build was verified
-with Rust 1.99.0.
+with Rust 1.99.0. On Linux, install the [ALSA development files](docs/development.md)
+before building.
 
 ```sh
 cargo run --release --locked

@@ -2,6 +2,9 @@
 
 Logicraft is written in Rust, with an egui interface rendered through wgpu. [Build and launch](../README.md#try-it)
 
+Linux builds require ALSA development files for CPAL. Install `libasound2-dev`
+on Debian or Ubuntu, or `alsa-lib-devel` on Fedora.
+
 ## Simulation kernels
 
 Use the [workspace architecture](workspace-architecture.md) to find the owning
@@ -40,7 +43,7 @@ tests, and coverage.
 cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
 ```
 
-CI runs tests on macOS, Linux, and Windows. The strict Clippy job runs on macOS, where the audio backend is built. [CI workflow](../.github/workflows/ci.yml)
+CI runs tests on macOS, Linux, and Windows. The strict Clippy job runs on macOS. [CI workflow](../.github/workflows/ci.yml)
 
 The workspace shares one lint policy. Use `name/mod.rs` for modules with
 submodules and `name.rs` for leaf modules. Import production dependencies
