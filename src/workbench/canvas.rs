@@ -387,8 +387,8 @@ impl Workbench {
             .input(|i| i.pointer.hover_pos())
             .filter(|p| rect.contains(*p));
         let nav = Rect::from_min_size(
-            pos2(rect.right() - 176.0, rect.bottom() - 52.0),
-            vec2(158.0, 34.0),
+            pos2(rect.right() - 142.0, rect.bottom() - 52.0),
+            vec2(124.0, 34.0),
         );
         let map = (self.panels.map && rect.width() >= 345.0 && rect.height() >= 210.0).then(|| {
             Rect::from_min_size(
@@ -1530,7 +1530,7 @@ impl Workbench {
         painter.rect(nav, 7.0, TOP, Stroke::new(1.0, BORDER), StrokeKind::Inside);
         mono(
             painter,
-            pos2(nav.left() + 71.0, nav.center().y),
+            pos2(nav.left() + 52.0, nav.center().y),
             Align2::CENTER_CENTER,
             &format!("{}%", (self.zoom * 100.0).round() as u32),
             12.5,
@@ -1542,9 +1542,9 @@ impl Workbench {
             ("Zoom out (Ctrl+−)", "Zoom in (Ctrl++)")
         };
         for (offset, symbol, tip) in [
-            (19.0, Icon::Minus, zoom_out),
-            (114.0, Icon::Plus, zoom_in),
-            (141.0, Icon::Fit, "Fit to circuit (0)"),
+            (17.0, Icon::Minus, zoom_out),
+            (85.0, Icon::Plus, zoom_in),
+            (109.0, Icon::Fit, "Fit to circuit (0)"),
         ] {
             let center = pos2(nav.left() + offset, nav.center().y);
             let rect_button = Rect::from_center_size(center, vec2(25.0, 26.0));
