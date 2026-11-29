@@ -3904,3 +3904,148 @@ fn tunnels_with_the_same_name_share_a_net_and_carry_its_current() {
     // The rail supplies the load behind the tunnel.
     near(sample.pin_currents[0][0].abs(), 0.005, 1e-9);
 }
+
+#[test]
+fn every_pole_of_a_relay_follows_the_coil() {
+    let coil = Point(60, -80);
+    let contacts: Vec<Point> = (0..6).map(|index| Point(300, 40 * index)).collect();
+    for integration in [Integration::Trapezoidal, Integration::ExactRcRl] {
+        let mut relay = Node::new(Kind::Analog(Part::Relay), INPUT, "");
+        relay.analog.set_relay(3, 0);
+        let mut pins = vec![coil, GND];
+        for pole in contacts.chunks(2) {
+            pins.extend([INPUT, pole[0], pole[1]]);
+        }
+        relay.analog.set_geometry(Part::Relay, &pins);
+        relay.analog.set_value(Part::Relay, 1e-6);
+        relay.analog.set_extra(Part::Relay, 3, 0.02);
+        let mut parts = vec![rail(INPUT, 5.0), rail(coil, 1.0), relay];
+        parts.extend(
+            contacts
+                .iter()
+                .map(|&contact| valued(Part::Resistor, &[contact, GND], 1000.0)),
+        );
+        let mut circuit = circuit(parts);
+        circuit.analog.as_mut().unwrap().integration = integration;
+        let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(reopened, circuit);
+        assert_eq!(reopened.nodes[2].pins().len(), 11);
+        let mut solver = solve(&circuit);
+        let levels = |sample: &super::Sample| -> Vec<bool> {
+            contacts
+                .iter()
+                .map(|&contact| sample.voltage(contact).unwrap() > 4.9)
+                .collect()
+        };
+        // Every normally closed contact conducts at rest.
+        let initial = step(&mut solver);
+        assert_eq!(initial.switches[2], Some(0));
+        assert_eq!(levels(&initial), [true, false, true, false, true, false]);
+        for _ in 0..8 {
+            step(&mut solver);
+        }
+        let pulled = solver.sample();
+        assert_eq!(pulled.switches[2], Some(1));
+        assert_eq!(levels(&pulled), [false, true, false, true, false, true]);
+    }
+}
+
+#[test]
+fn relay_modes_delay_one_direction_or_latch() {
+    let coil = Point(60, -80);
+    let (nc, no) = (Point(220, 0), Point(220, 80));
+    let build = |mode: u8| {
+        let mut relay = Node::new(Kind::Analog(Part::Relay), INPUT, "");
+        relay.analog.set_relay(1, mode);
+        relay.analog.set_geometry(Part::Relay, &[coil, GND, INPUT, nc, no]);
+        relay.analog.set_value(Part::Relay, 1e-6);
+        // Ten steps of travel.
+        relay.analog.set_extra(Part::Relay, 3, 0.05);
+        circuit(vec![
+            rail(INPUT, 5.0),
+            logic_input(coil, false),
+            relay,
+            valued(Part::Resistor, &[nc, GND], 1000.0),
+            valued(Part::Resistor, &[no, GND], 1000.0),
+        ])
+    };
+    // Steps until the relay reaches the given position after the coil
+    // changes.
+    let travel = |solver: &mut Solver, circuit: &mut Circuit, energise: bool, target: u64| {
+        circuit.nodes[1].initial = u64::from(energise);
+        *solver = solver.after_switch(circuit);
+        (1..40)
+            .find(|_| step(solver).switches[2] == Some(target))
+            .unwrap_or(40)
+    };
+    // An on-delay relay takes its time to pull in and releases at once.
+    let mut circuit = build(1);
+    let mut solver = solve(&circuit);
+    assert!(travel(&mut solver, &mut circuit, true, 1) >= 10);
+    assert!(travel(&mut solver, &mut circuit, false, 0) <= 3);
+    // An off-delay relay does the opposite.
+    let mut circuit = build(2);
+    let mut solver = solve(&circuit);
+    assert!(travel(&mut solver, &mut circuit, true, 1) <= 3);
+    assert!(travel(&mut solver, &mut circuit, false, 0) >= 10);
+    // A latching relay changes over on each pulse and holds between them.
+    let mut circuit = build(3);
+    let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
+    assert_eq!(reopened, circuit);
+    assert_eq!(reopened.nodes[2].analog.relay_mode(), 3);
+    let mut solver = solve(&circuit);
+    assert!(travel(&mut solver, &mut circuit, true, 1) < 40);
+    assert_eq!(travel(&mut solver, &mut circuit, false, 0), 40);
+    assert_eq!(solver.sample().switches[2], Some(1));
+    assert!(travel(&mut solver, &mut circuit, true, 0) < 40);
+    assert_eq!(travel(&mut solver, &mut circuit, false, 1), 40);
+}
+
+#[test]
+fn decoded_counter_raises_one_output_per_count_and_holds_while_inhibited() {
+    use super::logic::Family::Ideal;
+    let (clock, reset, inhibit) = (Point(0, 0), Point(0, 80), Point(0, 160));
+    let outputs: Vec<Point> = (0..10).map(|row| Point(200, 40 * row)).collect();
+    let part = Part::Counter;
+    let mut counter = Node::new(Kind::Analog(part), INPUT, "");
+    counter.analog.set_counter(10, false);
+    counter.analog.set_structure(part, 2, 1);
+    counter.analog.set_structure(part, 3, 1);
+    let mut pins = vec![clock, reset];
+    pins.extend(&outputs);
+    pins.push(inhibit);
+    counter.analog.set_geometry(part, &pins);
+    counter.analog.set_extra(part, 0, Ideal.field());
+    let mut circuit = circuit(vec![
+        logic_input(clock, false),
+        logic_input(reset, false),
+        logic_input(inhibit, false),
+        counter,
+    ]);
+    let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
+    assert_eq!(reopened, circuit);
+    assert_eq!(reopened.nodes[3].pins().len(), 13);
+    let mut solver = solve(&circuit);
+    // The outputs run from Q9 down, so the active one moves up the list.
+    let active = |sample: &super::Sample| -> Vec<usize> {
+        outputs
+            .iter()
+            .enumerate()
+            .filter(|&(_, &output)| sample.voltage(output).unwrap() > 2.5)
+            .map(|(row, _)| 9 - row)
+            .collect()
+    };
+    let pulse = |solver: &mut Solver, circuit: &mut Circuit| {
+        settle_inputs(solver, circuit, &[(0, 1)]);
+        active(&settle_inputs(solver, circuit, &[(0, 0)]))
+    };
+    assert_eq!(active(&settle_inputs(&mut solver, &mut circuit, &[])), [0]);
+    for expected in [1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1] {
+        assert_eq!(pulse(&mut solver, &mut circuit), [expected]);
+    }
+    settle_inputs(&mut solver, &mut circuit, &[(2, 1)]);
+    assert_eq!(pulse(&mut solver, &mut circuit), [1]);
+    settle_inputs(&mut solver, &mut circuit, &[(2, 0)]);
+    assert_eq!(pulse(&mut solver, &mut circuit), [2]);
+    assert_eq!(active(&settle_inputs(&mut solver, &mut circuit, &[(1, 1)])), [0]);
+}

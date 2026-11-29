@@ -490,12 +490,23 @@ impl Scope<'_> {
             {
                 node.analog.set_throw_count(throws as u8);
             }
-            if part == AnalogPart::Counter {
-                let bits = members
-                    .clamped("bits", 2, 8)?
-                    .map_or(node.analog.counter_bits(), |bits| bits as u8);
-                let direction = members.take("directionPin") == Some(Value::Bool(true));
-                node.analog.set_counter(bits, direction);
+            for (index, field) in part.structure().iter().enumerate() {
+                let value = match field.choice {
+                    Choice::Count { min, max, .. } => members
+                        .clamped(field.key, min.into(), max.into())?
+                        .map(|count| count as u8),
+                    Choice::Flag => members
+                        .take(field.key)
+                        .map(|flag| u8::from(flag == Value::Bool(true))),
+                    Choice::Named(_, keys) => members.take(field.key).and_then(|name| {
+                        keys.iter()
+                            .position(|key| name.as_str() == Some(key))
+                            .map(|choice| choice as u8)
+                    }),
+                };
+                if let Some(value) = value {
+                    node.analog.set_structure(part, index, value);
+                }
             }
             if part.is_flip_flop()
                 && let Some(controls) = members.clamped("controls", 0, 2)?

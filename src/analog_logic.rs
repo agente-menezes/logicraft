@@ -94,7 +94,7 @@ impl Family {
     }
 }
 
-pub(super) const MAX_OUTPUTS: usize = super::parts::MAX_COUNTER_BITS as usize;
+pub(super) const MAX_OUTPUTS: usize = 12;
 
 /// The gate's logic function over the low `count` bits of `levels`.
 pub fn evaluate(part: Part, levels: u8, count: usize) -> bool {
@@ -128,10 +128,15 @@ pub(super) struct Device {
     falling_edge: bool,
     /// A counter wraps at this value. Zero uses the full range.
     modulus: u16,
-    /// A counter's output bits.
+    /// A counter's output bits or a relay's poles.
     bits: usize,
+    /// A counter raises the one output that matches its value.
+    decoded: bool,
+    /// A counter's optional direction and inhibit pins.
+    direction_pin: Option<usize>,
+    inhibit_pin: Option<usize>,
     /// A counter's value.
-    pub count: u8,
+    pub count: u16,
     /// Levels read on the previous step, for input hysteresis.
     pub levels: u16,
     /// Bit 0 holds the stored output, bit 1 the previous clock level and
@@ -152,6 +157,26 @@ impl Device {
     ) -> Self {
         let all = analog.pins(kind).len();
         let pin_count = if kind.is_gate() { all - 1 } else { all };
+        if kind == Part::Relay {
+            return Self {
+                kind,
+                pins: [None; super::PORTS],
+                pin_count: 0,
+                outputs,
+                rising: 0.0,
+                falling: 0.0,
+                active_low: false,
+                falling_edge: false,
+                modulus: 0,
+                bits: usize::from(analog.relay_poles()),
+                decoded: false,
+                direction_pin: None,
+                inhibit_pin: None,
+                count: 0,
+                levels: 0,
+                state: 0,
+            };
+        }
         let mut pins = [None; super::PORTS];
         pins[..pin_count].copy_from_slice(&nets[..pin_count]);
         let (profile, start_high) = if kind == Part::Timer555 {
@@ -162,6 +187,13 @@ impl Device {
                 Family::from_field(analog.extra(0)).profile(analog.extra(1), schmitt),
                 analog.extra(2) != 0.0,
             )
+        };
+        let counter = kind == Part::Counter;
+        // Optional counter pins follow the clock, the reset and the outputs.
+        let optional = 2 + if counter {
+            usize::from(analog.counter_bits())
+        } else {
+            0
         };
         Self {
             kind,
@@ -174,11 +206,19 @@ impl Device {
             falling_edge: matches!(kind, Part::JkFlipFlop | Part::Counter)
                 && analog.extra(4) != 0.0,
             modulus: if kind == Part::Counter {
-                analog.extra(2).clamp(0.0, 256.0) as u16
+                analog.extra(2).clamp(0.0, 1024.0) as u16
             } else {
                 0
             },
-            bits: usize::from(analog.counter_bits()),
+            bits: if counter {
+                usize::from(analog.counter_bits())
+            } else {
+                0
+            },
+            decoded: counter && analog.counter_decoded(),
+            direction_pin: (counter && analog.counter_direction()).then_some(optional),
+            inhibit_pin: (counter && analog.counter_inhibit())
+                .then_some(optional + usize::from(analog.counter_direction())),
             count: 0,
             levels: 0,
             state: if kind.is_gate() || kind == Part::Counter {
@@ -192,6 +232,16 @@ impl Device {
     /// Reads the pins of an accepted step and sets the outputs for the next.
     pub fn step(&mut self, solution: &[f64], branches: &mut [Option<super::Branch>], dt: f64) {
         let voltage = |pin: usize| self.pins[pin].map_or(0.0, |node| solution[node]);
+        if self.kind == Part::Relay {
+            // The further poles follow the first one a step later.
+            let position = branches[self.outputs[0]].and_then(|relay| relay.position);
+            for (index, &contact) in self.outputs[1..2 * self.bits - 1].iter().enumerate() {
+                if let Some(contact) = &mut branches[contact] {
+                    contact.closed = position == Some(index as u64 % 2);
+                }
+            }
+            return;
+        }
         if self.kind == Part::Timer555 {
             let [trigger, threshold, supply, control, reset, ground] =
                 [1, 2, 3, 4, 6, 7].map(voltage);
@@ -226,29 +276,35 @@ impl Device {
         let level = |pin: usize| levels >> pin & 1 != 0;
         let asserted = |pin: usize| pin < self.pin_count && level(pin) != self.active_low;
         if self.kind == Part::Counter {
-            // Pins: clock, reset, the outputs from the top bit down, then
-            // the optional direction pin.
+            // Pins: clock, reset, the outputs from the highest down, then
+            // the optional direction and inhibit pins.
             let bits = self.bits;
-            let direction_pin = (self.pin_count > bits + 2).then_some(bits + 2);
             let clock = level(0);
             let was = self.state & CLOCK != 0;
             let edge = if self.falling_edge { !clock && was } else { clock && !was };
-            if edge {
-                let range = 1i32 << bits;
-                let step = if direction_pin.is_some_and(level) { -1 } else { 1 };
+            // A decoded counter steps through its outputs.
+            let range = if self.decoded { bits as i32 } else { 1i32 << bits };
+            if edge && !self.inhibit_pin.is_some_and(level) {
+                let step = if self.direction_pin.is_some_and(level) { -1 } else { 1 };
                 let mut value = i32::from(self.count) + step;
                 if self.modulus != 0 {
                     value = value.rem_euclid(i32::from(self.modulus));
                 }
-                self.count = value.rem_euclid(range) as u8;
+                self.count = value.rem_euclid(range) as u16;
             }
             if asserted(1) {
                 self.count = 0;
             }
             self.state = if clock { CLOCK } else { 0 };
             for (row, &output) in self.outputs[..bits].iter().enumerate() {
+                let index = bits - 1 - row;
+                let high = if self.decoded {
+                    usize::from(self.count) == index
+                } else {
+                    self.count >> index & 1 != 0
+                };
                 if let Some(branch) = &mut branches[output] {
-                    branch.drive_gate(self.count >> (bits - 1 - row) & 1 != 0, dt);
+                    branch.drive_gate(high, dt);
                 }
             }
             return;

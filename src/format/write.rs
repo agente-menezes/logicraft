@@ -229,12 +229,20 @@ impl Writer<'_> {
                 model["negative"] = encoding.negative.into();
                 object.push(("semiconductor", model));
             }
-            if part == AnalogPart::Counter {
-                if analog.counter_bits() != fresh.counter_bits() {
-                    object.push(("bits", analog.counter_bits().into()));
-                }
-                if analog.counter_direction() {
-                    object.push(("directionPin", true.into()));
+            if !part.structure().is_empty() {
+                for (index, field) in part.structure().iter().enumerate() {
+                    let value = analog.structure(part, index);
+                    if value == fresh.structure(part, index) {
+                        continue;
+                    }
+                    object.push((
+                        field.key,
+                        match field.choice {
+                            Choice::Count { .. } => value.into(),
+                            Choice::Flag => (value != 0).into(),
+                            Choice::Named(_, keys) => keys[usize::from(value)].into(),
+                        },
+                    ));
                 }
             } else if part.is_flip_flop() {
                 if analog.control_pins(part) != 0 {

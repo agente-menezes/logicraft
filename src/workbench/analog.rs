@@ -530,21 +530,37 @@ impl Workbench {
             });
             draft.analog.set_gate_inputs(inputs);
         }
-        if part == AnalogPart::Counter {
-            let mut bits = draft.analog.counter_bits();
-            let mut direction = draft.analog.counter_direction();
-            inspector_row(ui, "Bits", |ui| {
-                egui::ComboBox::from_id_salt("analog counter bits")
-                    .width(ui.spacing().interact_size.x)
-                    .selected_text(bits.to_string())
-                    .show_ui(ui, |ui| {
-                        for count in 2..=crate::analog::MAX_COUNTER_BITS {
-                            ui.selectable_value(&mut bits, count, count.to_string());
-                        }
-                    });
-            });
-            boolean_property(ui, "Up/down pin", &mut direction);
-            draft.analog.set_counter(bits, direction);
+        for (index, field) in part.structure().iter().enumerate() {
+            use crate::analog::Choice;
+            let mut value = draft.analog.structure(part, index);
+            match field.choice {
+                Choice::Flag => {
+                    let mut on = value != 0;
+                    boolean_property(ui, field.label, &mut on);
+                    value = u8::from(on);
+                }
+                Choice::Count { min, max, .. } => inspector_row(ui, field.label, |ui| {
+                    egui::ComboBox::from_id_salt(("analog structure", index))
+                        .width(ui.spacing().interact_size.x)
+                        .selected_text(value.to_string())
+                        .show_ui(ui, |ui| {
+                            for count in min..=max {
+                                ui.selectable_value(&mut value, count, count.to_string());
+                            }
+                        });
+                }),
+                Choice::Named(names, _) => inspector_row(ui, field.label, |ui| {
+                    egui::ComboBox::from_id_salt(("analog structure", index))
+                        .width(ui.spacing().interact_size.x)
+                        .selected_text(names[usize::from(value)])
+                        .show_ui(ui, |ui| {
+                            for (choice, name) in names.iter().enumerate() {
+                                ui.selectable_value(&mut value, choice as u8, *name);
+                            }
+                        });
+                }),
+            }
+            draft.analog.set_structure(part, index, value);
         }
         if part.is_flip_flop() {
             let mut shown = draft.analog.control_pins(part);

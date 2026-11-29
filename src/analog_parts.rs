@@ -26,7 +26,7 @@ impl JunctionLayout {
 
 macro_rules! catalog {
     ($( $part:ident => ($id:literal, $name:literal, $symbol:literal) ),+ $(,)?) => {
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
         pub enum Part { $($part),+ }
 
         impl Part {
@@ -167,8 +167,9 @@ const DIODE_LEAKAGE: Field = field(
 const DIODE_IDEALITY: Field = field("Ideality factor", 2.0, 0.5, 12.0);
 
 pub const MAX_SWITCH_THROWS: u8 = 10;
-pub const PORTS: usize = MAX_SWITCH_THROWS as usize + 1;
-pub const SPDT_PINS: [(Point, &str); PORTS] = [
+/// The most pins of any part: a four-pole relay.
+pub const PORTS: usize = 14;
+pub const SPDT_PINS: [(Point, &str); MAX_SWITCH_THROWS as usize + 1] = [
     (Point(0, 0), "Common"),
     (Point(4 * GRID, -GRID), "1"),
     (Point(4 * GRID, GRID), "2"),
@@ -239,45 +240,135 @@ static TIMER_PINS: [(Point, &str); 8] = [
     (Point(3 * GRID, 5 * GRID), "Ground"),
 ];
 
-pub const MAX_COUNTER_BITS: u8 = 8;
+pub const MAX_COUNTER_BITS: u8 = 10;
 
-/// Clock, reset, the outputs from the most significant bit down, then the
-/// optional direction pin.
-const fn counter_pin_table<const N: usize>() -> [(Point, &'static str); N] {
-    const NAMES: [&str; MAX_COUNTER_BITS as usize] =
-        ["Q0", "Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7"];
-    let bits = N - 3;
-    let mut pins = [(Point(0, 0), "Clock"); N];
-    pins[1] = (Point(0, (bits as i32 - 1) * GRID), "Reset");
-    let mut row = 0;
-    while row < bits {
-        pins[2 + row] = (Point(3 * GRID, row as i32 * GRID), NAMES[bits - 1 - row]);
-        row += 1;
-    }
-    pins[N - 1] = (Point(GRID, -GRID), "Up/down");
-    pins
+type PinTable = &'static [(Point, &'static str)];
+
+/// Builds the pin table of one part configuration once and keeps it for the
+/// life of the program.
+fn pin_table(part: Part, variant: u8, build: impl FnOnce() -> Vec<(Point, &'static str)>) -> PinTable {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    static TABLES: LazyLock<Mutex<HashMap<(Part, u8), PinTable>>> = LazyLock::new(Mutex::default);
+    let mut tables = TABLES.lock().unwrap();
+    tables
+        .entry((part, variant))
+        .or_insert_with(|| build().leak())
 }
 
-static COUNTER_PINS_2: [(Point, &str); 5] = counter_pin_table();
-static COUNTER_PINS_3: [(Point, &str); 6] = counter_pin_table();
-static COUNTER_PINS_4: [(Point, &str); 7] = counter_pin_table();
-static COUNTER_PINS_5: [(Point, &str); 8] = counter_pin_table();
-static COUNTER_PINS_6: [(Point, &str); 9] = counter_pin_table();
-static COUNTER_PINS_7: [(Point, &str); 10] = counter_pin_table();
-static COUNTER_PINS_8: [(Point, &str); 11] = counter_pin_table();
+pub const MAX_RELAY_POLES: u8 = 4;
+pub const RELAY_MODES: &[&str] = &["Standard", "On-delay", "Off-delay", "Latching"];
 
-/// Pins of a counter with 2 to 8 output bits.
-pub fn counter_pins(bits: u8, direction: bool) -> &'static [(Point, &'static str)] {
-    let table: &'static [(Point, &'static str)] = match bits {
-        2 => &COUNTER_PINS_2,
-        3 => &COUNTER_PINS_3,
-        5 => &COUNTER_PINS_5,
-        6 => &COUNTER_PINS_6,
-        7 => &COUNTER_PINS_7,
-        8 => &COUNTER_PINS_8,
-        _ => &COUNTER_PINS_4,
-    };
-    &table[..table.len() - usize::from(!direction)]
+/// The coil, then a common, a normally closed and a normally open contact
+/// for each pole.
+pub fn relay_pins(poles: u8) -> PinTable {
+    const NAMES: [[&str; 3]; MAX_RELAY_POLES as usize] = [
+        ["Common", "NC", "NO"],
+        ["Common 2", "NC 2", "NO 2"],
+        ["Common 3", "NC 3", "NO 3"],
+        ["Common 4", "NC 4", "NO 4"],
+    ];
+    let poles = poles.clamp(1, MAX_RELAY_POLES);
+    pin_table(Part::Relay, poles, || {
+        let mut pins = vec![(Point(0, -GRID), "Coil +"), (Point(0, GRID), "Coil −")];
+        for (pole, names) in NAMES.iter().enumerate().take(usize::from(poles)) {
+            let down = 3 * GRID * pole as i32;
+            pins.extend([
+                (Point(2 * GRID, 2 * GRID + down), names[0]),
+                (Point(4 * GRID, -GRID + down), names[1]),
+                (Point(4 * GRID, GRID + down), names[2]),
+            ]);
+        }
+        pins
+    })
+}
+
+const OUTPUT_NAMES: [&str; 10] = ["Q0", "Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9"];
+
+/// Clock, reset, the outputs from the highest down, then the optional
+/// direction and inhibit pins.
+pub fn counter_pins(bits: u8, direction: bool, inhibit: bool) -> PinTable {
+    let bits = bits.clamp(2, MAX_COUNTER_BITS);
+    let variant = bits | u8::from(direction) << 4 | u8::from(inhibit) << 5;
+    pin_table(Part::Counter, variant, || {
+        let rows = i32::from(bits);
+        let mut pins = vec![(Point(0, 0), "Clock"), (Point(0, (rows - 1) * GRID), "Reset")];
+        pins.extend((0..rows).map(|row| {
+            (Point(3 * GRID, row * GRID), OUTPUT_NAMES[(rows - 1 - row) as usize])
+        }));
+        if direction {
+            pins.push((Point(GRID, -GRID), "Up/down"));
+        }
+        if inhibit {
+            pins.push((Point(2 * GRID, -GRID), "Inhibit"));
+        }
+        pins
+    })
+}
+
+/// How a structural option is edited and stored.
+#[derive(Clone, Copy)]
+pub enum Choice {
+    Count { min: u8, max: u8, default: u8 },
+    Flag,
+    /// Display names and file keys of the alternatives.
+    Named(&'static [&'static str], &'static [&'static str]),
+}
+
+/// An option that changes a part's pins or behaviour and is not a number.
+/// Its value occupies `width` bits of the part's structure byte.
+#[derive(Clone, Copy)]
+pub struct Structure {
+    pub label: &'static str,
+    pub key: &'static str,
+    pub shift: u8,
+    pub width: u8,
+    pub choice: Choice,
+    /// Changing the option changes the pins.
+    pub pins: bool,
+}
+
+const fn count(label: &'static str, key: &'static str, shift: u8, width: u8, range: (u8, u8, u8)) -> Structure {
+    Structure {
+        label,
+        key,
+        shift,
+        width,
+        choice: Choice::Count {
+            min: range.0,
+            max: range.1,
+            default: range.2,
+        },
+        pins: true,
+    }
+}
+
+const fn flag(label: &'static str, key: &'static str, shift: u8) -> Structure {
+    Structure {
+        label,
+        key,
+        shift,
+        width: 1,
+        choice: Choice::Flag,
+        pins: true,
+    }
+}
+
+impl Structure {
+    pub fn default(self) -> u8 {
+        match self.choice {
+            Choice::Count { default, .. } => default,
+            Choice::Flag | Choice::Named(..) => 0,
+        }
+    }
+
+    pub fn clamp(self, value: u8) -> u8 {
+        match self.choice {
+            Choice::Count { min, max, .. } => value.clamp(min, max),
+            Choice::Flag => value.min(1),
+            Choice::Named(names, _) => value.min(names.len() as u8 - 1),
+        }
+    }
 }
 
 /// Pins of a gate with the given number of inputs. The output comes last.
@@ -539,7 +630,7 @@ impl Part {
             Self::DFlipFlop => &D_FLIP_FLOP_PINS[..4],
             Self::JkFlipFlop => &JK_FLIP_FLOP_PINS[..5],
             Self::Timer555 => &TIMER_PINS,
-            Self::Counter => counter_pins(4, false),
+            Self::Counter => counter_pins(4, false, false),
             Self::TriStateBuffer => &[
                 (START, "In"),
                 (END, "Out"),
@@ -597,13 +688,7 @@ impl Part {
                 (END, "Tap"),
                 (Point(4 * GRID, GRID), "S−"),
             ],
-            Self::Relay => &[
-                (Point(0, -GRID), "Coil +"),
-                (Point(0, GRID), "Coil −"),
-                (Point(2 * GRID, 2 * GRID), "Common"),
-                (Point(4 * GRID, -GRID), "NC"),
-                (Point(4 * GRID, GRID), "NO"),
-            ],
+            Self::Relay => relay_pins(1),
             Self::TransmissionLine => &[
                 (Point(0, -GRID), "Left +"),
                 (Point(0, GRID), "Left return"),
@@ -989,7 +1074,7 @@ impl Part {
                     &[
                         field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
                         field("Supply voltage (V)", 5.0, 0.5, 100.0),
-                        field("Modulus (0 for the full range)", 0.0, 0.0, 256.0),
+                        field("Modulus (0 for the full range)", 0.0, 0.0, 1024.0),
                         field("Active-low reset", 0.0, 0.0, 1.0),
                         field("Falling-edge clock", 0.0, 0.0, 1.0),
                     ]
@@ -1060,6 +1145,48 @@ impl Part {
                 | Self::NorGate
                 | Self::XorGate
         )
+    }
+
+    /// Options kept in the structure byte, in inspector order.
+    pub fn structure(self) -> &'static [Structure] {
+        match self {
+            Self::Relay => {
+                const {
+                    &[
+                        count("Poles", "poles", 0, 3, (1, MAX_RELAY_POLES, 1)),
+                        Structure {
+                            label: "Operation",
+                            key: "operation",
+                            shift: 3,
+                            width: 2,
+                            choice: Choice::Named(
+                                RELAY_MODES,
+                                &["standard", "onDelay", "offDelay", "latching"],
+                            ),
+                            pins: false,
+                        },
+                    ]
+                }
+            }
+            Self::Counter => {
+                const {
+                    &[
+                        count("Bits", "bits", 0, 4, (2, MAX_COUNTER_BITS, 4)),
+                        flag("Up/down pin", "directionPin", 4),
+                        flag("Inhibit pin", "inhibitPin", 5),
+                        Structure {
+                            label: "One output per count",
+                            key: "decoded",
+                            shift: 6,
+                            width: 1,
+                            choice: Choice::Flag,
+                            pins: false,
+                        },
+                    ]
+                }
+            }
+            _ => &[],
+        }
     }
 
     /// Short pin names drawn inside a chip body. `>` marks a clock.

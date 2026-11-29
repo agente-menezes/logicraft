@@ -1,6 +1,6 @@
 //! Native `.logicraft` documents: one JSON encoding for digital and analog
 //! circuits. `docs/file-format.md` is the reference for the schema.
-use crate::analog::{Integration, Part as AnalogPart, Settings as AnalogSettings};
+use crate::analog::{Choice, Integration, Part as AnalogPart, Settings as AnalogSettings};
 use crate::atomic_file::{self, Publish};
 use crate::bounded_file;
 use crate::bus::Splitter;

@@ -28,6 +28,8 @@ pub fn parse(text: &str) -> Result<(Circuit, Report), String> {
         report: Report::default(),
         outputs: 0,
         facing: 0,
+        coils: Vec::new(),
+        contacts: Vec::new(),
     };
     let mut header = false;
     let mut tokens = Vec::new();
@@ -77,6 +79,7 @@ pub fn parse(text: &str) -> Result<(Circuit, Report), String> {
     if !header {
         return Err("This file is not a CircuitJS1 text export.".into());
     }
+    reader.join_relays();
     crate::analog::geometry::separate_legacy_leads(&mut reader.circuit);
     Ok((reader.circuit, reader.report))
 }
@@ -88,6 +91,72 @@ struct Reader {
     /// Rotation of a one-terminal symbol drawn from the current element's
     /// first point towards its second: 0 down, 1 right, 2 up, 3 left.
     facing: u8,
+    /// Relay coils and contacts drawn apart, joined by label after parsing.
+    coils: Vec<Coil>,
+    contacts: Vec<Contact>,
+}
+
+struct Coil {
+    label: String,
+    ends: [Point; 2],
+    inductance: f64,
+    /// Coil resistance, pull-in and drop-out currents and switching time.
+    extras: [f64; 4],
+    mode: u8,
+}
+
+struct Contact {
+    label: String,
+    ends: [Point; 2],
+    normally_closed: bool,
+    resistance: f64,
+}
+
+/// A chip body of `columns` by `rows` cells placed by its first west pin.
+/// Pins sit one pitch outside the body.
+struct Chip {
+    origin: Point,
+    pitch: i32,
+    columns: i32,
+    rows: i32,
+}
+
+impl Chip {
+    fn new(origin: Point, flags: i64, columns: i32, rows: i32) -> Self {
+        Self {
+            origin,
+            // Flag 1 draws the small chip.
+            pitch: if flags & 1 != 0 { GRID } else { 2 * GRID },
+            columns,
+            rows,
+        }
+    }
+
+    fn west(&self, row: i32) -> Point {
+        Point(self.origin.0, self.origin.1 + self.pitch * row)
+    }
+
+    #[allow(dead_code)]
+    fn east(&self, row: i32) -> Point {
+        Point(
+            self.origin.0 + self.pitch * (self.columns + 1),
+            self.origin.1 + self.pitch * row,
+        )
+    }
+
+    fn north(&self, column: i32) -> Point {
+        Point(
+            self.origin.0 + self.pitch * (column + 1),
+            self.origin.1 - self.pitch,
+        )
+    }
+
+    fn south(&self, column: i32) -> Point {
+        Point(
+            self.origin.0 + self.pitch * (column + 1),
+            self.origin.1 + self.pitch * self.rows,
+        )
+    }
 }
 
 /// The numeric parameters that follow the coordinates and flags.
@@ -218,6 +287,73 @@ impl Reader {
         node.analog.set_extra(part, 2, f64::from(start_high));
     }
 
+    /// Adds a part whose pin count depends on options set by `configure`.
+    fn configured(
+        &mut self,
+        part: Part,
+        pins: &[Point],
+        configure: impl FnOnce(&mut Node),
+    ) -> &mut Node {
+        let mut node = Node::new(Kind::Analog(part), pins[0], "");
+        configure(&mut node);
+        let relative: Vec<Point> = pins.iter().map(|pin| *pin - pins[0]).collect();
+        node.analog.set_geometry(part, &relative);
+        self.circuit.nodes.push(node);
+        self.circuit.nodes.last_mut().unwrap()
+    }
+
+    /// Builds one relay from each coil and the contacts that share its label.
+    fn join_relays(&mut self) {
+        let mut contacts = std::mem::take(&mut self.contacts);
+        for coil in std::mem::take(&mut self.coils) {
+            let (mine, rest): (Vec<_>, Vec<_>) = contacts
+                .into_iter()
+                .partition(|contact| contact.label == coil.label);
+            contacts = rest;
+            let poles = mine.len().clamp(1, 4);
+            if mine.len() > poles {
+                self.report.unsupported(&format!(
+                    "CircuitJS1 relay {} contacts beyond the fourth",
+                    coil.label
+                ));
+            }
+            let [a, b] = coil.ends;
+            let mut pins = vec![a, b];
+            if mine.is_empty() {
+                // An unused contact set sits beside the coil.
+                let middle = Point((a.0 + b.0) / 2, (a.1 + b.1) / 2);
+                pins.extend([3, 4, 5].map(|offset| beside(a, b, middle, offset * GRID)));
+            }
+            for contact in mine.iter().take(poles) {
+                // A contact joins its two points when closed. The unused
+                // throw sits beside the second point.
+                let [common, throw] = contact.ends;
+                let spare = beside(common, throw, throw, GRID);
+                pins.push(common);
+                pins.extend(if contact.normally_closed {
+                    [throw, spare]
+                } else {
+                    [spare, throw]
+                });
+            }
+            let resistance = mine.first().map_or(0.05, |contact| contact.resistance);
+            let node = self.configured(Part::Relay, &pins, |node| {
+                node.analog.set_relay(poles as u8, coil.mode);
+            });
+            node.analog.set_value(Part::Relay, coil.inductance);
+            for (index, value) in coil.extras.into_iter().chain([resistance]).enumerate() {
+                node.analog.set_extra(Part::Relay, index, value);
+            }
+            node.label = coil.label;
+        }
+        for contact in contacts {
+            self.report.unsupported(&format!(
+                "CircuitJS1 relay contact {} without a coil",
+                contact.label
+            ));
+        }
+    }
+
     fn part(&mut self, part: Part, pins: &[Point]) -> &mut Node {
         let mut node = Node::new(Kind::Analog(part), pins[0], "");
         if pins.len() > 1 {
@@ -236,7 +372,7 @@ impl Reader {
             "i", "a", "174", "O", "p", "x", "L", "M", "I", "150", "151", "152", "153", "154",
             "n", "m", "187", "181", "175", "j", "159", "155", "156", "165", "T", "171", "178",
             "179", "402", "211", "160", "182", "183", "176", "A", "370", "164", "400", "173",
-            "169", "430", "203", "418", "207",
+            "169", "430", "203", "418", "207", "425", "426", "163",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -859,7 +995,7 @@ impl Reader {
             }
             "178" => {
                 let poles = p.or(0, 1.0) as i64;
-                if poles != 1 {
+                if !(1..=4).contains(&poles) {
                     self.report
                         .unsupported(&format!("CircuitJS1 relay with {poles} poles"));
                     return Ok(());
@@ -877,15 +1013,20 @@ impl Reader {
                 } else {
                     [beside(a, b, a, 2 * step), beside(a, b, a, 3 * step)]
                 };
-                let pins = [
-                    coil[0],
-                    coil[1],
-                    a,
-                    beside(a, b, b, -step),
-                    beside(a, b, b, step),
-                ];
+                // Each further pole sits three steps beside the previous one.
+                let mut pins = coil.to_vec();
+                for pole in 0..poles as i32 {
+                    let shift = -3 * step * pole;
+                    pins.extend([
+                        beside(a, b, a, shift),
+                        beside(a, b, b, shift - step),
+                        beside(a, b, b, shift + step),
+                    ]);
+                }
                 let pull_in = p.or(5, 0.02);
-                let node = self.part(Part::Relay, &pins);
+                let node = self.configured(Part::Relay, &pins, |node| {
+                    node.analog.set_relay(poles as u8, 0);
+                });
                 node.analog.set_value(Part::Relay, p.or(1, 0.2));
                 for (index, value) in [
                     p.or(6, 20.0),
@@ -1080,6 +1221,86 @@ impl Reader {
                 node.analog.set_value(Part::VariableRail, 0.0);
                 node.label = name;
             }
+            "425" => {
+                // Tokens: label, inductance, stored current, pull-in
+                // current, coil resistance, drop-out current, switching
+                // time, type and two stored states.
+                let label = rest
+                    .first()
+                    .map(|label| label.replace("\\s", " "))
+                    .unwrap_or_default();
+                let q = Parameters(rest.get(1..).unwrap_or_default());
+                let mode = q.or(6, 0.0) as i64;
+                if !(0..=3).contains(&mode) {
+                    self.report
+                        .unsupported("CircuitJS1 latching relay with separate set and reset coils");
+                    return Ok(());
+                }
+                let pull_in = q.or(2, 0.02);
+                self.coils.push(Coil {
+                    label,
+                    ends: [a, b],
+                    inductance: q.or(0, 0.2),
+                    extras: [q.or(3, 20.0), pull_in, q.or(4, pull_in), q.or(5, 5e-3) * 1e3],
+                    mode: mode as u8,
+                });
+            }
+            "426" => {
+                // Tokens: label, closed and open resistance and the stored
+                // position. Flag 2 marks a normally closed contact.
+                let label = rest
+                    .first()
+                    .map(|label| label.replace("\\s", " "))
+                    .unwrap_or_default();
+                self.contacts.push(Contact {
+                    label,
+                    ends: [a, b],
+                    normally_closed: flags & 2 != 0,
+                    resistance: Parameters(rest.get(1..).unwrap_or_default()).or(0, 0.05),
+                });
+            }
+            "163" => {
+                // A ring counter raises one output per count. Tokens: the
+                // output count, an optional high voltage and one stored
+                // voltage per output.
+                if flags & (7 << 10) != 0 {
+                    self.report
+                        .unsupported(&format!("flipped {}", element_name(kind)));
+                    return Ok(());
+                }
+                let bits = p.or(0, 10.0) as i64;
+                if !(2..=10).contains(&bits) {
+                    self.report
+                        .unsupported(&format!("CircuitJS1 ring counter with {bits} outputs"));
+                    return Ok(());
+                }
+                let custom = usize::from(flags & (1 << 13) != 0);
+                let high = if custom == 1 { p.or(1, 5.0) } else { 5.0 };
+                if (1..bits as usize).any(|index| p.or(1 + custom + index, 0.0) > high * 0.5) {
+                    self.report
+                        .note("A counter's stored count was reset to zero.");
+                }
+                // The clock enters from the west, the outputs leave north
+                // and the reset and inhibit pins sit south. Flag 2 adds the
+                // inhibit pin to a counter with three or more outputs.
+                let chip = Chip::new(a, flags, (bits as i32).max(2), 2);
+                let inhibit = flags & 2 != 0 && bits >= 3;
+                let mut pins = vec![chip.west(1), chip.south(chip.columns - 1)];
+                pins.extend((0..bits as i32).rev().map(|output| chip.north(output)));
+                if inhibit {
+                    pins.push(chip.south(1));
+                }
+                let part = Part::Counter;
+                let node = self.configured(part, &pins, |node| {
+                    node.analog.set_counter(bits as u8, false);
+                    node.analog.set_structure(part, 2, u8::from(inhibit));
+                    node.analog.set_structure(part, 3, 1);
+                });
+                node.analog.set_extra(part, 0, Family::Ideal.field());
+                node.analog.set_extra(part, 1, high);
+                // The reset pin is active low unless flag 4 is set.
+                node.analog.set_extra(part, 3, f64::from(flags & 4 == 0));
+            }
             "164" => {
                 // Tokens: the bit count, an optional high voltage, one stored
                 // voltage per output, then the reset polarity and modulus.
@@ -1089,7 +1310,7 @@ impl Reader {
                     return Ok(());
                 }
                 let bits = p.or(0, 4.0) as i64;
-                if !(2..=8).contains(&bits) {
+                if !(2..=10).contains(&bits) {
                     self.report
                         .unsupported(&format!("CircuitJS1 counter with {bits} bits"));
                     return Ok(());
@@ -1570,11 +1791,11 @@ mod tests {
             }
         }
         let (circuit, report) =
-            parse("$ 1 5.0E-6 10 50 5.0\n178 0 0 64 0 22 2 0.1 0 0.05 1000000 0.02 50").unwrap();
+            parse("$ 1 5.0E-6 10 50 5.0\n178 0 0 64 0 22 5 0.1 0 0.05 1000000 0.02 50").unwrap();
         assert!(circuit.nodes.is_empty());
         assert_eq!(
             report.lines(),
-            ["Unsupported component CircuitJS1 relay with 2 poles."]
+            ["Unsupported component CircuitJS1 relay with 5 poles."]
         );
 
         // Signal conductors on the element, return conductors a width away.
@@ -2079,6 +2300,81 @@ mod tests {
         assert!(solver.advance());
         let voltage = solver.sample().voltage(Point(400, 0)).unwrap();
         assert!((voltage - 5.0).abs() < 1e-9, "{voltage}");
+    }
+
+    #[test]
+    fn relays_join_their_poles_coils_and_contacts() {
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\n\
+             178 80 128 176 128 22 2 0.02 0.28 0.05 1000000 0.02 20 0.02 0.005 1\n\
+             425 432 160 432 320 0 Q\\s1 0.2 0 0.02 20 0.015 0.005 3 0 0\n\
+             426 432 544 432 704 4 Q\\s1 0.05 1000000 1\n\
+             426 512 544 512 704 6 Q\\s1 0.07 1000000 0\n\
+             425 752 160 752 320 0 Q3 0.2 0 0.02 20 0.015 0.05 1 0 0\n\
+             426 992 544 992 704 6 lost 0.05 1000000 0",
+        )
+        .unwrap();
+        assert_eq!(
+            report.lines(),
+            ["Unsupported component CircuitJS1 relay contact lost without a coil."]
+        );
+        let [packaged, latching, delayed] = &circuit.nodes[..] else {
+            panic!("{} components", circuit.nodes.len());
+        };
+        assert!(circuit.nodes.iter().all(|node| node.kind == Kind::Analog(Part::Relay)));
+        assert_eq!((packaged.analog.relay_poles(), packaged.pins().len()), (2, 8));
+        assert_eq!(
+            (latching.analog.relay_poles(), latching.analog.relay_mode()),
+            (2, 3)
+        );
+        assert_eq!(latching.label, "Q 1");
+        assert_eq!(
+            [1, 2, 3, 4].map(|index| latching.analog.extra(index)),
+            [0.02, 0.015, 5.0, 0.05]
+        );
+        // The coil keeps its ends. The first contact closes when the relay
+        // operates and the second one opens.
+        let pins: Vec<Point> = latching
+            .pins()
+            .iter()
+            .map(|pin| latching.transform(pin.offset))
+            .collect();
+        assert_eq!(pins[..3], [Point(540, 200), Point(540, 400), Point(540, 680)]);
+        assert_eq!((pins[4], pins[6]), (Point(540, 880), Point(640, 880)));
+        assert_eq!((delayed.analog.relay_poles(), delayed.analog.relay_mode()), (1, 1));
+        assert_eq!(delayed.analog.extra(3), 50.0);
+        let reread = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(reread, circuit);
+    }
+
+    #[test]
+    fn ring_counters_become_decoded_counters() {
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\n163 368 320 384 320 2 10 5 0 0 0 0 0 0 0 0 0\n\
+             163 160 272 208 272 4 3 0 5 0",
+        )
+        .unwrap();
+        assert_eq!(report.lines(), ["A counter's stored count was reset to zero."]);
+        let [ring, short] = &circuit.nodes[..] else {
+            panic!("{} components", circuit.nodes.len());
+        };
+        assert_eq!(ring.kind, Kind::Analog(Part::Counter));
+        assert!(ring.analog.counter_decoded() && ring.analog.counter_inhibit());
+        assert_eq!((ring.analog.counter_bits(), ring.pins().len()), (10, 13));
+        // The reset pin is active low unless flag 4 is set.
+        assert_eq!((ring.analog.extra(3), short.analog.extra(3)), (1.0, 0.0));
+        assert!(!short.analog.counter_inhibit());
+        let names: Vec<&str> = short.pins().iter().map(|pin| pin.name).collect();
+        assert_eq!(names, ["Clock", "Reset", "Q2", "Q1", "Q0"]);
+        // Q0 is the first output from the left.
+        let pins: Vec<Point> = short
+            .pins()
+            .iter()
+            .map(|pin| short.transform(pin.offset))
+            .collect();
+        assert!(pins[4].0 < pins[3].0 && pins[3].0 < pins[2].0);
+        let reread = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(reread, circuit);
     }
 
     #[test]

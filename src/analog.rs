@@ -54,7 +54,7 @@ mod transistors;
 mod waveform;
 #[path = "analog_wire_flow.rs"]
 pub mod wire_flow;
-pub use parts::{MAX_COUNTER_BITS, MAX_GATE_INPUTS, MAX_SWITCH_THROWS, PORTS, Part};
+pub use parts::{Choice, MAX_GATE_INPUTS, MAX_SWITCH_THROWS, PORTS, Part};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Parameters {
@@ -82,8 +82,14 @@ impl Parameters {
         Self {
             extra,
             geometry: None,
-            // A counter keeps its bit count here and starts with four bits.
-            throws: if kind == Kind::Analog(Part::Counter) { 4 } else { 2 },
+            // Parts with structural options pack their defaults here.
+            throws: match kind {
+                Kind::Analog(part) if !part.structure().is_empty() => part
+                    .structure()
+                    .iter()
+                    .fold(0, |packed, field| packed | field.default() << field.shift),
+                _ => 2,
+            },
             op_amp: None,
             value: value.to_bits(),
             frequency: match kind {
@@ -168,23 +174,67 @@ impl Parameters {
         }
     }
 
+    /// Value of the part's structural option at `index`.
+    pub fn structure(self, part: Part, index: usize) -> u8 {
+        let field = part.structure()[index];
+        field.clamp(self.throws >> field.shift & ((1 << field.width) - 1))
+    }
+
+    /// Changes a structural option. A change of pins returns the part to
+    /// the standard layout.
+    pub fn set_structure(&mut self, part: Part, index: usize, value: u8) {
+        let field = part.structure()[index];
+        let value = field.clamp(value);
+        if value == self.structure(part, index) {
+            return;
+        }
+        let mask = ((1u8 << field.width) - 1) << field.shift;
+        self.throws = self.throws & !mask | value << field.shift;
+        if field.pins {
+            self.geometry = None;
+        }
+    }
+
     /// Number of output bits of a counter.
     pub fn counter_bits(self) -> u8 {
-        (self.throws & 15).clamp(2, parts::MAX_COUNTER_BITS)
+        self.structure(Part::Counter, 0)
     }
 
     /// Whether a counter shows its up/down pin.
     pub fn counter_direction(self) -> bool {
-        self.throws & 16 != 0
+        self.structure(Part::Counter, 1) != 0
+    }
+
+    /// Whether a counter shows its inhibit pin.
+    pub fn counter_inhibit(self) -> bool {
+        self.structure(Part::Counter, 2) != 0
+    }
+
+    /// Whether a counter raises one output per count.
+    pub fn counter_decoded(self) -> bool {
+        self.structure(Part::Counter, 3) != 0
     }
 
     /// Changes a counter's pins and returns it to the standard layout.
     pub fn set_counter(&mut self, bits: u8, direction: bool) {
-        let throws = bits.clamp(2, parts::MAX_COUNTER_BITS) | if direction { 16 } else { 0 };
-        if throws != self.throws {
-            self.throws = throws;
-            self.geometry = None;
-        }
+        self.set_structure(Part::Counter, 0, bits);
+        self.set_structure(Part::Counter, 1, u8::from(direction));
+    }
+
+    /// Number of contact sets of a relay.
+    pub fn relay_poles(self) -> u8 {
+        self.structure(Part::Relay, 0)
+    }
+
+    /// Index into [`parts::RELAY_MODES`].
+    pub fn relay_mode(self) -> u8 {
+        self.structure(Part::Relay, 1)
+    }
+
+    /// Changes a relay's poles and operation.
+    pub fn set_relay(&mut self, poles: u8, mode: u8) {
+        self.set_structure(Part::Relay, 0, poles);
+        self.set_structure(Part::Relay, 1, mode);
     }
 
     /// Number of asynchronous control pins a flip-flop shows.
@@ -205,8 +255,14 @@ impl Parameters {
     pub fn pins(self, part: Part) -> &'static [(Point, &'static str)] {
         if part == Part::Spdt {
             &parts::SPDT_PINS[..=usize::from(self.throws)]
+        } else if part == Part::Relay {
+            parts::relay_pins(self.relay_poles())
         } else if part == Part::Counter {
-            parts::counter_pins(self.counter_bits(), self.counter_direction())
+            parts::counter_pins(
+                self.counter_bits(),
+                self.counter_direction(),
+                self.counter_inhibit(),
+            )
         } else if part == Part::DFlipFlop {
             &parts::D_FLIP_FLOP_PINS[..4 + usize::from(self.control_pins(part))]
         } else if part == Part::JkFlipFlop {
@@ -605,6 +661,8 @@ struct Branch {
     closed: bool,
     /// Pin that carries a gate's output current.
     output_pin: u8,
+    /// Operation of a relay, as an index into `RELAY_MODES`.
+    mode: u8,
     value: f64,
     frequency: f64,
     extra: [f64; parts::EXTRA_FIELDS],
@@ -656,7 +714,8 @@ impl Branch {
         let position = kind.mechanical().then_some(initial);
         let closed = match kind {
             Part::Spdt => initial < u64::from(analog.throw_count()),
-            Part::PushSwitch | Part::Switch => initial != 0,
+            // A spark gap inside a packaged part can start conducting.
+            Part::PushSwitch | Part::Switch | Part::SparkGap => initial != 0,
             _ => false,
         };
         let companion = match kind {
@@ -811,6 +870,11 @@ impl Branch {
             position,
             closed,
             output_pin: output_pin as u8,
+            mode: if kind == Part::Relay {
+                analog.relay_mode()
+            } else {
+                0
+            },
             value,
             extra,
             frequency: analog.frequency(),
@@ -1259,6 +1323,15 @@ impl Solver {
                         let bits = usize::from(node.analog.counter_bits());
                         for (bit, output) in outputs[..bits].iter_mut().enumerate() {
                             *output = compound.child(bit);
+                        }
+                    }
+                    Some(compound) if kind == Part::Relay => {
+                        // The relay primitive, then the two contacts of
+                        // each further pole.
+                        outputs[0] = compound.child(0);
+                        for pole in 1..usize::from(node.analog.relay_poles()) {
+                            outputs[2 * pole - 1] = compound.child(4 * pole - 3);
+                            outputs[2 * pole] = compound.child(4 * pole - 1);
                         }
                     }
                     None if kind.is_gate() => {}
@@ -1927,7 +2000,12 @@ impl Solver {
                 .map(|(branch, compound)| {
                     branch
                         .and_then(|branch| branch.position)
-                        .or_else(|| compound.as_ref().and_then(|compound| compound.position))
+                        .or_else(|| {
+                            let compound = compound.as_ref()?;
+                            compound.position.or_else(|| {
+                                self.branches[compound.position_child?]?.position
+                            })
+                        })
                 })
                 .collect(),
             voltage_nodes: Arc::clone(&self.points),

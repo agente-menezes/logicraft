@@ -15,7 +15,22 @@ pub(super) struct Primitive {
 pub(super) struct Compound {
     pub current_pin: usize,
     pub position: Option<u64>,
+    /// Child whose live position the part reports.
+    pub position_child: Option<usize>,
     children: Vec<(usize, Pins)>,
+}
+
+/// Pin ids of a part whose expansion numbers its pins from one.
+const SEQUENTIAL: [usize; PORTS] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+
+/// The pin that reports a packaged part's current, when this node expands
+/// into children.
+fn current_pin(kind: Part, analog: Parameters) -> Option<usize> {
+    match kind {
+        // A single-pole relay is one primitive.
+        Part::Relay => (analog.relay_poles() > 1).then_some(0),
+        _ => kind.compound_current_pin(),
+    }
 }
 
 impl Compound {
@@ -111,7 +126,7 @@ pub(super) fn expand(
             parents.push(None);
             continue;
         };
-        let Some(current_pin) = kind.compound_current_pin() else {
+        let Some(current_pin) = current_pin(kind, node.analog) else {
             parts.push(Some(Primitive {
                 kind,
                 analog: node.analog,
@@ -132,8 +147,7 @@ pub(super) fn expand(
             Part::CrossSwitch => &[1, 2, 3, 4],
             Part::MakeBeforeBreak => &[1, 2, 3],
             Part::DFlipFlop | Part::JkFlipFlop | Part::Timer555 => &[1, 2, 3, 4, 5, 6, 7, 8],
-            Part::Counter => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
-            _ => unreachable!(),
+            _ => &SEQUENTIAL,
         };
         let mut expansion = Expansion {
             base: circuit.nodes.len(),
@@ -257,6 +271,31 @@ pub(super) fn expand(
                     parameters.set_extra(Part::AnalogSwitch, 3, 0.0);
                 });
             }
+            Part::Relay => {
+                // The first pole belongs to the relay primitive. A spark gap
+                // that never fires or releases by itself stands for each
+                // further contact, and the solver's logic device closes it
+                // one step after the first pole moves.
+                let source = node.analog;
+                expansion.add(Part::Relay, &[1, 2, 3, 4, 5], |parameters| {
+                    *parameters = source;
+                    parameters.set_relay(1, source.relay_mode());
+                });
+                for pole in 1..usize::from(source.relay_poles()) {
+                    let common = 3 + 3 * pole;
+                    for (throw, closed) in [(common + 1, true), (common + 2, false)] {
+                        expansion.add(Part::SparkGap, &[common, throw], |parameters| {
+                            parameters.value = f64::INFINITY.to_bits();
+                            parameters.set_extra(Part::SparkGap, 0, source.extra(4));
+                            parameters.set_extra(Part::SparkGap, 1, 1e6);
+                            parameters.set_extra(Part::SparkGap, 2, 0.0);
+                        });
+                        expansion.children.last_mut().unwrap().as_mut().unwrap().initial =
+                            u64::from(closed);
+                        expansion.value(Part::Resistor, &[throw, 0], 1e6);
+                    }
+                }
+            }
             Part::OpAmp741 => op_amp_741(&mut expansion, node.analog),
             Part::Dpdt | Part::CrossSwitch | Part::MakeBeforeBreak => {
                 let position = (node.initial % kind.toggle_positions()) as usize;
@@ -284,6 +323,7 @@ pub(super) fn expand(
             position: kind
                 .mechanical()
                 .then(|| node.initial % kind.toggle_positions()),
+            position_child: (kind == Part::Relay).then(|| expansion.ports[0].0),
             children: expansion.ports,
         }));
     }

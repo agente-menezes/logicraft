@@ -3998,6 +3998,10 @@ fn analog_multiport(
         analog_transistor_symbol(painter, pins, zoom, stroke, leads, part);
         return;
     }
+    if part == AnalogPart::Relay {
+        analog_relay_symbol(painter, pins, zoom, stroke, leads, position);
+        return;
+    }
     if part.is_gate() {
         analog_gate_symbol(painter, pins, zoom, stroke, leads, part);
         return;
@@ -4081,9 +4085,6 @@ fn analog_multiport(
     painter.rect(body, 3.0, SURFACE, stroke, StrokeKind::Inside);
     if zoom >= 0.55 {
         let symbol = match (part, position) {
-            (AnalogPart::Relay, 0) => "NC",
-            (AnalogPart::Relay, 1) => "NO",
-            (AnalogPart::Relay, _) => "OPEN",
             (AnalogPart::CrossSwitch, 0) => "A→X",
             (AnalogPart::CrossSwitch, _) => "A→Y",
             (AnalogPart::Dpdt, 0) => "1",
@@ -4187,6 +4188,62 @@ fn analog_gate_symbol(
 
 /// Draws a rectangular chip body inside its pins, with each pin named at the
 /// edge it enters.
+/// A coil box between the coil pins and one moving contact per pole. A
+/// thin line links the coil to each contact it moves.
+fn analog_relay_symbol(
+    painter: &Painter,
+    pins: &[Pos2],
+    zoom: f32,
+    stroke: Stroke,
+    leads: &[AnalogLead],
+    position: u64,
+) {
+    let coil = pins[0].lerp(pins[1], 0.5);
+    let span = pins[1] - pins[0];
+    let length = span.length().max(1.0);
+    let along = span / length;
+    let half = (length * 0.5 - 4.0 * zoom).clamp(3.0 * zoom, 14.0 * zoom);
+    let width = 7.0 * zoom;
+    let across = along.rot90() * width;
+    leads[0].draw(painter, [pins[0], coil - along * half]);
+    leads[1].draw(painter, [pins[1], coil + along * half]);
+    painter.add(Shape::convex_polygon(
+        vec![
+            coil - along * half - across,
+            coil + along * half - across,
+            coil + along * half + across,
+            coil - along * half + across,
+        ],
+        SURFACE,
+        stroke,
+    ));
+    let link = Stroke::new((stroke.width * 0.5).max(0.5), stroke.color.gamma_multiply(0.6));
+    for (pole, &[common, closed, open]) in pins[2..].as_chunks::<3>().0.iter().enumerate() {
+        let base = 2 + 3 * pole;
+        // The arm ends short of the contact it rests on. It hangs between
+        // the two while the relay travels.
+        let rest = |throw: Pos2| common.lerp(throw, 0.82);
+        let tip = match position {
+            0 => rest(closed),
+            1 => rest(open),
+            _ => rest(closed.lerp(open, 0.5)),
+        };
+        leads[base].draw(painter, [common, tip]);
+        for (index, throw) in [closed, open].into_iter().enumerate() {
+            let stub = throw.lerp(common, 0.12);
+            leads[base + 1 + index].draw(painter, [throw, stub]);
+            painter.circle_filled(stub, (1.6 * zoom).clamp(1.0, 4.0), stroke.color);
+        }
+        painter.circle_filled(common, (1.6 * zoom).clamp(1.0, 4.0), stroke.color);
+        painter.extend(Shape::dashed_line(
+            &[coil, common.lerp(tip, 0.5)],
+            link,
+            4.0 * zoom.max(0.5),
+            3.0 * zoom.max(0.5),
+        ));
+    }
+}
+
 fn analog_chip_symbol(
     painter: &Painter,
     pins: &[Pos2],
