@@ -1,5 +1,6 @@
 use super::*;
 use crate::circuit::{Circuit, Kind, Node, Point};
+use rstest::rstest;
 
 fn capture(updates: u64, rows: Vec<Vec<Signal>>) -> Arc<SimulationFrame> {
     let mut frame = SimulationFrame::default();
@@ -67,12 +68,16 @@ fn digital_rows_use_available_height_and_share_the_hover_guide() {
     assert_eq!(guides, 3, "one guide in each row and one in the ruler");
 }
 
-#[test]
-fn time_grid_keeps_round_ticks_when_the_viewport_pans() {
-    let ticks = |start, end| time_ticks(start..=end, 5.0).collect::<Vec<_>>();
-    assert_eq!(ticks(-11.0, 11.0), [-10.0, -5.0, 0.0, 5.0, 10.0]);
-    assert_eq!(ticks(-9.0, 13.0), [-5.0, 0.0, 5.0, 10.0]);
-    assert!(ticks(0.0, 0.0).is_empty());
+#[rstest]
+#[case::centered(-11.0..=11.0, &[-10.0, -5.0, 0.0, 5.0, 10.0])]
+#[case::panned(-9.0..=13.0, &[-5.0, 0.0, 5.0, 10.0])]
+#[case::exact_boundaries(0.0..=10.0, &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0])]
+#[case::empty(0.0..=0.0, &[])]
+fn time_grid_keeps_round_ticks_when_the_viewport_pans(
+    #[case] viewport: std::ops::RangeInclusive<f64>,
+    #[case] expected: &[f64],
+) {
+    assert_eq!(time_ticks(viewport, 5.0).collect::<Vec<_>>(), expected);
 }
 
 #[test]

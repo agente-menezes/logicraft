@@ -1,6 +1,7 @@
 use logic_workbench::circuit::Circuit;
 use logic_workbench::format::CircuitDocument as _;
 use logic_workbench::import::{circuitjs, digital, digital_fsm, logisim};
+use rstest::rstest;
 use std::sync::Arc;
 
 /// Deterministic damage: truncations, single-character replacements and
@@ -108,8 +109,7 @@ fn survive(name: &str, seed: &str, read: fn(&str) -> Result<Circuit, String>) {
     assert!(accepted > 0, "{name}: no mutation was accepted");
 }
 
-#[test]
-fn damaged_native_documents_never_panic() {
+fn native_digital_seed() -> String {
     let mut digital = Circuit::half_adder();
     for (kind, at) in [
         (logic_workbench::circuit::Kind::Splitter, 0),
@@ -123,7 +123,11 @@ fn damaged_native_documents_never_panic() {
         (logic_workbench::circuit::Kind::Clock, 8),
         (logic_workbench::circuit::Kind::BitExtend, 9),
     ] {
-        let mut node = logic_workbench::circuit::Node::new(kind, logic_workbench::circuit::Point(600, at * 200), "");
+        let mut node = logic_workbench::circuit::Node::new(
+            kind,
+            logic_workbench::circuit::Point(600, at * 200),
+            "",
+        );
         node.bits = 8;
         node.inputs = 3;
         node.selector_bits = 2;
@@ -139,72 +143,63 @@ fn damaged_native_documents_never_panic() {
         logic_workbench::chips::definition(0),
         logic_workbench::circuit::Point(900, 0),
     ));
-    survive("native digital", &digital.to_json(), |text| {
-        Circuit::from_json(text)
-    });
-    survive(
-        "native analog",
-        include_str!("../../crates/logicraft-formats/examples/analog/ceamp.logicraft"),
-        Circuit::from_json,
-    );
+    digital.to_json()
 }
 
 #[test]
-fn damaged_foreign_documents_never_panic() {
-    survive(
-        "Digital",
-        include_str!("../../tests/fixtures/legacy/voltdivide.logicraft"),
-        digital::from_xml,
-    );
-    survive(
-        "Digital logic",
-        r#"<circuit><version>1</version><attributes><entry><string>Width</string><int>5</int></entry></attributes>
-        <visualElements><visualElement><elementName>And</elementName><elementAttributes>
-        <entry><string>Inputs</string><int>3</int></entry><entry><string>Bits</string><int>4</int></entry>
-        <entry><string>rotation</string><rotation rotation="1"/></entry></elementAttributes><pos x="20" y="40"/></visualElement>
-        <visualElement><elementName>Splitter</elementName><elementAttributes>
-        <entry><string>Input Splitting</string><string>4,4</string></entry>
-        <entry><string>Output Splitting</string><string>8</string></entry></elementAttributes><pos x="200" y="40"/></visualElement>
-        <visualElement><elementName>ROM</elementName><elementAttributes>
-        <entry><string>AddrBits</string><int>4</int></entry><entry><string>Bits</string><int>8</int></entry>
-        <entry><string>Data</string><data>1,2,3*ff</data></entry></elementAttributes><pos x="400" y="40"/></visualElement>
-        <visualElement><elementName>Clock</elementName><elementAttributes>
-        <entry><string>Frequency</string><int>10</int></entry></elementAttributes><pos x="0" y="200"/></visualElement>
-        </visualElements><wires><wire><p1 x="0" y="0"/><p2 x="20" y="40"/></wire></wires></circuit>"#,
-        digital::from_xml,
-    );
-    survive(
-        "CircuitJS1",
-        include_str!("../../tests/fixtures/circuitjs/circuits/ceamp.txt"),
-        |text| circuitjs::parse(text).map(|(circuit, _)| circuit),
-    );
-    survive(
-        "CircuitJS1 switches",
-        include_str!("../../tests/fixtures/circuitjs/circuits/potdivide.txt"),
-        |text| circuitjs::parse(text).map(|(circuit, _)| circuit),
-    );
-    survive(
-        "Logisim-evolution",
-        r##"<project source="3.8.0" version="1.0"><lib desc="#Wiring" name="0"/><lib desc="#Gates" name="1"/>
-        <lib desc="#Memory" name="4"/><main name="main"/>
-        <circuit name="main"><comp lib="0" loc="(60,110)" name="Pin"><a name="label" val="A"/><a name="width" val="4"/></comp>
-        <comp lib="1" loc="(200,120)" name="NAND Gate"><a name="inputs" val="3"/><a name="negate1" val="true"/><a name="facing" val="south"/></comp>
-        <comp lib="4" loc="(300,100)" name="J-K Flip-Flop"><a name="trigger" val="falling"/></comp>
-        <comp loc="(500,200)" name="sub"><a name="facing" val="north"/></comp>
-        <wire from="(60,110)" to="(160,110)"/><wire from="(320,160)" to="(320,200)"/></circuit>
-        <circuit name="sub"><a name="appearance" val="classic"/>
-        <comp lib="0" loc="(100,100)" name="Pin"><a name="label" val="I"/></comp>
-        <comp lib="0" loc="(200,100)" name="Pin"><a name="type" val="output"/><a name="facing" val="west"/></comp>
-        <comp lib="1" loc="(150,100)" name="NOT Gate"><a name="size" val="20"/></comp>
-        <wire from="(100,100)" to="(130,100)"/><wire from="(150,100)" to="(200,100)"/></circuit></project>"##,
-        |text| logisim::parse(text).map(|(circuit, _)| circuit),
-    );
-    survive(
-        "Digital state machine",
-        "<fsm><states><state><values>Y=1</values><position x=\"0\" y=\"0\"/><number>0</number><name>a</name><radius>70</radius><isInitial>true</isInitial></state>\
+fn damaged_native_digital_documents_never_panic() {
+    survive("native digital", &native_digital_seed(), Circuit::from_json);
+}
+
+fn read_circuitjs(text: &str) -> Result<Circuit, String> {
+    circuitjs::parse(text).map(|(circuit, _)| circuit)
+}
+
+fn read_logisim(text: &str) -> Result<Circuit, String> {
+    logisim::parse(text).map(|(circuit, _)| circuit)
+}
+
+type Reader = fn(&str) -> Result<Circuit, String>;
+
+#[rstest]
+#[case::native_analog(
+    "native analog",
+    include_str!("../../../crates/logicraft-formats/examples/analog/ceamp.logicraft"),
+    Circuit::from_json,
+)]
+#[case::digital_legacy(
+    "Digital",
+    include_str!("../../fixtures/legacy/voltdivide.logicraft"),
+    digital::from_xml,
+)]
+#[case::digital_logic(
+    "Digital logic",
+    include_str!("../../fixtures/damaged/logic.dig").trim_end(),
+    digital::from_xml,
+)]
+#[case::circuitjs_amplifier(
+    "CircuitJS1",
+    include_str!("../../fixtures/circuitjs/circuits/ceamp.txt"),
+    read_circuitjs,
+)]
+#[case::circuitjs_switches(
+    "CircuitJS1 switches",
+    include_str!("../../fixtures/circuitjs/circuits/potdivide.txt"),
+    read_circuitjs,
+)]
+#[case::logisim_evolution(
+    "Logisim-evolution",
+    include_str!("../../fixtures/damaged/nested.circ").trim_end(),
+    read_logisim,
+)]
+#[case::digital_state_machine(
+    "Digital state machine",
+    "<fsm><states><state><values>Y=1</values><position x=\"0\" y=\"0\"/><number>0</number><name>a</name><radius>70</radius><isInitial>true</isInitial></state>\
          <state><values></values><position x=\"200\" y=\"0\"/><number>1</number><name>b</name><radius>70</radius></state></states>\
          <transitions><transition><values></values><position x=\"100\" y=\"0\"/><fromState reference=\"../../../states/state\"/>\
          <toState reference=\"../../../states/state[2]\"/><condition>A</condition></transition></transitions></fsm>",
-        digital_fsm::compile,
-    );
+    digital_fsm::compile
+)]
+fn damaged_documents_never_panic(#[case] name: &str, #[case] seed: &str, #[case] reader: Reader) {
+    survive(name, seed, reader);
 }

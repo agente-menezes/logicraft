@@ -1,0 +1,54 @@
+# Testing Logicraft
+
+`cargo test --workspace --locked` runs the test suite. The crate-local tests own
+implementation contracts. The `core` integration target covers topology,
+signals, state, chip packages, catalogues, and memory and CPU behavior. The
+`formats` integration target exercises documents through the public importer,
+codec, and simulator APIs. Its `import/`, `native.rs`, and `corpus/` groups
+cover format-specific contracts, native compatibility, and fixture collections.
+Desktop canvas, inspector, and scope tests drive egui input and observed output.
+[Optional external corpora](development.md#tests-and-benchmarks)
+
+## Cases, fixtures, and properties
+
+- Use ordinary tests for a single scenario that reads naturally as a sequence.
+  Use `rstest` named cases for independent input and expectation rows and
+  fixtures for consistent setup. Each kernel and damaged document seed can be
+  selected by its name in Cargo's test runner. [rstest](https://docs.rs/rstest/)
+- Reuse byte-for-byte inputs under `tests/fixtures/` and keep their provenance
+  with the corpus. Use `logicraft-test-support` for synthetic circuit fixtures
+  shared across packages. Its `TestFiles` fixture owns the temporary tree and
+  removes it on drop. Desktop tests use a fresh egui context and workbench for
+  each case. Avoid shared mutable state so case ordering is irrelevant.
+- Use `proptest` when a specification can be stated over a family of inputs.
+  A queue models chronological trace retention, an array models clocked RAM,
+  graph reachability models net joins, and the closed-form RC solution gives
+  expected voltages and currents. The property oracle should be readable and
+  independent of the production algorithm. [Proptest](https://docs.rs/proptest/)
+- Keep fixed compatibility examples and edge cases alongside properties. The
+  codec tests pin the wire format at the JSON integer precision boundary. The
+  VCD cases check floating and partially driven lanes. The optional
+  `GTK_WAVE_VCD_READER` check also sends a real capture through GTKWave.
+
+```sh
+cargo test --locked --test core splitter_reports_why
+cargo test --locked --test formats damaged_documents_never_panic
+PROPTEST_RNG_SEED=9001 PROPTEST_CASES=2048 \
+  cargo test --locked -p logicraft-digital block_ram_matches_a_read_before_write_memory_model
+```
+
+Proptest shrinks failing inputs and prints the reproduced case. Keep a saved
+regression seed when it reproduces a defect. Add a named fixed case when it can
+express the failure more clearly.
+
+## Coverage
+
+Use LLVM source coverage with the tools that match `rustc`. Run before and
+after with the same toolchain, features, corpus settings, and filters. Review
+uncovered lines in the area under test and pair coverage changes with the
+behavior each assertion proves. [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov)
+
+```sh
+cargo llvm-cov --workspace --locked \
+  --ignore-filename-regex '(^|/)(tests|logicraft-test-support)/|tests\.rs$'
+```

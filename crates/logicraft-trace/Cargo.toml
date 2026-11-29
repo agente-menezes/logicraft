@@ -8,3 +8,7 @@ description = "Captured signal storage, protocol decoding, and measurements for 
 
 [dependencies]
 logicraft-circuit = { path = "../logicraft-circuit" }
+
+[dev-dependencies]
+proptest.workspace = true
+rstest.workspace = true

@@ -1,6 +1,8 @@
 use super::write::{Writer, inline_object};
 use super::*;
 use crate::subcircuit;
+use proptest::prelude::*;
+use rstest::rstest;
 use std::collections::HashSet;
 
 fn domain_of(kind: Kind) -> Circuit {
@@ -16,6 +18,52 @@ fn reread(circuit: &Circuit) -> Circuit {
     let reread = Circuit::from_json(&text).unwrap_or_else(|error| panic!("{error}\n{text}"));
     assert_eq!(reread.to_json(), text, "writing is not stable");
     reread
+}
+
+proptest! {
+    #[test]
+    fn native_input_preserves_bus_bits_geometry_and_escaped_text(
+        width in 1..=logicraft_circuit::MAX_BUS_WIDTH,
+        raw_value in any::<u64>(),
+        x in -10_000..=10_000,
+        y in -10_000..=10_000,
+        label in prop::collection::vec(any::<char>(), 0..32),
+        rotation in 0_u8..4,
+        mirrored in any::<bool>(),
+    ) {
+        let mut input = Node::new(Kind::Input, Point(x, y), label.into_iter().collect::<String>());
+        input.bits = width;
+        input.initial = raw_value & (u64::MAX >> (u64::BITS - u32::from(width)));
+        input.rotation = rotation;
+        input.mirrored = mirrored;
+        let circuit = Circuit { nodes: vec![input], ..Circuit::default() };
+        let encoded = encode(&circuit);
+        let decoded = decode(&encoded).map_err(TestCaseError::fail)?;
+        prop_assert_eq!(&decoded, &circuit);
+        prop_assert_eq!(encode(&decoded), encoded);
+    }
+}
+
+#[rstest]
+#[case::largest_javascript_integer((1 << 53) - 1, serde_json::json!((1_u64 << 53) - 1))]
+#[case::first_unsafe_integer(1 << 53, serde_json::json!("0x20000000000000"))]
+#[case::highest_bit(1 << 63, serde_json::json!("0x8000000000000000"))]
+#[case::all_bits(u64::MAX, serde_json::json!("0xffffffffffffffff"))]
+fn native_bus_initial_uses_a_lossless_json_representation(
+    #[case] value: u64,
+    #[case] expected: Value,
+) {
+    let mut input = Node::new(Kind::Input, Point(0, 0), "");
+    input.bits = logicraft_circuit::MAX_BUS_WIDTH;
+    input.initial = value;
+    let circuit = Circuit {
+        nodes: vec![input],
+        ..Circuit::default()
+    };
+    let encoded = encode(&circuit);
+    let json: Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(json["components"][0]["initial"], expected);
+    assert_eq!(decode(&encoded).unwrap().nodes[0].initial, value);
 }
 
 #[test]

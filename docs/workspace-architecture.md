@@ -23,6 +23,9 @@ runtime adapts engine inputs and results to a live session. Trace analysis
 works on captured samples and timestamps. The desktop app owns
 egui, file dialogs, and rendering dependencies.
 
+`logicraft-test-support` shares synthetic circuit fixtures. It is a development
+dependency of the suites that use it. [Testing workflows](testing.md)
+
 ## Boundaries and compatibility
 
 - Keep hierarchy expansion and bidirectional port inference with the circuit

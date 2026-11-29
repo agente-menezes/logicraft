@@ -108,7 +108,7 @@ pulse alongside a planned branch.
 The component integration tests replay a 6502 ROM boot and bus write and an
 SD card SPI session under each kernel. The SD test also checks the sectors
 written to the host file.
-[Component integration tests](../tests/core.rs)
+[Component integration tests](../tests/core/)
 
 ### Crazy Small CPU
 

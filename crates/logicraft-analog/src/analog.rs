@@ -1706,6 +1706,8 @@ mod tests {
     use super::NonlinearReduction::{Diode, Newton};
     use super::*;
     use crate::circuit::{Node, Wire};
+    use proptest::prelude::*;
+    use rstest::rstest;
 
     const A: Point = Point(0, 0);
     const B: Point = Point(80, 0);
@@ -1740,22 +1742,54 @@ mod tests {
         );
     }
 
-    #[test]
-    fn quantities_use_two_decimals_and_normalized_si_prefixes() {
-        for (value, unit, expected) in [
-            (-0.0, "V", "0.00 V"),
-            (0.00035, "A", "350.00 µA"),
-            (-0.00035, "V", "-350.00 µV"),
-            (999.994, "Ω", "999.99 Ω"),
-            (999.995, "Ω", "1.00 kΩ"),
-            (999.999e-9, "s", "1.00 µs"),
-            (199_000.0, "Hz", "199.00 kHz"),
-            (2e9, "Hz", "2.00 GHz"),
-            (2e-27, "A", "2.00 rA"),
-            (1e-33, "V", "1.00e-33 V"),
-            (f64::NAN, "A", "—"),
-        ] {
-            assert_eq!(format_quantity(value, unit), expected);
+    #[rstest]
+    #[case::negative_zero(-0.0, "V", "0.00 V")]
+    #[case::microamps(0.00035, "A", "350.00 µA")]
+    #[case::negative_microvolts(-0.00035, "V", "-350.00 µV")]
+    #[case::below_rounding_threshold(999.994, "Ω", "999.99 Ω")]
+    #[case::rounds_into_kilo(999.995, "Ω", "1.00 kΩ")]
+    #[case::rounds_into_micro(999.999e-9, "s", "1.00 µs")]
+    #[case::kilohertz(199_000.0, "Hz", "199.00 kHz")]
+    #[case::gigahertz(2e9, "Hz", "2.00 GHz")]
+    #[case::rontoamps(2e-27, "A", "2.00 rA")]
+    #[case::below_si_range(1e-33, "V", "1.00e-33 V")]
+    #[case::unknown(f64::NAN, "A", "—")]
+    fn quantities_use_two_decimals_and_normalized_si_prefixes(
+        #[case] value: f64,
+        #[case] unit: &str,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(format_quantity(value, unit), expected);
+    }
+
+    proptest! {
+        #[test]
+        fn exact_rc_matches_the_closed_form_and_conserves_current(
+            source in -20.0..20.0_f64,
+            initial in -20.0..20.0_f64,
+            resistance in 100.0..5000.0_f64,
+            capacitance_uf in 0.01..1.0_f64,
+            steps in 1..=24,
+        ) {
+            let mut circuit = series(Part::DcVoltage, Part::Capacitor);
+            circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+            circuit.nodes[0].analog.set_value(Part::DcVoltage, source);
+            circuit.nodes[1].analog.set_value(Part::Resistor, resistance);
+            circuit.nodes[2].analog.set_value(Part::Capacitor, capacitance_uf);
+            circuit.nodes[2].analog.set_extra(Part::Capacitor, 0, initial);
+            let mut solver = solve(&circuit);
+            prop_assert!(solver.exact.is_some());
+            for _ in 0..steps {
+                prop_assert!(solver.advance(), "{:?}", solver.error);
+                let sample = solver.sample_with_flow(true);
+                let tau = resistance * capacitance_uf * 1e-6;
+                let voltage = source + (initial - source) * (-sample.time / tau).exp();
+                let current = (source - voltage) / resistance;
+                prop_assert!((sample.voltage(B).unwrap() - voltage).abs() <= 1e-10);
+                for (index, expected) in [-current, current, current].into_iter().enumerate() {
+                    prop_assert!((sample.currents[index].unwrap() - expected).abs() <= 1e-12);
+                }
+            }
         }
     }
 

@@ -107,7 +107,10 @@ impl Detector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use rstest::{fixture, rstest};
 
+    #[fixture]
     fn spec() -> TriggerSpec {
         TriggerSpec {
             channel: 0,
@@ -129,10 +132,12 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn record_completes_after_the_post_trigger_samples_and_waits_for_publication() {
+    #[rstest]
+    fn record_completes_after_the_post_trigger_samples_and_waits_for_publication(
+        spec: TriggerSpec,
+    ) {
         let mut detector = Detector::default();
-        detector.arm(Some(spec()));
+        detector.arm(Some(spec));
         // The edge at index 1 has too little history. The edge at index 4
         // completes two samples later. The edge at index 8 arrives while the
         // first record is unpublished.
@@ -142,13 +147,13 @@ mod tests {
         assert_eq!(completed(&mut detector, &[0, 1, 1, 1]), [3]);
     }
 
-    #[test]
-    fn single_stops_after_one_record_until_rearmed() {
+    #[rstest]
+    fn single_stops_after_one_record_until_rearmed(spec: TriggerSpec) {
         let mut detector = Detector::default();
         detector.arm(Some(TriggerSpec {
             single: true,
             after: 1,
-            ..spec()
+            ..spec
         }));
         assert_eq!(completed(&mut detector, &[0, 0, 0, 1, 0, 1]), [3]);
         detector.release();
@@ -157,15 +162,15 @@ mod tests {
         assert_eq!(completed(&mut detector, &[0, 0, 0, 1]), [3]);
     }
 
-    #[test]
-    fn hysteresis_and_unavailable_values_match_the_scope_scanner() {
+    #[rstest]
+    fn hysteresis_and_unavailable_values_match_the_scope_scanner(spec: TriggerSpec) {
         let mut detector = Detector::default();
         detector.arm(Some(TriggerSpec {
             level: 1.0,
             band: 0.5,
             before: 0,
             after: 1,
-            ..spec()
+            ..spec
         }));
         let mut feed = |value| detector.sample(value);
         assert!(!feed(Some(0.0)));
@@ -178,5 +183,33 @@ mod tests {
             !detector.sample(Some(2.0)),
             "an unavailable value breaks the edge"
         );
+    }
+
+    proptest! {
+        #[test]
+        fn first_record_ends_at_the_first_eligible_edge_plus_the_post_window(
+            levels in prop::collection::vec(prop::option::of(any::<bool>()), 0..48),
+            rising in prop::option::of(any::<bool>()),
+            before in 0usize..=12,
+            after in 0usize..=12,
+        ) {
+            let mut detector = Detector::default();
+            detector.arm(Some(TriggerSpec { rising, before, after, ..spec() }));
+            let eligible_edge = levels.windows(2).enumerate().find_map(|(left, pair)| {
+                let [Some(from), Some(to)] = pair else { return None };
+                let edge = left + 1;
+                (edge >= before && from != to && rising.is_none_or(|r| r == *to))
+                    .then_some(edge)
+            });
+            let expected = eligible_edge
+                .zip(after.checked_sub(1))
+                .map(|(edge, tail)| edge + tail)
+                .filter(|&end| end < levels.len());
+            let actual = levels.into_iter().enumerate().filter_map(|(index, level)| {
+                detector.sample(level.map(|high| f64::from(u8::from(high)))).then_some(index)
+            }).collect::<Vec<_>>();
+            // Keep the record held so subsequent eligible edges cannot change it.
+            prop_assert!(actual.iter().copied().eq(expected));
+        }
     }
 }

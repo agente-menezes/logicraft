@@ -108,6 +108,7 @@ fn menu(list: &str) -> Vec<(String, String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use logicraft_test_support::TestFiles;
 
     #[test]
     fn menu_file_gives_titles_and_nested_categories() {
@@ -150,35 +151,24 @@ mod tests {
 
     #[test]
     fn catalog_lists_importable_circuits_and_reports_what_an_import_changed() {
-        let folder = tempfile::tempdir().unwrap();
-        let circuits = folder.path().join("circuits");
-        std::fs::create_dir(&circuits).unwrap();
+        let files = TestFiles::default();
+        let circuits = files.path().join("circuits");
         let header = "$ 1 5.0E-6 10 50 5.0\n";
-        std::fs::write(
-            circuits.join("ohms.txt"),
-            format!("{header}r 0 0 64 0 0 100\n"),
-        )
-        .unwrap();
+        files.write("circuits/ohms.txt", format!("{header}r 0 0 64 0 0 100\n"));
         // A diac imports with a note. A phase comparator is unsupported.
-        std::fs::write(
-            circuits.join("diac.txt"),
+        files.write(
+            "circuits/diac.txt",
             format!("{header}203 0 0 64 0 0 500 1e8 30 0.01\n"),
-        )
-        .unwrap();
-        std::fs::write(
-            circuits.join("pll.txt"),
-            format!("{header}161 0 0 32 0 0\n"),
-        )
-        .unwrap();
-        std::fs::write(
-            folder.path().join("setuplist.txt"),
+        );
+        files.write("circuits/pll.txt", format!("{header}161 0 0 32 0 0\n"));
+        files.write(
+            "setuplist.txt",
             "# list\n+Basics\nohms.txt Ohm's Law\ndiac.txt Diac\npll.txt Phase comparator\n\
              missing.txt Missing\n-\n",
-        )
-        .unwrap();
+        );
         // The folder that holds `circuits` and the folder itself both work.
-        for chosen in [folder.path().to_owned(), circuits.clone()] {
-            let catalog = catalog(&chosen).unwrap();
+        for chosen in [files.path(), circuits.as_path()] {
+            let catalog = catalog(chosen).unwrap();
             assert_eq!(catalog.library, Library::CircuitJs);
             let titles: Vec<&str> = catalog
                 .entries

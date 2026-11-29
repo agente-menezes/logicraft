@@ -210,9 +210,16 @@ pub fn spi(rows: &TraceRows, config: Spi) -> Vec<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use rstest::rstest;
 
     const DATA: usize = 0;
     const CLOCK: usize = 1;
+    const SELECT: usize = 2;
+
+    fn logic(high: bool) -> Signal {
+        Signal::Bits(u64::from(high), 1)
+    }
 
     #[derive(Default)]
     struct Capture {
@@ -221,34 +228,41 @@ mod tests {
     }
 
     fn push(capture: &mut Capture, time: f64, bits: &[bool]) {
-        let row: Vec<_> = bits
-            .iter()
-            .map(|&high| Signal::Bits(u64::from(high), 1))
-            .collect();
+        let row: Vec<_> = bits.iter().copied().map(logic).collect();
         capture.rows.push(&row);
         capture.times.push(time);
     }
 
-    #[test]
-    fn uart_uses_timestamps_and_reports_a_bad_stop_bit() {
-        for stop in [true, false] {
-            let mut frame = Capture::default();
-            let baud = 9600;
-            let period = 1.0 / f64::from(baud);
-            push(&mut frame, 0.0, &[true]);
-            push(&mut frame, period, &[false]);
-            for bit in 0..8 {
-                let time = f64::from(bit + 2) * period;
-                push(&mut frame, time, &[0xA5 & (1 << bit) != 0]);
-                push(&mut frame, time + period * 0.1, &[0xA5 & (1 << bit) != 0]);
-            }
-            push(&mut frame, 10.0 * period, &[stop]);
-            push(&mut frame, 11.0 * period, &[true]);
-            let events = uart(&frame.rows, &frame.times, DATA, baud);
-            assert_eq!(events.len(), 1);
-            assert_eq!(events[0].label, if stop { "0xA5" } else { "Framing error" });
-            assert_eq!(events[0].error, !stop);
+    fn i2c_byte(emit: &mut impl FnMut(bool, bool), byte: u8, nack: bool) {
+        for shift in (0..BYTE_BITS).rev() {
+            let data = byte & (1 << shift) != 0;
+            emit(data, false);
+            emit(data, true);
         }
+        emit(nack, false);
+        emit(nack, true);
+    }
+
+    #[rstest]
+    #[case::valid(true, "0xA5")]
+    #[case::framing_error(false, "Framing error")]
+    fn uart_uses_uneven_sample_spacing(#[case] stop: bool, #[case] label: &str) {
+        let mut frame = Capture::default();
+        let baud = 9600;
+        let period = 1.0 / f64::from(baud);
+        push(&mut frame, 0.0, &[true]);
+        push(&mut frame, period, &[false]);
+        for bit in 0..8 {
+            let time = f64::from(bit + 2) * period;
+            push(&mut frame, time, &[0xA5 & (1 << bit) != 0]);
+            push(&mut frame, time + period * 0.1, &[0xA5 & (1 << bit) != 0]);
+        }
+        push(&mut frame, 10.0 * period, &[stop]);
+        push(&mut frame, 11.0 * period, &[true]);
+        let events = uart(&frame.rows, &frame.times, DATA, baud);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].label, label);
+        assert_eq!(events[0].error, !stop);
     }
 
     #[test]
@@ -261,13 +275,7 @@ mod tests {
         emit(true, true);
         emit(false, true);
         for (byte, nack) in [(0xA1, false), (0x52, true)] {
-            for shift in (0..8).rev() {
-                let data = byte & (1 << shift) != 0;
-                emit(data, false);
-                emit(data, true);
-            }
-            emit(nack, false);
-            emit(nack, true);
+            i2c_byte(&mut emit, byte, nack);
         }
         emit(false, false);
         emit(false, true);
@@ -279,6 +287,31 @@ mod tests {
                 .map(|event| event.label.as_str())
                 .collect::<Vec<_>>(),
             ["START", "0x50 R ACK", "0x52 NACK", "STOP"]
+        );
+    }
+
+    #[test]
+    fn i2c_restarts_address_decoding_without_a_stop() {
+        let mut frame = Capture::default();
+        let mut emit = |data, clock| {
+            let time = frame.rows.len() as f64;
+            push(&mut frame, time, &[data, clock]);
+        };
+        emit(true, true);
+        emit(false, true);
+        i2c_byte(&mut emit, 0xA0, false);
+        emit(true, false);
+        emit(true, true);
+        emit(false, true);
+        i2c_byte(&mut emit, 0xA1, false);
+        emit(true, true);
+        let events = i2c(&frame.rows, DATA, CLOCK);
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.label.as_str())
+                .collect::<Vec<_>>(),
+            ["START", "0x50 W ACK", "RESTART", "0x50 R ACK", "STOP"]
         );
     }
 
@@ -313,5 +346,43 @@ mod tests {
                 error: false,
             }]
         );
+    }
+
+    proptest! {
+        #[test]
+        fn spi_only_decodes_complete_selected_words(
+            byte in any::<u8>(),
+            falling in any::<bool>(),
+            lsb_first in any::<bool>(),
+            discarded_bits in 1..BYTE_BITS,
+        ) {
+            let mut rows = TraceRows::default();
+            let idle = logic(falling);
+            let active = logic(!falling);
+            for _ in 0..discarded_bits {
+                rows.push(&[logic(true), idle, logic(false)]);
+                rows.push(&[logic(true), active, logic(false)]);
+            }
+            rows.push(&[logic(false), idle, logic(true)]);
+            rows.push(&[logic(false), active, logic(true)]);
+            rows.push(&[Signal::Unknown, idle, logic(false)]);
+            rows.push(&[Signal::Unknown, active, logic(false)]);
+            let first = rows.len() + 1;
+            for bit in 0..BYTE_BITS {
+                let bit = if lsb_first { bit } else { BYTE_BITS - 1 - bit };
+                let data = byte & (1 << bit) != 0;
+                // The value on the unsampled edge is deliberately opposite.
+                rows.push(&[logic(!data), idle, logic(false)]);
+                rows.push(&[logic(data), active, logic(false)]);
+            }
+            let config = Spi { data: DATA, clock: CLOCK, select: Some(SELECT), falling, lsb_first };
+            let events = super::spi(&rows, config);
+            prop_assert_eq!(events, [Event {
+                first,
+                last: rows.len() - 1,
+                label: format!("0x{byte:02X}"),
+                error: false,
+            }]);
+        }
     }
 }

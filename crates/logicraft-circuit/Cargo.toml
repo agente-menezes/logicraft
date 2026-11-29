@@ -8,3 +8,6 @@ description = "In-memory circuit model and connectivity for Logicraft"
 
 [dependencies]
 serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+proptest.workspace = true

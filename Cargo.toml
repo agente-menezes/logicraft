@@ -13,9 +13,15 @@ members = [
     "crates/logicraft-digital",
     "crates/logicraft-formats",
     "crates/logicraft-runtime",
+    "crates/logicraft-test-support",
     "crates/logicraft-trace",
 ]
 resolver = "3"
+
+[workspace.dependencies]
+logicraft-test-support = { path = "crates/logicraft-test-support" }
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+rstest = { version = "0.29", default-features = false }
 
 [[bench]]
 name = "execution"
@@ -41,5 +47,7 @@ winit = { version = "0.30", default-features = false }
 
 [dev-dependencies]
 logicraft-runtime = { path = "crates/logicraft-runtime", features = ["manual"] }
+logicraft-test-support.workspace = true
+rstest.workspace = true
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3"

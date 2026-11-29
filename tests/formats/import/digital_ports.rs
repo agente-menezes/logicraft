@@ -1,28 +1,12 @@
-use logic_workbench::circuit::{Circuit, Kind, Node, Point, Signal, Wire};
+use logic_workbench::circuit::{Circuit, Kind, Node, Point, Signal};
 use logic_workbench::format::CircuitDocument as _;
 use logic_workbench::sim::{Kernel, Simulator};
 
-const KERNELS: [Kernel; 3] = [Kernel::FullScan, Kernel::Dirty, Kernel::Planned];
+use logicraft_test_support::driven_component;
+use rstest::rstest;
 
 fn bits(value: u64, width: u8) -> Signal {
     Signal::Bits(value, width)
-}
-
-/// Wire each input independently so a misplaced pin also fails the test.
-fn fixture(dut: Node, input_values: &[u64]) -> Circuit {
-    let mut circuit = Circuit::default();
-    let pins = dut.pins();
-    let inputs = pins.iter().take_while(|pin| !pin.output);
-    for (index, (pin, &value)) in inputs.zip(input_values).enumerate() {
-        let pos = Point(-160, (index as i32 + 1) * -40);
-        let mut source = Node::new(Kind::Input, pos, "");
-        source.bits = pin.bits.unwrap_or(1);
-        source.initial = value;
-        circuit.nodes.push(source);
-        circuit.wires.push(Wire(pos, dut.transform(pin.offset)));
-    }
-    circuit.nodes.push(dut);
-    circuit
 }
 
 #[test]
@@ -70,34 +54,34 @@ fn imported_attributes_and_nondefault_pin_geometry_round_trip() {
     assert_eq!(circuit.nodes, reopened.nodes);
 }
 
-#[test]
-fn pin_encoder_priority_and_signed_division_match_digital() {
-    for kernel in KERNELS {
-        let mut encoder = Node::new(Kind::PinPriorityEncoder, Point(0, 0), "");
-        encoder.selector_bits = 2;
-        let circuit = fixture(encoder, &[1, 0, 1, 0]);
-        let circuit = Circuit::from_json(&circuit.to_json()).unwrap();
-        assert_eq!(circuit.nodes[4].selector_bits, 2);
-        let mut sim = Simulator::with_kernel(&circuit, kernel);
-        assert_eq!(sim.at(Point(80, 0)), bits(2, 2));
-        sim.set_source(0, bits(0, 1));
-        sim.set_source(2, bits(0, 1));
-        sim.settle();
-        assert_eq!(sim.at(Point(80, 0)), bits(0, 2));
-        assert_eq!(sim.at(Point(80, 20)), bits(0, 1));
+#[rstest]
+fn pin_encoder_priority_and_signed_division_match_digital(
+    #[values(Kernel::FullScan, Kernel::Dirty, Kernel::Planned)] kernel: Kernel,
+) {
+    let mut encoder = Node::new(Kind::PinPriorityEncoder, Point(0, 0), "");
+    encoder.selector_bits = 2;
+    let circuit = driven_component(encoder, &[1, 0, 1, 0]);
+    let circuit = Circuit::from_json(&circuit.to_json()).unwrap();
+    assert_eq!(circuit.nodes[4].selector_bits, 2);
+    let mut sim = Simulator::with_kernel(&circuit, kernel);
+    assert_eq!(sim.at(Point(80, 0)), bits(2, 2));
+    sim.set_source(0, bits(0, 1));
+    sim.set_source(2, bits(0, 1));
+    sim.settle();
+    assert_eq!(sim.at(Point(80, 0)), bits(0, 2));
+    assert_eq!(sim.at(Point(80, 20)), bits(0, 1));
 
-        let mut div = Node::new(Kind::DigitalDivide, Point(0, 0), "");
-        div.signed = true;
-        div.bits = 8;
-        let circuit = fixture(div, &[(-7_i8) as u8 as u64, 3]);
-        let mut sim = Simulator::with_kernel(&circuit, kernel);
-        assert_eq!(sim.at(Point(60, 0)), bits((-3_i8) as u8 as u64, 8));
-        assert_eq!(sim.at(Point(60, 20)), bits(2, 8));
-        sim.set_source(1, bits(0, 8));
-        sim.settle();
-        assert_eq!(sim.at(Point(60, 0)), bits((-7_i8) as u8 as u64, 8));
-        assert_eq!(sim.at(Point(60, 20)), bits(0, 8));
-    }
+    let mut div = Node::new(Kind::DigitalDivide, Point(0, 0), "");
+    div.signed = true;
+    div.bits = 8;
+    let circuit = driven_component(div, &[(-7_i8) as u8 as u64, 3]);
+    let mut sim = Simulator::with_kernel(&circuit, kernel);
+    assert_eq!(sim.at(Point(60, 0)), bits((-3_i8) as u8 as u64, 8));
+    assert_eq!(sim.at(Point(60, 20)), bits(2, 8));
+    sim.set_source(1, bits(0, 8));
+    sim.settle();
+    assert_eq!(sim.at(Point(60, 0)), bits((-7_i8) as u8 as u64, 8));
+    assert_eq!(sim.at(Point(60, 20)), bits(0, 8));
 }
 
 #[test]
@@ -105,9 +89,10 @@ fn installed_digital_lookup_table_import_settles() {
     let Some(examples) = std::env::var_os("DIGITAL_EXAMPLES") else {
         return;
     };
-    let original =
-        logic_workbench::import::load(&std::path::Path::new(&examples).join("sequential/conway/cellLUT.dig"))
-            .unwrap();
+    let original = logic_workbench::import::load(
+        &std::path::Path::new(&examples).join("sequential/conway/cellLUT.dig"),
+    )
+    .unwrap();
     assert_eq!(original.unsupported(), 0);
     let table = original
         .nodes

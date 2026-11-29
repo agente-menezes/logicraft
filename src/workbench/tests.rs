@@ -1,17 +1,20 @@
-use crate::format::CircuitDocument as _;
 use super::*;
+use crate::format::CircuitDocument as _;
 use std::rc::Rc;
 
-fn write_digital_example(root: &std::path::Path, name: &str) {
-    let path = root.join(name);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, "<circuit><version>2</version></circuit>").unwrap();
+use logicraft_test_support::{EMPTY_DIGITAL_CIRCUIT, TestFiles};
+use rstest::{fixture, rstest};
+
+#[fixture]
+fn workbench() -> (Context, Workbench) {
+    let ctx = Context::default();
+    let editor = Workbench::new(&ctx, None, None);
+    (ctx, editor)
 }
 
-#[test]
-fn remembered_dip_positions_survive_reset_save_and_undo() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn remembered_dip_positions_survive_reset_save_and_undo(workbench: (Context, Workbench)) {
+    let (_ctx, mut editor) = workbench;
     let mut circuit = Circuit::default();
     let mut bank = Node::new(Kind::DipSwitch, Point(0, 0), "Bank");
     bank.bits = 4;
@@ -38,10 +41,11 @@ fn remembered_dip_positions_survive_reset_save_and_undo() {
     assert_eq!(editor.signal(0), Signal::Bits(6, 4));
 }
 
-#[test]
-fn undo_and_redo_restore_the_saved_design_status_across_edit_types() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn undo_and_redo_restore_the_saved_design_status_across_edit_types(
+    workbench: (Context, Workbench),
+) {
+    let (_ctx, mut editor) = workbench;
     let mut initial = Circuit::default();
     initial
         .nodes
@@ -71,10 +75,11 @@ fn undo_and_redo_restore_the_saved_design_status_across_edit_types() {
     assert_eq!(editor.circuit, final_circuit);
 }
 
-#[test]
-fn automatic_counter_keeps_its_clock_phase_through_pause_and_resume() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn automatic_counter_keeps_its_clock_phase_through_pause_and_resume(
+    workbench: (Context, Workbench),
+) {
+    let (ctx, mut editor) = workbench;
     editor.perform(Action::Example(Example::AutomaticCounter), &ctx);
     let output = editor
         .circuit
@@ -100,10 +105,9 @@ fn automatic_counter_keeps_its_clock_phase_through_pause_and_resume() {
     assert_eq!(editor.signal(output), Signal::Bits(2, 4));
 }
 
-#[test]
-fn file_examples_open_both_kinds_of_circuit_and_close_the_menu() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn file_examples_open_both_kinds_of_circuit_and_close_the_menu(workbench: (Context, Workbench)) {
+    let (ctx, mut editor) = workbench;
     let frame = |editor: &mut Workbench, events| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -164,12 +168,17 @@ fn file_examples_open_both_kinds_of_circuit_and_close_the_menu() {
     let from_analog = open_examples(&mut editor);
     assert!(locate(&from_analog, "Digital").is_some());
     assert!(locate(&from_analog, "Analog").is_some());
-    let folder = tempfile::tempdir().unwrap();
-    for file in ["74xx/hexCounter.dig", "sequential/D-MS.dig", "combinatorial/HalfAdder.dig"] {
-        write_digital_example(folder.path(), file);
+    let folder = TestFiles::default();
+    for file in [
+        "74xx/hexCounter.dig",
+        "sequential/D-MS.dig",
+        "combinatorial/HalfAdder.dig",
+    ] {
+        folder.write(file, EMPTY_DIGITAL_CIRCUIT);
     }
     editor.example_browser.set_catalog(
-        logicraft_formats::example_catalog::Catalog::choose(ExampleLibrary::Digital, folder.path()).unwrap(),
+        logicraft_formats::example_catalog::Catalog::choose(ExampleLibrary::Digital, folder.path())
+            .unwrap(),
     );
     // Each installed library opens from its own submenu.
     let digital = locate(&from_analog, "Digital").unwrap();
@@ -193,14 +202,14 @@ fn file_examples_open_both_kinds_of_circuit_and_close_the_menu() {
     assert!(locate(&after, "Digital example library").is_none());
 }
 
-#[test]
-fn library_examples_use_the_existing_save_confirmation() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
-    let folder = tempfile::tempdir().unwrap();
-    write_digital_example(folder.path(), "74xx/hexCounter.dig");
+#[rstest]
+fn library_examples_use_the_existing_save_confirmation(workbench: (Context, Workbench)) {
+    let (ctx, mut editor) = workbench;
+    let folder = TestFiles::default();
+    folder.write("74xx/hexCounter.dig", EMPTY_DIGITAL_CIRCUIT);
     editor.example_browser.set_catalog(
-        logicraft_formats::example_catalog::Catalog::choose(ExampleLibrary::Digital, folder.path()).unwrap(),
+        logicraft_formats::example_catalog::Catalog::choose(ExampleLibrary::Digital, folder.path())
+            .unwrap(),
     );
     editor.edit(|circuit| {
         circuit
@@ -209,17 +218,19 @@ fn library_examples_use_the_existing_save_confirmation() {
     });
     let example = Action::InstalledExample(ExampleLibrary::Digital, 0);
     editor.action(example, &ctx);
-    assert!(matches!(editor.pending, Some(Action::InstalledExample(ExampleLibrary::Digital, 0))));
+    assert!(matches!(
+        editor.pending,
+        Some(Action::InstalledExample(ExampleLibrary::Digital, 0))
+    ));
     editor.perform(example, &ctx);
     assert_eq!(editor.title, "Three-digit hexadecimal counter");
     assert!(editor.path.is_none());
     assert!(!editor.dirty());
 }
 
-#[test]
-fn status_samples_completed_updates_and_resets_when_paused() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn status_samples_completed_updates_and_resets_when_paused(workbench: (Context, Workbench)) {
+    let (ctx, mut editor) = workbench;
     editor.perform(Action::Example(Example::AutomaticCounter), &ctx);
     let frame = |editor: &mut Workbench, now| {
         let mut output = ctx.run_ui(
@@ -248,10 +259,9 @@ fn status_samples_completed_updates_and_resets_when_paused() {
     assert!(frame(&mut editor, 7.0));
 }
 
-#[test]
-fn double_clicking_subcircuits_opens_and_reuses_instance_tabs() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn double_clicking_subcircuits_opens_and_reuses_instance_tabs(workbench: (Context, Workbench)) {
+    let (ctx, mut editor) = workbench;
     let assembly = Example::InverterChip.circuit();
     let wrapper =
         subcircuit::Module::from_circuit(PathBuf::from("Wrapper.logicraft"), assembly.clone())
@@ -315,10 +325,9 @@ fn double_clicking_subcircuits_opens_and_reuses_instance_tabs() {
     assert_eq!(editor.tab_count(), 3);
 }
 
-#[test]
-fn memory_viewer_displays_ram_outside_the_live_read_port() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn memory_viewer_displays_ram_outside_the_live_read_port(workbench: (Context, Workbench)) {
+    let (ctx, mut editor) = workbench;
     let circuit = Example::LiveRegisterBank.circuit();
     let index = |name| {
         circuit
@@ -378,10 +387,9 @@ fn memory_viewer_displays_ram_outside_the_live_read_port() {
     assert!(labels.iter().any(|label| label == "Last write  0x01"));
 }
 
-#[test]
-fn dip_switch_clicks_toggle_individual_bits_after_rotation() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn dip_switch_clicks_toggle_individual_bits_after_rotation(workbench: (Context, Workbench)) {
+    let (_ctx, mut editor) = workbench;
     let mut circuit = Example::SwitchLights.circuit();
     circuit.nodes[0].rotation = 1;
     editor.load(circuit, "Switch test".into(), None);
@@ -401,10 +409,9 @@ fn dip_switch_clicks_toggle_individual_bits_after_rotation() {
     assert_eq!(editor.signal(1), Signal::Bits(0x059, 10));
 }
 
-#[test]
-fn clock_icon_click_steps_only_the_target_clock_even_while_paused() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn clock_icon_click_steps_only_the_target_clock_even_while_paused(workbench: (Context, Workbench)) {
+    let (_ctx, mut editor) = workbench;
     let mut circuit = Circuit::default();
     let manual = Node::new(Kind::Clock, Point(0, 0), "CLK");
     let mut automatic = Node::new(Kind::Clock, Point(140, 0), "AUTO");
@@ -418,8 +425,7 @@ fn clock_icon_click_steps_only_the_target_clock_even_while_paused() {
         origin: pos2(300.0, 240.0),
         zoom: 1.0,
     };
-    let click_at =
-        |index: usize| paint::node_rect(&view, &editor.circuit.nodes[index]).center();
+    let click_at = |index: usize| paint::node_rect(&view, &editor.circuit.nodes[index]).center();
     let manual_face = click_at(0);
     let automatic_face = click_at(1);
     let output = view.at(editor.circuit.nodes[0].pos);
@@ -503,8 +509,7 @@ fn clock_frequency_accepts_typed_values_and_fast_status_stays_steady() {
                 ..Default::default()
             },
             |ui| {
-                fields =
-                    ["Frequency", "High time"].map(|name| ui.id().with((name, identity.0)));
+                fields = ["Frequency", "High time"].map(|name| ui.id().with((name, identity.0)));
                 clock_controls(
                     ui,
                     crate::widgets::Form::Settings,
@@ -597,14 +602,13 @@ fn clock_frequency_accepts_typed_values_and_fast_status_stays_steady() {
     assert_eq!(clock.duty, 25);
 }
 
-#[test]
-fn independent_clocks_respect_mode_frequency_and_single_edge_steps() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn independent_clocks_respect_mode_frequency_and_single_edge_steps(
+    workbench: (Context, Workbench),
+) {
+    let (_ctx, mut editor) = workbench;
     let mut circuit = Circuit::default();
-    for (i, (automatic, frequency)) in
-        [(true, 1), (true, 2), (false, 1)].into_iter().enumerate()
-    {
+    for (i, (automatic, frequency)) in [(true, 1), (true, 2), (false, 1)].into_iter().enumerate() {
         let mut clock = Node::new(Kind::Clock, Point(0, i as i32 * GRID), "");
         clock.realtime = automatic;
         clock.frequency = frequency;
@@ -628,10 +632,9 @@ fn independent_clocks_respect_mode_frequency_and_single_edge_steps() {
     assert_eq!(editor.signal(2), Signal::Bits(1, 1));
 }
 
-#[test]
-fn clocks_with_expensive_catch_up_stay_running() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn clocks_with_expensive_catch_up_stay_running(workbench: (Context, Workbench)) {
+    let (ctx, mut editor) = workbench;
     editor.perform(Action::Example(Example::AutomaticCounter), &ctx);
     editor.advance_clocks(0.0);
     assert_eq!(editor.advance_clocks(1000.0), Some(0.001));
@@ -649,10 +652,11 @@ fn grid_snap_rounds_both_half_grid_ties_toward_positive_infinity() {
     assert_eq!(paint::snap_offset(vec2(-30.0, -10.01)), Point(-20, -20));
 }
 
-#[test]
-fn multi_bit_input_dialog_sets_a_runtime_value_without_editing_the_document() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn multi_bit_input_dialog_sets_a_runtime_value_without_editing_the_document(
+    workbench: (Context, Workbench),
+) {
+    let (ctx, mut editor) = workbench;
     let mut circuit = Circuit::default();
     let mut input = Node::new(Kind::Input, Point(0, 0), "BUS");
     input.bits = 8;
@@ -688,10 +692,9 @@ fn multi_bit_input_dialog_sets_a_runtime_value_without_editing_the_document() {
     assert!(!editor.dirty());
 }
 
-#[test]
-fn chip_inspector_opens_the_datasheet_and_links_a_row_to_its_pin() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn chip_inspector_opens_the_datasheet_and_links_a_row_to_its_pin(workbench: (Context, Workbench)) {
+    let (ctx, mut editor) = workbench;
     let mut circuit = Circuit::default();
     let index = chips::find("74245.dig").unwrap();
     let module = chips::definition(index);
@@ -750,10 +753,9 @@ fn chip_inspector_opens_the_datasheet_and_links_a_row_to_its_pin() {
     assert_eq!(editor.inspector_pin, Some(point));
 }
 
-#[test]
-fn finder_selects_and_centers_a_matching_component() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn finder_selects_and_centers_a_matching_component(workbench: (Context, Workbench)) {
+    let (ctx, mut editor) = workbench;
     let frame = |editor: &mut Workbench, mut events: Vec<egui::Event>, modifiers| {
         events.insert(0, egui::Event::ModifiersChanged(modifiers));
         let mut output = ctx.run_ui(
@@ -881,10 +883,11 @@ fn long_inspector_lists_keep_scroll_extent_without_building_hidden_rows() {
     assert!(visible[0] > 100 && visible[0] < 150);
 }
 
-#[test]
-fn overflow_keeps_the_active_view_visible_and_its_close_button_works() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn overflow_keeps_the_active_view_visible_and_its_close_button_works(
+    workbench: (Context, Workbench),
+) {
+    let (ctx, mut editor) = workbench;
     for _ in 1..40 {
         editor.duplicate_tab(0);
     }
@@ -975,10 +978,11 @@ fn overflow_keeps_the_active_view_visible_and_its_close_button_works() {
     assert!(locate(&output, "View 8").is_some());
 }
 
-#[test]
-fn instances_of_one_definition_share_scene_geometry_but_keep_distinct_paths() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn instances_of_one_definition_share_scene_geometry_but_keep_distinct_paths(
+    workbench: (Context, Workbench),
+) {
+    let (_ctx, mut editor) = workbench;
     let module = chips::definition(chips::find("7404.dig").unwrap());
     let mut circuit = Circuit::default();
     circuit
@@ -1000,10 +1004,11 @@ fn instances_of_one_definition_share_scene_geometry_but_keep_distinct_paths() {
     );
 }
 
-#[test]
-fn viewport_tabs_share_live_simulation_but_keep_independent_cameras() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn viewport_tabs_share_live_simulation_but_keep_independent_cameras(
+    workbench: (Context, Workbench),
+) {
+    let (_ctx, mut editor) = workbench;
     let definition = chips::definition(chips::find("7404.dig").unwrap());
     let device = subcircuit::component(definition.clone(), Point(100, 100));
     let pin = |number| {
@@ -1056,10 +1061,9 @@ fn viewport_tabs_share_live_simulation_but_keep_independent_cameras() {
     assert_eq!(editor.tab_count(), 2);
 }
 
-#[test]
-fn wheel_scroll_pans_the_canvas_and_explicit_zoom_changes_scale() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn wheel_scroll_pans_the_canvas_and_explicit_zoom_changes_scale(workbench: (Context, Workbench)) {
+    let (ctx, mut editor) = workbench;
     let frame = |editor: &mut Workbench, events| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -1180,10 +1184,9 @@ fn hovering_wire_segments_shows_live_details_and_connected_widths() {
     }
 }
 
-#[test]
-fn map_click_recenters_and_status_has_a_hide_menu() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn map_click_recenters_and_status_has_a_hide_menu(workbench: (Context, Workbench)) {
+    let (ctx, mut editor) = workbench;
     let frame = |editor: &mut Workbench, events| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -1244,10 +1247,11 @@ fn map_click_recenters_and_status_has_a_hide_menu() {
     assert!(!editor.panels.status);
 }
 
-#[test]
-fn button_face_presses_immediately_and_releases_after_dragging_outside() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn button_face_presses_immediately_and_releases_after_dragging_outside(
+    workbench: (Context, Workbench),
+) {
+    let (ctx, mut editor) = workbench;
     let mut circuit = Circuit::default();
     circuit.nodes.push(Node::new(Kind::Button, Point(0, 0), ""));
     editor.load(circuit, "Button".into(), None);
@@ -1293,10 +1297,11 @@ fn button_face_presses_immediately_and_releases_after_dragging_outside() {
     assert!(!editor.history.can_undo());
 }
 
-#[test]
-fn an_imported_circuit_is_untitled_and_a_native_one_keeps_its_path() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn an_imported_circuit_is_untitled_and_a_native_one_keeps_its_path(
+    workbench: (Context, Workbench),
+) {
+    let (_ctx, mut editor) = workbench;
     let folder = tempfile::tempdir().unwrap();
     let foreign = folder.path().join("Adder.dig");
     std::fs::write(
@@ -1344,10 +1349,9 @@ fn an_imported_circuit_is_untitled_and_a_native_one_keeps_its_path() {
     assert_eq!(editor.title, "Adder");
 }
 
-#[test]
-fn keypad_bus_places_star_and_hash_on_independent_bits() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn keypad_bus_places_star_and_hash_on_independent_bits(workbench: (Context, Workbench)) {
+    let (_ctx, mut editor) = workbench;
     let mut circuit = Circuit::default();
     circuit
         .nodes
@@ -1389,10 +1393,9 @@ fn keypad_bus_places_star_and_hash_on_independent_bits() {
     }
 }
 
-#[test]
-fn keyboard_capture_drives_row_and_column_outputs() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn keyboard_capture_drives_row_and_column_outputs(workbench: (Context, Workbench)) {
+    let (ctx, mut editor) = workbench;
     let mut circuit = Circuit::default();
     let mut keyboard = Node::new(Kind::Keyboard, Point(100, 0), "");
     keyboard.terminal.keyboard_mode = KeyboardMode::Matrix;
@@ -1442,10 +1445,9 @@ fn keyboard_capture_drives_row_and_column_outputs() {
     assert_eq!(matrix(&editor), levels(0xff, 0xff));
 }
 
-#[test]
-fn shortcuts_rotate_the_placement_preview_and_toggle_analysis() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn shortcuts_rotate_the_placement_preview_and_toggle_analysis(workbench: (Context, Workbench)) {
+    let (ctx, mut editor) = workbench;
     let press = |editor: &mut Workbench, key, modifiers| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -1513,10 +1515,9 @@ fn shortcuts_rotate_the_placement_preview_and_toggle_analysis() {
     assert_ne!(editor.signal(clock), before);
 }
 
-#[test]
-fn canvas_input_and_keyboard_shortcuts_work_together() {
-    let ctx = Context::default();
-    let mut editor = Workbench::new(&ctx, None, None);
+#[rstest]
+fn canvas_input_and_keyboard_shortcuts_work_together(workbench: (Context, Workbench)) {
+    let (ctx, mut editor) = workbench;
     let mut time = 0.0;
     let mut frame = |events| {
         time += 1.0 / 60.0;

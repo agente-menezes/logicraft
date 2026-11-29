@@ -29,6 +29,9 @@ cargo run --release --locked -- [FILE] [--screenshot OUT.png]
 cargo test --workspace --locked
 ```
 
+The [testing guide](testing.md) covers named cases, reusable fixtures, property
+tests, and coverage.
+
 Set these variables to include tests that read example circuits from other simulators. Leave a variable unset to skip its external corpus.
 
 ```sh
@@ -93,7 +96,7 @@ The [workspace architecture spec](workspace-architecture.md) describes the crate
 | `crates/logicraft-trace/` | Captured sample buffers, UART/I²C/SPI decoding, measurement algorithms, and VCD export. |
 | `src/storage/` | Desktop storage for model libraries and file-backed SD images. |
 | `src/render/`, `src/widgets/` | Schematic rendering, screenshot output, and shared controls. |
-| `tests/core.rs`, `tests/formats/` | Cross-crate circuit and import-to-engine integration tests. |
+| `tests/core/`, `tests/formats/` | Cross-crate circuit and import-to-engine integration tests. |
 | `benches/execution.rs` | Benchmark harness. |
 
 ## Binary distribution

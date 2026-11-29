@@ -152,6 +152,61 @@ fn vcd_value(output: &mut String, width: u8, identifier: &str, signal: Signal) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::scalar(1, Signal::Z, "zs0")]
+    #[case::unknown_word(4, Signal::Unknown, "bx s0")]
+    #[case::conflicting_word(4, Signal::Conflict, "bx s0")]
+    #[case::partially_driven(4, Signal::PartialBus { width: 4, driven: 0b1001, value: 0b1000 }, "b1zz0 s0")]
+    fn export_preserves_nonbinary_lane_state(
+        #[case] width: u8,
+        #[case] signal: Signal,
+        #[case] expected: &str,
+    ) {
+        let mut rows = TraceRows::default();
+        rows.push(&[signal]);
+        let mut output = Vec::new();
+        write(
+            &mut output,
+            &rows,
+            &[],
+            0,
+            [("out", width)].into_iter(),
+            0..1,
+        )
+        .unwrap();
+        assert!(
+            String::from_utf8(output)
+                .unwrap()
+                .lines()
+                .any(|line| line == expected)
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn export_uses_binary_digits_for_the_full_width(
+            width in 1..=MAX_BUS_WIDTH,
+            value in any::<u64>(),
+        ) {
+            let value = value & (u64::MAX >> (u64::BITS - u32::from(width)));
+            let mut rows = TraceRows::default();
+            rows.push(&[Signal::Bits(value, width)]);
+            let mut output = Vec::new();
+            write(&mut output, &rows, &[], 0, [("out", width)].into_iter(), 0..1)
+                .map_err(|error| TestCaseError::fail(error.to_string()))?;
+            let text = String::from_utf8(output)
+                .map_err(|error| TestCaseError::fail(error.to_string()))?;
+            let expected = if width == 1 {
+                format!("{value}s0")
+            } else {
+                format!("b{value:0width$b} s0", width = usize::from(width))
+            };
+            prop_assert_eq!(text.lines().nth_back(1), Some(expected.as_str()));
+        }
+    }
 
     #[test]
     fn export_rejects_missing_channel_metadata_without_writing_a_partial_dump() {
@@ -169,5 +224,52 @@ mod tests {
         .unwrap_err();
         assert_eq!(failure.kind(), io::ErrorKind::InvalidInput);
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn export_streams_long_captures_without_losing_transitions() {
+        #[derive(Default)]
+        struct RecordingWriter(Vec<u8>, usize);
+
+        impl Write for RecordingWriter {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.extend(bytes);
+                self.1 += 1;
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut rows = TraceRows::default();
+        for index in 0..CHUNK_BYTES {
+            rows.push(&[Signal::Bits((index % 2) as u64, 1)]);
+        }
+        let mut output = RecordingWriter::default();
+        write(
+            &mut output,
+            &rows,
+            &[],
+            0,
+            [("clock", 1)].into_iter(),
+            0..rows.len(),
+        )
+        .unwrap();
+        assert!(output.1 > 1);
+        let text = String::from_utf8(output.0).unwrap();
+        let mut changes = text.lines().skip_while(|line| *line != "#0");
+        for expected in ["#0", "$dumpvars", "0s0", "$end"] {
+            assert_eq!(changes.next(), Some(expected));
+        }
+        for tick in 1..rows.len() {
+            assert_eq!(changes.next(), Some(format!("#{tick}").as_str()));
+            assert_eq!(
+                changes.next(),
+                Some(if tick % 2 == 0 { "0s0" } else { "1s0" })
+            );
+        }
+        assert_eq!(changes.next(), None);
     }
 }

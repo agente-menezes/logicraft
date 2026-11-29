@@ -11,3 +11,8 @@ logicraft-circuit = { path = "../logicraft-circuit" }
 roxmltree = "0.21"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3"
+
+[dev-dependencies]
+logicraft-test-support.workspace = true
+proptest.workspace = true
+rstest.workspace = true

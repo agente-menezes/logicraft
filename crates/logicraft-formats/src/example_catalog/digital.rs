@@ -240,36 +240,28 @@ fn readable_name(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::circuit::Kind;
+    use logicraft_test_support::{EMPTY_DIGITAL_CIRCUIT, TestFiles};
 
     #[test]
     fn discovers_nested_categories_and_imports_without_a_save_path() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path();
-        let category = root.join("examples/Sequential/Counters");
-        fs::create_dir_all(&category).unwrap();
-        let lib = root.join("lib/chips");
-        fs::create_dir_all(&lib).unwrap();
-
-        fs::write(
-            lib.join("nested-device.dig"),
+        let files = TestFiles::default();
+        files.write(
+            "lib/chips/nested-device.dig",
             r#"<circuit><version>1</version><visualElements><visualElement>
             <elementName>Out</elementName><elementAttributes>
             <entry><string>Label</string><string>Q</string></entry>
             </elementAttributes><pos x="0" y="0"/></visualElement></visualElements><wires/></circuit>"#,
-        )
-        .unwrap();
-        let source = category.join("Counter.dig");
-        fs::write(
-            &source,
+        );
+        let source = files.write(
+            "examples/Sequential/Counters/Counter.dig",
             r#"<circuit><version>1</version><visualElements><visualElement>
             <elementName>nested-device.dig</elementName><elementAttributes/>
             <pos x="0" y="0"/></visualElement></visualElements><wires/></circuit>"#,
-        )
-        .unwrap();
+        );
         let original = fs::read(&source).unwrap();
-        fs::write(category.join("instructions.md"), "ignored").unwrap();
+        files.write("examples/Sequential/Counters/instructions.md", "ignored");
 
-        let catalog = scan(root).unwrap();
+        let catalog = scan(files.path()).unwrap();
         assert_eq!(catalog.entries.len(), 1);
         assert!(catalog.entries[0].matches(&["counter", "sequential"]));
         assert_eq!(catalog.entries[0].category, "Sequential / Counters");
@@ -280,20 +272,18 @@ mod tests {
 
     #[test]
     fn curated_catalog_filters_unlisted_and_broken_files() {
-        let folder = tempfile::tempdir().unwrap();
-        let root = folder.path();
-        fs::create_dir(root.join("combinatorial")).unwrap();
+        let files = TestFiles::default();
         for (name, contents) in [
-            ("HalfAdder.dig", "<circuit><version>2</version></circuit>"),
+            ("HalfAdder.dig", EMPTY_DIGITAL_CIRCUIT),
             (
                 "FullAdder.dig",
                 r#"<circuit><visualElements><visualElement><elementName>Missing.dig</elementName><pos x="0" y="0"/></visualElement></visualElements></circuit>"#,
             ),
-            ("Unlisted.dig", "<circuit><version>2</version></circuit>"),
+            ("Unlisted.dig", EMPTY_DIGITAL_CIRCUIT),
         ] {
-            fs::write(root.join("combinatorial").join(name), contents).unwrap();
+            files.write(Path::new("combinatorial").join(name), contents);
         }
-        let curated = catalog(root).unwrap();
+        let curated = catalog(files.path()).unwrap();
         assert_eq!(curated.entries.len(), 1);
         assert_eq!(curated.entries[0].display_title, "Half adder");
         assert!(curated.load(1).is_err());
