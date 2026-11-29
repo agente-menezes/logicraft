@@ -1,3 +1,4 @@
+use logic_workbench::format::CircuitDocument as _;
 use circuit::{Circuit, Kind, Node, Point, Signal, Wire};
 use examples::Example;
 use logic_workbench::{

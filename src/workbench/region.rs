@@ -1,4 +1,5 @@
 //! Selection geometry and connection routing shared by drag previews and edits.
+use crate::format::CircuitDocument as _;
 use super::*;
 use crate::circuit::Wire;
 use std::collections::BTreeSet;

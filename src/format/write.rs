@@ -1,6 +1,10 @@
 //! Writes a circuit as a native document.
 use super::*;
 
+fn choice(value: impl NativeChoice) -> Value {
+    value.native_id().into()
+}
+
 impl<Effects: Into<Value>> ModelHeader<Effects> {
     fn write(self, values: Value) -> Value {
         let effects: Value = self.effects.into();
@@ -179,9 +183,7 @@ impl Writer<'_> {
         put!("rotation", *rotation, default.rotation);
         put!("mirrored", *mirrored, default.mirrored);
         if let Kind::Analog(part) = *kind {
-            put!("caption", *caption, default.caption, |side: CaptionSide| {
-                Value::from(side.id())
-            });
+            put!("caption", *caption, default.caption, choice);
             put!("captionValue", *caption_value, default.caption_value);
             let fresh = default.analog;
             // Bit patterns are compared so that a negative zero is stored.
@@ -318,9 +320,7 @@ impl Writer<'_> {
         );
         put!("countMax", *count_max, default.count_max);
         put!("shiftRight", *shift_right, default.shift_right);
-        put!("shiftMode", *shift_mode, default.shift_mode, |mode| {
-            Value::from(shift_mode_id(mode))
-        });
+        put!("shiftMode", *shift_mode, default.shift_mode, choice);
         put!("duty", *duty, default.duty);
         put!("realtime", *realtime, default.realtime);
         put!("delayCycles", *delay_cycles, default.delay_cycles);
@@ -329,14 +329,9 @@ impl Writer<'_> {
             "numberFormat",
             *number_format,
             default.number_format,
-            |format| Value::from(number_format_id(format))
+            choice
         );
-        put!(
-            "pinLayout",
-            *pin_layout,
-            default.pin_layout,
-            |layout: PinLayout| { Value::from(layout.id()) }
-        );
+        put!("pinLayout", *pin_layout, default.pin_layout, choice);
         if let Some(number) = pin_number {
             object.push(("pinNumber", (*number).into()));
         }
@@ -351,7 +346,7 @@ impl Writer<'_> {
         put!("commonPin", display.common, default.display.common);
         put!("commonAnode", display.anode, default.display.anode);
         if let Some(side) = display.bus_side {
-            object.push(("segmentBus", side.id().into()));
+            object.push(("segmentBus", choice(side)));
         }
         put!(
             "decimalPoint",
@@ -379,10 +374,7 @@ impl Writer<'_> {
                 value.insert("depth".into(), matrix.depth.into());
             }
             if explicit || matrix.protocol != fresh.protocol {
-                value.insert(
-                    "protocol".into(),
-                    matrix_protocol_id(matrix.protocol).into(),
-                );
+                value.insert("protocol".into(), choice(matrix.protocol));
             }
             object.push(("matrix", value.into()));
         }
@@ -412,19 +404,12 @@ impl Writer<'_> {
             member!("telnet", telnet);
             member!("port", port);
             if explicit || terminal.keyboard_mode != fresh.keyboard_mode {
-                value.insert(
-                    "keyboardMode".into(),
-                    keyboard_mode_id(terminal.keyboard_mode).into(),
-                );
+                value.insert("keyboardMode".into(), choice(terminal.keyboard_mode));
             }
             object.push(("terminal", value.into()));
         }
-        put!("keypadMode", *keypad_mode, default.keypad_mode, |mode| {
-            Value::from(keypad_mode_id(mode))
-        });
-        put!("buttonMode", button.mode, default.button.mode, |mode| {
-            Value::from(button_mode_id(mode))
-        });
+        put!("keypadMode", *keypad_mode, default.keypad_mode, choice);
+        put!("buttonMode", button.mode, default.button.mode, choice);
         put!("activeLow", button.active_low, default.button.active_low);
         put!("buttonCycles", button.cycles, default.button.cycles);
         put!("volume", *volume, default.volume);
@@ -481,7 +466,7 @@ impl Writer<'_> {
                 out,
                 &[
                     ("stepNs", settings.step_ns.into()),
-                    ("integration", settings.integration.key().into()),
+                    ("integration", choice(settings.integration)),
                 ],
             );
             out.push_str(",\n");

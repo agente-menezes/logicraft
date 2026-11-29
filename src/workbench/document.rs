@@ -1,4 +1,5 @@
 //! Document lifecycle, save confirmation, and the File menu.
+use crate::format::CircuitDocument as _;
 use super::*;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;

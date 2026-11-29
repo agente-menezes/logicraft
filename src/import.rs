@@ -5,6 +5,8 @@ pub mod digital;
 pub mod digital_fsm;
 pub mod logisim;
 
+#[cfg(test)]
+use crate::format::CircuitDocument as _;
 use crate::circuit::Circuit;
 use crate::format::Source;
 pub use crate::format::read_text;

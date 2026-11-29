@@ -118,7 +118,7 @@ impl PropertyDraft {
                 && node.bidirectional.is_none()
                 && node.high_z
                 && node.three_state
-                && crate::sim::bidirectional_ports(circuit).contains(&index),
+                && crate::circuit::topology::bidirectional_ports(circuit).contains(&index),
         }
     }
 

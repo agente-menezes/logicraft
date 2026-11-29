@@ -1,3 +1,7 @@
+use crate::signal::MAX_BUS_WIDTH;
+
+const MAX_SPLITTER_PINS_PER_SIDE: usize = 256;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BitRange {
     pub start: u8,
@@ -85,7 +89,7 @@ fn parse_ports(text: &str) -> Result<Vec<BitRange>, &'static str> {
         } else if let Some((a, b)) = token.split_once('-') {
             let a = integer(a).ok_or(SYNTAX)?;
             let b = integer(b).ok_or(SYNTAX)?;
-            if a >= 64 || b >= 64 {
+            if a >= MAX_BUS_WIDTH || b >= MAX_BUS_WIDTH {
                 return Err(WIDTH);
             }
             (a.min(b), a.abs_diff(b) + 1, 1)
@@ -94,10 +98,10 @@ fn parse_ports(text: &str) -> Result<Vec<BitRange>, &'static str> {
         };
         for i in 0..u16::from(count) {
             let position = u16::from(start) + i * u16::from(width);
-            if width == 0 || position + u16::from(width) > 64 {
+            if width == 0 || position + u16::from(width) > u16::from(MAX_BUS_WIDTH) {
                 return Err(WIDTH);
             }
-            if ports.len() == 256 {
+            if ports.len() == MAX_SPLITTER_PINS_PER_SIDE {
                 return Err("Use at most 256 pins per side.");
             }
             let range = BitRange {

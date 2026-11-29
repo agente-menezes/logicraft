@@ -26,7 +26,7 @@ cargo run --release --locked -- [FILE] [--screenshot OUT.png]
 ## Tests and benchmarks
 
 ```sh
-cargo test --locked
+cargo test --workspace --locked
 ```
 
 Set these variables to include tests that read example circuits from other simulators. Leave a variable unset to skip its external corpus.
@@ -34,7 +34,7 @@ Set these variables to include tests that read example circuits from other simul
 ```sh
 DIGITAL_EXAMPLES=/path/to/Digital/examples \
 CIRCUITJS_EXAMPLES=/path/to/circuitjs1/ts/public/circuits \
-LOGISIM_EXAMPLES=/path/to/folder/of/circ/files cargo test --locked
+LOGISIM_EXAMPLES=/path/to/folder/of/circ/files cargo test --workspace --locked
 ```
 
 For the CircuitJS1 and Logisim-evolution corpora, set `LOGICRAFT_IMPORT_AUDIT=1` and pass `-- --nocapture` to print omitted items.
@@ -70,19 +70,21 @@ even when the raw solver gets faster.
 
 ## Source layout
 
+The [workspace architecture spec](workspace-architecture.md) describes the crate boundaries and migration order.
+
 | Path | Contents |
 | --- | --- |
 | `src/main.rs` | Argument parsing and window setup. |
 | `src/lib.rs` | Declares the library modules. The desktop binary calls `workbench` and `snapshot`. The `internals` feature exposes additional modules to tests and benchmarks. |
 | `src/workbench.rs`, `src/workbench/` | Editor application: menus, canvas interaction, example browser, memory editor. |
-| `src/circuit.rs`, `src/circuit_connections.rs` | Circuit model and shared connectivity. |
+| `crates/logicraft-circuit/` | Schematic model, component settings and presets, hierarchy expansion, and pin and net connectivity. |
 | `src/format.rs`, `src/format/` | Native `.logicraft` reader and writer. |
 | `src/import.rs`, `src/import/` | Format detection and the Digital, Logisim-evolution and CircuitJS1 importers. |
 | `src/sim.rs`, `src/sim/` | Digital simulator and its three kernels, 6502 integration. |
 | `src/runtime.rs` | Clock worker and real-time pacing. |
 | `src/analog*.rs` | Analog solver, device models, parts and examples. |
 | `src/timing.rs`, `src/timing/` | Scope acquisition, triggers, measurements and protocol decoding. |
-| `src/chips.rs`, `src/package.rs`, `src/subcircuit.rs` | 74xx catalogue, DIL packages and subcircuits. |
+| `src/chips.rs`, `src/subcircuit.rs` | 74xx catalogue and subcircuit definitions. |
 | `src/terminal.rs`, `src/uart.rs`, `src/spi.rs`, `src/sdcard.rs`, `src/audio.rs`, `src/displays.rs` | Peripherals. |
 | `src/paint.rs`, `src/scene.rs`, `src/ui.rs` | Rendering and shared widgets. |
 | `tests/core.rs` | Integration tests. |

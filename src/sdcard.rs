@@ -1,5 +1,6 @@
 //! File-backed SPI-mode SDHC card. Images are raw 512-byte sectors.
 
+pub use logicraft_circuit::sdcard::*;
 use crate::atomic_file::{self, Operation, Publish};
 use crate::spi::Mode0;
 use std::collections::VecDeque;
@@ -8,34 +9,11 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-pub const MAX_SIZE_MIB: u32 = 32_768;
-const SECTOR: usize = 512;
 const IDLE: u8 = 1;
 const ILLEGAL_COMMAND: u8 = 4;
 const CRC_ERROR: u8 = 8;
 const ADDRESS_ERROR: u8 = 32;
 const PARAMETER_ERROR: u8 = 64;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Settings {
-    pub image: String,
-    pub size_mib: u32,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            image: String::new(),
-            size_mib: 32,
-        }
-    }
-}
-
-impl Settings {
-    fn sectors(&self) -> u64 {
-        u64::from(self.size_mib.clamp(1, MAX_SIZE_MIB)) * 2048
-    }
-}
 
 #[derive(Clone, Default)]
 enum Transfer {
@@ -131,7 +109,7 @@ impl Card {
         {
             if *collecting {
                 self.write_packet.push(byte);
-                if self.write_packet.len() == SECTOR + 2 {
+                if self.write_packet.len() == SECTOR_BYTES + 2 {
                     let mut packet = std::mem::take(&mut self.write_packet);
                     self.finish_write(settings, &packet);
                     packet.clear();
@@ -140,7 +118,7 @@ impl Card {
             } else {
                 match (byte, *multiple) {
                     (0xfe, false) | (0xfc, true) => {
-                        self.write_packet.reserve(SECTOR + 2);
+                        self.write_packet.reserve(SECTOR_BYTES + 2);
                         *collecting = true;
                     }
                     (0xfd, true) => {
@@ -232,7 +210,7 @@ impl Card {
                 self.response.push_back(0);
                 self.data_packet(&cid);
             }
-            (_, 16) => self.response.push_back(if arg == SECTOR as u32 {
+            (_, 16) => self.response.push_back(if arg == SECTOR_BYTES as u32 {
                 0
             } else {
                 PARAMETER_ERROR
@@ -285,9 +263,9 @@ impl Card {
             self.response.push_back(0x08);
             return false;
         }
-        let mut data = [0; SECTOR];
+        let mut data = [0; SECTOR_BYTES];
         if self.access(settings, |file| {
-            file.seek(SeekFrom::Start(block * SECTOR as u64))?;
+            file.seek(SeekFrom::Start(block * SECTOR_BYTES as u64))?;
             file.read_exact(&mut data)
         }) {
             self.data_packet(&data);
@@ -305,7 +283,7 @@ impl Card {
         else {
             unreachable!();
         };
-        let (payload, crc) = packet.split_at(SECTOR);
+        let (payload, crc) = packet.split_at(SECTOR_BYTES);
         let token = if self.crc_enabled && crc != crc16(payload).to_be_bytes() {
             0x0b
         } else if block < settings.sectors()
@@ -342,7 +320,7 @@ impl Card {
         if self.image.is_none() {
             match open_image(
                 Path::new(&settings.image),
-                settings.sectors() * SECTOR as u64,
+                settings.sectors() * SECTOR_BYTES as u64,
             ) {
                 Ok(file) => {
                     self.image = Some(Arc::new(Mutex::new(file)));
@@ -409,9 +387,9 @@ fn lock_image(file: &File) -> io::Result<()> {
 }
 
 fn write_sector(file: &mut File, block: u64, data: &[u8]) -> io::Result<()> {
-    let offset = block * SECTOR as u64;
+    let offset = block * SECTOR_BYTES as u64;
     file.seek(SeekFrom::Start(offset))?;
-    let mut previous = [0; SECTOR];
+    let mut previous = [0; SECTOR_BYTES];
     file.read_exact(&mut previous)?;
     if previous == data {
         return Ok(());

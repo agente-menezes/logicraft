@@ -39,21 +39,21 @@ const fn pin(role: Role, row: i32, name: &'static str) -> PinSpec {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct RamInputs {
-    pub(crate) address: u8,
-    pub(crate) second_address: Option<u8>,
-    pub(crate) data: u8,
-    pub(crate) write_enable: u8,
-    pub(crate) clock: Option<u8>,
-    pub(crate) read_enable: Option<u8>,
-    pub(crate) select: Option<u8>,
+pub struct RamInputs {
+    pub address: u8,
+    pub second_address: Option<u8>,
+    pub data: u8,
+    pub write_enable: u8,
+    pub clock: Option<u8>,
+    pub read_enable: Option<u8>,
+    pub select: Option<u8>,
 }
 
-pub(crate) struct RamLayout {
+pub struct RamLayout {
     pins: &'static [PinSpec],
     invert_inputs: bool,
-    pub(crate) shared_bus: bool,
-    pub(crate) inputs: RamInputs,
+    pub shared_bus: bool,
+    pub inputs: RamInputs,
 }
 
 impl RamLayout {
@@ -204,7 +204,7 @@ static SELECTED: RamLayout = RamLayout::new(
 );
 
 #[inline]
-pub(crate) fn layout(kind: Kind) -> Option<&'static RamLayout> {
+pub fn layout(kind: Kind) -> Option<&'static RamLayout> {
     match kind {
         Kind::RamAsync => Some(&ASYNC),
         Kind::RamDual => Some(&DUAL),

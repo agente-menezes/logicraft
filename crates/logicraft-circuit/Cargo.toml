@@ -1,0 +1,10 @@
+[package]
+name = "logicraft-circuit"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "In-memory circuit model and connectivity for Logicraft"
+
+[dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }

@@ -91,6 +91,7 @@ Development and release checks focus on macOS on Apple silicon. The app uses wgp
 | [Analog simulation](docs/analog.md) and [device models](docs/op-amp-models.md) | Supported components, model settings, solver behavior, and verification. |
 | [File format and import coverage](docs/file-format.md) | Native JSON format, external file coverage, and known import gaps. |
 | [Development](docs/development.md) | Build and test commands, screenshot capture, and source layout. |
+| [Workspace architecture](docs/workspace-architecture.md) | Crate boundaries, migration order, and compatibility checks. |
 
 ## License and attribution
 

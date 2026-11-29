@@ -1,6 +1,6 @@
 //! Numeric input syntax shared by the editor and document readers.
 
-pub(crate) fn hex_digits(text: &str) -> Option<&str> {
+pub fn hex_digits(text: &str) -> Option<&str> {
     text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"))
 }
 

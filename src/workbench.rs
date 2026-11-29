@@ -135,7 +135,7 @@ struct ChipEditor {
 impl ChipEditor {
     fn new(circuit: &Circuit) -> Self {
         let (enabled, package) = circuit.chip_settings();
-        let bidirectional = crate::sim::bidirectional_ports(circuit);
+        let bidirectional = crate::circuit::topology::bidirectional_ports(circuit);
         let mut ports: Vec<_> = circuit
             .nodes
             .iter()
@@ -1946,6 +1946,7 @@ impl Workbench {
 
 #[cfg(test)]
 mod tests {
+    use crate::format::CircuitDocument as _;
     use super::*;
     use std::rc::Rc;
 

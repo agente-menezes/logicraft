@@ -2,7 +2,7 @@ use crate::circuit::{GRID, Point};
 
 /// Connectivity to use when a nonlinear device has no base-matrix stamp.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum JunctionLayout {
+pub enum JunctionLayout {
     TwoTerminal,
     ControlToFirst,
     ControlToSecond,
@@ -15,7 +15,7 @@ impl JunctionLayout {
     }
 
     /// Index into the branch terminals, which exclude the separate control pin.
-    pub(super) fn control_connection(self) -> Option<usize> {
+    pub fn control_connection(self) -> Option<usize> {
         match self {
             Self::ControlToFirst => Some(0),
             Self::ControlToSecond => Some(1),
@@ -33,7 +33,7 @@ macro_rules! catalog {
             pub const ALL: &[Self] = &[$(Self::$part),+];
             pub fn name(self) -> &'static str { match self { $(Self::$part => $name),+ } }
             pub fn id(self) -> &'static str { match self { $(Self::$part => concat!("Analog", stringify!($part))),+ } }
-            pub(crate) fn native_id(self) -> &'static str { match self { $(Self::$part => concat!("analog.", $id)),+ } }
+            pub fn native_id(self) -> &'static str { match self { $(Self::$part => concat!("analog.", $id)),+ } }
             pub fn symbol(self) -> &'static str { match self { $(Self::$part => $symbol),+ } }
         }
     };
@@ -253,7 +253,11 @@ type PinTable = &'static [(Point, &'static str)];
 
 /// Builds the pin table of one part configuration once and keeps it for the
 /// life of the program.
-fn pin_table(part: Part, variant: u8, build: impl FnOnce() -> Vec<(Point, &'static str)>) -> PinTable {
+fn pin_table(
+    part: Part,
+    variant: u8,
+    build: impl FnOnce() -> Vec<(Point, &'static str)>,
+) -> PinTable {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
     static TABLES: LazyLock<Mutex<HashMap<(Part, u8), PinTable>>> = LazyLock::new(Mutex::default);
@@ -299,9 +303,15 @@ pub fn counter_pins(bits: u8, direction: bool, inhibit: bool) -> PinTable {
     let variant = bits | u8::from(direction) << 4 | u8::from(inhibit) << 5;
     pin_table(Part::Counter, variant, || {
         let rows = i32::from(bits);
-        let mut pins = vec![(Point(0, 0), "Clock"), (Point(0, (rows - 1) * GRID), "Reset")];
+        let mut pins = vec![
+            (Point(0, 0), "Clock"),
+            (Point(0, (rows - 1) * GRID), "Reset"),
+        ];
         pins.extend((0..rows).map(|row| {
-            (Point(3 * GRID, row * GRID), OUTPUT_NAMES[(rows - 1 - row) as usize])
+            (
+                Point(3 * GRID, row * GRID),
+                OUTPUT_NAMES[(rows - 1 - row) as usize],
+            )
         }));
         if direction {
             pins.push((Point(GRID, -GRID), "Up/down"));
@@ -336,7 +346,9 @@ fn structured_pins(part: Part, values: &[u8]) -> PinTable {
             Part::Multiplexer if !flag(1) => {
                 // Inputs, select lines, then the output.
                 let inputs = 1 << size;
-                let mut pins: Vec<_> = (0..inputs).map(|row| (at(0, row), INPUT_NAMES[row])).collect();
+                let mut pins: Vec<_> = (0..inputs)
+                    .map(|row| (at(0, row), INPUT_NAMES[row]))
+                    .collect();
                 pins.extend((0..size).map(|bit| (at(bit + 2, inputs + 1), SELECT_NAMES[bit])));
                 pins.push((at(size + 2, 0), "Out"));
                 pins
@@ -403,7 +415,11 @@ fn structured_pins(part: Part, values: &[u8]) -> PinTable {
 /// How a structural option is edited and stored.
 #[derive(Clone, Copy)]
 pub enum Choice {
-    Count { min: u8, max: u8, default: u8 },
+    Count {
+        min: u8,
+        max: u8,
+        default: u8,
+    },
     Flag,
     /// Display names and file keys of the alternatives.
     Named(&'static [&'static str], &'static [&'static str]),
@@ -422,7 +438,13 @@ pub struct Structure {
     pub pins: bool,
 }
 
-const fn count(label: &'static str, key: &'static str, shift: u8, width: u8, range: (u8, u8, u8)) -> Structure {
+const fn count(
+    label: &'static str,
+    key: &'static str,
+    shift: u8,
+    width: u8,
+    range: (u8, u8, u8),
+) -> Structure {
     Structure {
         label,
         key,
@@ -672,7 +694,11 @@ impl Part {
         const END: Point = Point(4 * GRID, 0);
         const START: Point = Point(0, 0);
         if !self.structure().is_empty() {
-            let defaults: Vec<u8> = self.structure().iter().map(|field| field.default()).collect();
+            let defaults: Vec<u8> = self
+                .structure()
+                .iter()
+                .map(|field| field.default())
+                .collect();
             return structured_pins(self, &defaults);
         }
         match self {
@@ -1174,7 +1200,12 @@ impl Part {
             Self::DFlipFlop => {
                 const {
                     &[
-                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field(
+                            LOGIC_FAMILY,
+                            1.0,
+                            0.0,
+                            (super::logic::Family::ALL.len() - 1) as f64,
+                        ),
                         field("Supply voltage (V)", 5.0, 0.5, 100.0),
                         field("Start high", 0.0, 0.0, 1.0),
                         field("Active-low set and reset", 0.0, 0.0, 1.0),
@@ -1185,7 +1216,12 @@ impl Part {
             Self::JkFlipFlop => {
                 const {
                     &[
-                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field(
+                            LOGIC_FAMILY,
+                            1.0,
+                            0.0,
+                            (super::logic::Family::ALL.len() - 1) as f64,
+                        ),
                         field("Supply voltage (V)", 5.0, 0.5, 100.0),
                         field("Start high", 0.0, 0.0, 1.0),
                         field("Active-low reset", 0.0, 0.0, 1.0),
@@ -1197,7 +1233,12 @@ impl Part {
             Self::Register => {
                 const {
                     &[
-                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field(
+                            LOGIC_FAMILY,
+                            1.0,
+                            0.0,
+                            (super::logic::Family::ALL.len() - 1) as f64,
+                        ),
                         field("Supply voltage (V)", 5.0, 0.5, 100.0),
                         field("Transparent while the clock is high", 0.0, 0.0, 1.0),
                         field("Active-low reset and set", 0.0, 0.0, 1.0),
@@ -1207,7 +1248,12 @@ impl Part {
             Self::Multiplexer | Self::Adc | Self::Dac => {
                 const {
                     &[
-                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field(
+                            LOGIC_FAMILY,
+                            1.0,
+                            0.0,
+                            (super::logic::Family::ALL.len() - 1) as f64,
+                        ),
                         field("Supply voltage (V)", 5.0, 0.5, 100.0),
                     ]
                 }
@@ -1223,7 +1269,12 @@ impl Part {
             Self::Counter => {
                 const {
                     &[
-                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field(
+                            LOGIC_FAMILY,
+                            1.0,
+                            0.0,
+                            (super::logic::Family::ALL.len() - 1) as f64,
+                        ),
                         field("Supply voltage (V)", 5.0, 0.5, 100.0),
                         field("Modulus (0 for the full range)", 0.0, 0.0, 1024.0),
                         field("Active-low reset", 0.0, 0.0, 1.0),
@@ -1440,7 +1491,7 @@ impl Part {
         self == Self::PushSwitch || self.toggle_positions() > 0
     }
 
-    pub(super) fn toggle_positions(self) -> u64 {
+    pub fn toggle_positions(self) -> u64 {
         match self {
             Self::Switch | Self::Spdt | Self::Dpdt | Self::CrossSwitch | Self::LogicInput => 2,
             Self::MakeBeforeBreak => 4,
@@ -1472,7 +1523,7 @@ impl Part {
         })
     }
 
-    pub(super) fn junction_layout(self) -> Option<JunctionLayout> {
+    pub fn junction_layout(self) -> Option<JunctionLayout> {
         use super::semiconductor::Family;
         match self.semiconductor_family() {
             Some(Family::Diode) => Some(JunctionLayout::TwoTerminal),
@@ -1482,7 +1533,7 @@ impl Part {
         }
     }
 
-    pub(crate) fn has_transistor_layout(self) -> bool {
+    pub fn has_transistor_layout(self) -> bool {
         self.junction_layout()
             .is_some_and(JunctionLayout::has_control)
     }

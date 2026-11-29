@@ -8,7 +8,7 @@ use crate::circuit::{
     MAX_RECTANGLE_STROKE, MAX_SELECTOR_BITS, Node, NumberFormat, PinLayout, Point, RECTANGLE_SIZE,
     SPEAKER_BUFFER_MS, ShiftMode, Symbol, SymbolLayout, Wire, number, parse_rgba,
 };
-use crate::format::{Source, paths};
+use crate::format::{NativeChoice, Source, paths};
 use crate::keypad::KeypadMode;
 use crate::matrix::{MAX_MATRIX_SIZE, MatrixProtocol, MatrixSettings};
 use crate::package::{MAX_PACKAGE_PINS, parse_pin_spacing};
@@ -81,9 +81,9 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
                         .and_then(|value| value.parse().ok())
                         .filter(|ns| AnalogSettings::STEP_RANGE.contains(ns))
                         .unwrap_or(defaults.step_ns),
-                    integration: Integration::ALL
-                        .into_iter()
-                        .find(|method| item.attribute("integration") == Some(method.key()))
+                    integration: item
+                        .attribute("integration")
+                        .and_then(Integration::from_native_id)
                         .unwrap_or(defaults.integration),
                 });
             }
@@ -458,10 +458,7 @@ fn apply_attribute(
                 .clamp(1, MAX_SIZE_MIB);
         }
         "logicraftPinLayout" => {
-            node.pin_layout = PinLayout::ALL
-                .into_iter()
-                .find(|layout| layout.id() == value_text)
-                .unwrap_or_default();
+            node.pin_layout = PinLayout::from_native_id(value_text).unwrap_or_default();
         }
         "Data" if node.kind.read_only_memory() => match rom_image(value) {
             Ok(image) => node.rom = Some(Arc::new(image)),

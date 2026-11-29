@@ -1,4 +1,6 @@
 //! Schematic canvas input, rendering and navigation.
+#[cfg(test)]
+use crate::format::CircuitDocument as _;
 use super::region::Motion;
 use super::*;
 use std::sync::Weak;

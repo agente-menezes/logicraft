@@ -3,7 +3,7 @@ use super::Part;
 use crate::circuit::{Circuit, GRID, Kind, Node, Point, Wire};
 use std::collections::HashMap;
 
-pub(crate) fn separate_legacy_leads(circuit: &mut Circuit) {
+pub fn separate_legacy_leads(circuit: &mut Circuit) {
     let mut contacts = HashMap::<Point, usize>::new();
     for node in &circuit.nodes {
         for point in terminals(node) {
@@ -47,9 +47,8 @@ pub(crate) fn separate_legacy_leads(circuit: &mut Circuit) {
                         .any(|(i, other)| i != index && other == point)
             })
             .collect::<Vec<_>>();
-        let next = layouts.find(|compact| {
-            safe_routes(&original, compact, &attached, &contacts, &circuit.wires)
-        });
+        let next = layouts
+            .find(|compact| safe_routes(&original, compact, &attached, &contacts, &circuit.wires));
         if let Some(pins) = next {
             let mut replacement = node.clone();
             place_symbol(&mut replacement, part, &pins);

@@ -3,6 +3,8 @@
 //! Each element line is `type x1 y1 x2 y2 flags parameters…`. Coordinates use
 //! a 16-unit grid and are scaled to the 20-unit grid. Terminal offsets and
 //! parameter conventions follow CircuitJS1 revision 602b43a.
+#[cfg(test)]
+use crate::format::CircuitDocument as _;
 use super::Report;
 use crate::analog::{MAX_GATE_INPUTS, MAX_SWITCH_THROWS, Part, Settings, logic::Family};
 use crate::circuit::{Circuit, GRID, Kind, Node, Point, Wire};

@@ -2,7 +2,7 @@ use std::fmt::Write;
 use std::ops::Range;
 
 pub const MAX_ADDRESS_BITS: u8 = 24;
-pub(crate) const CAPACITY: u32 = 1 << MAX_ADDRESS_BITS;
+pub const CAPACITY: u32 = 1 << MAX_ADDRESS_BITS;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RomImage {
@@ -11,7 +11,7 @@ pub struct RomImage {
 }
 
 impl RomImage {
-    pub(crate) fn from_words(words: impl IntoIterator<Item = u64>) -> Result<Self, &'static str> {
+    pub fn from_words(words: impl IntoIterator<Item = u64>) -> Result<Self, &'static str> {
         let mut image = Self::default();
         for word in words {
             image.push(1, word)?;
@@ -67,7 +67,7 @@ impl RomImage {
         })
     }
 
-    pub(crate) fn words_in(&self, range: Range<u32>) -> impl Iterator<Item = u64> + '_ {
+    pub fn words_in(&self, range: Range<u32>) -> impl Iterator<Item = u64> + '_ {
         self.runs_in(range)
             .flat_map(|(count, word)| std::iter::repeat_n(word, count as usize))
     }
@@ -105,7 +105,7 @@ impl RomImage {
         self.runs.last().map_or(0, |&(end, _)| end)
     }
 
-    pub(crate) fn push(&mut self, count: u32, word: u64) -> Result<(), &'static str> {
+    pub fn push(&mut self, count: u32, word: u64) -> Result<(), &'static str> {
         let end = self
             .len()
             .checked_add(count)
@@ -121,13 +121,14 @@ impl RomImage {
         Ok(())
     }
 
+    #[inline]
     pub fn word(&self, address: u32) -> u64 {
         self.runs
             .get(self.runs.partition_point(|&(end, _)| end <= address))
             .map_or(0, |&(_, word)| word)
     }
 
-    pub(crate) fn words(&self) -> impl Iterator<Item = u64> + '_ {
+    pub fn words(&self) -> impl Iterator<Item = u64> + '_ {
         let mut start = 0;
         self.runs.iter().flat_map(move |&(end, word)| {
             let count = end - start;

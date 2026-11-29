@@ -89,7 +89,7 @@ pub(super) struct DirtyScheduler {
 impl DirtyScheduler {
     pub(super) fn new(sim: &Simulator, kernel: Kernel) -> Self {
         let connections = &sim.view.connections;
-        let mut nets: Vec<_> = (0..connections.width_masks.len())
+        let mut nets: Vec<_> = (0..connections.topology.width_masks.len())
             .map(|_| Net {
                 readers: Vec::new(),
                 drivers: Vec::new(),
@@ -101,7 +101,7 @@ impl DirtyScheduler {
             nets[net].bias = bias;
         }
         let mut active_nodes = Vec::new();
-        for (index, pins) in connections.pins.iter().enumerate() {
+        for (index, pins) in connections.topology.pins.iter().enumerate() {
             let inputs = pins.inputs();
             let outputs = pins.outputs();
             if !outputs.is_empty()
@@ -164,7 +164,7 @@ impl DirtyScheduler {
             for node in self.pending.drain() {
                 evaluator.evaluate(node, &nodes[node], &mut outputs[node]);
                 let connections = &evaluator.view.connections;
-                let output_nets = connections.pins[node].outputs();
+                let output_nets = connections.topology.pins[node].outputs();
                 for (&net, &value) in output_nets.iter().zip(&outputs[node]) {
                     if self.nets[net].single_driver.is_none() || evaluator.view.nets[net] != value {
                         self.resolve.insert(net);

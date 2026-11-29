@@ -125,7 +125,7 @@ impl Expansion<'_> {
     fn value(&mut self, kind: Part, pins: &[usize], value: f64) {
         self.add(kind, pins, |parameters| {
             // The internal models can use component values beyond the editor's range.
-            parameters.value = value.to_bits();
+            parameters.set_internal_value(value);
         });
     }
 
@@ -303,10 +303,10 @@ pub(super) fn expand(
                 // rises, in parallel with 35 pF and in series with 38.15 Ω.
                 expansion.add(Part::Diode, &[1, INTERNAL], |_| {});
                 expansion.add(Part::Memristor, &[INTERNAL, INTERNAL + 1], |parameters| {
-                    parameters.value = UJT_LOW.to_bits();
-                    parameters.extra[0] = UJT_HIGH.to_bits();
+                    parameters.set_internal_value(UJT_LOW);
+                    parameters.set_internal_extra(0, UJT_HIGH);
                     // The state changes only when the device sets it.
-                    parameters.extra[2] = 0.0_f64.to_bits();
+                    parameters.set_internal_extra(2, 0.0_f64);
                 });
                 expansion.value(Part::Capacitor, &[INTERNAL, INTERNAL + 1], 3.5e-5);
                 expansion.value(Part::Resistor, &[INTERNAL + 1, 2], 38.15);
@@ -331,7 +331,7 @@ pub(super) fn expand(
                     ([to, 4], false),
                 ] {
                     expansion.add(Part::SparkGap, &pins, |parameters| {
-                        parameters.value = f64::INFINITY.to_bits();
+                        parameters.set_internal_value(f64::INFINITY);
                         parameters.set_extra(Part::SparkGap, 0, 1e-3);
                         parameters.set_extra(Part::SparkGap, 1, 1e9);
                         parameters.set_extra(Part::SparkGap, 2, 0.0);
@@ -354,7 +354,7 @@ pub(super) fn expand(
                 let source = node.analog;
                 let switch = |expansion: &mut Expansion<'_>, pins: [usize; 2], on: f64| {
                     expansion.add(Part::SparkGap, &pins, |parameters| {
-                        parameters.value = f64::INFINITY.to_bits();
+                        parameters.set_internal_value(f64::INFINITY);
                         parameters.set_extra(Part::SparkGap, 0, on);
                         parameters.set_extra(Part::SparkGap, 1, 1e6);
                         parameters.set_extra(Part::SparkGap, 2, 0.0);

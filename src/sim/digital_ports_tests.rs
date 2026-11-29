@@ -1,3 +1,4 @@
+use crate::format::CircuitDocument as _;
 use super::{Kernel, Simulator, bits};
 use crate::circuit::{Circuit, Kind, Node, Point, Signal, Wire};
 use crate::rom::RomImage;

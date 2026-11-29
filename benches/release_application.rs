@@ -1,4 +1,5 @@
 //! Application workloads that can be built unchanged against the public release.
+use logic_workbench::format::CircuitDocument as _;
 use eframe::egui::{Rect, pos2};
 use logic_workbench::circuit::{Circuit, Kind, Node, Point, Signal, Wire};
 use logic_workbench::examples::Example;

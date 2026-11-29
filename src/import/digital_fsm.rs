@@ -1,4 +1,6 @@
 //! Compile Digital's example state machines into editable Logicraft circuits.
+#[cfg(test)]
+use crate::format::CircuitDocument as _;
 use crate::{
     circuit::{Circuit, GRID, Kind, Node, Point, Wire},
     rom::RomImage,

@@ -25,17 +25,15 @@ mod bounded_file;
 pub mod snapshot;
 pub mod workbench;
 
-mod numeric;
+use logicraft_circuit::numeric;
 
 internal! {
     analog;
     audio;
-    bus;
     chips;
     circuit;
     circuitjs_examples;
     digital_examples;
-    displays;
     examples;
     format;
     #[allow(dead_code)] // Reusable transport for future I²C components.
@@ -45,10 +43,8 @@ internal! {
     keypad;
     matrix;
     model_library;
-    package;
     paint;
     peripherals;
-    rom;
     runtime;
     scene;
     sdcard;
@@ -60,3 +56,8 @@ internal! {
     uart;
     ui;
 }
+
+#[cfg(feature = "internals")]
+pub use logicraft_circuit::{bus, displays, package, rom};
+#[cfg(not(feature = "internals"))]
+use logicraft_circuit::{bus, displays, package, rom};

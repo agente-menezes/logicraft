@@ -1,3 +1,4 @@
+use crate::format::CircuitDocument as _;
 use super::{Part, TraceChannel, TraceTarget};
 use crate::circuit::{Circuit, Kind};
 

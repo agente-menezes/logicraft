@@ -105,21 +105,13 @@ impl Members<'_> {
         }
     }
 
-    fn choice<T: Copy>(
-        &mut self,
-        key: &str,
-        options: &[T],
-        id: impl Fn(T) -> &'static str,
-    ) -> Result<Option<T>, String> {
+    fn choice<T: NativeChoice>(&mut self, key: &str) -> Result<Option<T>, String> {
         let Some(text) = self.text(key)? else {
             return Ok(None);
         };
-        match options.iter().copied().find(|&option| id(option) == text) {
+        match T::from_native_id(&text) {
             Some(option) => Ok(Some(option)),
-            None => {
-                let names: Vec<_> = options.iter().map(|&option| id(option)).collect();
-                self.fail(key, &format!("one of {}", names.join(", ")))
-            }
+            None => self.fail(key, &format!("one of {}", T::IDS.join(", "))),
         }
     }
 
@@ -469,7 +461,7 @@ impl Scope<'_> {
         }
         flag!("mirrored", node.mirrored);
         if let Kind::Analog(part) = kind {
-            if let Some(side) = members.choice("caption", &CaptionSide::ALL, CaptionSide::id)? {
+            if let Some(side) = members.choice("caption")? {
                 node.caption = side;
             }
             flag!("captionValue", node.caption_value);
@@ -603,7 +595,7 @@ impl Scope<'_> {
         flag!("remainderPositive", node.remainder_positive);
         number!("countMax", node.count_max, 0u32, u32::MAX);
         flag!("shiftRight", node.shift_right);
-        if let Some(mode) = members.choice("shiftMode", &ShiftMode::ALL, shift_mode_id)? {
+        if let Some(mode) = members.choice("shiftMode")? {
             node.shift_mode = mode;
         }
         number!("duty", node.duty, 1u8, 99u8);
@@ -614,12 +606,10 @@ impl Scope<'_> {
             number!("delayCycles", node.delay_cycles, 1u16, MAX_DELAY_CYCLES);
         }
         flag!("wide", node.wide);
-        if let Some(format) =
-            members.choice("numberFormat", &NumberFormat::ALL, number_format_id)?
-        {
+        if let Some(format) = members.choice("numberFormat")? {
             node.number_format = format;
         }
-        if let Some(layout) = members.choice("pinLayout", &PinLayout::ALL, PinLayout::id)? {
+        if let Some(layout) = members.choice("pinLayout")? {
             node.pin_layout = layout;
         }
         node.pin_number = members
@@ -635,7 +625,7 @@ impl Scope<'_> {
         number!("size", node.display.size, 1u8, 5u8);
         flag!("commonPin", node.display.common);
         flag!("commonAnode", node.display.anode);
-        node.display.bus_side = members.choice("segmentBus", &BusSide::ALL, BusSide::id)?;
+        node.display.bus_side = members.choice("segmentBus")?;
         flag!("decimalPoint", node.display.decimal_point);
         flag!("segmentsActiveLow", node.display.active_low);
         if let Some(color) = members.text("color")? {
@@ -657,9 +647,7 @@ impl Scope<'_> {
                 }
                 node.matrix.depth = depth as u8;
             }
-            if let Some(protocol) =
-                matrix.choice("protocol", &MatrixProtocol::ALL, matrix_protocol_id)?
-            {
+            if let Some(protocol) = matrix.choice("protocol")? {
                 node.matrix.protocol = protocol;
             }
             matrix.finish()?;
@@ -690,25 +678,15 @@ impl Scope<'_> {
                 settings.telnet = value;
             }
             number!(@in terminal, "port", settings.port, 1u16, u16::MAX);
-            if let Some(mode) =
-                terminal.choice("keyboardMode", &KeyboardMode::ALL, keyboard_mode_id)?
-            {
+            if let Some(mode) = terminal.choice("keyboardMode")? {
                 settings.keyboard_mode = mode;
             }
             terminal.finish()?;
         }
-        if let Some(mode) = members.choice(
-            "keypadMode",
-            &[KeypadMode::Bus, KeypadMode::Tone],
-            keypad_mode_id,
-        )? {
+        if let Some(mode) = members.choice("keypadMode")? {
             node.keypad_mode = mode;
         }
-        if let Some(mode) = members.choice(
-            "buttonMode",
-            &[ButtonMode::Hold, ButtonMode::Toggle, ButtonMode::Clocked],
-            button_mode_id,
-        )? {
+        if let Some(mode) = members.choice("buttonMode")? {
             node.button.mode = mode;
         }
         flag!("activeLow", node.button.active_low);
@@ -791,9 +769,7 @@ impl Scope<'_> {
                     )? {
                         settings.step_ns = step as u32;
                     }
-                    if let Some(integration) =
-                        simulation.choice("integration", &Integration::ALL, Integration::key)?
-                    {
+                    if let Some(integration) = simulation.choice("integration")? {
                         settings.integration = integration;
                     }
                     simulation.finish()?;

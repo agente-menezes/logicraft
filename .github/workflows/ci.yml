@@ -31,8 +31,8 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ matrix.os }}-cargo-${{ hashFiles('Cargo.lock') }}
-      - run: cargo test --locked
+      - run: cargo test --workspace --locked
       # The audio backend exists only on macOS, so other targets report
       # unused fields in src/audio.rs.
       - if: runner.os == 'macOS'
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings

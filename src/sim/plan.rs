@@ -161,7 +161,7 @@ impl Plan {
                 {
                     return None;
                 }
-                let pins = &connections.pins[index];
+                let pins = &connections.topology.pins[index];
                 let inputs = pins.inputs();
                 let outputs = pins.outputs();
                 let [output] = *outputs else {

@@ -6,6 +6,10 @@ description = "Desktop schematic editor and simulator for digital and analog cir
 # The source package bundles GPL-covered CircuitJS1 material.
 license = "MIT AND GPL-2.0-or-later"
 
+[workspace]
+members = ["crates/logicraft-circuit"]
+resolver = "3"
+
 [features]
 # Exposes every module to the integration tests and the benchmark.
 internals = []
@@ -19,6 +23,7 @@ name = "release_application"
 harness = false
 
 [dependencies]
+logicraft-circuit = { path = "crates/logicraft-circuit" }
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "links", "wgpu", "x11", "wayland"] }
 emu198x-mos-6502 = "0.6.0"
 image = { version = "0.25", default-features = false, features = ["png"] }

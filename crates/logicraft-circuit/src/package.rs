@@ -1,4 +1,4 @@
-use crate::circuit::{GRID, Point, Symbol};
+use crate::{GRID, Point, Symbol};
 use std::collections::HashSet;
 
 pub const MAX_PACKAGE_PINS: u16 = 2048;

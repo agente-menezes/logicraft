@@ -5,6 +5,8 @@
 //! positions follow Logisim-evolution's sources: a native component is placed
 //! so one pin lands on the original location, and each other connected pin
 //! gets a wire, or a pair of tunnels where a wire would touch another net.
+#[cfg(test)]
+use crate::format::CircuitDocument as _;
 use super::Report;
 use crate::circuit::{Circuit, GRID, Kind, Node, Point, SymbolLayout, Wire, number};
 use crate::displays::BusSide;
@@ -1506,6 +1508,7 @@ mod tests {
 mod corpus {
     #[test]
     fn external_projects_import_without_failing() {
+        use crate::format::CircuitDocument as _;
         let Some(folder) = std::env::var_os("LOGISIM_EXAMPLES") else {
             return;
         };

@@ -248,6 +248,24 @@ fn negative_zero_and_extreme_analog_values_round_trip() {
 }
 
 #[test]
+fn persisted_choices_are_case_sensitive_and_list_the_native_spellings() {
+    let valid = r#"{
+        "format": "logicraft", "version": 2, "domain": "digital",
+        "components": [{ "kind": "shift", "at": [0, 0], "shiftMode": "arithmetic" }],
+        "wires": []
+    }"#;
+    let circuit = Circuit::from_json(valid).unwrap();
+    assert_eq!(circuit.nodes[0].shift_mode, ShiftMode::Arithmetic);
+    assert!(circuit.to_json().contains(r#""shiftMode": "arithmetic""#));
+
+    let invalid = valid.replace("arithmetic", "Arithmetic");
+    assert_eq!(
+        Circuit::from_json(&invalid).unwrap_err(),
+        "“shiftMode” on component 1 (shift) must be one of logical, arithmetic, rotate."
+    );
+}
+
+#[test]
 fn symbol_and_simulation_settings_round_trip() {
     let mut circuit = Circuit {
         symbol: Symbol {
@@ -269,7 +287,11 @@ fn symbol_and_simulation_settings_round_trip() {
     assert_eq!(reread(&circuit), circuit);
 
     let mut analog = Circuit::analog_circuit();
-    for integration in Integration::ALL {
+    for integration in [
+        Integration::Trapezoidal,
+        Integration::BackwardEuler,
+        Integration::ExactRcRl,
+    ] {
         analog.analog = Some(AnalogSettings {
             step_ns: 400,
             integration,

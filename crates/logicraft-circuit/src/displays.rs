@@ -42,15 +42,6 @@ mod tests {
 impl BusSide {
     pub const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Top, Self::Bottom];
 
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Left => "left",
-            Self::Right => "right",
-            Self::Top => "top",
-            Self::Bottom => "bottom",
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Left => "Left",

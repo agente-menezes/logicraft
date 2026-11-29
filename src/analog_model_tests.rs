@@ -1,3 +1,4 @@
+use crate::format::CircuitDocument as _;
 use super::NonlinearReduction::{DeferredNewton, Diode};
 use super::{Integration, Part, Solver, exact::StoragePlan};
 use crate::circuit::{Circuit, Kind, Node, Point};

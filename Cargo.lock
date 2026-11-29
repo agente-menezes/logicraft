@@ -1337,11 +1337,19 @@ dependencies = [
  "emu198x-mos-6502",
  "image",
  "logic-workbench",
+ "logicraft-circuit",
  "rfd",
  "roxmltree",
  "serde_json",
  "tempfile",
  "winit",
+]
+
+[[package]]
+name = "logicraft-circuit"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

@@ -65,52 +65,94 @@ pub(crate) fn all_kinds() -> impl Iterator<Item = Kind> {
 // Names of enumerated values
 // ---------------------------------------------------------------------------
 
-fn number_format_id(format: NumberFormat) -> &'static str {
-    match format {
-        NumberFormat::Automatic => "automatic",
-        NumberFormat::Decimal => "decimal",
-        NumberFormat::Binary => "binary",
-        NumberFormat::Hexadecimal => "hexadecimal",
-        NumberFormat::Octal => "octal",
-    }
+// The IDs belong to the wire format. Each table drives both directions
+// and the order in which accepted spellings appear in an error message.
+pub(crate) trait NativeChoice: Sized {
+    const IDS: &'static [&'static str];
+
+    fn native_id(self) -> &'static str;
+    fn from_native_id(id: &str) -> Option<Self>;
 }
 
-fn shift_mode_id(mode: ShiftMode) -> &'static str {
-    match mode {
-        ShiftMode::Logical => "logical",
-        ShiftMode::Arithmetic => "arithmetic",
-        ShiftMode::Rotate => "rotate",
-    }
+macro_rules! native_choices {
+    ($($choice:ty { $($variant:ident => $id:literal),+ $(,)? })+) => {
+        $(
+            impl NativeChoice for $choice {
+                const IDS: &'static [&'static str] = &[$($id),+];
+
+                fn native_id(self) -> &'static str {
+                    match self {
+                        $(Self::$variant => $id,)+
+                    }
+                }
+
+                fn from_native_id(id: &str) -> Option<Self> {
+                    match id {
+                        $($id => Some(Self::$variant),)+
+                        _ => None,
+                    }
+                }
+            }
+        )+
+    };
 }
 
-fn matrix_protocol_id(protocol: MatrixProtocol) -> &'static str {
-    match protocol {
-        MatrixProtocol::Parallel => "parallel",
-        MatrixProtocol::Serial => "serial",
-        MatrixProtocol::Ili9341 => "ili9341",
+native_choices! {
+    NumberFormat {
+        Automatic => "automatic",
+        Decimal => "decimal",
+        Binary => "binary",
+        Hexadecimal => "hexadecimal",
+        Octal => "octal",
     }
-}
-
-fn keyboard_mode_id(mode: KeyboardMode) -> &'static str {
-    match mode {
-        KeyboardMode::Uart => "uart",
-        KeyboardMode::Ps2 => "ps2",
-        KeyboardMode::Matrix => "matrix",
+    ShiftMode {
+        Logical => "logical",
+        Arithmetic => "arithmetic",
+        Rotate => "rotate",
     }
-}
-
-fn button_mode_id(mode: ButtonMode) -> &'static str {
-    match mode {
-        ButtonMode::Hold => "hold",
-        ButtonMode::Toggle => "toggle",
-        ButtonMode::Clocked => "clocked",
+    MatrixProtocol {
+        Parallel => "parallel",
+        Serial => "serial",
+        Ili9341 => "ili9341",
     }
-}
-
-fn keypad_mode_id(mode: KeypadMode) -> &'static str {
-    match mode {
-        KeypadMode::Bus => "bus",
-        KeypadMode::Tone => "tone",
+    KeyboardMode {
+        Uart => "uart",
+        Ps2 => "ps2",
+        Matrix => "matrix",
+    }
+    ButtonMode {
+        Hold => "hold",
+        Toggle => "toggle",
+        Clocked => "clocked",
+    }
+    KeypadMode {
+        Bus => "bus",
+        Tone => "tone",
+    }
+    PinLayout {
+        Default => "default",
+        Split => "split",
+        AllLeft => "left",
+        AllRight => "right",
+    }
+    CaptionSide {
+        Automatic => "automatic",
+        Above => "above",
+        Below => "below",
+        Left => "left",
+        Right => "right",
+        Hidden => "hidden",
+    }
+    BusSide {
+        Left => "left",
+        Right => "right",
+        Top => "top",
+        Bottom => "bottom",
+    }
+    Integration {
+        Trapezoidal => "trapezoidal",
+        BackwardEuler => "backwardEuler",
+        ExactRcRl => "exactRcRl",
     }
 }
 
@@ -147,27 +189,35 @@ impl Source {
     }
 }
 
-impl Circuit {
+pub trait CircuitDocument: Sized {
+    fn to_json(&self) -> String;
+    fn from_json(text: &str) -> Result<Self, String>;
+    #[cfg(any(test, feature = "internals"))]
+    fn load(path: &Path) -> Result<Self, String>;
+    fn save(&self, path: &Path) -> Result<(), String>;
+}
+
+impl CircuitDocument for Circuit {
     /// The native document for this circuit. External subcircuit references
     /// keep the text they were loaded with.
-    pub fn to_json(&self) -> String {
+    fn to_json(&self) -> String {
         write_document(self, paths::Destination::Memory)
     }
 
     /// Reads a native document. References to other files stay unresolved.
-    pub fn from_json(text: &str) -> Result<Self, String> {
+    fn from_json(text: &str) -> Result<Self, String> {
         let references = References::root(None, REFERENCE_LIMIT);
         read_document(text, None, &mut Files::default(), &references)
     }
 
     /// Opens a native `.logicraft` file and the files it references.
     #[cfg(any(test, feature = "internals"))]
-    pub fn load(path: &Path) -> Result<Self, String> {
+    fn load(path: &Path) -> Result<Self, String> {
         Source::open(path)?.native()
     }
 
     /// Saves the native document, replacing `path` atomically.
-    pub fn save(&self, path: &Path) -> Result<(), String> {
+    fn save(&self, path: &Path) -> Result<(), String> {
         let first_reference = self
             .nodes
             .iter()

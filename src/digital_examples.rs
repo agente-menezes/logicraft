@@ -657,6 +657,7 @@ mod tests {
 
 #[cfg(test)]
 mod cpu_tests {
+    use crate::format::CircuitDocument as _;
     use super::*;
     use crate::{
         circuit::{Kind, Signal},

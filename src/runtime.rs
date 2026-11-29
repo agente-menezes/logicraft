@@ -1203,6 +1203,7 @@ fn timing_channels(
 
 #[cfg(test)]
 mod tests {
+use crate::format::CircuitDocument as _;
     use super::*;
     use crate::examples::Example;
 

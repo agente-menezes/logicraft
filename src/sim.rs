@@ -1,7 +1,9 @@
-use crate::circuit::connections::NetPoints;
+use crate::circuit::topology::{
+    Connectivity, ExpandedCircuit, ExpandedNode, ROOT_SCOPE, ScopedNode,
+};
 use crate::circuit::{
-    ButtonMode, Circuit, Kind, MAX_DELAY_CYCLES, Node, OSCILLATION_LIMIT, Point, ShiftMode, Signal,
-    mask, ram,
+    ButtonMode, Circuit, Kind, MAX_BUS_WIDTH, MAX_DELAY_CYCLES, Node, OSCILLATION_LIMIT, Point,
+    ShiftMode, Signal, mask, ram,
 };
 use crate::keypad::{KEY_BITS, KeypadMode};
 use crate::matrix::{MatrixEffect, MatrixProtocol, MatrixState};
@@ -28,9 +30,6 @@ mod plan;
 use dirty::DirtyScheduler;
 use mos6502::Cpu;
 
-type NetPoint = (usize, Point);
-type ScopedNode = (usize, usize);
-
 #[derive(Clone, Copy)]
 pub(crate) enum SignalTarget {
     Source(usize),
@@ -41,94 +40,6 @@ pub struct SpeakerTap {
     pub net: usize,
     pub gain: f32,
     pub buffer_ms: u16,
-}
-
-struct RuntimeNode {
-    node: Node,
-    scope: usize,
-    index: usize,
-    driven_in_parent: bool,
-}
-
-impl RuntimeNode {
-    fn scoped_index(&self) -> ScopedNode {
-        (self.scope, self.index)
-    }
-}
-
-#[derive(Default)]
-struct ExpandedCircuit {
-    nodes: Vec<RuntimeNode>,
-    links: Vec<(NetPoint, NetPoint)>,
-    next_scope: usize,
-    scopes: HashMap<Vec<usize>, usize>,
-    scope_starts: Vec<usize>,
-    truncated: bool,
-}
-
-impl ExpandedCircuit {
-    fn append(
-        &mut self,
-        circuit: &Circuit,
-        scope: usize,
-        path: &[usize],
-        ports: &[crate::subcircuit::Port],
-    ) {
-        if scope != 0 {
-            self.scopes.insert(path.to_vec(), scope);
-            // Non-root scope IDs follow the expansion order.
-            self.scope_starts.push(self.nodes.len());
-        }
-        self.nodes
-            .extend(circuit.nodes.iter().enumerate().map(|(i, node)| {
-                RuntimeNode {
-                    node: node.clone(),
-                    scope,
-                    index: i,
-                    driven_in_parent: ports.iter().any(|port| !port.output && port.node == i),
-                }
-            }));
-        self.links.extend(
-            circuit
-                .wires
-                .iter()
-                .map(|wire| ((scope, wire.0), (scope, wire.1))),
-        );
-        let mut tunnels = HashMap::new();
-        for (index, node) in circuit.nodes.iter().enumerate() {
-            if node.kind == Kind::Fuse && node.initial == 0 {
-                self.links.push((
-                    (scope, node.pos),
-                    (scope, node.transform(Point(crate::circuit::GRID, 0))),
-                ));
-            }
-            if node.kind == Kind::Tunnel {
-                let name = node.label.trim();
-                if !name.is_empty()
-                    && let Some(previous) = tunnels.insert(name, node.pos)
-                {
-                    self.links.push(((scope, previous), (scope, node.pos)));
-                }
-            }
-            if !node.module_usable() {
-                continue;
-            }
-            let module = node.module.as_ref().unwrap();
-            if self.nodes.len().saturating_add(module.circuit.nodes.len()) > 100_000 {
-                self.truncated = true;
-                continue;
-            }
-            self.next_scope += 1;
-            let child_scope = self.next_scope;
-            for (port, (_, outer)) in module.ports.iter().zip(node.positioned_pins()) {
-                let inner = module.circuit.nodes[port.node].pos;
-                self.links.push(((scope, outer), (child_scope, inner)));
-            }
-            let mut child_path = path.to_vec();
-            child_path.push(index);
-            self.append(&module.circuit, child_scope, &child_path, &module.ports);
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -170,29 +81,9 @@ impl NetBias {
     }
 }
 
-struct NodePins {
-    nets: Vec<usize>,
-    input_count: usize,
-    primary_net: Option<usize>,
-}
-
-impl NodePins {
-    #[inline(always)]
-    fn inputs(&self) -> &[usize] {
-        &self.nets[..self.input_count]
-    }
-
-    #[inline(always)]
-    fn outputs(&self) -> &[usize] {
-        &self.nets[self.input_count..]
-    }
-}
-
 #[derive(Default)]
 struct Connections {
-    points: HashMap<NetPoint, usize>,
-    pins: Vec<NodePins>,
-    width_masks: Vec<u64>,
+    topology: Connectivity,
     biases: Vec<(usize, NetBias)>,
 }
 
@@ -204,65 +95,9 @@ impl Connections {
     }
 
     fn new(circuit: &ExpandedCircuit) -> Self {
-        let mut points = NetPoints::new(0);
-        let wires: Vec<_> = circuit
-            .links
-            .iter()
-            .map(|&(a, b)| (points.intern(a), points.intern(b)))
-            .collect();
-        let raw_pins: Vec<_> = circuit
-            .nodes
-            .iter()
-            .map(|entry| {
-                let pins = entry.node.simulation_pins();
-                let primary = pins
-                    .iter()
-                    .position(|pin| pin.output)
-                    .or_else(|| (!pins.is_empty()).then_some(0));
-                let externally_driven =
-                    entry.driven_in_parent || entry.node.kind == Kind::Subcircuit;
-                let input_count = if externally_driven {
-                    pins.len()
-                } else {
-                    pins.iter().take_while(|pin| !pin.output).count()
-                };
-                let points: Vec<_> = pins
-                    .into_iter()
-                    .map(|pin| {
-                        let point = entry.node.transform(pin.offset);
-                        (points.intern((entry.scope, point)), pin.bits)
-                    })
-                    .collect();
-                (points, input_count, primary)
-            })
-            .collect();
-        let (indices, mut groups) = points.finish();
-        for (a, b) in wires {
-            groups.join_into(a, b);
-        }
-        let mut width_masks = vec![0_u64; groups.len()];
-        let pins: Vec<_> = raw_pins
-            .into_iter()
-            .map(|(points, input_count, primary)| {
-                let nets: Vec<_> = points
-                    .into_iter()
-                    .map(|(index, bits)| {
-                        let net = groups.root(index);
-                        if let Some(bits) = bits {
-                            width_masks[net] |= 1 << (bits - 1);
-                        }
-                        net
-                    })
-                    .collect();
-                NodePins {
-                    primary_net: primary.map(|index| nets[index]),
-                    input_count,
-                    nets,
-                }
-            })
-            .collect();
+        let topology = Connectivity::new(circuit);
         let mut biases = BTreeMap::new();
-        for (net, widths) in width_masks.iter().enumerate() {
+        for (net, widths) in topology.width_masks.iter().enumerate() {
             if widths.count_ones() > 1 {
                 biases.insert(
                     net,
@@ -273,7 +108,7 @@ impl Connections {
                 );
             }
         }
-        for (entry, pins) in circuit.nodes.iter().zip(&pins) {
+        for (entry, pins) in circuit.nodes.iter().zip(&topology.pins) {
             if entry.node.kind.pull() {
                 let value = if entry.node.kind == Kind::PullUp {
                     mask(entry.node.bits)
@@ -285,57 +120,8 @@ impl Connections {
             }
         }
         let biases = biases.into_iter().collect();
-        let points = indices
-            .into_iter()
-            .map(|(point, n)| (point, groups.root(n)))
-            .collect();
-        Self {
-            points,
-            pins,
-            width_masks,
-            biases,
-        }
+        Self { topology, biases }
     }
-}
-
-pub(crate) fn bidirectional_ports(circuit: &Circuit) -> HashSet<usize> {
-    let mut bidirectional = HashSet::new();
-    let mut floating_inputs = Vec::new();
-    for (index, node) in circuit.nodes.iter().enumerate() {
-        if node.kind != Kind::Input {
-            continue;
-        }
-        match node.bidirectional {
-            Some(true) => {
-                bidirectional.insert(index);
-            }
-            None if node.high_z && node.three_state => floating_inputs.push(index),
-            _ => {}
-        }
-    }
-    if floating_inputs.is_empty() {
-        return bidirectional;
-    }
-    // Digital libraries encode shared bus pins as inputs that start disconnected.
-    // Count actual internal drivers, including ones reached through tunnels or nested modules.
-    let mut expanded = ExpandedCircuit::default();
-    expanded.append(circuit, 0, &[], &[]);
-    let connections = Connections::new(&expanded);
-    let mut driven = vec![false; connections.width_masks.len()];
-    for (index, entry) in expanded.nodes.iter().enumerate() {
-        if !matches!(entry.node.kind, Kind::Input | Kind::Clock) && !entry.node.kind.pull() {
-            for &net in connections.pins[index].outputs() {
-                driven[net] = true;
-            }
-        }
-    }
-    bidirectional.extend(floating_inputs.into_iter().filter(|&index| {
-        connections
-            .points
-            .get(&(0, circuit.nodes[index].pos))
-            .is_some_and(|&net| driven[net])
-    }));
-    bidirectional
 }
 
 #[derive(Clone, Default)]
@@ -366,14 +152,14 @@ impl NetReading<'_> {
     }
 
     pub(crate) fn width(&self) -> Option<u8> {
-        let widths = self.view.connections.width_masks[self.index];
+        let widths = self.view.connections.topology.width_masks[self.index];
         widths
             .is_power_of_two()
             .then(|| (widths.trailing_zeros() + 1) as u8)
     }
 
     pub(crate) fn widths(&self) -> impl Iterator<Item = u8> {
-        let mut widths = self.view.connections.width_masks[self.index];
+        let mut widths = self.view.connections.topology.width_masks[self.index];
         std::iter::from_fn(move || {
             if widths == 0 {
                 return None;
@@ -406,7 +192,7 @@ struct MatrixFrame {
 
 pub struct Simulator {
     view: SignalView,
-    nodes: Vec<RuntimeNode>,
+    nodes: Vec<ExpandedNode>,
     scope_starts: Vec<usize>,
     outputs: Vec<Vec<Signal>>,
     memory: Vec<Signal>,
@@ -492,7 +278,7 @@ impl BusLanes {
 }
 
 fn signed(value: u64, width: u8) -> i64 {
-    let shift = 64 - width;
+    let shift = MAX_BUS_WIDTH - width;
     ((value << shift) as i64) >> shift
 }
 
@@ -519,7 +305,7 @@ fn shift_word(node: &Node, data: u64, amount: u64) -> u64 {
     if amount >= 0 {
         data.checked_shl(distance).unwrap_or(0)
     } else if node.shift_mode == ShiftMode::Arithmetic {
-        (signed(data, node.bits) >> distance.min(63)) as u64
+        (signed(data, node.bits) >> distance.min(u32::from(MAX_BUS_WIDTH - 1))) as u64
     } else {
         data.checked_shr(distance).unwrap_or(0)
     }
@@ -595,11 +381,11 @@ impl Simulator {
     }
 
     fn unsettled(circuit: &Circuit, kernel: Kernel) -> Self {
-        let mut expanded = ExpandedCircuit::default();
-        expanded.append(circuit, 0, &[], &[]);
+        let expanded = ExpandedCircuit::new(circuit);
         let connections = Connections::new(&expanded);
         let size = expanded.nodes.len();
         let outputs = connections
+            .topology
             .pins
             .iter()
             .map(|pins| vec![Signal::Z; pins.outputs().len()])
@@ -641,7 +427,7 @@ impl Simulator {
             next_nets: Vec::new(),
             scheduler: Scheduler::FullScan,
             view: SignalView {
-                nets: vec![Signal::Z; connections.width_masks.len()],
+                nets: vec![Signal::Z; connections.topology.width_masks.len()],
                 connections: Arc::new(connections),
                 scopes: Arc::new(expanded.scopes),
                 sources,
@@ -714,7 +500,7 @@ impl Simulator {
         sim.view.mounted_sd_images = Arc::clone(&self.view.mounted_sd_images);
         let old_scope_starts = self.previous_scope_starts(&sim, before, after, positions);
         for (new_index, entry) in sim.nodes.iter().enumerate() {
-            let old_index = if entry.scope == 0 {
+            let old_index = if entry.scope == ROOT_SCOPE {
                 positions.before_index(entry.index)
             } else {
                 old_scope_starts[entry.scope - 1].map(|start| start + entry.index)
@@ -866,7 +652,7 @@ impl Simulator {
 
     fn runtime_index(&self, key: ScopedNode) -> Option<usize> {
         let (scope, node) = key;
-        let start = if scope == 0 {
+        let start = if scope == ROOT_SCOPE {
             0
         } else {
             *self.scope_starts.get(scope - 1)?
@@ -1014,7 +800,7 @@ impl Simulator {
     }
 
     pub fn peripheral_input(&self, index: usize, pin: usize) -> Signal {
-        self.view.nets[self.view.connections.pins[index].nets[pin]]
+        self.view.nets[self.view.connections.topology.pins[index].nets[pin]]
     }
 
     pub fn speaker_taps(&self) -> Vec<SpeakerTap> {
@@ -1024,7 +810,7 @@ impl Simulator {
             .filter_map(|(index, entry)| {
                 let node = &entry.node;
                 if node.kind == Kind::Speaker && node.volume > 0 {
-                    self.view.connections.pins[index]
+                    self.view.connections.topology.pins[index]
                         .primary_net
                         .map(|net| SpeakerTap {
                             net,
@@ -1048,7 +834,12 @@ impl Simulator {
             return None;
         }
         let mut clock = None;
-        for (index, (entry, pins)) in self.nodes.iter().zip(&connections.pins).enumerate() {
+        for (index, (entry, pins)) in self
+            .nodes
+            .iter()
+            .zip(&connections.topology.pins)
+            .enumerate()
+        {
             if !pins.nets.contains(&net) {
                 continue;
             }
@@ -1057,7 +848,7 @@ impl Simulator {
                 Kind::Speaker => {}
                 Kind::Clock
                     if clock.is_none()
-                        && entry.scope == 0
+                        && entry.scope == ROOT_SCOPE
                         && node.realtime
                         && !node.clock_unpaced()
                         && node.bits == 1
@@ -1118,7 +909,7 @@ impl Simulator {
         for &(net, bias) in &self.view.connections.biases {
             self.next_nets[net] = bias.seed();
         }
-        for (index, pins) in self.view.connections.pins.iter().enumerate() {
+        for (index, pins) in self.view.connections.topology.pins.iter().enumerate() {
             let output_nets = pins.outputs();
             for (&net, &signal) in output_nets.iter().zip(&self.outputs[index]) {
                 drive(&mut self.next_nets[net], signal);
@@ -1129,7 +920,7 @@ impl Simulator {
         }
     }
 
-    fn evaluation(&mut self) -> (Evaluator<'_>, &[RuntimeNode], &mut [Vec<Signal>]) {
+    fn evaluation(&mut self) -> (Evaluator<'_>, &[ExpandedNode], &mut [Vec<Signal>]) {
         (
             Evaluator {
                 view: &mut self.view,
@@ -1153,10 +944,10 @@ impl Simulator {
 
 impl Evaluator<'_> {
     #[inline(always)]
-    fn evaluate(&mut self, index: usize, entry: &RuntimeNode, outputs: &mut [Signal]) {
+    fn evaluate(&mut self, index: usize, entry: &ExpandedNode, outputs: &mut [Signal]) {
         let node = &entry.node;
         if node.kind == Kind::MatrixDisplay {
-            let pins = &self.view.connections.pins[index].nets;
+            let pins = &self.view.connections.topology.pins[index].nets;
             let read = |pin: usize| match self.view.nets[pins[pin]] {
                 Signal::Bits(value, _) => Some(value),
                 _ => None,
@@ -1190,7 +981,7 @@ impl Evaluator<'_> {
             return;
         }
         if node.kind == Kind::ParallelTerminal {
-            let pins = &self.view.connections.pins[index].nets;
+            let pins = &self.view.connections.topology.pins[index].nets;
             let read = |pin: usize| match self.view.nets[pins[pin]] {
                 Signal::Bits(value, _) => Some(value),
                 _ => None,
@@ -1223,7 +1014,7 @@ impl Evaluator<'_> {
             outputs.fill(Signal::Unknown);
             return;
         }
-        let values = self.view.connections.pins[index].inputs();
+        let values = self.view.connections.topology.pins[index].inputs();
         let read = |i: usize| self.view.nets[values[i]];
         let known = |i| match read(i) {
             Signal::Bits(value, _) => Some(value),
@@ -2005,7 +1796,7 @@ impl Evaluator<'_> {
     fn sd_card_output(
         &mut self,
         index: usize,
-        entry: &RuntimeNode,
+        entry: &ExpandedNode,
         clock: Option<u64>,
         mosi: Option<u64>,
         select: Option<u64>,
@@ -2040,7 +1831,7 @@ impl SignalView {
     }
 
     pub fn sd_card_error(&self, scope: usize, index: usize) -> Option<&str> {
-        let index = if scope == 0 {
+        let index = if scope == ROOT_SCOPE {
             self.root_index(index)?
         } else {
             index
@@ -2049,7 +1840,7 @@ impl SignalView {
     }
 
     pub fn terminal(&self, scope: usize, index: usize) -> Option<&TerminalView> {
-        let index = if scope == 0 {
+        let index = if scope == ROOT_SCOPE {
             self.root_index(index)?
         } else {
             index
@@ -2057,7 +1848,7 @@ impl SignalView {
         self.terminals.get(&(scope, index))
     }
     pub fn matrix_pixels(&self, scope: usize, index: usize) -> Option<&Arc<Vec<u32>>> {
-        let index = if scope == 0 {
+        let index = if scope == ROOT_SCOPE {
             self.root_index(index)?
         } else {
             index
@@ -2080,7 +1871,7 @@ impl SignalView {
     }
 
     pub fn register_words(&self, scope: usize, node: usize) -> Option<&RegisterWords> {
-        let node = if scope == 0 {
+        let node = if scope == ROOT_SCOPE {
             self.root_index(node)?
         } else {
             node
@@ -2107,7 +1898,7 @@ impl SignalView {
     }
 
     pub fn at(&self, point: Point) -> Signal {
-        self.scoped_at(0, point)
+        self.scoped_at(ROOT_SCOPE, point)
     }
 
     pub fn scoped_at(&self, scope: usize, point: Point) -> Signal {
@@ -2116,7 +1907,7 @@ impl SignalView {
     }
 
     pub fn width_at(&self, point: Point) -> Option<u8> {
-        self.scoped_width(0, point)
+        self.scoped_width(ROOT_SCOPE, point)
     }
 
     pub fn scoped_width(&self, scope: usize, point: Point) -> Option<u8> {
@@ -2124,7 +1915,11 @@ impl SignalView {
     }
 
     pub fn scoped_net(&self, scope: usize, point: Point) -> Option<usize> {
-        self.connections.points.get(&(scope, point)).copied()
+        self.connections
+            .topology
+            .points
+            .get(&(scope, point))
+            .copied()
     }
 
     pub(crate) fn read_net(&self, scope: usize, point: Point) -> Option<NetReading<'_>> {
@@ -2137,8 +1932,8 @@ impl SignalView {
     pub fn visible_conflict_points(&self) -> Vec<Point> {
         let position = |point: Point| (point.1, point.0);
         let mut locations = HashMap::new();
-        for (&(scope, point), &net) in &self.connections.points {
-            if scope == 0 && self.nets[net] == Signal::Conflict {
+        for (&(scope, point), &net) in &self.connections.topology.points {
+            if scope == ROOT_SCOPE && self.nets[net] == Signal::Conflict {
                 locations
                     .entry(net)
                     .and_modify(|first| {
@@ -2155,7 +1950,7 @@ impl SignalView {
     }
 
     pub fn issue_at(&self, point: Point) -> Option<&'static str> {
-        self.scoped_issue(0, point)
+        self.scoped_issue(ROOT_SCOPE, point)
     }
 
     pub fn scoped_issue(&self, scope: usize, point: Point) -> Option<&'static str> {
@@ -2171,7 +1966,12 @@ impl SignalView {
         if node.kind.live_source() && node.bidirectional != Some(true) {
             Some(SignalTarget::Source(index))
         } else {
-            self.connections.pins.get(index)?.primary_net.map(SignalTarget::Net)
+            self.connections
+                .topology
+                .pins
+                .get(index)?
+                .primary_net
+                .map(SignalTarget::Net)
         }
     }
 
