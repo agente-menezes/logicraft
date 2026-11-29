@@ -1,6 +1,7 @@
 use super::*;
 use crate::analog::semiconductor::preview::{Curve, Plot, Reference};
 use crate::analog::semiconductor::{Effect, Family, Parameter, Settings};
+use crate::ui::Property;
 use model_inspector::{PlotFrame, field, tick_label};
 
 pub(super) fn base_fields(ui: &mut Ui, settings: &mut Settings) {
@@ -12,10 +13,11 @@ pub(super) fn base_fields(ui: &mut Ui, settings: &mut Settings) {
             ["N-channel", "P-channel"]
         };
         let mut negative = settings.negative();
-        model_inspector::selector_row(ui, "Polarity", labels[usize::from(negative)], |ui| {
-            ui.selectable_value(&mut negative, false, labels[0]);
-            ui.selectable_value(&mut negative, true, labels[1]);
-        });
+        Property::inspector("Polarity").choice(
+            ui,
+            &mut negative,
+            [(false, labels[0]), (true, labels[1])],
+        );
         settings.set_negative(negative);
     }
     parameter_group(ui, settings, family.base_parameters());
@@ -83,7 +85,7 @@ pub(super) fn characteristics(ui: &mut Ui, settings: Settings) {
             .data(|data| data.get_temp::<usize>(selection))
             .filter(|&index| index < plots.len())
             .unwrap_or(0);
-        model_inspector::selector(ui, selection, plots[index].label(), |ui| {
+        crate::ui::menu_field(ui, selection, plots[index].label(), |ui| {
             for (candidate, plot) in plots.iter().enumerate() {
                 ui.selectable_value(&mut index, candidate, plot.label());
             }
@@ -108,10 +110,8 @@ pub(super) fn characteristics(ui: &mut Ui, settings: Settings) {
             }
             if settings.enabled(Effect::Temperature) {
                 let mut override_temperature = temperature.is_some();
-                ui.checkbox(
-                    &mut override_temperature,
-                    RichText::new("Set preview temperature").size(12.5),
-                );
+                Property::inspector("Set preview temperature")
+                    .toggle(ui, &mut override_temperature);
                 if override_temperature {
                     let parameter = Parameter::JunctionTemperature;
                     let value = temperature.get_or_insert_with(|| settings.value(parameter));
@@ -152,13 +152,7 @@ pub(super) fn characteristics(ui: &mut Ui, settings: Settings) {
             let mut visible = ui
                 .data(|data| data.get_temp::<bool>(reference_id))
                 .unwrap_or(false);
-            if ui
-                .checkbox(
-                    &mut visible,
-                    RichText::new("Datasheet reference").size(12.5),
-                )
-                .changed()
-            {
+            if Property::inspector("Datasheet reference").toggle(ui, &mut visible) {
                 ui.data_mut(|data| data.insert_temp(reference_id, visible));
             }
             visible

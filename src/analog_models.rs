@@ -277,7 +277,7 @@ impl Branch {
                 | Part::Schmitt
                 | Part::InvertingSchmitt
                 | Part::DelayBuffer
-        )
+        ) || self.kind.is_gate()
     }
 
     pub(super) fn changing_model(&self) -> bool {
@@ -432,6 +432,44 @@ impl Branch {
             Part::Relay => {
                 let [_, pull_in, drop_out, delay, _] = self.extra;
                 let current = self.last_current.abs();
+                if self.mode != 0 {
+                    // The timed and latching relays move their contacts
+                    // towards a target and take the switching time only in
+                    // the delayed direction.
+                    let energised = if self.closed {
+                        current >= drop_out
+                    } else {
+                        current > pull_in
+                    };
+                    if self.mode == 3 && energised && !self.closed {
+                        self.state[1] = 1.0 - self.state[1];
+                    }
+                    self.closed = energised;
+                    let target = if self.mode == 3 {
+                        self.state[1] != 0.0
+                    } else {
+                        energised
+                    };
+                    let time = match (self.mode, target) {
+                        (1, false) | (2, true) => 0.0,
+                        _ => delay * 1e-3,
+                    };
+                    let goal = f64::from(target);
+                    let travel = &mut self.state[0];
+                    if *travel != goal {
+                        *travel = if time > 0.0 {
+                            (*travel + (goal - 0.5).signum() * dt / time).clamp(0.0, 1.0)
+                        } else {
+                            goal
+                        };
+                    }
+                    self.position = Some(if *travel == 0.0 || *travel == 1.0 {
+                        *travel as u64
+                    } else {
+                        2
+                    });
+                    return;
+                }
                 let travel = &mut self.state[0];
                 if delay == 0.0 {
                     *travel = (2.3 * (current / pull_in.max(1e-15)).powi(2) - 1.3).clamp(0.0, 1.0);
@@ -709,6 +747,7 @@ impl Branch {
                 );
                 solution[self.source.unwrap()]
             }
+            part if part.is_gate() => solution[self.source.unwrap()],
             Part::AnalogSwitchSpdt => {
                 let conductances = sampled_region.map_or_else(
                     || self.spdt_conductances(solution),
@@ -968,6 +1007,38 @@ impl Branch {
         } else {
             self.extra[0].recip()
         }
+    }
+
+    /// The output voltage a gate holds during the current step.
+    pub(super) fn gate_voltage(&self) -> f64 {
+        self.state[3]
+    }
+
+    /// Sets the next step's output voltage directly.
+    pub(super) fn hold_gate_voltage(&mut self, voltage: f64) {
+        self.state[3] = voltage;
+    }
+
+    /// Sets the next step's output from the level the gate's inputs select.
+    /// `extra` holds the family profile: high, low, delay, slew.
+    pub(super) fn drive_gate(&mut self, level: bool, dt: f64) {
+        let [high, low, delay, slew, _] = self.extra;
+        let state = DelayState {
+            level: self.state[0] != 0.0,
+            input: self.state[1] != 0.0,
+            elapsed: self.state[2],
+        }
+        // Holding the output for one step already delays it by `dt`.
+        .next(level, dt, (delay - dt).max(0.0));
+        let target = if state.level { high } else { low };
+        let step = slew * dt;
+        let voltage = target.clamp(self.state[3] - step, self.state[3] + step);
+        self.state = [
+            f64::from(state.level),
+            f64::from(state.input),
+            state.elapsed,
+            voltage,
+        ];
     }
 
     fn schmitt_high(&self, solution: &[f64]) -> bool {

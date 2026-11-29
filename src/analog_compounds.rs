@@ -15,10 +15,53 @@ pub(super) struct Primitive {
 pub(super) struct Compound {
     pub current_pin: usize,
     pub position: Option<u64>,
+    /// Child whose live position the part reports.
+    pub position_child: Option<usize>,
     children: Vec<(usize, Pins)>,
 }
 
+/// Pin ids of a part whose expansion numbers its pins from one.
+const SEQUENTIAL: [usize; PORTS] = {
+    let mut ids = [0; PORTS];
+    let mut index = 0;
+    while index < PORTS {
+        ids[index] = index + 1;
+        index += 1;
+    }
+    ids
+};
+
+/// Resistance limits of a unijunction transistor's lower bar in ohms. The
+/// upper one is its conductance of 0.28 mS with no emitter current.
+pub(super) const UJT_LOW: f64 = 0.1;
+pub(super) const UJT_HIGH: f64 = 1.0 / 0.00028;
+/// Gain from a timing resistor's current to the capacitor current.
+const VCO_MIRROR: f64 = 1.0;
+
+/// First net id an expansion with sequential pins can use internally.
+const INTERNAL: usize = PORTS + 1;
+
+/// The pin that reports a packaged part's current, when this node expands
+/// into children.
+fn current_pin(kind: Part, analog: Parameters) -> Option<usize> {
+    match kind {
+        // A single-pole relay is one primitive.
+        Part::Relay => (analog.relay_poles() > 1).then_some(0),
+        // A MOSFET with a body pin adds the two body junctions.
+        Part::Nmos | Part::Pmos => (analog.structure(kind, 0) != 0).then_some(1),
+        _ => analog
+            .logic_outputs(kind)
+            .map(|outputs| outputs.start)
+            .or(kind.compound_current_pin()),
+    }
+}
+
 impl Compound {
+    /// Branch index of the child added at the given position.
+    pub(super) fn child(&self, position: usize) -> usize {
+        self.children[position].0
+    }
+
     pub(super) fn pin_currents(
         &self,
         branches: &[Option<Branch>],
@@ -106,7 +149,7 @@ pub(super) fn expand(
             parents.push(None);
             continue;
         };
-        let Some(current_pin) = kind.compound_current_pin() else {
+        let Some(current_pin) = current_pin(kind, node.analog) else {
             parts.push(Some(Primitive {
                 kind,
                 analog: node.analog,
@@ -126,7 +169,8 @@ pub(super) fn expand(
             Part::Dpdt => &[1, 2, 3, 4, 5, 6],
             Part::CrossSwitch => &[1, 2, 3, 4],
             Part::MakeBeforeBreak => &[1, 2, 3],
-            _ => unreachable!(),
+            Part::DFlipFlop | Part::JkFlipFlop | Part::Timer555 => &[1, 2, 3, 4, 5, 6, 7, 8],
+            _ => &SEQUENTIAL,
         };
         let mut expansion = Expansion {
             base: circuit.nodes.len(),
@@ -204,6 +248,168 @@ pub(super) fn expand(
                     expansion.add(Part::Pnp, &pins, |_| {});
                 }
             }
+            Part::DFlipFlop | Part::JkFlipFlop => {
+                // Q and its complement are gate outputs that the solver's
+                // logic device drives. Net 0 is ground.
+                let outputs = if kind == Part::DFlipFlop { [2, 3] } else { [4, 5] };
+                for (net, inverted) in outputs.into_iter().zip([false, true]) {
+                    let source = node.analog;
+                    expansion.add(Part::NotGate, &[0, net], |parameters| {
+                        parameters.set_extra(Part::NotGate, 0, source.extra(0));
+                        parameters.set_extra(Part::NotGate, 1, source.extra(1));
+                        let high = (source.extra(2) != 0.0) != inverted;
+                        parameters.set_extra(Part::NotGate, 2, f64::from(high));
+                    });
+                }
+            }
+            part if node.analog.logic_outputs(part).is_some() => {
+                // One output stage per driven pin. A converter's analog
+                // output has no family resistance or delay.
+                let source = node.analog;
+                let family = if part == Part::Dac {
+                    super::logic::Family::Ideal.field()
+                } else {
+                    source.extra(0)
+                };
+                for pin in source.logic_outputs(part).unwrap() {
+                    expansion.add(Part::NotGate, &[0, pin + 1], |parameters| {
+                        parameters.set_extra(Part::NotGate, 0, family);
+                        parameters.set_extra(Part::NotGate, 1, source.extra(1));
+                    });
+                }
+            }
+            Part::Nmos | Part::Pmos => {
+                // Pins: 1 gate, 2 drain, 3 source, 4 body. The channel
+                // conducts either way, and the body forms a junction with
+                // each end of it.
+                let source = node.analog;
+                expansion.add(kind, &[1, 2, 3], |parameters| {
+                    *parameters = source;
+                    parameters.set_structure(kind, 0, 0);
+                    parameters.set_extra(kind, 2, 0.0);
+                });
+                if source.extra(2) != 0.0 {
+                    for end in [2, 3] {
+                        let pins = if kind == Part::Nmos { [4, end] } else { [end, 4] };
+                        expansion.add(Part::Diode, &pins, |_| {});
+                    }
+                }
+            }
+            Part::Ujt => {
+                // Pins: 1 emitter, 2 base 1, 3 base 2. CircuitJS1's 2N2646
+                // network: the emitter junction meets the bar at net 15,
+                // 2518 Ω from base 2. The lower bar is a resistance that
+                // the solver's logic device lowers as the emitter current
+                // rises, in parallel with 35 pF and in series with 38.15 Ω.
+                expansion.add(Part::Diode, &[1, INTERNAL], |_| {});
+                expansion.add(Part::Memristor, &[INTERNAL, INTERNAL + 1], |parameters| {
+                    parameters.value = UJT_LOW.to_bits();
+                    parameters.extra[0] = UJT_HIGH.to_bits();
+                    // The state changes only when the device sets it.
+                    parameters.extra[2] = 0.0_f64.to_bits();
+                });
+                expansion.value(Part::Capacitor, &[INTERNAL, INTERNAL + 1], 3.5e-5);
+                expansion.value(Part::Resistor, &[INTERNAL + 1, 2], 38.15);
+                expansion.value(Part::Resistor, &[3, INTERNAL], 2518.0);
+            }
+            Part::Vco => {
+                // Pins: 1 input, 2 output, 3 and 4 capacitor, 5 and 6
+                // resistors. The R1 pin follows the input and the R2 pin
+                // sits at 5 V. The sum of their currents flows from net 16
+                // to net 17, and four switches steer it through the
+                // capacitor in the direction the logic device selects.
+                let (follower, supply, from, to) =
+                    (INTERNAL, INTERNAL + 3, INTERNAL + 1, INTERNAL + 2);
+                let ideal = super::logic::Family::Ideal.field();
+                expansion.add(Part::NotGate, &[0, 2], |parameters| {
+                    parameters.set_extra(Part::NotGate, 0, ideal);
+                });
+                for (pins, closed) in [
+                    ([from, 4], true),
+                    ([to, 3], true),
+                    ([from, 3], false),
+                    ([to, 4], false),
+                ] {
+                    expansion.add(Part::SparkGap, &pins, |parameters| {
+                        parameters.value = f64::INFINITY.to_bits();
+                        parameters.set_extra(Part::SparkGap, 0, 1e-3);
+                        parameters.set_extra(Part::SparkGap, 1, 1e9);
+                        parameters.set_extra(Part::SparkGap, 2, 0.0);
+                    });
+                    expansion.children.last_mut().unwrap().as_mut().unwrap().initial =
+                        u64::from(closed);
+                }
+                expansion.value(Part::Vcvs, &[1, 0, follower, 0], 1.0);
+                expansion.value(Part::Cccs, &[follower, 5, from, to], VCO_MIRROR);
+                expansion.value(Part::DcRail, &[supply], 5.0);
+                expansion.value(Part::Cccs, &[supply, 6, from, to], VCO_MIRROR);
+                expansion.value(Part::Resistor, &[3, 4], 1e6);
+                expansion.value(Part::Resistor, &[to, 0], 1e6);
+            }
+            Part::Scr => {
+                // Pins: 1 anode, 2 cathode, 3 gate. The main path is a
+                // switch in series with one diode, or with two opposed
+                // diodes when bidirectional. The solver's logic device closes the switch, which
+                // never fires or releases by itself.
+                let source = node.analog;
+                let switch = |expansion: &mut Expansion<'_>, pins: [usize; 2], on: f64| {
+                    expansion.add(Part::SparkGap, &pins, |parameters| {
+                        parameters.value = f64::INFINITY.to_bits();
+                        parameters.set_extra(Part::SparkGap, 0, on);
+                        parameters.set_extra(Part::SparkGap, 1, 1e6);
+                        parameters.set_extra(Part::SparkGap, 2, 0.0);
+                    });
+                };
+                if source.structure(kind, 0) == 0 {
+                    switch(&mut expansion, [1, INTERNAL], 0.0105);
+                    expansion.add(Part::Diode, &[INTERNAL, 2], |_| {});
+                } else {
+                    expansion.add(Part::Diode, &[1, INTERNAL], |_| {});
+                    expansion.add(Part::Diode, &[INTERNAL, 1], |_| {});
+                    switch(&mut expansion, [INTERNAL, 2], 0.01);
+                }
+                expansion.value(Part::Resistor, &[3, 2], source.extra(1));
+            }
+            Part::Timer555 => {
+                // Pins: 1 discharge, 2 trigger, 3 threshold, 4 Vcc, 5 control,
+                // 6 output, 7 reset, 8 ground. Net 9 is the output stage and
+                // net 10 closes the discharge switch.
+                let high = node.analog.extra(0) != 0.0;
+                let ideal = super::logic::Family::Ideal.field();
+                expansion.value(Part::Resistor, &[4, 5], 5000.0);
+                expansion.value(Part::Resistor, &[5, 8], 10000.0);
+                expansion.add(Part::NotGate, &[0, 9], |parameters| {
+                    parameters.set_extra(Part::NotGate, 0, ideal);
+                    parameters.set_extra(Part::NotGate, 2, f64::from(high));
+                });
+                expansion.value(Part::Resistor, &[9, 6], 1.0);
+                expansion.add(Part::NotGate, &[0, 10], |parameters| {
+                    parameters.set_extra(Part::NotGate, 0, ideal);
+                    parameters.set_extra(Part::NotGate, 2, f64::from(!high));
+                });
+                expansion.add(Part::AnalogSwitch, &[1, 8, 10], |parameters| {
+                    parameters.set_value(Part::AnalogSwitch, 10.0);
+                    parameters.set_extra(Part::AnalogSwitch, 3, 0.0);
+                });
+            }
+            Part::Relay => {
+                // The first pole belongs to the relay primitive. Each further
+                // pole is a relay with no coil connection. The solver's logic
+                // device copies the coil state into it after every step, so
+                // all poles move in the same step.
+                let source = node.analog;
+                expansion.add(Part::Relay, &[1, 2, 3, 4, 5], |parameters| {
+                    *parameters = source;
+                    parameters.set_relay(1, source.relay_mode());
+                });
+                for pole in 1..usize::from(source.relay_poles()) {
+                    let common = 3 + 3 * pole;
+                    expansion.add(Part::Relay, &[0, 0, common, common + 1, common + 2], |parameters| {
+                        *parameters = source;
+                        parameters.set_relay(1, source.relay_mode());
+                    });
+                }
+            }
             Part::OpAmp741 => op_amp_741(&mut expansion, node.analog),
             Part::Dpdt | Part::CrossSwitch | Part::MakeBeforeBreak => {
                 let position = (node.initial % kind.toggle_positions()) as usize;
@@ -231,6 +437,7 @@ pub(super) fn expand(
             position: kind
                 .mechanical()
                 .then(|| node.initial % kind.toggle_positions()),
+            position_child: (kind == Part::Relay).then(|| expansion.ports[0].0),
             children: expansion.ports,
         }));
     }

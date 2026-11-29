@@ -9,7 +9,7 @@ use crate::sdcard::Card;
 use crate::terminal::{KeyboardMode, Screen, TelnetStatus, TerminalSettings};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, RandomState};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[path = "sim/dirty.rs"]
 mod dirty;
@@ -31,6 +31,12 @@ use mos6502::Cpu;
 type NetPoint = (usize, Point);
 type ScopedNode = (usize, usize);
 
+#[derive(Clone, Copy)]
+pub(crate) enum SignalTarget {
+    Source(usize),
+    Net(usize),
+}
+
 pub struct SpeakerTap {
     pub net: usize,
     pub gain: f32,
@@ -40,13 +46,13 @@ pub struct SpeakerTap {
 struct RuntimeNode {
     node: Node,
     scope: usize,
-    path: Vec<usize>,
+    index: usize,
     driven_in_parent: bool,
 }
 
 impl RuntimeNode {
     fn scoped_index(&self) -> ScopedNode {
-        (self.scope, *self.path.last().unwrap())
+        (self.scope, self.index)
     }
 }
 
@@ -56,6 +62,7 @@ struct ExpandedCircuit {
     links: Vec<(NetPoint, NetPoint)>,
     next_scope: usize,
     scopes: HashMap<Vec<usize>, usize>,
+    scope_starts: Vec<usize>,
     truncated: bool,
 }
 
@@ -69,15 +76,15 @@ impl ExpandedCircuit {
     ) {
         if scope != 0 {
             self.scopes.insert(path.to_vec(), scope);
+            // Non-root scope IDs follow the expansion order.
+            self.scope_starts.push(self.nodes.len());
         }
         self.nodes
             .extend(circuit.nodes.iter().enumerate().map(|(i, node)| {
-                let mut path = path.to_vec();
-                path.push(i);
                 RuntimeNode {
                     node: node.clone(),
                     scope,
-                    path,
+                    index: i,
                     driven_in_parent: ports.iter().any(|port| !port.output && port.node == i),
                 }
             }));
@@ -348,6 +355,43 @@ pub struct SignalView {
     root_nodes: Option<Vec<usize>>,
 }
 
+pub(crate) struct NetReading<'a> {
+    view: &'a SignalView,
+    pub(crate) index: usize,
+}
+
+impl NetReading<'_> {
+    pub(crate) fn signal(&self) -> Signal {
+        self.view.nets[self.index]
+    }
+
+    pub(crate) fn width(&self) -> Option<u8> {
+        let widths = self.view.connections.width_masks[self.index];
+        widths
+            .is_power_of_two()
+            .then(|| (widths.trailing_zeros() + 1) as u8)
+    }
+
+    pub(crate) fn widths(&self) -> impl Iterator<Item = u8> {
+        let mut widths = self.view.connections.width_masks[self.index];
+        std::iter::from_fn(move || {
+            if widths == 0 {
+                return None;
+            }
+            let width = widths.trailing_zeros() + 1;
+            widths &= widths - 1;
+            Some(width as u8)
+        })
+    }
+
+    pub(crate) fn issue(&self) -> Option<&'static str> {
+        self.view.connections.bias(self.index).issue().or_else(|| {
+            (self.signal() == Signal::Conflict)
+                .then_some("Connected or upstream outputs drive different values.")
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct TerminalView {
     pub screen: Arc<Screen>,
@@ -363,6 +407,7 @@ struct MatrixFrame {
 pub struct Simulator {
     view: SignalView,
     nodes: Vec<RuntimeNode>,
+    scope_starts: Vec<usize>,
     outputs: Vec<Vec<Signal>>,
     memory: Vec<Signal>,
     last_clock: Vec<bool>,
@@ -626,6 +671,7 @@ impl Simulator {
             sram_writes: HashMap::new(),
             instructions: None,
             nodes: expanded.nodes,
+            scope_starts: expanded.scope_starts,
         };
         sim.set_kernel(kernel);
         sim
@@ -666,34 +712,15 @@ impl Simulator {
     ) -> Self {
         let mut sim = Self::unsettled(after, self.kernel());
         sim.view.mounted_sd_images = Arc::clone(&self.view.mounted_sd_images);
-        let old_paths: HashMap<_, _> = self
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(i, entry)| (entry.path.as_slice(), i))
-            .collect();
+        let old_scope_starts = self.previous_scope_starts(&sim, before, after, positions);
         for (new_index, entry) in sim.nodes.iter().enumerate() {
-            let new_root = entry.path[0];
-            let Some(old_root) = positions.before_index(new_root) else {
-                continue;
-            };
-            let old_index = if entry.path.len() == 1 {
-                old_root
+            let old_index = if entry.scope == 0 {
+                positions.before_index(entry.index)
             } else {
-                let same_module = before.nodes[old_root]
-                    .module
-                    .as_ref()
-                    .zip(after.nodes[new_root].module.as_ref())
-                    .is_some_and(|(before, after)| std::sync::Arc::ptr_eq(before, after));
-                if !same_module {
-                    continue;
-                }
-                let mut path = entry.path.clone();
-                path[0] = old_root;
-                let Some(&old) = old_paths.get(path.as_slice()) else {
-                    continue;
-                };
-                old
+                old_scope_starts[entry.scope - 1].map(|start| start + entry.index)
+            };
+            let Some(old_index) = old_index else {
+                continue;
             };
             let old = &self.nodes[old_index].node;
             let new = &entry.node;
@@ -791,6 +818,43 @@ impl Simulator {
         sim
     }
 
+    fn previous_scope_starts(
+        &self,
+        sim: &Self,
+        before: &Circuit,
+        after: &Circuit,
+        positions: &crate::circuit::EditPositions,
+    ) -> Vec<Option<usize>> {
+        let mut starts = vec![None; sim.scope_starts.len()];
+        let mut remapped = Vec::new();
+        for (path, &scope) in sim.view.scopes.iter() {
+            let new_root = path[0];
+            let Some(old_root) = positions.before_index(new_root) else {
+                continue;
+            };
+            let same_module = before.nodes[old_root]
+                .module
+                .as_ref()
+                .zip(after.nodes[new_root].module.as_ref())
+                .is_some_and(|(before, after)| Arc::ptr_eq(before, after));
+            if !same_module {
+                continue;
+            }
+            let previous_path = if old_root == new_root {
+                path.as_slice()
+            } else {
+                remapped.clear();
+                remapped.extend_from_slice(path);
+                remapped[0] = old_root;
+                &remapped
+            };
+            if let Some(&old_scope) = self.view.scopes.get(previous_path) {
+                starts[scope - 1] = Some(self.scope_starts[old_scope - 1]);
+            }
+        }
+        starts
+    }
+
     pub fn set_source(&mut self, index: usize, value: Signal) {
         if let Scheduler::Dirty(dirty) = &mut self.scheduler
             && self.view.sources[index] != value
@@ -800,6 +864,17 @@ impl Simulator {
         self.view.sources[index] = value;
     }
 
+    fn runtime_index(&self, key: ScopedNode) -> Option<usize> {
+        let (scope, node) = key;
+        let start = if scope == 0 {
+            0
+        } else {
+            *self.scope_starts.get(scope - 1)?
+        };
+        let index = start.checked_add(node)?;
+        (self.nodes.get(index)?.scoped_index() == key).then_some(index)
+    }
+
     pub fn trace_cpu(&mut self, target: Option<(Vec<usize>, usize)>) {
         self.instructions = target.and_then(|(instance, node)| {
             let scope = if instance.is_empty() {
@@ -807,10 +882,9 @@ impl Simulator {
             } else {
                 self.scope(&instance)?
             };
-            let index = self.nodes.iter().position(|entry| {
-                entry.node.kind == Kind::Mos6502 && entry.scoped_index() == (scope, node)
-            })?;
-            Some((index, InstructionTrace::default()))
+            let index = self.runtime_index((scope, node))?;
+            (self.nodes[index].node.kind == Kind::Mos6502)
+                .then(|| (index, InstructionTrace::default()))
         });
     }
 
@@ -826,14 +900,10 @@ impl Simulator {
         image: &crate::rom::RomImage,
     ) {
         let key = (scope, node);
-        let Some((index, entry)) = self
-            .nodes
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| entry.scoped_index() == key)
-        else {
+        let Some(index) = self.runtime_index(key) else {
             return;
         };
+        let entry = &self.nodes[index];
         if !image.fits(start, 1 << entry.node.address_bits, mask(entry.node.bits)) {
             return;
         }
@@ -2041,8 +2111,8 @@ impl SignalView {
     }
 
     pub fn scoped_at(&self, scope: usize, point: Point) -> Signal {
-        self.scoped_net(scope, point)
-            .map_or(Signal::Z, |net| self.nets[net])
+        self.read_net(scope, point)
+            .map_or(Signal::Z, |net| net.signal())
     }
 
     pub fn width_at(&self, point: Point) -> Option<u8> {
@@ -2050,22 +2120,18 @@ impl SignalView {
     }
 
     pub fn scoped_width(&self, scope: usize, point: Point) -> Option<u8> {
-        let net = self.scoped_net(scope, point)?;
-        let widths = self.connections.width_masks[net];
-        widths
-            .is_power_of_two()
-            .then(|| (widths.trailing_zeros() + 1) as u8)
-    }
-
-    pub fn scoped_widths(&self, scope: usize, point: Point) -> impl Iterator<Item = u8> {
-        let widths = self
-            .scoped_net(scope, point)
-            .map_or(0, |net| self.connections.width_masks[net]);
-        (1..=64).filter(move |width| widths & (1 << (width - 1)) != 0)
+        self.read_net(scope, point)?.width()
     }
 
     pub fn scoped_net(&self, scope: usize, point: Point) -> Option<usize> {
         self.connections.points.get(&(scope, point)).copied()
+    }
+
+    pub(crate) fn read_net(&self, scope: usize, point: Point) -> Option<NetReading<'_>> {
+        Some(NetReading {
+            view: self,
+            index: self.scoped_net(scope, point)?,
+        })
     }
 
     pub fn visible_conflict_points(&self) -> Vec<Point> {
@@ -2093,21 +2159,28 @@ impl SignalView {
     }
 
     pub fn scoped_issue(&self, scope: usize, point: Point) -> Option<&'static str> {
-        let net = self.scoped_net(scope, point)?;
-        self.connections.bias(net).issue().or_else(|| {
-            (self.nets[net] == Signal::Conflict)
-                .then_some("Connected or upstream outputs drive different values.")
-        })
+        self.read_net(scope, point)?.issue()
     }
 
     pub fn read_node(&self, index: usize, node: &Node) -> Signal {
+        self.sample_target(self.node_target(index, node))
+    }
+
+    pub(crate) fn node_target(&self, index: usize, node: &Node) -> Option<SignalTarget> {
+        let index = self.root_index(index)?;
         if node.kind.live_source() && node.bidirectional != Some(true) {
-            return self.source_value(index);
+            Some(SignalTarget::Source(index))
+        } else {
+            self.connections.pins.get(index)?.primary_net.map(SignalTarget::Net)
         }
-        self.root_index(index)
-            .and_then(|index| self.connections.pins.get(index))
-            .and_then(|pins| pins.primary_net)
-            .map_or(Signal::Z, |net| self.nets[net])
+    }
+
+    pub(crate) fn sample_target(&self, target: Option<SignalTarget>) -> Signal {
+        match target {
+            Some(SignalTarget::Source(index)) => self.sources.get(index).copied().unwrap_or(Signal::Z),
+            Some(SignalTarget::Net(index)) => self.nets[index],
+            None => Signal::Z,
+        }
     }
     pub fn conflicts(&self) -> usize {
         self.nets.iter().filter(|&&s| s == Signal::Conflict).count()
@@ -2193,6 +2266,7 @@ pub struct TruthTable {
     pub inputs: Vec<String>,
     pub outputs: Vec<String>,
     pub rows: Vec<(Vec<Signal>, Vec<Signal>)>,
+    display_chars: OnceLock<Vec<usize>>,
 }
 
 impl TruthTable {
@@ -2254,7 +2328,32 @@ impl TruthTable {
                 .map(|(_, n)| n.display_label().into())
                 .collect(),
             rows,
+            display_chars: OnceLock::new(),
         })
+    }
+
+    pub(crate) fn display_chars(&self) -> &[usize] {
+        self.display_chars.get_or_init(|| {
+            let mut widths = vec![1; self.inputs.len() + self.outputs.len()];
+            for (inputs, outputs) in &self.rows {
+                for (width, &signal) in widths.iter_mut().zip(inputs.iter().chain(outputs)) {
+                    *width = (*width).max(truth_cell_chars(signal));
+                }
+            }
+            widths
+        })
+    }
+}
+
+fn truth_cell_chars(signal: Signal) -> usize {
+    match signal {
+        Signal::Bits(value, 1) => value.checked_ilog10().map_or(1, |log| log as usize + 1),
+        Signal::Bits(value, width) => {
+            let bits = u32::from(width).max(u64::BITS - value.leading_zeros());
+            2 + bits.div_ceil(4).max(1) as usize
+        }
+        Signal::PartialBus { width, .. } => 2 + usize::from(width),
+        Signal::Z | Signal::Unknown | Signal::Conflict => 1,
     }
 }
 

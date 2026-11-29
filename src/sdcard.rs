@@ -45,7 +45,7 @@ enum Transfer {
     Write {
         block: u64,
         multiple: bool,
-        data: Option<Vec<u8>>,
+        collecting: bool,
     },
 }
 
@@ -61,6 +61,7 @@ pub struct Card {
     command_len: usize,
     response: VecDeque<u8>,
     transfer: Transfer,
+    write_packet: Vec<u8>,
 }
 
 impl Default for Card {
@@ -76,6 +77,7 @@ impl Default for Card {
             command_len: 0,
             response: VecDeque::new(),
             transfer: Transfer::Command,
+            write_packet: Vec::new(),
         }
     }
 }
@@ -117,19 +119,30 @@ impl Card {
         self.command_len = 0;
         self.response.clear();
         self.transfer = Transfer::Command;
+        self.write_packet.clear();
     }
 
     fn receive(&mut self, settings: &Settings, byte: u8) {
-        if let Transfer::Write { multiple, data, .. } = &mut self.transfer {
-            if let Some(payload) = data {
-                payload.push(byte);
-                if payload.len() == SECTOR + 2 {
-                    let payload = std::mem::take(payload);
-                    self.finish_write(settings, &payload);
+        if let Transfer::Write {
+            multiple,
+            collecting,
+            ..
+        } = &mut self.transfer
+        {
+            if *collecting {
+                self.write_packet.push(byte);
+                if self.write_packet.len() == SECTOR + 2 {
+                    let mut packet = std::mem::take(&mut self.write_packet);
+                    self.finish_write(settings, &packet);
+                    packet.clear();
+                    self.write_packet = packet;
                 }
             } else {
                 match (byte, *multiple) {
-                    (0xfe, false) | (0xfc, true) => *data = Some(Vec::with_capacity(SECTOR + 2)),
+                    (0xfe, false) | (0xfc, true) => {
+                        self.write_packet.reserve(SECTOR + 2);
+                        *collecting = true;
+                    }
                     (0xfd, true) => {
                         self.transfer = Transfer::Command;
                         self.response.extend([0x00, 0xff]);
@@ -240,7 +253,7 @@ impl Card {
                 self.transfer = Transfer::Write {
                     block: u64::from(arg),
                     multiple: code == 25,
-                    data: None,
+                    collecting: false,
                 };
             }
             _ => self.response.push_back(status | ILLEGAL_COMMAND),
@@ -307,7 +320,7 @@ impl Card {
             self.transfer = Transfer::Write {
                 block: block + u64::from(token == 0x05),
                 multiple,
-                data: None,
+                collecting: false,
             };
         }
     }
@@ -349,7 +362,7 @@ fn open_image(path: &Path, capacity: u64) -> io::Result<File> {
             "Choose an image file before accessing the card.",
         ));
     }
-    match symlink_metadata(path) {
+    let metadata = match symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             match atomic_file::write_with(path, Publish::Create, |image| {
                 lock_image(image)?;
@@ -360,14 +373,17 @@ fn open_image(path: &Path, capacity: u64) -> io::Result<File> {
                 Ok(file) => return Ok(file),
                 Err(error)
                     if matches!(error.operation, Operation::Publish)
-                        && error.source.kind() == io::ErrorKind::AlreadyExists => {}
+                        && error.source.kind() == io::ErrorKind::AlreadyExists =>
+                {
+                    symlink_metadata(path)?
+                }
                 Err(error) => return Err(error.source),
             }
         }
         Err(error) => return Err(error),
-        Ok(_) => {}
-    }
-    if !symlink_metadata(path)?.is_file() {
+        Ok(metadata) => metadata,
+    };
+    if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "The SD image must be a regular file.",
@@ -457,6 +473,20 @@ mod tests {
         assert!(open_image(&path, 2048).is_err());
         assert_eq!(path.metadata().unwrap().len(), 1024);
         assert!(open_image(&path, 1024).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn image_open_rejects_a_symlink_to_a_regular_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = directory.path().join("card.img");
+        let link = directory.path().join("linked.img");
+        drop(open_image(&image, 1024).unwrap());
+        std::os::unix::fs::symlink(&image, &link).unwrap();
+        assert_eq!(
+            open_image(&link, 1024).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 
     #[cfg(unix)]

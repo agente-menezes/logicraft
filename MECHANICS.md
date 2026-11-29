@@ -1,6 +1,6 @@
 # Circuit mechanics
 
-Original build `5e3e6e4` is a JVM program. Craft Anything’s native string and pseudocode tools reported that a Java program is not native machine code. The Java method decompiler supplied pseudocode and bytecode listings. The addresses identify where each method’s bytecode starts in its uncompressed `.class` file. PC offsets are relative to that start.
+This reference compares Logicraft's circuit behavior with Digital build `5e3e6e4`. The Digital references point to decompiled Java methods. Each address identifies the start of the method's bytecode in its uncompressed `.class` file. PC offsets are relative to that start. [Logicraft digital kernels](docs/simulation-kernels.md)
 
 | Rule | Original source | Port behavior |
 | --- | --- | --- |
@@ -33,11 +33,11 @@ Original build `5e3e6e4` is a JVM program. Craft Anything’s native string and 
 | Real-time clock enabled by default | `Keys.<clinit> PC 0x02a6–0x02ac (class code starts at 0x4936)` | Digital clocks load as manual unless real time is enabled in the file. Placing a clock in Logic Workbench starts it in automatic mode. |
 | Default clock frequency | `Keys.<clinit> PC 0x02df–0x02e5 (class code starts at 0x4936)` | Turning on real time uses 1 Hz by default. |
 | Minimum real-time clock frequency | `Clock.<init> PC 0x0037–0x003f (class code starts at 0xaf9)` | Clock frequencies below 1 Hz are clamped to 1 Hz. |
-| Clock edge period numerator | `RealTimeClock.handleEvent PC 0x002b–0x004c (class code starts at 0xcb8); RealTimeClock$RealTimeRunner.lambda$new$0 entry (class code starts at 0xd4c)` | For ordinary real-time scheduling, the clock alternates every floor(500,000 / frequency) microseconds. |
+| Clock edge period numerator | `RealTimeClock.handleEvent PC 0x002b–0x004c (class code starts at 0xcb8); RealTimeClock$RealTimeRunner.lambda$new$0 entry (class code starts at 0xd4c)` | For ordinary real-time scheduling, the clock alternates every floor(500,000 / frequency) microseconds at 50% duty. Logicraft's duty setting divides the same period between the low and high intervals. |
 | Maximum-speed clock threshold | `RealTimeClock.handleEvent PC 0x0024–0x003d; RealTimeClock$ThreadRunner.lambda$new$1 PC 0x002d–0x004c and lambda$new$0 PC 0x0000–0x0016` | If the computed half-period is zero (frequency above 500,000 Hz), run without a real-time target, toggling once per settled update. |
 | Quarter-turn rotation | `TransformRotate.<init> entry (class code starts at 0x504); TransformRotate.transform entry (class code starts at 0x5f8)` | Each rotation advances a quarter-turn and transforms pin coordinates around the component anchor. |
 | Rectangle default size | `Keys.<clinit> PC 0x0c36–0x0c59 (class code starts at 0x4936); RectShape.drawTo entry (class code starts at 0xfd0)` | Rectangles start with three intervals to a side and have no pins. |
-| Circuit encoding | `Circuit.save PC 0x0000–0x0020 (class code starts at 0x4a4f); Circuit.getxStream entry (class code starts at 0x44b7)` | The importer reads .dig documents in the version-1 XML structure with visual elements, attributes, and wire endpoints. Circuits are saved in the native format described in [docs/file-format.md](docs/file-format.md). |
+| Circuit encoding | `Circuit.save PC 0x0000–0x0020 (class code starts at 0x4a4f); Circuit.getxStream entry (class code starts at 0x44b7)` | The importer reads .dig documents in the version-1 and version-2 XML structures with visual elements, attributes, and wire endpoints. Circuits are saved in the native format described in [docs/file-format.md](docs/file-format.md). |
 | Grid snap formula | `CircuitComponent.raster PC 0x0009–0x0023 (class code starts at 0xd670)` | Exact half-grid ties go toward positive infinity. |
 | Unsigned bus mask | `Bits.mask PC 0x0000–0x000f (class code starts at 0x765); ObservableValue.getValueBits entry (class code starts at 0x15d4)` | The 64-bit case avoids shifting by 64. |
 | Ordinary single-bit input click | `InputShape$InputInteractor.lambda$clicked$0 PC 0x0047–0x0051 (class code starts at 0x1617)` | A click changes the live input and keeps its saved default. |
@@ -51,7 +51,7 @@ Original build `5e3e6e4` is a JVM program. Craft Anything’s native string and 
 
 Digital reads random bits from floating positions when a gate evaluates an observable value. Its bus resolver represents impedance per bit and reports short or pull-resistor errors. The port handles whole-signal Z, marks conflicting nets, and uses deterministic unknown propagation. See `ObservableValue.getValue PC 0x0023–0x002b (class code starts at 0x121c)` and `AbstractBusHandler.recalculate PC 0x004e–0x00a8 (class code starts at 0xaf2)`.
 
-Digital’s shuffled propagation mode, test execution, some component-specific settings, and hardware export are outside this version. The port runs automatic clocks on a dedicated worker. Pausing freezes the current clock level and retains the time remaining before each scheduled edge. The worker processes due edges in order, yields between batches to handle controls, and delays pending edges when it exceeds its catch-up budget. The editor samples the latest settled state at a target of 120 frames per second. Timing retains the last 96 settled updates, including updates between frames. A frozen capture stays available while simulation continues. The timing ruler, cursor differences, and VCD export measure simulation updates. VCD uses one file tick per update because the capture does not record elapsed time. A separate background calculation enumerates truth tables with up to 10 input bits.
+Digital’s shuffled propagation mode, test execution, some component-specific settings, and hardware export are outside this version. The port runs automatic clocks on a dedicated worker. Pausing freezes the current clock level and retains the time remaining before each scheduled edge. The worker processes due edges in order, yields between batches to handle controls, and delays pending edges when it exceeds its catch-up budget. The editor samples the latest settled state at a target of 120 frames per second. When the digital scope is open, it records settled updates, including updates between UI snapshots. **Scope → History depth** defaults to 96 updates and supports up to 2,048. A frozen capture stays available while simulation continues. The horizontal axis can show simulation time or update order. VCD exports elapsed simulation time in nanoseconds when the capture includes timestamps. [Oscilloscope guide](docs/oscilloscope.md) A separate background calculation enumerates truth tables with up to 10 input bits.
 
 Craft Anything evidence covers grid snapping `ev_430d6d480978ccdac338c7cfac97b84d0e5ad87ede3268ea85b391811417ed35`, input dispatch `ev_be0d8f80edb7dd2e2a9223d2515afa5d620dc4848c484ffaf1e936cfc5086ebc`, input cycling `ev_3f95aa4d9755d53fede3a101fa34bc7d9405bc73f07990b3b84013e8b9cefd74`, and clock toggling `ev_62b203f1b7e7c9fad717dc386f46294ff167b6f17ffec8361aba006d45be3af9`.
 
@@ -124,7 +124,7 @@ LEDs are passive indicators. A driven nonzero bus lights the lamp, while a zero 
 
 ROM simulation supports data embedded in the circuit. The original automatic reload from an external file is preserved on save and marked unsupported in simulation. See `ROM.init` at 0x14e2.
 
-Select a ROM or register bank and click **Browse memory…** to open its hex grid. Enter a hexadecimal address and click **Go** or press Return to jump to a word. Byte-wide memories also show an ASCII column. Click a word to select and copy its value. In a running register bank, the grid highlights the most recent write and **Last write** jumps to it. The floating window can stay open while you pause or step a clock. For memories larger than 65,536 words, use the block buttons or jump directly to any address. Edit embedded ROM contents from the inspector.
+Select a supported memory component such as a ROM, RAM, or register bank and click **Browse memory…** to open its hex grid. Enter a hexadecimal address and click **Go** or press Return to jump to a word. Byte-wide memories also show an ASCII column. Click a word to select and copy its value. In a running register bank, the grid highlights the most recent write and **Last write** jumps to it. The floating window can stay open while you pause or step a clock. For memories larger than 65,536 words, use the block buttons or jump directly to any address. Edit embedded ROM contents from the inspector.
 
 Expand **Memory image** to paste hex words, import a binary file into byte-wide memory, or export a range. Operations start at the selected chip address. For example, import the 6502 example's firmware at ROM offset `$0000` and its reset vector at `$7FFC`. ROM edits update the circuit. RAM edits apply to the live instance by default. Choose **Save as startup data** to edit the circuit's initial RAM contents and reinitialize that bank.
 
@@ -313,9 +313,9 @@ Digital’s registered IDs and default pin coordinates were checked against the 
 | Default propagation delay | `Keys.<clinit> PC 0x00a8–0x00ae (class code starts at 0x4936); Delay.writeOutputs PC 0x0000–0x0048 (class code starts at 0xc10)` | The delay continues stepping until all queued samples have propagated. |
 | Maximum configured propagation delay | `Keys.<clinit> PC 0x00cf–0x00d1 (class code starts at 0x4936)` | The editor and loader enforce the maximum. |
 | Seeded random words | `PRNG.readInputs PC 0x0008–0x0042 (class code starts at 0xc47)` | Set seed and advance act independently on the rising edge. Seeded results use the Java sequence. |
-| Pin priority encoder | `PriorityEncoder.readInputs PC 0x0000–0x0036 (class code starts at 0xb22)` | Index is zero when no input is high. A separate flag identifies whether any input is high. |
-| Divider substitute for zero divisor | `Div.readInputs PC 0x0017–0x002a and 0x0081–0x009b (class code starts at 0xc6a)` | Both signed and unsigned modes substitute one for zero. |
-| Divider remainder defaults to nonnegative | `Keys.<clinit> PC 0x03a1–0x03b4 (class code starts at 0x4936); Div.readInputs PC 0x002d–0x006e (class code starts at 0xc6a)` | Signed division can use the Java signed remainder or nonnegative remainder mode. |
+| Priority encoder (separate inputs) | `PriorityEncoder.readInputs PC 0x0000–0x0036 (class code starts at 0xb22)` | Index is zero when no input is high. A separate flag identifies whether any input is high. |
+| Divider (signed or unsigned), zero divisor | `Div.readInputs PC 0x0017–0x002a and 0x0081–0x009b (class code starts at 0xc6a)` | Both signed and unsigned modes substitute one for zero. |
+| Divider (signed or unsigned), remainder mode | `Keys.<clinit> PC 0x03a1–0x03b4 (class code starts at 0x4936); Div.readInputs PC 0x002d–0x006e (class code starts at 0xc6a)` | Signed division can use the Java signed remainder or nonnegative remainder mode. |
 | Forward digital diode pass level | `DiodeForward.hasChanged PC 0x0000–0x002d (class code starts at 0x10a1); DiodeForward.setOutValue PC 0x0000–0x0017 (class code starts at 0x112f)` | Pass high, float otherwise. Digital rejects a missing pull-down at setup. Logicraft shows the resulting undriven signal. |
 | Backward digital diode pass level | `DiodeBackward.setOutValue PC 0x0000–0x0017 (class code starts at 0x6e4)` | Pass low, float otherwise. Use a pull-up on the output. |
 | Fuse link | `Fuse.<init> PC 0x0004–0x0029 (class code starts at 0x7ea)` | Join the two nets while intact. A blown fuse does not drive either terminal. |
@@ -324,9 +324,9 @@ Digital’s registered IDs and default pin coordinates were checked against the 
 | Light bulb turn-on rule | `LightBulbShape.drawTo PC 0x000e–0x0038 (class code starts at 0xf31)` | Opposite driven levels light the bulb, regardless of polarity. |
 | Polarity-sensitive LED turn-on rule | `PolarityAwareLEDShape.drawTo PC 0x01e1–0x021d (class code starts at 0x1147)` | The LED lights only when both terminals are driven in the required direction. |
 
-### Remaining component gaps
+### Compatibility gaps in the reviewed Digital catalog
 
-The installed catalog contains 108 registered entries. The following original IDs still require dedicated compatibility work. Digital's original Keyboard still needs its own protocol and pins. The parallel Terminal now supports the byte stream used by the CPU example.
+The reviewed Digital build registered 108 entries. This table records gaps in compatibility with the original component IDs. Logicraft has its own keyboard and terminal components, including the parallel terminal used by the CPU example.
 
 | Area | Original IDs still to port or reconcile |
 | --- | --- |
@@ -342,7 +342,7 @@ The installed catalog contains 108 registered entries. The following original ID
 | Rule | Original source | Port behavior |
 | --- | --- | --- |
 | Digital circuit revision | `Circuit.loadCircuit(InputStream, ShapeFactory) PC 0x00bb–0x00f0 (class code starts at 0x4788)` | Accept circuit format revision 2 alongside revision 1. Revision 2 adds ROM manager metadata, which is preserved. |
-| Named input inversion | `GenericShape.createPins private PC 0x004d–0x0066 (class code starts at 0x1ada)` | Extend the named input by 20 drawing units and invert the signal at the input. This includes the clock pin on the imported registers, counters and D flip-flops. |
+| Named input inversion | `GenericShape.createPins private PC 0x004d–0x0066 (class code starts at 0x1ada)` | Invert the signal at the input. Digital extends the named input by 20 drawing units; the import keeps it in the column of the other inputs and adds a 20-unit wire to the extended position when something is attached there. This includes the clock pin on the imported registers, counters and D flip-flops. |
 | Initial state | `FSM.getInitState entry (class code starts at 0x31e2); TransitionTableCreator.create PC 0x0060–0x0085 (class code starts at 0x1f0d)` | Load the state register with the declared starting state. |
 | State table defaults | `TransitionTableCreator.create PC 0x018a–0x028c (class code starts at 0x1f0d)` | Keep the current state whenever no transition applies. An unspecified state output defaults to zero in the shipped examples. |
 | Transition precedence | `TransitionTableCreator.create PC 0x0343–0x03b6 (class code starts at 0x1f0d); fillInTransition PC 0x0092–0x0172 (class code starts at 0x26c9)` | A matching conditional transition takes priority over an unconditional transition. A transition's explicit outputs override the corresponding state outputs. |

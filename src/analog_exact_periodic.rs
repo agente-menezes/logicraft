@@ -34,7 +34,6 @@ impl Periodic {
         let mut integral = 0.0;
         let intervals = shape
             .segments()
-            .into_iter()
             .map(|segment| {
                 let interval = Interval {
                     start,

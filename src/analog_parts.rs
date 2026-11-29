@@ -26,7 +26,7 @@ impl JunctionLayout {
 
 macro_rules! catalog {
     ($( $part:ident => ($id:literal, $name:literal, $symbol:literal) ),+ $(,)?) => {
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
         pub enum Part { $($part),+ }
 
         impl Part {
@@ -123,6 +123,25 @@ catalog! {
     Relay => ("relay", "SPDT relay", "RELAY"),
     DelayBuffer => ("delayBuffer", "Analog delay buffer", "DELAY"),
     TriStateBuffer => ("triStateBuffer", "Analog tri-state buffer", "3-STATE"),
+    LogicInput => ("logicInput", "Logic input", "IN"),
+    NotGate => ("notGate", "Inverter", "NOT"),
+    AndGate => ("andGate", "AND gate", "AND"),
+    NandGate => ("nandGate", "NAND gate", "NAND"),
+    OrGate => ("orGate", "OR gate", "OR"),
+    NorGate => ("norGate", "NOR gate", "NOR"),
+    XorGate => ("xorGate", "XOR gate", "XOR"),
+    DFlipFlop => ("dFlipFlop", "D flip-flop", "D FF"),
+    JkFlipFlop => ("jkFlipFlop", "JK flip-flop", "JK FF"),
+    Timer555 => ("timer555", "555 timer", "555"),
+    Speaker => ("speaker", "Speaker", "SPK"),
+    Counter => ("counter", "Counter", "CTR"),
+    Adc => ("adc", "Analog-to-digital converter", "ADC"),
+    Dac => ("dac", "Digital-to-analog converter", "DAC"),
+    Scr => ("scr", "Thyristor", "SCR"),
+    Multiplexer => ("multiplexer", "Multiplexer", "MUX"),
+    Register => ("register", "Register", "REG"),
+    Ujt => ("ujt", "Unijunction transistor", "UJT"),
+    Vco => ("vco", "Voltage-controlled oscillator", "VCO"),
 }
 
 #[derive(Clone, Copy)]
@@ -155,8 +174,9 @@ const DIODE_LEAKAGE: Field = field(
 const DIODE_IDEALITY: Field = field("Ideality factor", 2.0, 0.5, 12.0);
 
 pub const MAX_SWITCH_THROWS: u8 = 10;
-pub const PORTS: usize = MAX_SWITCH_THROWS as usize + 1;
-pub const SPDT_PINS: [(Point, &str); PORTS] = [
+/// The most pins of any part: an eight-bit register with reset and set.
+pub const PORTS: usize = 19;
+pub const SPDT_PINS: [(Point, &str); MAX_SWITCH_THROWS as usize + 1] = [
     (Point(0, 0), "Common"),
     (Point(4 * GRID, -GRID), "1"),
     (Point(4 * GRID, GRID), "2"),
@@ -171,6 +191,293 @@ pub const SPDT_PINS: [(Point, &str); PORTS] = [
 ];
 pub const EXTRA_FIELDS: usize = 5;
 
+pub const MAX_GATE_INPUTS: u8 = 8;
+
+/// Input rows straddle the output. An even count leaves the centre row free.
+const fn gate_pin_table<const N: usize>() -> [(Point, &'static str); N] {
+    const NAMES: [&str; MAX_GATE_INPUTS as usize] = ["A", "B", "C", "D", "E", "F", "G", "H"];
+    let inputs = N - 1;
+    let mut pins = [(Point(4 * GRID, 0), "Out"); N];
+    let mut index = 0;
+    while index < inputs {
+        let mut row = index as i32 - (inputs / 2) as i32;
+        if inputs.is_multiple_of(2) && row >= 0 {
+            row += 1;
+        }
+        pins[index] = (Point(0, row * GRID), NAMES[index]);
+        index += 1;
+    }
+    pins
+}
+
+static GATE_PINS_2: [(Point, &str); 3] = gate_pin_table();
+static GATE_PINS_3: [(Point, &str); 4] = gate_pin_table();
+static GATE_PINS_4: [(Point, &str); 5] = gate_pin_table();
+static GATE_PINS_5: [(Point, &str); 6] = gate_pin_table();
+static GATE_PINS_6: [(Point, &str); 7] = gate_pin_table();
+static GATE_PINS_7: [(Point, &str); 8] = gate_pin_table();
+static GATE_PINS_8: [(Point, &str); 9] = gate_pin_table();
+
+/// Flip-flop and timer pins follow the CircuitJS1 chip layout at one grid
+/// interval per row. Optional control pins come last.
+pub static D_FLIP_FLOP_PINS: [(Point, &str); 6] = [
+    (Point(0, 0), "D"),
+    (Point(3 * GRID, 0), "Q"),
+    (Point(3 * GRID, 2 * GRID), "Not Q"),
+    (Point(0, GRID), "Clock"),
+    (Point(0, 2 * GRID), "Reset"),
+    (Point(GRID, -GRID), "Set"),
+];
+pub static JK_FLIP_FLOP_PINS: [(Point, &str); 6] = [
+    (Point(0, 0), "J"),
+    (Point(0, GRID), "Clock"),
+    (Point(0, 2 * GRID), "K"),
+    (Point(3 * GRID, 0), "Q"),
+    (Point(3 * GRID, 2 * GRID), "Not Q"),
+    (Point(3 * GRID, GRID), "Reset"),
+];
+static TIMER_PINS: [(Point, &str); 8] = [
+    (Point(0, GRID), "Discharge"),
+    (Point(0, 3 * GRID), "Trigger"),
+    (Point(0, 4 * GRID), "Threshold"),
+    (Point(2 * GRID, -GRID), "Vcc"),
+    (Point(2 * GRID, 5 * GRID), "Control"),
+    (Point(4 * GRID, 2 * GRID), "Out"),
+    (Point(4 * GRID, GRID), "Reset"),
+    (Point(3 * GRID, 5 * GRID), "Ground"),
+];
+
+pub const MAX_COUNTER_BITS: u8 = 10;
+
+type PinTable = &'static [(Point, &'static str)];
+
+/// Builds the pin table of one part configuration once and keeps it for the
+/// life of the program.
+fn pin_table(part: Part, variant: u8, build: impl FnOnce() -> Vec<(Point, &'static str)>) -> PinTable {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    static TABLES: LazyLock<Mutex<HashMap<(Part, u8), PinTable>>> = LazyLock::new(Mutex::default);
+    let mut tables = TABLES.lock().unwrap();
+    tables
+        .entry((part, variant))
+        .or_insert_with(|| build().leak())
+}
+
+pub const MAX_RELAY_POLES: u8 = 4;
+pub const RELAY_MODES: &[&str] = &["Standard", "On-delay", "Off-delay", "Latching"];
+
+/// The coil, then a common, a normally closed and a normally open contact
+/// for each pole.
+pub fn relay_pins(poles: u8) -> PinTable {
+    const NAMES: [[&str; 3]; MAX_RELAY_POLES as usize] = [
+        ["Common", "NC", "NO"],
+        ["Common 2", "NC 2", "NO 2"],
+        ["Common 3", "NC 3", "NO 3"],
+        ["Common 4", "NC 4", "NO 4"],
+    ];
+    let poles = poles.clamp(1, MAX_RELAY_POLES);
+    pin_table(Part::Relay, poles, || {
+        let mut pins = vec![(Point(0, -GRID), "Coil +"), (Point(0, GRID), "Coil −")];
+        for (pole, names) in NAMES.iter().enumerate().take(usize::from(poles)) {
+            let down = 3 * GRID * pole as i32;
+            pins.extend([
+                (Point(2 * GRID, 2 * GRID + down), names[0]),
+                (Point(4 * GRID, -GRID + down), names[1]),
+                (Point(4 * GRID, GRID + down), names[2]),
+            ]);
+        }
+        pins
+    })
+}
+
+const OUTPUT_NAMES: [&str; 10] = ["Q0", "Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9"];
+
+/// Clock, reset, the outputs from the highest down, then the optional
+/// direction and inhibit pins.
+pub fn counter_pins(bits: u8, direction: bool, inhibit: bool) -> PinTable {
+    let bits = bits.clamp(2, MAX_COUNTER_BITS);
+    let variant = bits | u8::from(direction) << 4 | u8::from(inhibit) << 5;
+    pin_table(Part::Counter, variant, || {
+        let rows = i32::from(bits);
+        let mut pins = vec![(Point(0, 0), "Clock"), (Point(0, (rows - 1) * GRID), "Reset")];
+        pins.extend((0..rows).map(|row| {
+            (Point(3 * GRID, row * GRID), OUTPUT_NAMES[(rows - 1 - row) as usize])
+        }));
+        if direction {
+            pins.push((Point(GRID, -GRID), "Up/down"));
+        }
+        if inhibit {
+            pins.push((Point(2 * GRID, -GRID), "Inhibit"));
+        }
+        pins
+    })
+}
+
+const INPUT_NAMES: [&str; 8] = ["I0", "I1", "I2", "I3", "I4", "I5", "I6", "I7"];
+const SELECT_NAMES: [&str; 3] = ["S0", "S1", "S2"];
+const DATA_NAMES: [&str; 8] = ["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"];
+
+/// Pins of a part with structural options, for the given option values.
+/// Rows and columns are one grid interval apart and start at the first west
+/// pin, as in the CircuitJS1 chip layouts.
+fn structured_pins(part: Part, values: &[u8]) -> PinTable {
+    let variant = part
+        .structure()
+        .iter()
+        .zip(values)
+        .fold(0, |packed, (field, value)| packed | value << field.shift);
+    let at = |column: usize, row: usize| Point(column as i32 * GRID, row as i32 * GRID);
+    let size = usize::from(values.first().copied().unwrap_or(0));
+    let flag = |index: usize| values.get(index).is_some_and(|value| *value != 0);
+    match part {
+        Part::Relay => relay_pins(values[0]),
+        Part::Counter => counter_pins(values[0], flag(1), flag(2)),
+        _ => pin_table(part, variant, || match part {
+            Part::Multiplexer if !flag(1) => {
+                // Inputs, select lines, then the output.
+                let inputs = 1 << size;
+                let mut pins: Vec<_> = (0..inputs).map(|row| (at(0, row), INPUT_NAMES[row])).collect();
+                pins.extend((0..size).map(|bit| (at(bit + 2, inputs + 1), SELECT_NAMES[bit])));
+                pins.push((at(size + 2, 0), "Out"));
+                pins
+            }
+            Part::Multiplexer => {
+                // Outputs, select lines, then the input.
+                let outputs = 1 << size;
+                let mut pins: Vec<_> = (0..outputs)
+                    .map(|row| (at(size + 2, row), OUTPUT_NAMES[row]))
+                    .collect();
+                pins.extend((0..size).map(|bit| (at(bit + 1, outputs + 1), SELECT_NAMES[bit])));
+                pins.push((at(0, 0), "In"));
+                pins
+            }
+            Part::Register => {
+                // Inputs, outputs, the clock, then the optional reset and set.
+                let mut pins: Vec<_> = (0..size)
+                    .map(|bit| (at(0, size - 1 - bit), DATA_NAMES[bit]))
+                    .collect();
+                pins.extend((0..size).map(|bit| (at(3, size - 1 - bit), OUTPUT_NAMES[bit])));
+                pins.push((at(0, size), "Clock"));
+                let optional = [(1, "Reset"), (2, "Set")];
+                pins.extend(
+                    optional
+                        .into_iter()
+                        .filter(|(index, _)| flag(*index))
+                        .enumerate()
+                        .map(|(row, (_, name))| (at(0, size + 1 + row), name)),
+                );
+                pins
+            }
+            Part::Adc | Part::Dac => {
+                // The data bits, the analog pin, then the reference.
+                let (data, analog) = if part == Part::Adc { (3, 0) } else { (0, 3) };
+                let mut pins: Vec<_> = (0..size)
+                    .map(|bit| (at(data, size - 1 - bit), DATA_NAMES[bit]))
+                    .collect();
+                pins.push((at(analog, 0), if part == Part::Adc { "In" } else { "Out" }));
+                pins.push((at(analog, size.max(2) - 1), "Reference"));
+                pins
+            }
+            // A triac's anode and cathode are its MT2 and MT1 terminals.
+            Part::Scr => vec![
+                (Point(0, 0), "Anode"),
+                (Point(4 * GRID, 0), "Cathode"),
+                (Point(2 * GRID, 2 * GRID), "Gate"),
+            ],
+            Part::Nmos | Part::Pmos => {
+                let mut pins = vec![
+                    (Point(0, 0), "G"),
+                    (Point(3 * GRID, -GRID), "D"),
+                    (Point(3 * GRID, GRID), "S"),
+                ];
+                if flag(0) {
+                    pins.push((Point(3 * GRID, 0), "Body"));
+                }
+                pins
+            }
+            _ => unreachable!("{part:?} has no structural options"),
+        }),
+    }
+}
+
+/// How a structural option is edited and stored.
+#[derive(Clone, Copy)]
+pub enum Choice {
+    Count { min: u8, max: u8, default: u8 },
+    Flag,
+    /// Display names and file keys of the alternatives.
+    Named(&'static [&'static str], &'static [&'static str]),
+}
+
+/// An option that changes a part's pins or behaviour and is not a number.
+/// Its value occupies `width` bits of the part's structure byte.
+#[derive(Clone, Copy)]
+pub struct Structure {
+    pub label: &'static str,
+    pub key: &'static str,
+    pub shift: u8,
+    pub width: u8,
+    pub choice: Choice,
+    /// Changing the option changes the pins.
+    pub pins: bool,
+}
+
+const fn count(label: &'static str, key: &'static str, shift: u8, width: u8, range: (u8, u8, u8)) -> Structure {
+    Structure {
+        label,
+        key,
+        shift,
+        width,
+        choice: Choice::Count {
+            min: range.0,
+            max: range.1,
+            default: range.2,
+        },
+        pins: true,
+    }
+}
+
+const fn flag(label: &'static str, key: &'static str, shift: u8) -> Structure {
+    Structure {
+        label,
+        key,
+        shift,
+        width: 1,
+        choice: Choice::Flag,
+        pins: true,
+    }
+}
+
+impl Structure {
+    pub fn default(self) -> u8 {
+        match self.choice {
+            Choice::Count { default, .. } => default,
+            Choice::Flag | Choice::Named(..) => 0,
+        }
+    }
+
+    pub fn clamp(self, value: u8) -> u8 {
+        match self.choice {
+            Choice::Count { min, max, .. } => value.clamp(min, max),
+            Choice::Flag => value.min(1),
+            Choice::Named(names, _) => value.min(names.len() as u8 - 1),
+        }
+    }
+}
+
+/// Pins of a gate with the given number of inputs. The output comes last.
+pub fn gate_pins(inputs: u8) -> &'static [(Point, &'static str)] {
+    match inputs {
+        3 => &GATE_PINS_3,
+        4 => &GATE_PINS_4,
+        5 => &GATE_PINS_5,
+        6 => &GATE_PINS_6,
+        7 => &GATE_PINS_7,
+        8 => &GATE_PINS_8,
+        _ => &GATE_PINS_2,
+    }
+}
+
 impl Part {
     pub fn search_aliases(self) -> &'static str {
         match self {
@@ -179,6 +486,19 @@ impl Part {
                 "spdt switch single pole double throw rotary switch multi throw switches multi-throw switches"
             }
             Self::Dpdt => "dpdt switch double pole double throw",
+            Self::LogicInput => "digital input logic level high low toggle",
+            part if part.is_gate() => "digital logic gate 74 hc hct ls ac act cmos ttl",
+            Self::DFlipFlop | Self::JkFlipFlop => "digital logic latch register edge triggered 74",
+            Self::Counter => "digital logic binary divider modulus up down ring decade 4017 74",
+            Self::Adc | Self::Dac => "converter quantizer data",
+            Self::Ujt => "2n2646 relaxation oscillator",
+            Self::Vco => "oscillator 4046 pll frequency",
+            Self::Multiplexer => "digital logic mux demux demultiplexer selector decoder 74",
+            Self::Register => "digital logic latch transparent d flip-flop parallel 74",
+            Self::SparkGap => "diac breakover",
+            Self::Scr => "scr triac silicon controlled rectifier latch gate dimmer",
+            Self::Timer555 => "ne555 lm555 astable monostable oscillator",
+            Self::Speaker => "audio output sound loudspeaker",
             _ => "",
         }
     }
@@ -265,6 +585,7 @@ impl Part {
                 Self::Zener,
                 Self::TunnelDiode,
                 Self::Varactor,
+                Self::Scr,
                 Self::Led,
                 Self::Lamp,
                 Self::Optocoupler,
@@ -283,6 +604,7 @@ impl Part {
                 Self::Pjfet,
                 Self::Ndarlington,
                 Self::Pdarlington,
+                Self::Ujt,
                 Self::Triode,
             ],
         ),
@@ -299,6 +621,27 @@ impl Part {
                 Self::InvertingSchmitt,
                 Self::DelayBuffer,
                 Self::TriStateBuffer,
+                Self::Vco,
+            ],
+        ),
+        (
+            "Logic",
+            &[
+                Self::LogicInput,
+                Self::NotGate,
+                Self::AndGate,
+                Self::NandGate,
+                Self::OrGate,
+                Self::NorGate,
+                Self::XorGate,
+                Self::DFlipFlop,
+                Self::JkFlipFlop,
+                Self::Counter,
+                Self::Register,
+                Self::Multiplexer,
+                Self::Adc,
+                Self::Dac,
+                Self::Timer555,
             ],
         ),
         (
@@ -320,6 +663,7 @@ impl Part {
                 Self::Ammeter,
                 Self::Ohmmeter,
                 Self::AnalogOutput,
+                Self::Speaker,
             ],
         ),
     ];
@@ -327,9 +671,13 @@ impl Part {
     pub fn pins(self) -> &'static [(Point, &'static str)] {
         const END: Point = Point(4 * GRID, 0);
         const START: Point = Point(0, 0);
+        if !self.structure().is_empty() {
+            let defaults: Vec<u8> = self.structure().iter().map(|field| field.default()).collect();
+            return structured_pins(self, &defaults);
+        }
         match self {
             Self::Ground | Self::Probe => &[(START, "A")],
-            Self::AnalogOutput => &[(START, "In")],
+            Self::AnalogOutput | Self::Speaker => &[(START, "In")],
             Self::DcRail
             | Self::AcRail
             | Self::SquareRail
@@ -339,7 +687,8 @@ impl Part {
             | Self::Am
             | Self::Fm
             | Self::Noise
-            | Self::Antenna => &[(START, "Out")],
+            | Self::Antenna
+            | Self::LogicInput => &[(START, "Out")],
             Self::Npn
             | Self::Pnp
             | Self::Ndarlington
@@ -349,12 +698,25 @@ impl Part {
                 (Point(3 * GRID, -GRID), "C"),
                 (Point(3 * GRID, GRID), "E"),
             ],
-            Self::Nmos | Self::Pmos | Self::Njfet | Self::Pjfet | Self::ConfigurableMosfet => &[
+            Self::Njfet | Self::Pjfet | Self::ConfigurableMosfet => &[
                 (START, "G"),
                 (Point(3 * GRID, -GRID), "D"),
                 (Point(3 * GRID, GRID), "S"),
             ],
             Self::ConfigurableDiode => &[(START, "Anode"), (END, "Cathode")],
+            Self::Ujt => &[
+                (START, "Emitter"),
+                (Point(3 * GRID, GRID), "Base 1"),
+                (Point(3 * GRID, -GRID), "Base 2"),
+            ],
+            Self::Vco => &[
+                (START, "In"),
+                (Point(0, 3 * GRID), "Out"),
+                (Point(3 * GRID, 0), "C1"),
+                (Point(3 * GRID, GRID), "C2"),
+                (Point(3 * GRID, 2 * GRID), "R1"),
+                (Point(3 * GRID, 3 * GRID), "R2"),
+            ],
             Self::Triode => &[
                 (START, "Grid"),
                 (Point(3 * GRID, -GRID), "Plate"),
@@ -384,9 +746,15 @@ impl Part {
             Self::OpAmp | Self::Comparator => {
                 &[(Point(0, -GRID), "−"), (Point(0, GRID), "+"), (END, "Out")]
             }
-            Self::Schmitt | Self::InvertingSchmitt | Self::DelayBuffer => {
+            Self::Schmitt | Self::InvertingSchmitt | Self::DelayBuffer | Self::NotGate => {
                 &[(START, "In"), (END, "Out")]
             }
+            Self::AndGate | Self::NandGate | Self::OrGate | Self::NorGate | Self::XorGate => {
+                gate_pins(2)
+            }
+            Self::DFlipFlop => &D_FLIP_FLOP_PINS[..4],
+            Self::JkFlipFlop => &JK_FLIP_FLOP_PINS[..5],
+            Self::Timer555 => &TIMER_PINS,
             Self::TriStateBuffer => &[
                 (START, "In"),
                 (END, "Out"),
@@ -443,13 +811,6 @@ impl Part {
                 (Point(4 * GRID, -GRID), "S+"),
                 (END, "Tap"),
                 (Point(4 * GRID, GRID), "S−"),
-            ],
-            Self::Relay => &[
-                (Point(0, -GRID), "Coil +"),
-                (Point(0, GRID), "Coil −"),
-                (Point(2 * GRID, 2 * GRID), "Common"),
-                (Point(4 * GRID, -GRID), "NC"),
-                (Point(4 * GRID, GRID), "NO"),
             ],
             Self::TransmissionLine => &[
                 (Point(0, -GRID), "Left +"),
@@ -552,6 +913,9 @@ impl Part {
             Self::Cccs => ("Current gain", 2.0, -1e6..=1e6),
             Self::Ccvs => ("Transresistance (Ω)", 2.0, -1e9..=1e9),
             Self::Schmitt | Self::InvertingSchmitt => ("Slew rate (V/ns)", 0.5, 1e-9..=1e6),
+            Self::LogicInput => ("High voltage (V)", 5.0, -1e4..=1e4),
+            Self::Scr => ("Gate trigger current (mA)", 10.0, 1e-6..=1e6),
+            Self::Speaker => ("Full-scale voltage (V)", 5.0, 1e-3..=1e4),
             _ => return None,
         })
     }
@@ -784,6 +1148,102 @@ impl Part {
                     ]
                 }
             }
+            Self::LogicInput => {
+                const {
+                    &[
+                        field("Low voltage (V)", 0.0, -1e4, 1e4),
+                        field("Three levels", 0.0, 0.0, 1.0),
+                    ]
+                }
+            }
+            part if part.is_gate() => {
+                const {
+                    &[
+                        field(
+                            LOGIC_FAMILY,
+                            1.0,
+                            0.0,
+                            (super::logic::Family::ALL.len() - 1) as f64,
+                        ),
+                        field("Supply voltage (V)", 5.0, 0.5, 100.0),
+                        field("Start high", 0.0, 0.0, 1.0),
+                        field("Schmitt inputs", 0.0, 0.0, 1.0),
+                    ]
+                }
+            }
+            Self::DFlipFlop => {
+                const {
+                    &[
+                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field("Supply voltage (V)", 5.0, 0.5, 100.0),
+                        field("Start high", 0.0, 0.0, 1.0),
+                        field("Active-low set and reset", 0.0, 0.0, 1.0),
+                        field("Toggle when D is high", 0.0, 0.0, 1.0),
+                    ]
+                }
+            }
+            Self::JkFlipFlop => {
+                const {
+                    &[
+                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field("Supply voltage (V)", 5.0, 0.5, 100.0),
+                        field("Start high", 0.0, 0.0, 1.0),
+                        field("Active-low reset", 0.0, 0.0, 1.0),
+                        field("Falling-edge clock", 0.0, 0.0, 1.0),
+                    ]
+                }
+            }
+            Self::Timer555 => const { &[field("Start high", 0.0, 0.0, 1.0)] },
+            Self::Register => {
+                const {
+                    &[
+                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field("Supply voltage (V)", 5.0, 0.5, 100.0),
+                        field("Transparent while the clock is high", 0.0, 0.0, 1.0),
+                        field("Active-low reset and set", 0.0, 0.0, 1.0),
+                    ]
+                }
+            }
+            Self::Multiplexer | Self::Adc | Self::Dac => {
+                const {
+                    &[
+                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field("Supply voltage (V)", 5.0, 0.5, 100.0),
+                    ]
+                }
+            }
+            Self::Scr => {
+                const {
+                    &[
+                        field("Holding current (mA)", 8.2, 0.0, 1e6),
+                        field("Gate resistance (Ω)", 50.0, 1e-3, 1e9),
+                    ]
+                }
+            }
+            Self::Counter => {
+                const {
+                    &[
+                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field("Supply voltage (V)", 5.0, 0.5, 100.0),
+                        field("Modulus (0 for the full range)", 0.0, 0.0, 1024.0),
+                        field("Active-low reset", 0.0, 0.0, 1.0),
+                        field("Falling-edge clock", 0.0, 0.0, 1.0),
+                    ]
+                }
+            }
+            Self::Speaker => {
+                const {
+                    &[
+                        field("Volume (%)", 50.0, 0.0, 100.0),
+                        field(
+                            "Audio buffer (ms)",
+                            crate::circuit::DEFAULT_SPEAKER_BUFFER_MS as f64,
+                            *crate::circuit::SPEAKER_BUFFER_MS.start() as f64,
+                            *crate::circuit::SPEAKER_BUFFER_MS.end() as f64,
+                        ),
+                    ]
+                }
+            }
             Self::Comparator => const { &[field("Off resistance (Ω)", 1e10, 1e-6, 1e12)] },
             Self::TransmissionLine => {
                 const { &[field("Propagation delay (µs)", 5000.0, 0.001, 1e9)] }
@@ -821,7 +1281,155 @@ impl Part {
                     | Self::Noise
                     | Self::Antenna
                     | Self::Battery
+                    | Self::LogicInput
             )
+    }
+
+    /// A threshold-input logic gate with one driven output.
+    pub fn is_gate(self) -> bool {
+        matches!(
+            self,
+            Self::NotGate
+                | Self::AndGate
+                | Self::NandGate
+                | Self::OrGate
+                | Self::NorGate
+                | Self::XorGate
+        )
+    }
+
+    /// Options kept in the structure byte, in inspector order.
+    pub fn structure(self) -> &'static [Structure] {
+        match self {
+            Self::Relay => {
+                const {
+                    &[
+                        count("Poles", "poles", 0, 3, (1, MAX_RELAY_POLES, 1)),
+                        Structure {
+                            label: "Operation",
+                            key: "operation",
+                            shift: 3,
+                            width: 2,
+                            choice: Choice::Named(
+                                RELAY_MODES,
+                                &["standard", "onDelay", "offDelay", "latching"],
+                            ),
+                            pins: false,
+                        },
+                    ]
+                }
+            }
+            Self::Counter => {
+                const {
+                    &[
+                        count("Bits", "bits", 0, 4, (2, MAX_COUNTER_BITS, 4)),
+                        flag("Up/down pin", "directionPin", 4),
+                        flag("Inhibit pin", "inhibitPin", 5),
+                        Structure {
+                            label: "One output per count",
+                            key: "decoded",
+                            shift: 6,
+                            width: 1,
+                            choice: Choice::Flag,
+                            pins: false,
+                        },
+                    ]
+                }
+            }
+            Self::Adc | Self::Dac => const { &[count("Bits", "bits", 0, 4, (2, 8, 4))] },
+            Self::Multiplexer => {
+                const {
+                    &[
+                        count("Select lines", "selectBits", 0, 2, (1, 3, 2)),
+                        flag("Demultiplexer", "demultiplexer", 2),
+                    ]
+                }
+            }
+            Self::Register => {
+                const {
+                    &[
+                        count("Bits", "bits", 0, 4, (2, 8, 4)),
+                        flag("Reset pin", "resetPin", 4),
+                        flag("Set pin", "setPin", 5),
+                    ]
+                }
+            }
+            Self::Scr => {
+                const {
+                    &[Structure {
+                        label: "Bidirectional (triac)",
+                        key: "bidirectional",
+                        shift: 0,
+                        width: 1,
+                        choice: Choice::Flag,
+                        pins: false,
+                    }]
+                }
+            }
+            Self::Nmos | Self::Pmos => const { &[flag("Body pin", "bodyPin", 0)] },
+            _ => &[],
+        }
+    }
+
+    /// Pins for the given structural option values.
+    pub fn structured_pins(self, values: &[u8]) -> &'static [(Point, &'static str)] {
+        structured_pins(self, values)
+    }
+
+    /// The pins that the part drives as logic outputs, for the given
+    /// structural option values. Each has one output stage.
+    pub fn logic_outputs(self, values: &[u8]) -> Option<std::ops::Range<usize>> {
+        let size = usize::from(values.first().copied().unwrap_or(0));
+        Some(match self {
+            Self::Counter => 2..2 + size,
+            Self::Adc => 0..size,
+            Self::Multiplexer if values[1] == 0 => (1 << size) + size..(1 << size) + size + 1,
+            Self::Multiplexer => 0..1 << size,
+            Self::Register => size..2 * size,
+            Self::Dac => size..size + 1,
+            _ => return None,
+        })
+    }
+
+    /// Short pin names drawn inside a chip body. `>` marks a clock.
+    pub fn chip_pin_label(self, index: usize) -> Option<&'static str> {
+        let labels: &[&str] = match self {
+            Self::DFlipFlop => &["D", "Q", "/Q", ">", "R", "S"],
+            Self::JkFlipFlop => &["J", ">", "K", "Q", "/Q", "R"],
+            Self::Timer555 => &["dis", "tr", "th", "Vcc", "ctl", "out", "rst", "gnd"],
+            _ => &[],
+        };
+        labels.get(index).copied()
+    }
+
+    /// A part drawn as a rectangular body with named pins.
+    pub fn is_chip(self) -> bool {
+        matches!(
+            self,
+            Self::DFlipFlop
+                | Self::JkFlipFlop
+                | Self::Timer555
+                | Self::Counter
+                | Self::Adc
+                | Self::Dac
+                | Self::Multiplexer
+                | Self::Register
+                | Self::Vco
+        )
+    }
+
+    /// A flip-flop with optional asynchronous control pins.
+    pub fn is_flip_flop(self) -> bool {
+        matches!(self, Self::DFlipFlop | Self::JkFlipFlop)
+    }
+
+    /// The most asynchronous control pins the flip-flop can show.
+    pub fn max_control_pins(self) -> u8 {
+        match self {
+            Self::DFlipFlop => 2,
+            Self::JkFlipFlop => 1,
+            _ => 0,
+        }
     }
 
     pub fn is_voltage_source(self) -> bool {
@@ -834,7 +1442,7 @@ impl Part {
 
     pub(super) fn toggle_positions(self) -> u64 {
         match self {
-            Self::Switch | Self::Spdt | Self::Dpdt | Self::CrossSwitch => 2,
+            Self::Switch | Self::Spdt | Self::Dpdt | Self::CrossSwitch | Self::LogicInput => 2,
             Self::MakeBeforeBreak => 4,
             _ => 0,
         }
@@ -882,9 +1490,15 @@ impl Part {
     pub fn compound_current_pin(self) -> Option<usize> {
         match self {
             Self::Ndarlington | Self::Pdarlington => Some(1),
+            Self::Scr | Self::Ujt => Some(0),
+            Self::Vco => Some(1),
             Self::Optocoupler | Self::Norton | Self::OpAmp741 => Some(2),
             Self::Ota => Some(4),
             Self::Dpdt | Self::CrossSwitch | Self::MakeBeforeBreak => Some(0),
+            Self::DFlipFlop => Some(1),
+            Self::JkFlipFlop => Some(3),
+            Self::Timer555 => Some(5),
+            Self::Counter => Some(2),
             _ => None,
         }
     }
@@ -922,7 +1536,7 @@ impl Part {
                 | Self::Relay
                 | Self::DelayBuffer
                 | Self::TriStateBuffer
-        )
+        ) || self.is_gate()
     }
 
     pub fn current_direction(self) -> Option<&'static str> {
@@ -931,7 +1545,7 @@ impl Part {
             Self::ConfigurableDiode => Some("into anode"),
             Self::ConfigurableBjt => Some("into collector"),
             Self::ConfigurableMosfet => Some("into drain"),
-            Self::Ground | Self::Probe | Self::AnalogOutput => None,
+            Self::Ground | Self::Probe | Self::AnalogOutput | Self::Speaker => None,
             Self::OpAmp
             | Self::Schmitt
             | Self::InvertingSchmitt
@@ -940,10 +1554,20 @@ impl Part {
             | Self::OpAmp741
             | Self::Ota => Some("Out to ground"),
             Self::DelayBuffer | Self::TriStateBuffer => Some("Out to ground"),
+            part if part.is_gate() => Some("Out to ground"),
+            Self::DFlipFlop | Self::JkFlipFlop => Some("Q to ground"),
+            Self::Counter | Self::Adc | Self::Register | Self::Multiplexer => {
+                Some("First output to ground")
+            }
+            Self::Dac => Some("Out to ground"),
+            Self::Timer555 => Some("Out to load"),
             Self::Npn | Self::Pnp | Self::Ndarlington | Self::Pdarlington | Self::Optocoupler => {
                 Some("into collector")
             }
             Self::Triode => Some("into plate"),
+            Self::Scr => Some("into anode"),
+            Self::Ujt => Some("into emitter"),
+            Self::Vco => Some("Out to ground"),
             Self::Nmos | Self::Pmos | Self::Njfet | Self::Pjfet => Some("into drain"),
             Self::Vcvs | Self::Vccs | Self::Ccvs | Self::Cccs => Some("Out + to Out −"),
             Self::CciiPlus | Self::CciiMinus => Some("X to ground"),
@@ -967,11 +1591,27 @@ impl Part {
     }
 }
 
+pub const LOGIC_FAMILY: &str = "Logic family";
+
 impl Field {
+    /// Names of the options when the field selects one of a fixed set.
+    pub fn choices(self) -> Option<&'static [&'static str]> {
+        (self.label == LOGIC_FAMILY).then_some(super::logic::Family::NAMES)
+    }
+
     pub fn is_boolean(self) -> bool {
         matches!(
             self.label,
-            "Logarithmic"
+            "Start high"
+                | "Active-low set and reset"
+                | "Active-low reset"
+                | "Falling-edge clock"
+                | "Toggle when D is high"
+                | "Transparent while the clock is high"
+                | "Active-low reset and set"
+                | "Schmitt inputs"
+                | "Three levels"
+                | "Logarithmic"
                 | "Bidirectional"
                 | "Normally closed"
                 | "Pull outputs down when open"

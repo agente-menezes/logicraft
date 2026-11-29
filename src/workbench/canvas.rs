@@ -152,8 +152,8 @@ impl Workbench {
             .parts_in(Rect::from_pos(point).expand(radius))
             .filter(|&index| scene.parts[index].extent.expand(radius).contains(point))
             .flat_map(|index| {
-                scene.parts[index]
-                    .pins
+                scene
+                    .pins(index)
                     .iter()
                     .map(move |&(pin, position)| (index, pin, position))
             })
@@ -170,6 +170,7 @@ impl Workbench {
     fn hit_wire(&self, view: &View, pos: Pos2) -> Option<usize> {
         let point = view.world(pos);
         let radius = 8.0 / view.zoom;
+        let radius_sq = radius * radius;
         let circuit = self.visible_circuit();
         let scene = self.visible_scene();
         scene
@@ -177,12 +178,12 @@ impl Workbench {
             .filter(|&index| scene.wires[index].expand(radius).contains(point))
             .map(|index| {
                 let wire = circuit.wires[index];
-                (
-                    index,
-                    paint::segment_distance(point, world_pos(wire.0), world_pos(wire.1)),
-                )
+                let start = world_pos(wire.0);
+                let axis = world_pos(wire.1) - start;
+                let nearest = start + axis * paint::segment_fraction(point, start, axis);
+                (index, point.distance_sq(nearest))
             })
-            .filter(|(_, distance)| *distance <= radius)
+            .filter(|(_, distance)| *distance <= radius_sq)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(index, _)| index)
     }
@@ -199,8 +200,7 @@ impl Workbench {
             }
             let a = view.at(wire.0);
             let b = view.at(wire.1);
-            let vector = b - a;
-            let t = ((pos - a).dot(vector) / vector.length_sq()).clamp(0.0, 1.0);
+            let t = paint::segment_fraction(pos, a, b - a);
             let Point(dx, dy) = wire.1 - wire.0;
             let mut step_count = dx.abs();
             let mut rest = dy.abs();
@@ -237,7 +237,7 @@ impl Workbench {
                         scene.parts_in(Rect::from_pos(position)).rfind(|&index| {
                             let part = &scene.parts[index];
                             part.extent.contains(position)
-                                && part.pins.iter().any(|(_, pin)| *pin == p)
+                                && scene.pins(index).iter().any(|(_, pin)| *pin == p)
                         })
                     })
                     .map(Selected::Node)
@@ -387,8 +387,8 @@ impl Workbench {
             .input(|i| i.pointer.hover_pos())
             .filter(|p| rect.contains(*p));
         let nav = Rect::from_min_size(
-            pos2(rect.right() - 176.0, rect.bottom() - 52.0),
-            vec2(158.0, 34.0),
+            pos2(rect.right() - 142.0, rect.bottom() - 52.0),
+            vec2(124.0, 34.0),
         );
         let map = (self.panels.map && rect.width() >= 345.0 && rect.height() >= 210.0).then(|| {
             Rect::from_min_size(
@@ -1071,7 +1071,7 @@ impl Workbench {
         let dragged_pins: HashSet<_> = drag
             .and_then(|drag| drag.single_node)
             .into_iter()
-            .flat_map(|index| scene.parts[index].pins.iter().map(|&(_, pin)| pin))
+            .flat_map(|index| scene.pins(index).iter().map(|&(_, pin)| pin))
             .collect();
         let delta_for = |index| {
             drag.filter(|drag| drag.region.contains(Selected::Node(index)))
@@ -1530,7 +1530,7 @@ impl Workbench {
         painter.rect(nav, 7.0, TOP, Stroke::new(1.0, BORDER), StrokeKind::Inside);
         mono(
             painter,
-            pos2(nav.left() + 71.0, nav.center().y),
+            pos2(nav.left() + 52.0, nav.center().y),
             Align2::CENTER_CENTER,
             &format!("{}%", (self.zoom * 100.0).round() as u32),
             12.5,
@@ -1542,9 +1542,9 @@ impl Workbench {
             ("Zoom out (Ctrl+−)", "Zoom in (Ctrl++)")
         };
         for (offset, symbol, tip) in [
-            (19.0, Icon::Minus, zoom_out),
-            (114.0, Icon::Plus, zoom_in),
-            (141.0, Icon::Fit, "Fit to circuit (0)"),
+            (17.0, Icon::Minus, zoom_out),
+            (85.0, Icon::Plus, zoom_in),
+            (109.0, Icon::Fit, "Fit to circuit (0)"),
         ] {
             let center = pos2(nav.left() + offset, nav.center().y);
             let rect_button = Rect::from_center_size(center, vec2(25.0, 26.0));

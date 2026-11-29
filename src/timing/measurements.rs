@@ -1,5 +1,7 @@
 use super::Capture;
-use crate::analog::format_quantity;
+use crate::analog::quantity_parts;
+use crate::paint::MUTED;
+use crate::ui::{SIGNAL_SECTION_GAP, reading_row, reading_title, signal_list, text};
 use eframe::egui::{self, Ui};
 use std::ops::Range;
 
@@ -87,50 +89,55 @@ fn measure<T: Capture>(frame: &T, range: Range<usize>, channel: usize) -> Option
     })
 }
 
-pub(super) fn show<T: Capture>(ui: &mut Ui, frame: &T, range: Range<usize>) {
+pub(super) fn show<T: Capture>(
+    ui: &mut Ui,
+    frame: &T,
+    range: Range<usize>,
+    visible: impl Fn(usize) -> bool,
+) {
+    let mut channels = frame
+        .channels()
+        .filter(|(channel, _)| visible(*channel))
+        .filter_map(|(channel, label)| Some((channel, label, frame.trigger_unit(channel)?)))
+        .peekable();
+    if channels.peek().is_none() {
+        ui.label("Add a measurable signal to the scope.");
+        return;
+    }
     egui::ScrollArea::vertical()
-        .max_height(280.0)
+        .id_salt("scope measurements")
+        .auto_shrink([false, true])
         .show(ui, |ui| {
-            let mut present = false;
-            for (channel, label) in frame.channels() {
-                let Some(unit) = frame.trigger_unit(channel) else {
-                    continue;
-                };
-                present = true;
-                ui.strong(label);
-                if let Some(stats) = measure(frame, range.clone(), channel) {
-                    if T::SUPPORTS_VCD {
-                        if let Some(fraction) = stats.high_fraction {
-                            ui.label(format!("High {:.2}%", fraction * 100.0));
-                        }
-                    } else {
-                        ui.label(format!(
-                            "Min {} · Max {}",
-                            format_quantity(stats.min, unit),
-                            format_quantity(stats.max, unit)
-                        ));
-                        ui.label(format!(
-                            "Peak to peak {}",
-                            format_quantity(stats.max - stats.min, unit)
-                        ));
-                        ui.label(format!(
-                            "Mean {} · RMS {}",
-                            format_quantity(stats.mean, unit),
-                            format_quantity(stats.rms, unit)
-                        ));
-                    }
+            signal_list(ui, |ui| {
+                for (channel, label, unit) in channels {
+                    let stats = measure(frame, range.clone(), channel);
+                    let count = stats.as_ref().map_or(0, |stats| stats.count);
+                    reading_title(ui, label)
+                        .on_hover_text(format!("{label} · {count} valid samples"));
                     let frequency = stats
-                        .frequency
-                        .map_or_else(|| "—".into(), |hz| format_quantity(hz, "Hz"));
-                    ui.label(format!("Frequency {frequency} · {} samples", stats.count));
-                } else {
-                    ui.label("Waiting for samples…");
+                        .as_ref()
+                        .and_then(|stats| stats.frequency)
+                        .and_then(|hz| quantity_parts(hz, "Hz"));
+                    if T::SUPPORTS_VCD {
+                        let high = stats
+                            .as_ref()
+                            .and_then(|stats| stats.high_fraction)
+                            .map(|value| (format!("{:.2}", value * 100.0), "%".to_owned()));
+                        reading_row(ui, [("High", high), ("Freq", frequency)]);
+                    } else if let Some(stats) = stats {
+                        let reading = |value| quantity_parts(value, unit);
+                        reading_row(ui, [("Min", reading(stats.min)), ("Max", reading(stats.max))]);
+                        reading_row(ui, [("Mean", reading(stats.mean)), ("RMS", reading(stats.rms))]);
+                        reading_row(
+                            ui,
+                            [("Pk–pk", reading(stats.max - stats.min)), ("Freq", frequency)],
+                        );
+                    } else {
+                        text(ui, "Waiting for samples…", 12.5, MUTED);
+                    }
+                    ui.add_space(SIGNAL_SECTION_GAP);
                 }
-                ui.separator();
-            }
-            if !present {
-                ui.label("Add an analog trace or a one-bit digital signal to measure it.");
-            }
+            });
         });
 }
 
@@ -151,8 +158,8 @@ mod tests {
             (0.6, 0),
             (0.9, 1),
         ] {
-            frame.trace_times.push_back(time);
-            frame.trace.push_back(vec![Signal::Bits(bit, 1)]);
+            frame.trace_times.push(time);
+            frame.trace.push(&[Signal::Bits(bit, 1)]);
         }
         let summary = measure(&frame, 0..frame.trace.len(), 0).unwrap();
         assert!((summary.frequency.unwrap() - 2.5).abs() < 1e-9);

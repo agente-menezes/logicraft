@@ -1,6 +1,6 @@
 # Logisim-evolution 5.1.0 review
 
-The review compared the release notes to Logicraft's simulator, desktop editor, file format, and component library. [Logisim-evolution 5.1.0 release notes](https://github.com/logisim-evolution/logisim-evolution/releases/tag/v5.1.0)
+This historical review compares Logisim-evolution 5.1.0 to the then-current Logicraft simulator, desktop editor, and component library. For current import support, see the [file format reference](file-format.md#logisim-evolution-circ). [Logisim-evolution 5.1.0 release notes](https://github.com/logisim-evolution/logisim-evolution/releases/tag/v5.1.0)
 
 | Release issue | What applies to Logicraft |
 | --- | --- |
@@ -18,4 +18,4 @@ The review compared the release notes to Logicraft's simulator, desktop editor, 
 - A DIP switch bank can remember its current position for Reset and for reopening a saved circuit. The option defaults to off. Live changes are undoable when the option is enabled. [DIP switch change](https://github.com/logisim-evolution/logisim-evolution/issues/3066)
 - The 74594 joins the 74xx register library. Its shift and storage registers have independent clocks and active-low clears. The existing 74HC595 uses output enable in place of storage clear. [74594 datasheet](https://www.ti.com/lit/ds/symlink/sn74hc594.pdf)
 
-The release also identifies last-used zoom, additional 74xx devices, and the NE555 as possible additions to the existing editor and component models.
+The review identified zoom persistence, additional 74xx devices, and an NE555 model as possible follow-up work.

@@ -52,6 +52,7 @@ pub(super) enum Piecewise {
     Pulse { duty: f64, edge: f64, bipolar: bool },
 }
 
+#[derive(Clone, Copy, Default)]
 pub(super) struct Segment {
     pub end: f64,
     pub value: f64,
@@ -119,11 +120,15 @@ impl Piecewise {
         }
     }
 
-    pub(super) fn segments(self) -> Vec<Segment> {
-        let mut segments = Vec::with_capacity(5);
+    pub(super) fn segments(self) -> impl ExactSizeIterator<Item = Segment> {
+        let mut segments = [Segment::default(); 5];
+        let mut len = 0;
+        let mut previous_end = 0.0;
         let mut push = |end, value, slope| {
-            if segments.last().map_or(0.0, |segment: &Segment| segment.end) < end {
-                segments.push(Segment { end, value, slope });
+            if previous_end < end {
+                segments[len] = Segment { end, value, slope };
+                len += 1;
+                previous_end = end;
             }
         };
         match self {
@@ -154,6 +159,6 @@ impl Piecewise {
                 }
             }
         }
-        segments
+        segments.into_iter().take(len)
     }
 }

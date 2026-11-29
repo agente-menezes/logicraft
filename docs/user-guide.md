@@ -11,7 +11,18 @@ cargo run --release --locked -- examples/analog/fullrectf.logicraft
 1. Choose **File → New digital circuit** for gates, memory, and peripherals, or **File → New analog circuit** for voltage and current simulation.
 2. Pick a part from the component library on the left, then click the canvas to place it. Select a placed part to edit its properties in the Inspector.
 3. Choose **Wire** or press **W**, then connect the pins. Use **Select** (**V**) to move components. Open **View options → Keyboard shortcuts** for the rest of the controls.
-4. Press **Space** to pause or resume the simulation. In a digital circuit, **C** pulses the manual clock. Save your design with **File → Save as…**.
+4. Press **Space** to pause or resume. Press **.** to pause and advance one analog time step or one edge on all digital clocks. In a digital circuit, **C** pulses the selected clock or the only clock in the circuit. Save with **File → Save as…**.
+
+## Configure simulation
+
+Click **Solver** in the main toolbar to open **Simulation settings**. The panel has two tabs.
+
+| Tab | Digital circuit | Analog circuit |
+| --- | --- | --- |
+| **Solver** | Under **Execution kernel**, choose **Changed signals** (the default), **Combinational plan**, or **Full scan**. | Under **Integration method**, choose **Trapezoidal** (the default for a new circuit), **Backward Euler**, or **Hybrid**. Set **Time step** in µs. |
+| **Clocks & sources** | Add a clock or configure a clock already placed in the circuit. | Add an analog clock or configure a periodic source already placed in the circuit. |
+
+The digital choice applies to the running workbench. Analog settings save with the circuit. See the [digital kernel reference](simulation-kernels.md) and [analog solver reference](analog.md).
 
 ## Follow digital signals
 
@@ -29,13 +40,13 @@ The [6502 reference](../MECHANICS.md#mos-6502) describes the memory map, bus tim
 
 ### Try a serial peripheral
 
-Open **File → Browse examples → Digital → Displays → UART keyboard and terminal**. Click the keyboard component and type. Characters appear on the terminal. Press **Shift+Esc** to release keyboard capture. To inspect the transmission, add the serial wire to the scope and configure UART under **Scope → Decode**.
+Open **File → Browse examples → Digital → Displays → UART keyboard and terminal**. Click the keyboard component and type. Characters appear on the terminal. Press **Shift+Esc** to release keyboard capture. To inspect the transmission, add the serial wire to the scope and choose **Decode → UART**. Click a decoded byte to locate it on the waveform.
 
 ## Measure an analog circuit
 
 1. Open **File → Browse examples → Analog → RC filter with live scope**. The scope opens with input voltage **Vin** and output voltage **Vout**. Observe the output's attenuation and phase lag.
-2. Use **Add signal…** in the scope toolbar to browse and plot voltages or currents without selecting a component. You can also plot a measurement from the component Inspector or right-click a wire to plot its voltage.
-3. Pause or freeze the scope to examine a waveform. Use the scope menu to configure a trigger, display measurements, or export the recording as CSV.
+2. Use **Add signal…** in the scope toolbar to open the Inspector’s **Signals** tab. Search by label or part name, then add a voltage or branch current. You can also plot a measurement from the component Inspector or right-click a wire to plot its voltage.
+3. Pause or freeze the scope to examine a waveform. Use the scope menu to configure a trigger or display measurements. To save the recording, click the scope’s download icon and choose **Export CSV…**.
 
 For solver settings, analog signal display, and model coverage, see [Analog simulation](analog.md). For configurable device presets and their measurement conditions, see [Op-amp and semiconductor models](op-amp-models.md).
 
@@ -49,7 +60,9 @@ For solver settings, analog signal display, and model coverage, see [Analog simu
 
 Use **File → Import…** and review the import report when it appears. Check component values, connections, and the expected outputs before saving the result as a new `.logicraft` file. The conversion leaves the original file intact. Check [import coverage](file-format.md#importers) for supported parts and settings.
 
-To browse examples from an installed copy of Digital, open **File → Browse examples → Digital example library…** and choose the installation or its examples folder. On macOS, Logicraft checks `/Applications/Digital/examples`. Set `DIGITAL_EXAMPLES` when launching to specify a different folder.
+To browse examples from an installed copy of Digital, open **File → Browse examples → Digital → Digital example library…** and choose the installation or its examples folder. On macOS, Logicraft checks `/Applications/Digital/examples`. Set `DIGITAL_EXAMPLES` when launching to specify a different folder.
+
+To browse the examples installed with CircuitJS1, open **File → Browse examples → Analog → CircuitJS1 example library…**. The library uses the titles and categories of CircuitJS1's own menu and lists the circuits whose components are all supported. An example opens as an untitled analog circuit, with an import report when the conversion changed something. On macOS, Logicraft checks `/Applications/CircuitJS1.app`. Set `CIRCUITJS_EXAMPLES` to the `circuits` folder to specify a different copy, or use **Choose folder…** with the application, the folder that holds `circuits`, or `circuits` itself.
 
 ## Report an alpha issue
 

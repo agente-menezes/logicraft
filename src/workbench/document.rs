@@ -1,5 +1,6 @@
 //! Document lifecycle, save confirmation, and the File menu.
 use super::*;
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 #[derive(Clone, Copy)]
@@ -11,10 +12,17 @@ pub(super) enum Action {
     Open,
     Import,
     Example(Example),
-    InstalledExample(usize),
+    InstalledExample(crate::digital_examples::Library, usize),
     OpenModule(usize),
     Quit,
 }
+
+pub(super) const NATIVE_CIRCUITS: (&str, &[&str]) =
+    ("Logicraft circuits", &[crate::format::EXTENSION]);
+pub(super) const IMPORTED_CIRCUITS: (&str, &[&str]) = (
+    "Circuits from other applications",
+    crate::import::EXTENSIONS,
+);
 
 impl Workbench {
     pub(super) fn dirty(&self) -> bool {
@@ -171,11 +179,22 @@ impl Workbench {
                 }
                 ctx.request_repaint();
             }
-            Action::InstalledExample(index) => {
-                if let Some(catalog) = &self.example_browser.catalog {
+            Action::InstalledExample(library, index) => {
+                use crate::digital_examples::Library;
+                let browser = match library {
+                    Library::Digital => &self.example_browser,
+                    Library::CircuitJs => &self.circuitjs_browser,
+                };
+                if let Some(catalog) = browser.catalog() {
                     let title = catalog.entries[index].display_title.clone();
                     match catalog.load(index) {
-                        Ok(circuit) => self.load(circuit, title, None),
+                        Ok((circuit, report)) => {
+                            self.load(circuit, title, None);
+                            // A converted example reports what it changed.
+                            if library == Library::CircuitJs {
+                                self.imported(crate::import::Format::CircuitJs, report);
+                            }
+                        }
                         Err(error) => {
                             self.notice = Some(format!("Could not open {title}. {error}"))
                         }
@@ -203,12 +222,9 @@ impl Workbench {
                 }
             }
             Action::Open | Action::Import => {
-                let (name, extensions): (&str, &[&str]) = match action {
-                    Action::Open => ("Logicraft circuits", &[crate::format::EXTENSION]),
-                    _ => (
-                        "Circuits from other applications",
-                        crate::import::EXTENSIONS,
-                    ),
+                let (name, extensions) = match action {
+                    Action::Open => NATIVE_CIRCUITS,
+                    _ => IMPORTED_CIRCUITS,
                 };
                 if let Some(file) = rfd::FileDialog::new()
                     .add_filter(name, extensions)
@@ -253,10 +269,10 @@ impl Workbench {
 
     pub(super) fn save_analysis_file(
         &mut self,
-        contents: impl AsRef<[u8]>,
         label: &str,
         filter: &str,
         extension: &str,
+        prepare: impl FnOnce(&Self, &mut dyn Write) -> io::Result<()>,
     ) {
         let name = format!("{} - {label}", self.title);
         let Some(path) = pick_save_path(&name, filter, extension) else {
@@ -264,8 +280,9 @@ impl Workbench {
         };
         let result =
             crate::atomic_file::write_with(&path, crate::atomic_file::Publish::Replace, |file| {
-                use std::io::Write;
-                file.write_all(contents.as_ref())
+                let mut output = BufWriter::new(file);
+                prepare(self, &mut output)?;
+                output.flush()
             });
         self.notice = Some(match result {
             Ok(_) => format!("{} exported.", extension.to_ascii_uppercase()),
@@ -428,12 +445,12 @@ impl Workbench {
 
     fn example_menu(&mut self, ui: &mut Ui) -> Option<Action> {
         let mut chosen = None;
-        if ui.button("Digital example library…").clicked() {
-            self.example_browser.open();
-            ui.close();
-        }
-        ui.separator();
         ui.menu_button("Digital", |ui| {
+            if ui.button("Digital example library…").clicked() {
+                self.example_browser.open();
+                ui.close();
+            }
+            ui.separator();
             for &(category, examples) in Example::GROUPS {
                 ui.menu_button(category, |ui| {
                     for &example in examples {
@@ -453,6 +470,11 @@ impl Workbench {
             }
         });
         ui.menu_button("Analog", |ui| {
+            if ui.button("CircuitJS1 example library…").clicked() {
+                self.circuitjs_browser.open();
+                ui.close();
+            }
+            ui.separator();
             if ui.button("RC filter with live scope").clicked() {
                 chosen = Some(Action::RcExample);
                 ui.close();

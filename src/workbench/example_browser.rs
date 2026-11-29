@@ -1,5 +1,5 @@
 use crate::{
-    digital_examples::{Catalog, category_name},
+    digital_examples::{Catalog, Library, category_name},
     paint::{self, BG, BORDER, Icon, MINT, MINT_BG, MUTED, PANEL, SURFACE, TEXT, icon},
     ui::{section, text},
 };
@@ -9,19 +9,63 @@ use eframe::egui::{
 };
 use std::collections::BTreeMap;
 
-#[derive(Default)]
 pub(super) struct Browser {
-    pub(super) catalog: Option<Catalog>,
+    library: Library,
+    catalog: Option<Catalog>,
+    categories: Vec<Category>,
+    matches: Option<Vec<usize>>,
     open: bool,
     query: String,
     category: Option<String>,
     error: Option<String>,
 }
 
+struct Category {
+    name: String,
+    label: String,
+    count: usize,
+}
+
 impl Browser {
+    pub(super) fn new(library: Library) -> Self {
+        Self {
+            library,
+            catalog: None,
+            categories: Vec::new(),
+            matches: None,
+            open: false,
+            query: String::new(),
+            category: None,
+            error: None,
+        }
+    }
+
+    pub(super) fn catalog(&self) -> Option<&Catalog> {
+        self.catalog.as_ref()
+    }
+
+    pub(super) fn set_catalog(&mut self, catalog: Catalog) {
+        let mut counts = BTreeMap::new();
+        for entry in &catalog.entries {
+            *counts.entry(entry.section()).or_insert(0) += 1;
+        }
+        self.categories = counts
+            .into_iter()
+            .map(|(name, count)| Category {
+                name: name.to_owned(),
+                label: category_name(name),
+                count,
+            })
+            .collect();
+        self.matches = None;
+        self.catalog = Some(catalog);
+    }
+
     pub(super) fn open(&mut self) {
-        if self.catalog.is_none() {
-            self.catalog = Catalog::discover();
+        if self.catalog.is_none()
+            && let Some(catalog) = Catalog::discover(self.library)
+        {
+            self.set_catalog(catalog);
         }
         self.open = true;
     }
@@ -32,7 +76,7 @@ impl Browser {
         }
         let width = (ctx.content_rect().width() - 48.0).min(748.0);
         let height = (ctx.content_rect().height() - 170.0).clamp(230.0, 430.0);
-        let modal = egui::Modal::new(egui::Id::new("digital example browser"))
+        let modal = egui::Modal::new(egui::Id::new(("example browser", self.library.title())))
             .backdrop_color(Color32::from_black_alpha(155))
             .frame(
                 Frame::NONE
@@ -71,7 +115,7 @@ impl Browser {
         clipped_label(
             ui,
             rect.left_center(),
-            "Digital example library",
+            self.library.title(),
             20.0,
             TEXT,
             folder.left() - rect.left() - 12.0,
@@ -81,15 +125,15 @@ impl Browser {
             folder,
             Icon::Open,
             "Choose folder…",
-            "Choose the Digital examples folder",
+            self.library.folder_hint(),
         );
         if header_button(ui, close, Icon::Close, "", "Close example library") {
             ui.close();
         }
         if choose && let Some(folder) = rfd::FileDialog::new().pick_folder() {
-            match Catalog::curated(&folder) {
+            match Catalog::choose(self.library, &folder) {
                 Ok(catalog) => {
-                    self.catalog = Some(catalog);
+                    self.set_catalog(catalog);
                     self.query.clear();
                     self.category = None;
                     self.error = None;
@@ -98,22 +142,12 @@ impl Browser {
             }
         }
         if self.catalog.is_none() {
-            text(
-                ui,
-                "Choose the Digital installation or its examples folder.",
-                12.0,
-                MUTED,
-            );
+            text(ui, self.library.folder_hint(), 12.0, MUTED);
         }
     }
 
     fn list(&mut self, ui: &mut Ui, height: f32) -> Option<usize> {
         let catalog = self.catalog.as_ref()?;
-        let mut categories = BTreeMap::new();
-        for entry in &catalog.entries {
-            *categories.entry(entry.section()).or_insert(0) += 1;
-        }
-
         let mut chosen = None;
         ui.horizontal_top(|ui| {
             let rail_width = (ui.available_width() * 0.28).min(188.0);
@@ -141,16 +175,12 @@ impl Browser {
                                 ) {
                                     category_changed = self.category.take().is_some();
                                 }
-                                for (category, count) in categories {
-                                    if category_row(
-                                        ui,
-                                        &category_name(category),
-                                        count,
-                                        self.category.as_deref() == Some(category),
-                                    ) {
-                                        category_changed =
-                                            self.category.as_deref() != Some(category);
-                                        self.category = Some(category.to_owned());
+                                for category in &self.categories {
+                                    let active =
+                                        self.category.as_deref() == Some(category.name.as_str());
+                                    if category_row(ui, &category.label, category.count, active) {
+                                        category_changed = !active;
+                                        self.category = Some(category.name.clone());
                                     }
                                 }
                             });
@@ -182,22 +212,28 @@ impl Browser {
                     })
                     .inner;
 
-                let query = self.query.to_lowercase();
-                let terms: Vec<_> = query.split_whitespace().collect();
-                let matches: Vec<_> = catalog
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| {
-                        self.category
-                            .as_deref()
-                            .is_none_or(|category| entry.section() == category)
-                            && entry.matches(&terms)
-                    })
-                    .collect();
+                if category_changed || search_changed {
+                    self.matches = None;
+                }
+                let matches = self.matches.get_or_insert_with(|| {
+                    let query = self.query.to_lowercase();
+                    let terms: Vec<_> = query.split_whitespace().collect();
+                    catalog
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, entry)| {
+                            self.category
+                                .as_deref()
+                                .is_none_or(|category| entry.section() == category)
+                                && entry.matches(&terms)
+                        })
+                        .map(|(index, _)| index)
+                        .collect()
+                });
                 ui.add_space(4.0);
                 let count = matches.len();
-                let noun = match (query.trim().is_empty(), count == 1) {
+                let noun = match (self.query.trim().is_empty(), count == 1) {
                     (true, true) => "example",
                     (true, false) => "examples",
                     (false, true) => "result",
@@ -225,7 +261,8 @@ impl Browser {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 scroll.show_rows(ui, 43.0, matches.len(), |ui, rows| {
                     for row in rows {
-                        let (index, entry) = matches[row];
+                        let index = matches[row];
+                        let entry = &catalog.entries[index];
                         if ui.push_id(index, |ui| example_row(ui, entry)).inner {
                             chosen = Some(index);
                         }

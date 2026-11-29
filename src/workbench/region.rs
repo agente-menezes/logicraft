@@ -307,19 +307,24 @@ impl Motion {
     pub fn new(circuit: &Circuit, scene: &Scene, region: &Region) -> Self {
         let mut moving = BTreeSet::new();
         let mut fixed_pins = BTreeSet::new();
-        for (index, part) in scene.parts.iter().enumerate() {
-            let pins = part.pins.iter().map(|&(_, point)| point);
+        for index in 0..scene.parts.len() {
+            let pins = scene.pins(index).iter().map(|&(_, point)| point);
             if region.contains(Selected::Node(index)) {
                 moving.extend(pins);
             } else {
                 fixed_pins.extend(pins);
             }
         }
-        let mut fixed = fixed_pins.clone();
+        let analog = circuit.analog.is_some();
+        let mut fixed = if analog {
+            fixed_pins.clone()
+        } else {
+            BTreeSet::new()
+        };
         for (index, wire) in circuit.wires.iter().enumerate() {
             if region.contains(Selected::Wire(index)) {
                 moving.extend([wire.0, wire.1]);
-            } else {
+            } else if analog {
                 fixed.extend([wire.0, wire.1]);
             }
         }
@@ -327,13 +332,13 @@ impl Motion {
         let mut attached = HashMap::new();
         let moves = |point: Point| moving.contains(&point) && !fixed_pins.contains(&point);
         for (index, &wire) in circuit.wires.iter().enumerate() {
-            if circuit.analog.is_none() {
+            if !analog {
                 // Digital junctions only exist at segment ends.
-                if !region.contains(Selected::Wire(index)) && (moves(wire.0) || moves(wire.1)) {
-                    attached.insert(
-                        index,
-                        vec![(wire.0, moves(wire.0)), (wire.1, moves(wire.1))],
-                    );
+                if !region.contains(Selected::Wire(index)) {
+                    let (move_a, move_b) = (moves(wire.0), moves(wire.1));
+                    if move_a || move_b {
+                        attached.insert(index, vec![(wire.0, move_a), (wire.1, move_b)]);
+                    }
                 }
                 continue;
             }
@@ -347,16 +352,15 @@ impl Motion {
                 .range(range.clone())
                 .any(|&point| wire.contains(point) && !fixed_pins.contains(&point))
             {
-                let contacts: BTreeSet<_> = moving
+                let mut points: Vec<_> = moving
                     .range(range.clone())
                     .chain(fixed.range(range))
                     .copied()
                     .filter(|&point| wire.contains(point))
-                    .collect();
-                let mut points: Vec<_> = contacts
-                    .into_iter()
                     .map(|point| (point, moves(point)))
                     .collect();
+                points.sort_unstable_by_key(|&(point, _)| point);
+                points.dedup_by_key(|(point, _)| *point);
                 if wire.0 > wire.1 {
                     points.reverse();
                 }
@@ -417,7 +421,9 @@ impl Motion {
             }
         }
         let mut selected_wires = Vec::with_capacity(region.wires.len());
-        for (index, wire) in std::mem::take(&mut circuit.wires).into_iter().enumerate() {
+        let original_wires = std::mem::take(&mut circuit.wires);
+        circuit.wires.reserve(original_wires.len());
+        for (index, wire) in original_wires.into_iter().enumerate() {
             if region.contains(Selected::Wire(index)) {
                 selected_wires.push(circuit.wires.len());
             }

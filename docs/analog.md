@@ -1,11 +1,11 @@
-# Analog execution kernel
+# Analog simulation
 
 Choose **File → New analog circuit**. The canvas, component list, editing tools, view tabs, and Inspector are shared with the digital editor. Analog designs save as Logicraft circuits with the `.logicraft` extension. The **RC filter with live scope** under **File → Browse examples → Analog** starts with input and output voltage traces.
 
-- Use the Inspector to configure a part and read its terminal voltages and signed branch current. Click **Plot**, or right-click a wire or terminal, to add a trace to the analog scope. The scope compares up to four signals, with shared time and separate voltage and current scales. Hover over a sample to read its values, or use **Export CSV** to save the visible recording.
-- Choose **View options → Analog signal display** to switch between voltage colour and moving electrons. The speed control changes the animation from 0.25× to 4×. Dots follow electron direction along wires and component leads and freeze when simulation is paused. Enable **Also show voltage colours** to see voltage on branches that draw no current, such as ideal op-amp inputs. An ideal wire loop stays plain where its individual branch currents are indeterminate.
+- Use the Inspector to configure a part and read its terminal voltages and signed branch current. Click the plot control beside a measurement, right-click a wire or terminal, or use the scope’s **Add signal…** button to browse signals in the Inspector. The scope compares up to four signals, with shared time and separate voltage and current scales. Hover over a sample to read its values, or choose **Export CSV…** from the docked scope’s download button to save the visible recording.
+- In **View options**, use the **Analog signal display** section to switch between voltage colour and moving electrons. The speed control changes the animation from 0.25× to 4×. Dots follow electron direction along wires and component leads and freeze when simulation is paused. Enable **Also show voltage colours** to see voltage on branches that draw no current, such as ideal op-amp inputs. An ideal wire loop stays plain where its individual branch currents are indeterminate.
 - Click a switch on the canvas to change its live state. **Start closed** sets the saved reset state for an on/off switch. For a **Multi-throw switch**, use **Throws** to choose 2–10 contacts and **Start position** to choose which one connects to common when the circuit opens. The **DC current source** is under **Supplies & ground**.
-- Use **Solver** to change the fixed time step or integration method. Pause and step through one integration step at a time. Editing the circuit starts a fresh simulation, while a live switch event preserves charge, current and time.
+- Open the toolbar’s **Solver** panel to change **Integration method** or **Time step**. Press **.** to pause and advance one integration step. [Simulation settings](user-guide.md#configure-simulation) Editing the circuit starts a fresh simulation, while a live switch event preserves charge, current and time.
 
 ## Solver and source
 
@@ -21,13 +21,13 @@ The Rust implementation follows [CircuitJS1's internals](https://github.com/pfal
 | Standard diode exponential, saturation current 1.7143528192808883 × 10⁻⁷ A, ideality 2, and thermal voltage 25.865 mV. Newton iterations constrain forward voltage changes before linearizing. | [Diode.ts](https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/Diode.ts), [DiodeModel.ts](https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/DiodeModel.ts) |
 | Ideal open or closed switch | [SwitchElm.ts](https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/ts/SwitchElm.ts) |
 
-Logicraft uses a fixed time step (5 µs by default), dense LU up to 512 unknowns, and a bounded analog scope. Linear circuits reuse their factorization. The simulation worker batches integration steps independently of painting. Logicraft imports a subset of CircuitJS1's parts from plain-text exports. [CircuitJS1 import coverage](file-format.md#circuitjs1-text-export)
+Logicraft uses a fixed time step (5 µs by default) and supports up to 512 matrix unknowns. The analog scope retains a bounded recording. Linear circuits reuse their factorization. The simulation worker batches integration steps independently of painting. Logicraft imports a subset of CircuitJS1's parts from plain-text exports. [CircuitJS1 import coverage](file-format.md#circuitjs1-text-export)
 
 The solver scales pivot selection by equation and checks the residual of each solved equation against its own magnitude. It tries up to two correction solves before reporting an inaccurate result. Nonlinear steps also check the diode and transistor currents against the linearization that produced the candidate voltages. If an op-amp iteration crosses both saturation limits, the next iteration moves toward the linear region so feedback can settle.
 
-On macOS, systems with at least 24 unknowns use Apple Accelerate LAPACK for LU factorization and triangular solves. Power-of-two row scaling preserves precision during equilibration, and the residual check uses the original equations. The portable solver handles smaller systems, other platforms, and any system the native kernel cannot factor or solve within the accuracy checks. Large systems store only nonzero coefficients for the residual check.
+On macOS, the solver tries Apple Accelerate LAPACK for systems with at least 24 unknowns. It uses the portable path for smaller systems, on other platforms, or when native factorization fails. A reusable factor can use sparse triangular solves when its fill permits. Row scaling uses powers of two on the Accelerate path, and the residual check uses the original equations.
 
-Run `cargo bench --locked --bench execution -- --analog` to reproduce the analog benchmark. On Apple silicon, the median times over nine runs were as follows, in microseconds per solver step. The measurement excludes drawing and UI work.
+Run `cargo bench --locked --bench execution -- --analog` to benchmark the current solver. The historical before/after results below are medians of nine runs on Apple silicon, in microseconds per solver step. They exclude drawing and UI work. [Release performance](performance.md)
 
 | Circuit fixture | Before | After |
 | --- | ---: | ---: |
@@ -43,7 +43,7 @@ Run `cargo bench --locked --bench execution -- --analog` to reproduce the analog
 
 ### Hybrid nonlinear solving
 
-Select **Solver → Hybrid** to use exact stepping on eligible linear circuits
+Choose **Hybrid** under **Integration method** in the toolbar’s **Solver** panel to use exact stepping on eligible linear circuits
 and smaller Newton systems on eligible nonlinear circuits.
 
 The current solver already factors a linear circuit once per topology and
@@ -327,7 +327,7 @@ within 0.92 fV and 0.24 fA.
 
 ### Exact linear integration
 
-Select **Solver → Hybrid** for a linear circuit with one capacitor or
+Choose **Hybrid** integration for a linear circuit with one capacitor or
 inductor and DC, sine, AM, square, clock, pulse, triangle, or sawtooth drive.
 Both storage models include their series
 resistance. The solver clamps the capacitor's internal voltage or the
@@ -1047,7 +1047,7 @@ took 1.58 ms, compared with 0.41 ms for dense Newton.
 | Ammeter and differential voltmeter | `ts/AmmeterElm.ts`, `ts/ProbeElm.ts` |
 | Linear voltage-controlled voltage and current sources, and finite-gain op-amp with output limits | `ts/VCVSElm.ts`, `ts/VCCSElm.ts`, `ts/OpAmpElm.ts` |
 
-The new models have electrical checks for source levels and phase, sweep turnaround, device laws, switch thresholds, meter loading, controlled-source gain and polarity, and amplifier clipping. The controlled sources use configurable linear gains. The meters report instantaneous readings. Transistors use the DC device equations and expose collector or drain current in the Inspector and scope. Transistor parasitic capacitance, custom SPICE model import, and a separate MOSFET bulk pin are outside this port.
+The new models have electrical checks for source levels and phase, sweep turnaround, device laws, switch thresholds, meter loading, controlled-source gain and polarity, and amplifier clipping. The controlled sources use configurable linear gains. The meters report instantaneous readings. The basic transistor parts use DC device equations and expose collector or drain current in the Inspector and scope. The configurable BJT and MOSFET models add optional terminal charge and associated displacement currents. [Configurable devices](op-amp-models.md#diodes-bjts-and-mosfets)
 
 `tests/fixtures/circuitjs/analog-observations.tsv` contains 4,104 reference voltages and currents from the original TypeScript solver at the pinned revision above. The reference run used the upstream `cxx/tools/simtrace.ts` harness, reading each original circuit from `ts/public/circuits` and recording each measured element's post voltages and branch current at steps 1, 10, 50, 200, 500, 1,000, 2,000, and 4,000. Five additional runs apply switch events with the harness's `TOGGLE` option (zero-based element and step): `resistors` uses `4:50,5:500,4:2000`, `cap` uses `1:200,1:1000`, `3way` uses `4:50,7:500,4:2000`, `transswitch` uses `4:200,4:1000`, and `mosswitch` uses `0:200,0:1000`. Values use the Rust terminal order and current orientation. Wire currents and meter readings that the reference harness does not report as branch current are excluded. The regression checks use 1 mV and 0.1 mA absolute tolerances at the recorded checkpoints. The bipolar switch allows 2 mV because CircuitJS1’s first Newton solve leaves its open base slightly above the settled bias. They exercise the analog solver and circuit files independently of Craft Anything's startup check.
 
@@ -1055,7 +1055,7 @@ CircuitJS1's example data is credited to Paul Falstad, Iain Sharp, and CircuitJS
 
 ## Expanded analog library
 
-The editor now has 79 analog part types. The 43 additions use the existing Rust solver, editable properties, saved pin layouts, terminal voltages, and wire current display. Packaged devices such as the Darlington pairs and 741 expand into internal electrical networks, so their intermediate nodes stay out of the editor.
+This expansion added 43 analog part types. The added models use the Rust solver, editable properties, saved pin layouts, terminal voltages, and wire current display. Packaged devices such as the Darlington pairs and 741 expand into internal electrical networks, so their intermediate nodes stay out of the editor.
 
 | Additions | CircuitJS1 model in `ts/` |
 | --- | --- |
@@ -1070,6 +1070,89 @@ The editor now has 79 analog part types. The 43 additions use the existing Rust 
 The battery uses the lithium-ion charge curve; its capacity and equivalent-circuit values are editable. The controlled sources have one linear sense pair. The relay has one pole and the tri-state buffer has one lane. The clocked models use the configured analog time step. Noise is reproducible per source and simulation time. The analog delay buffer rejects input changes shorter than its configured delay. The transmission line uses a bounded travelling-wave buffer and expects grounded return terminals.
 
 Remaining CircuitJS1 coverage includes custom transformers, linked relay coils and contacts, motor and motor-protection models, DIACs, TRIACs, SCRs and unijunction transistors, the LM324 op-amp models, analog multiplexers, programmable sources, wattmeters and specialized instruments, audio and data file components, native external-voltage control, analog subcircuits and regulator packages, and the 555, phase comparator, ADC, DAC, VCO and monostable. The current settings format is Logicraft's own.
+
+## Logic gates
+
+The **Logic** group adds a logic input, an inverter, and AND, NAND, OR, NOR and XOR gates with 2 to 8 inputs to analog circuits. An XOR gate is high for an odd number of high inputs. The analog solver simulates them as behavioural devices. A circuit remains analog, and the digital simulator takes no part.
+
+- Each input compares its voltage with the family threshold and draws no current.
+- The output is a voltage source behind the family's output resistance.
+- A gate reads its inputs at the end of each accepted time step and applies the result on the next step. Cross-coupled gates latch and an odd ring of inverters oscillates without an algebraic loop.
+- The Hybrid method treats a gate output as a source held for the step. A gate that drives an RC load follows the analytical curve between output changes.
+- A logic input is a rail that toggles between its low and high voltage when clicked. **Three levels** adds a middle position halfway between them.
+- **Schmitt inputs** gives every input of a gate a rising and a falling threshold.
+
+### Flip-flops and the 555 timer
+
+The group also has a D flip-flop, a JK flip-flop, a counter and a 555 timer.
+
+- The D flip-flop stores D on the rising clock edge. **Reset pin** and **Set pin** add asynchronous inputs, and **Active-low set and reset** inverts them. Asserting both raises both outputs. With **Toggle when D is high** it changes state on each clock edge while D is high, which makes it a T flip-flop.
+- The JK flip-flop holds, sets, clears or toggles on the rising clock edge, or on the falling edge with **Falling-edge clock**. **Reset pin** adds an asynchronous reset.
+- The counter has 2 to 10 outputs, highest first. It advances on the rising clock edge, or the falling edge with **Falling-edge clock**. **Modulus** wraps the count below the full range, **Up/down pin** adds a pin that counts down while high, **Inhibit pin** adds a pin that holds the count while high, and the reset clears the count while asserted. **One output per count** raises only the output whose number equals the count, as in a ring counter.
+- The analog-to-digital converter has 2 to 8 output bits. Its code is the input as a fraction of the reference voltage, rounded down and limited to the range. The digital-to-analog converter drives its output at the code's fraction of the reference voltage, with no output resistance.
+- Flip-flop and counter inputs and outputs use the selected logic family, like the gates.
+- The 555 timer follows CircuitJS1's `TimerElm`: 5 kΩ from Vcc to the control pin and 10 kΩ from the control pin to ground, an output that switches between the Vcc and ground pin voltages behind 1 Ω, and a 10 Ω discharge switch that closes while the output is low. The output goes low when the threshold pin exceeds the control pin, high when the trigger pin falls below half the control voltage, and low while the reset pin is within 0.7 V of ground.
+- An astable test with 1 kΩ, 4.7 kΩ and 0.1 µF checks the 555 against 1.44 / ((R1 + 2 R2) C), the 1/3 and 2/3 supply limits, and the duty cycle, under Trapezoidal and Hybrid.
+
+The 555 output draws no current from the Vcc pin, and the reset pin must be tied high for the timer to run.
+
+**Logic family** selects the electrical profile, and **Supply voltage** scales it. **Start high** sets the output level before the first step, which decides the starting state of a latch.
+
+| Family | Input threshold | High output | Low output | Output resistance | Propagation delay | 10–90 % edge |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| Ideal | Half supply | Supply | 0 V | 0 Ω | none | none |
+| 74HC | Half supply | Supply | 0 V | 50 Ω | 9 ns | 7 ns |
+| 74HCT | 1.4 V | Supply | 0 V | 50 Ω | 11 ns | 7 ns |
+| 74LS | 1.3 V | Supply − 1.6 V | 0.25 V | 30 Ω | 9.5 ns | 4 ns |
+| 74AC | Half supply | Supply | 0 V | 15 Ω | 5 ns | 2.5 ns |
+| 74ACT | 1.5 V | Supply | 0 V | 15 Ω | 6 ns | 2.5 ns |
+
+| Family | Schmitt rising threshold | Schmitt falling threshold |
+| --- | --- | --- |
+| Ideal | 0.55 × supply | 0.35 × supply |
+| 74HC, 74AC | 0.53 × supply | 0.31 × supply |
+| 74HCT, 74ACT | 1.5 V | 0.9 V |
+| 74LS | 1.6 V | 0.8 V |
+
+The family values are approximate typical figures for a two-input gate at 5 V and 25 °C. They are not fitted to a datasheet and have no overlay or fit-error check.
+
+Limits of the model:
+
+- A level change takes at least one time step. Propagation delay and edge time are visible only when the time step is shorter than they are.
+- One output resistance serves both levels. The weaker high-side drive of 74LS is not modelled.
+- Inputs have no capacitance, leakage or clamp diodes. A floating 74LS input reads low, where the real part reads high.
+- Supply current is not modelled.
+- Two gates that start in the same state and drive each other alternate every step. Set **Start high** on one of them.
+
+## Relays, thyristors and the MOSFET body pin
+
+- A relay has 1 to 4 poles. **Operation** selects Standard, On-delay, Off-delay or Latching. An on-delay relay takes the switching time to operate and releases at once, an off-delay relay does the opposite, and a latching relay changes over each time the coil is energised. All poles change in the same time step.
+- The thyristor conducts from anode to cathode once the gate current divided by the trigger current plus the anode current divided by the holding current exceeds one. With **Bidirectional (triac)** it conducts both ways, starts when the gate current magnitude exceeds the trigger current and stops when the main current magnitude falls below the holding current. The gate connects to the cathode through the gate resistance. The state is decided from the currents of the last accepted step, as for the spark gap, the fuse and the relay.
+- **Body pin** gives an N-channel or P-channel MOSFET a fourth pin. The channel then conducts in either direction, and **Intrinsic body diode** adds a junction from the body to each end of the channel.
+
+- The unijunction transistor uses CircuitJS1's 2N2646 network: an emitter junction onto a bar of 2518 Ω above it and, below it, 38.15 Ω in series with a conductance of 0.28 mS plus 5.75 S per ampere of emitter current, in parallel with 35 pF. The emitter junction is the default diode, where CircuitJS1 uses a dedicated emitter model. The conductance follows the emitter current of the previous step. A relaxation-oscillator test checks the peak, the valley and the repetition.
+- The voltage-controlled oscillator holds its R1 pin at the input voltage and its R2 pin at 5 V. The sum of the two pin currents charges the capacitor between C1 and C2, and the 0 V to 5 V output changes when the capacitor reaches 4.5 V and 0.5 V. A test checks the frequency (In / R1 + 5 V / R2) / (8 V × C) within 5 % at three input voltages.
+- The multiplexer has 1 to 3 select lines. **Demultiplexer** turns it around: the input goes to the selected output and the others stay low.
+- The register has 2 to 8 bits. It loads on the rising clock edge, or follows its inputs while the clock is high with **Transparent while the clock is high**. **Reset pin** and **Set pin** add asynchronous inputs, and set wins over reset.
+
+### Future work: expression sources
+
+CircuitJS1's voltage-controlled sources take an expression over up to eight inputs, time, the last output and the time step, for example `a*b*2/1000`. Logicraft's VCVS and VCCS take a gain over one input pair, and the importer reports the expression sources as unsupported. Supporting them needs an expression parser, a text property and an input count on the two existing parts, and a choice between evaluating the expression once per step from the previous solution, which is unstable in a feedback loop with gain above one, and linearising it inside the nonlinear solve.
+
+## Named nets
+
+The **Tunnel** component from digital circuits is available in analog circuits. Tunnels with the same name share one net, and current through that net is reported on the wires at each tunnel.
+
+## Speaker
+
+The **Speaker** in **Meters & probes** plays a node voltage through the computer's audio output. It uses the digital speaker's filter, buffer and host output, so a circuit of either type sounds through the same path.
+
+- **Full-scale voltage** is the voltage that maps to full level. Larger voltages clip.
+- **Volume** scales the level, and 0 mutes the speaker. Several speakers are averaged.
+- **Audio buffer** absorbs scheduling gaps and adds delay. Speakers share the largest buffer.
+- The output is AC-coupled, so a constant voltage is silent.
+
+Sound is correct only while the simulation keeps up with real time. A circuit that runs slower than real time produces gaps. Host audio is available on macOS.
 
 ## Solver throughput and runtime pacing
 

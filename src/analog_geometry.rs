@@ -18,7 +18,20 @@ pub(crate) fn separate_legacy_leads(circuit: &mut Circuit) {
         if node.analog.geometry().is_none() || part.terminals() < 2 {
             continue;
         }
+        // A chip's outline follows its pins, and a relay with several
+        // poles spreads its contacts. Neither has a fixed symbol size.
+        if part.is_chip() || node.pins().len() > 5 {
+            continue;
+        }
         let original = terminals(node);
+        let mut layouts = [0.5, 0.0, 1.0]
+            .into_iter()
+            .map(|position| compact_terminals(part, &original, position))
+            .filter(|compact| compact != &original)
+            .peekable();
+        if layouts.peek().is_none() {
+            continue;
+        }
         for &pin in &original {
             *contacts.get_mut(&pin).unwrap() -= 1;
         }
@@ -34,14 +47,8 @@ pub(crate) fn separate_legacy_leads(circuit: &mut Circuit) {
                         .any(|(i, other)| i != index && other == point)
             })
             .collect::<Vec<_>>();
-        let next = [0.5, 0.0, 1.0].into_iter().find_map(|position| {
-            let compact = compact_terminals(part, &original, position);
-            if compact == original
-                || !safe_routes(&original, &compact, &attached, &contacts, &circuit.wires)
-            {
-                return None;
-            }
-            Some(compact)
+        let next = layouts.find(|compact| {
+            safe_routes(&original, compact, &attached, &contacts, &circuit.wires)
         });
         if let Some(pins) = next {
             let mut replacement = node.clone();

@@ -1,5 +1,6 @@
 use super::write::{Writer, inline_object};
 use super::*;
+use crate::circuit::Signal;
 use crate::subcircuit;
 use std::collections::HashSet;
 
@@ -123,6 +124,8 @@ fn exercised(kind: Kind) -> Node {
     node.rotation = 3;
     node.mirrored = true;
     if let Kind::Analog(part) = kind {
+        node.caption = crate::circuit::CaptionSide::Left;
+        node.caption_value = false;
         if let Some((_, value, range)) = part.parameter() {
             node.analog
                 .set_value(part, (value * 1.37).clamp(*range.start(), *range.end()));
@@ -330,7 +333,7 @@ fn embedded_definitions_are_shared_nested_and_renamed_on_collision() {
 }
 
 fn document(body: &str) -> String {
-    format!("{{\"format\":\"logicraft\",\"version\":1,\"domain\":\"digital\",{body}}}")
+    format!("{{\"format\":\"logicraft\",\"version\":2,\"domain\":\"digital\",{body}}}")
 }
 
 #[test]
@@ -366,18 +369,24 @@ fn a_definition_that_contains_itself_is_reported_on_the_component() {
 #[test]
 fn external_files_resolve_relative_to_the_referring_file_and_detect_cycles() {
     let folder = tempfile::tempdir().unwrap();
-    let parts = folder.path().join("parts");
+    let directory = folder.path().canonicalize().unwrap();
+    let parts = directory.join("parts");
     std::fs::create_dir(&parts).unwrap();
     let leaf = parts.join("Leaf.logicraft");
     inverter("Y").save(&leaf).unwrap();
     let mut top = Circuit::default();
+    let mut card = Node::new(Kind::SdCard, Point(0, 120), "Storage");
+    card.sd_card.image = directory.join("storage.img").to_string_lossy().into_owned();
+    top.nodes.push(card);
     top.nodes.push(subcircuit::component(
         crate::import::module(&leaf).unwrap(),
         Point(0, 0),
     ));
-    let top_path = folder.path().join("Top.logicraft");
+    let top_path = directory.join("Top.logicraft");
+    assert!(top.save(&leaf).unwrap_err().contains("reference itself"));
     top.save(&top_path).unwrap();
     let text = std::fs::read_to_string(&top_path).unwrap();
+    assert!(text.contains(r#""sdImage": "storage.img""#), "{text}");
     assert!(
         text.contains("\"file\": \"parts/Leaf.logicraft\""),
         "{text}"
@@ -458,7 +467,7 @@ fn malformed_documents_are_rejected_with_a_reason() {
             "no valid format version",
         ),
         (
-            "{\"format\":\"logicraft\",\"version\":2}".to_owned(),
+            "{\"format\":\"logicraft\",\"version\":3}".to_owned(),
             "newer file format",
         ),
         (
@@ -487,7 +496,7 @@ fn malformed_documents_are_rejected_with_a_reason() {
         ),
         (
             document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"bitz\":2}]"),
-            "Unknown property “bitz”",
+            "Unknown property “bitz” on component 1 (and).",
         ),
         (
             document("\"components\":[{\"kind\":\"and\",\"at\":[0,0],\"bits\":\"x\"}]"),
@@ -562,7 +571,7 @@ fn out_of_range_numbers_are_clamped_and_large_integers_keep_every_bit() {
 fn a_saved_document_has_one_component_per_line() {
     let text = Circuit::half_adder().to_json();
     assert!(text.starts_with(
-        "{\n  \"format\": \"logicraft\",\n  \"version\": 1,\n  \"domain\": \"digital\",\n  \"components\": [\n    { \"kind\": \"input\", \"at\": [0, 0], \"label\": \"A\", \"initial\": 1 },\n"
+        "{\n  \"format\": \"logicraft\",\n  \"version\": 2,\n  \"domain\": \"digital\",\n  \"components\": [\n    { \"kind\": \"input\", \"at\": [0, 0], \"label\": \"A\", \"initial\": 1 },\n"
     ), "{text}");
     assert!(
         text.ends_with("    [260, 140, 380, 140]\n  ]\n}\n"),
@@ -746,4 +755,60 @@ fn configurable_mosfet_legacy_payload_preserves_constant_gate_capacitance() {
         reread(&circuit).nodes[0].semiconductor_settings(),
         Some(model)
     );
+}
+
+/// An AND gate with input 0 inverted and wired at the version 1 position of
+/// that pin, 20 left of the other input.
+const OFFSET_INVERTED_INPUT: &str = r#""components":[
+        {"kind":"input","at":[0,0],"label":"A"},
+        {"kind":"input","at":[0,40],"label":"B","initial":1},
+        {"kind":"and","at":[200,0],"invertedPins":1},
+        {"kind":"output","at":[300,20],"label":"Y"}],
+    "wires":[[0,0,180,0],[0,40,200,40],[260,20,300,20]]"#;
+
+#[test]
+fn a_version_1_document_keeps_its_inverted_inputs_connected() {
+    let text = format!(
+        r#"{{"format":"logicraft","version":1,"domain":"digital",
+            "definitions":{{"Inner":{{{OFFSET_INVERTED_INPUT}}}}},
+            {}}}"#,
+        OFFSET_INVERTED_INPUT.replacen(
+            '[',
+            r#"[{"kind":"subcircuit","at":[400,0],"definition":"Inner"},"#,
+            1
+        )
+    );
+    let circuit = Circuit::from_json(&text).unwrap();
+    let bridge = Wire(Point(180, 0), Point(200, 0));
+    assert_eq!(circuit.wires.len(), 4);
+    assert!(circuit.wires.contains(&bridge));
+    let inner = circuit.nodes[0].module.as_ref().unwrap();
+    assert!(inner.circuit.wires.contains(&bridge));
+    let mut sim = crate::sim::Simulator::new(&circuit);
+    assert_eq!(sim.at(Point(260, 20)), Signal::Bits(1, 1));
+    sim.set_source(1, Signal::Bits(1, 1));
+    sim.settle();
+    assert_eq!(sim.at(Point(260, 20)), Signal::Bits(0, 1));
+
+    // The saved copy is a current document that reads back unchanged.
+    let saved = circuit.to_json();
+    assert!(saved.contains(&format!("\"version\": {VERSION},")));
+    assert_eq!(reread(&circuit), circuit);
+}
+
+#[test]
+fn a_current_document_gets_no_wires_for_inverted_inputs() {
+    let circuit = Circuit::from_json(&document(OFFSET_INVERTED_INPUT)).unwrap();
+    assert_eq!(circuit.wires.len(), 3);
+    assert_eq!(crate::sim::Simulator::new(&circuit).at(Point(200, 0)), Signal::Z);
+}
+
+#[test]
+fn an_unconnected_inverted_input_of_a_version_1_document_gets_no_wire() {
+    let text = r#"{"format":"logicraft","version":1,"domain":"digital",
+        "components":[{"kind":"and","at":[200,0],"invertedPins":3},
+                      {"kind":"tunnel","at":[180,40],"label":"n"}]}"#;
+    let circuit = Circuit::from_json(text).unwrap();
+    // The tunnel sat on the old position of input 1; input 0 had nothing.
+    assert_eq!(circuit.wires, [Wire(Point(180, 40), Point(200, 40))]);
 }

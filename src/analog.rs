@@ -24,6 +24,8 @@ mod exact;
 pub mod examples;
 #[path = "analog_geometry.rs"]
 pub(crate) mod geometry;
+#[path = "analog_logic.rs"]
+pub mod logic;
 #[path = "analog_matrix.rs"]
 mod matrix;
 use matrix::{Lu, Matrix, SparseRows, Stamp, refine_residual, stamp_current};
@@ -52,7 +54,7 @@ mod transistors;
 mod waveform;
 #[path = "analog_wire_flow.rs"]
 pub mod wire_flow;
-pub use parts::{MAX_SWITCH_THROWS, PORTS, Part};
+pub use parts::{Choice, MAX_GATE_INPUTS, MAX_SWITCH_THROWS, PORTS, Part};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Parameters {
@@ -80,7 +82,14 @@ impl Parameters {
         Self {
             extra,
             geometry: None,
-            throws: 2,
+            // Parts with structural options pack their defaults here.
+            throws: match kind {
+                Kind::Analog(part) if !part.structure().is_empty() => part
+                    .structure()
+                    .iter()
+                    .fold(0, |packed, field| packed | field.default() << field.shift),
+                _ => 2,
+            },
             op_amp: None,
             value: value.to_bits(),
             frequency: match kind {
@@ -151,9 +160,121 @@ impl Parameters {
         }
     }
 
+    /// Number of inputs of a multi-input gate.
+    pub fn gate_inputs(self) -> u8 {
+        self.throws.clamp(2, parts::MAX_GATE_INPUTS)
+    }
+
+    /// Changes a gate's input count and returns it to the standard layout.
+    pub fn set_gate_inputs(&mut self, count: u8) {
+        let count = count.clamp(2, parts::MAX_GATE_INPUTS);
+        if count != self.throws {
+            self.throws = count;
+            self.geometry = None;
+        }
+    }
+
+    /// Value of the part's structural option at `index`.
+    pub fn structure(self, part: Part, index: usize) -> u8 {
+        let field = part.structure()[index];
+        field.clamp(self.throws >> field.shift & ((1 << field.width) - 1))
+    }
+
+    /// Changes a structural option. A change of pins returns the part to
+    /// the standard layout.
+    pub fn set_structure(&mut self, part: Part, index: usize, value: u8) {
+        let field = part.structure()[index];
+        let value = field.clamp(value);
+        if value == self.structure(part, index) {
+            return;
+        }
+        let mask = ((1u8 << field.width) - 1) << field.shift;
+        self.throws = self.throws & !mask | value << field.shift;
+        if field.pins {
+            self.geometry = None;
+        }
+    }
+
+    /// Number of output bits of a counter.
+    pub fn counter_bits(self) -> u8 {
+        self.structure(Part::Counter, 0)
+    }
+
+    /// Whether a counter shows its up/down pin.
+    pub fn counter_direction(self) -> bool {
+        self.structure(Part::Counter, 1) != 0
+    }
+
+    /// Whether a counter shows its inhibit pin.
+    pub fn counter_inhibit(self) -> bool {
+        self.structure(Part::Counter, 2) != 0
+    }
+
+    /// Whether a counter raises one output per count.
+    pub fn counter_decoded(self) -> bool {
+        self.structure(Part::Counter, 3) != 0
+    }
+
+    /// Changes a counter's pins and returns it to the standard layout.
+    pub fn set_counter(&mut self, bits: u8, direction: bool) {
+        self.set_structure(Part::Counter, 0, bits);
+        self.set_structure(Part::Counter, 1, u8::from(direction));
+    }
+
+    /// Number of contact sets of a relay.
+    pub fn relay_poles(self) -> u8 {
+        self.structure(Part::Relay, 0)
+    }
+
+    /// Index into [`parts::RELAY_MODES`].
+    pub fn relay_mode(self) -> u8 {
+        self.structure(Part::Relay, 1)
+    }
+
+    /// Changes a relay's poles and operation.
+    pub fn set_relay(&mut self, poles: u8, mode: u8) {
+        self.set_structure(Part::Relay, 0, poles);
+        self.set_structure(Part::Relay, 1, mode);
+    }
+
+    /// Number of asynchronous control pins a flip-flop shows.
+    pub fn control_pins(self, part: Part) -> u8 {
+        (self.throws - 2).min(part.max_control_pins())
+    }
+
+    /// Shows or hides a flip-flop's control pins and returns it to the
+    /// standard layout.
+    pub fn set_control_pins(&mut self, part: Part, count: u8) {
+        let throws = 2 + count.min(part.max_control_pins());
+        if part.is_flip_flop() && throws != self.throws {
+            self.throws = throws;
+            self.geometry = None;
+        }
+    }
+
+    /// Values of the part's structural options, in order.
+    pub fn structure_values(self, part: Part) -> Vec<u8> {
+        (0..part.structure().len())
+            .map(|index| self.structure(part, index))
+            .collect()
+    }
+
+    /// The pins the part drives as logic outputs.
+    pub fn logic_outputs(self, part: Part) -> Option<std::ops::Range<usize>> {
+        part.logic_outputs(&self.structure_values(part))
+    }
+
     pub fn pins(self, part: Part) -> &'static [(Point, &'static str)] {
-        if part == Part::Spdt {
+        if !part.structure().is_empty() {
+            part.structured_pins(&self.structure_values(part))
+        } else if part == Part::Spdt {
             &parts::SPDT_PINS[..=usize::from(self.throws)]
+        } else if part == Part::DFlipFlop {
+            &parts::D_FLIP_FLOP_PINS[..4 + usize::from(self.control_pins(part))]
+        } else if part == Part::JkFlipFlop {
+            &parts::JK_FLIP_FLOP_PINS[..5 + usize::from(self.control_pins(part))]
+        } else if part.is_gate() && part != Part::NotGate {
+            parts::gate_pins(self.gate_inputs())
         } else {
             part.pins()
         }
@@ -188,6 +309,8 @@ impl Parameters {
     pub fn toggle_positions(self, part: Part) -> u64 {
         if part == Part::Spdt {
             self.throws.into()
+        } else if part == Part::LogicInput && self.extra(1) != 0.0 {
+            3
         } else {
             part.toggle_positions()
         }
@@ -458,6 +581,8 @@ pub struct Sample {
     pub pin_currents: Vec<[f64; PORTS]>,
     pub trace_channels: TraceChannels,
     pub trace: VecDeque<TraceRow>,
+    /// The latest record retained by the worker's trigger.
+    pub triggered: Option<crate::runtime::Triggered<Sample>>,
 }
 
 impl Sample {
@@ -469,7 +594,7 @@ impl Sample {
         let difference = || Some(voltage(0)? - voltage(1)?);
         let current = || self.currents.get(index).copied().flatten();
         Some(match part {
-            Part::Probe | Part::AnalogOutput => ("V", voltage(0)?),
+            Part::Probe | Part::AnalogOutput | Part::Speaker => ("V", voltage(0)?),
             Part::DifferentialProbe | Part::Battery => ("V", difference()?),
             Part::Ammeter | Part::Led => ("A", current()?),
             Part::Lamp => ("W", difference()? * current()?),
@@ -540,6 +665,10 @@ struct Branch {
     history_scale: f64,
     position: Option<u64>,
     closed: bool,
+    /// Pin that carries a gate's output current.
+    output_pin: u8,
+    /// Operation of a relay, as an index into `RELAY_MODES`.
+    mode: u8,
     value: f64,
     frequency: f64,
     extra: [f64; parts::EXTRA_FIELDS],
@@ -568,7 +697,9 @@ impl Branch {
             *next_index += 1;
             index
         };
-        let extra = std::array::from_fn(|i| analog.extra(i));
+        let mut extra = std::array::from_fn(|i| analog.extra(i));
+        let mut gate_state = [0.0; 4];
+        let mut output_pin = 0;
         let value = analog.value();
         let dt = settings.step();
         let integration = if settings.trapezoidal() { 2.0 } else { 1.0 };
@@ -589,7 +720,8 @@ impl Branch {
         let position = kind.mechanical().then_some(initial);
         let closed = match kind {
             Part::Spdt => initial < u64::from(analog.throw_count()),
-            Part::PushSwitch | Part::Switch => initial != 0,
+            // A spark gap inside a packaged part can start conducting.
+            Part::PushSwitch | Part::Switch | Part::SparkGap => initial != 0,
             _ => false,
         };
         let companion = match kind {
@@ -635,6 +767,25 @@ impl Branch {
             Part::Schmitt | Part::InvertingSchmitt | Part::DelayBuffer | Part::TriStateBuffer => {
                 terminals = [pins[1], None];
                 controls = [pins[0], pins[2]];
+                0.0
+            }
+            part if part.is_gate() => {
+                // The solver's logic devices read the inputs.
+                let profile =
+                    logic::Family::from_field(extra[0]).profile(extra[1], extra[3] != 0.0);
+                let start_high = extra[2] != 0.0;
+                output_pin = analog.pins(kind).len() - 1;
+                let output = pins[output_pin];
+                terminals = [output, None];
+                if profile.resistance > 0.0 {
+                    let pin = Some(allocate());
+                    internal = Some(([pin, output], profile.resistance.recip()));
+                    terminals = [pin, None];
+                }
+                extra = [profile.high, profile.low, profile.delay, profile.slew, 0.0];
+                let level = f64::from(start_high);
+                let voltage = if start_high { profile.high } else { profile.low };
+                gate_state = [level, level, 0.0, voltage];
                 0.0
             }
             Part::CciiPlus | Part::CciiMinus => {
@@ -697,6 +848,7 @@ impl Branch {
                     | Part::InvertingSchmitt
                     | Part::DelayBuffer
             )
+            || kind.is_gate()
             || (closed && value == 0.0 || kind == Part::Ammeter) && terminals[0] != terminals[1])
             .then(&mut allocate);
         let dynamic_resistance = if kind.capacitive() || kind == Part::Inductor {
@@ -723,6 +875,12 @@ impl Branch {
             history_scale,
             position,
             closed,
+            output_pin: output_pin as u8,
+            mode: if kind == Part::Relay {
+                analog.relay_mode()
+            } else {
+                0
+            },
             value,
             extra,
             frequency: analog.frequency(),
@@ -732,6 +890,7 @@ impl Branch {
                 Part::Battery => [extra[3] / 100.0, 0.0, 0.0, 0.0],
                 Part::Lamp => [300.0, 0.0, 0.0, 0.0],
                 Part::Noise => [branch_index as f64 + 1.0, 0.0, 0.0, 0.0],
+                part if part.is_gate() => gate_state,
                 _ => [0.0; 4],
             },
             last_current: if kind == Part::Inductor {
@@ -885,8 +1044,17 @@ impl Branch {
 
     fn source_voltage(&self, time: f64) -> f64 {
         use std::f64::consts::TAU;
+        if self.kind.is_gate() {
+            return self.gate_voltage();
+        }
         if !self.kind.is_voltage_source() {
             return 0.0;
+        }
+        if self.kind == Part::LogicInput {
+            // A three-level input has a middle position between low and high.
+            let top = if self.extra[1] != 0.0 { 2.0 } else { 1.0 };
+            let fraction = (self.position.unwrap_or(0) as f64 / top).min(1.0);
+            return self.extra[0] + fraction * (self.value - self.extra[0]);
         }
         if self.step_model
             && let Some(voltage) = self.extended_source(time)
@@ -1048,6 +1216,7 @@ pub struct Solver {
     branches: Vec<Option<Branch>>,
     semiconductor_devices: Vec<semiconductor_solver::Device>,
     compounds: Vec<Option<compounds::Compound>>,
+    logic: Vec<logic::Device>,
     lines: Vec<Option<models::Line>>,
     points: Arc<VoltageNodes>,
     base: Matrix,
@@ -1089,6 +1258,7 @@ impl Solver {
             branches: Vec::new(),
             semiconductor_devices: Vec::new(),
             compounds: Vec::new(),
+            logic: Vec::new(),
             lines: Vec::new(),
             points: Arc::default(),
             base: Matrix::zero(0),
@@ -1136,7 +1306,59 @@ impl Solver {
         self.flow_topology = flow;
         self.points = Arc::new(points);
         let mut next_index = flow_vertices.len();
+        let logic_pins = pins.clone();
         let (components, compounds) = compounds::expand(circuit, pins, &mut next_index);
+        self.logic = circuit
+            .nodes
+            .iter()
+            .zip(&logic_pins)
+            .enumerate()
+            .filter_map(|(index, (node, pins))| {
+                let Kind::Analog(kind) = node.kind else {
+                    return None;
+                };
+                let mut outputs = [index; logic::MAX_OUTPUTS];
+                match &compounds[index] {
+                    Some(compound) if kind.is_flip_flop() => {
+                        outputs[..2].copy_from_slice(&[compound.child(0), compound.child(1)]);
+                    }
+                    Some(compound) if kind == Part::Timer555 => {
+                        outputs[..2].copy_from_slice(&[compound.child(2), compound.child(4)]);
+                    }
+                    Some(compound) if node.analog.logic_outputs(kind).is_some() => {
+                        let count = node.analog.logic_outputs(kind).unwrap().len();
+                        for (stage, output) in outputs[..count].iter_mut().enumerate() {
+                            *output = compound.child(stage);
+                        }
+                    }
+                    Some(compound) if kind == Part::Relay => {
+                        // One relay primitive per pole. The first has the coil.
+                        let poles = usize::from(node.analog.relay_poles());
+                        for (pole, output) in outputs[..poles].iter_mut().enumerate() {
+                            *output = compound.child(pole);
+                        }
+                    }
+                    // The switch in the main path.
+                    // The emitter junction and the lower bar.
+                    Some(compound) if kind == Part::Ujt => {
+                        outputs[..2].copy_from_slice(&[compound.child(0), compound.child(1)]);
+                    }
+                    // The output stage and the four steering switches.
+                    Some(compound) if kind == Part::Vco => {
+                        for (stage, output) in outputs[..5].iter_mut().enumerate() {
+                            *output = compound.child(stage);
+                        }
+                    }
+                    Some(compound) if kind == Part::Scr => {
+                        let bidirectional = node.analog.structure(kind, 0) != 0;
+                        outputs[0] = compound.child(if bidirectional { 2 } else { 0 });
+                    }
+                    None if kind.is_gate() => {}
+                    _ => return None,
+                }
+                Some(logic::Device::new(kind, node.analog, pins, outputs))
+            })
+            .collect();
         self.compounds = compounds;
         let physical_count = next_index;
         let mut branches = Vec::with_capacity(components.len());
@@ -1278,6 +1500,13 @@ impl Solver {
         for (old, new) in self.lines.iter().zip(&mut next.lines) {
             if let (Some(old), Some(new)) = (old, new) {
                 new.preserve(old);
+            }
+        }
+        for (old, new) in self.logic.iter().zip(&mut next.logic) {
+            if old.outputs == new.outputs && old.kind == new.kind {
+                new.levels = old.levels;
+                new.state = old.state;
+                new.count = old.count;
             }
         }
         for device in &mut next.semiconductor_devices {
@@ -1457,6 +1686,9 @@ impl Solver {
             if branch.kind == Part::Sweep {
                 branch.sweep.advance(branch.extra, self.settings.step());
             }
+        }
+        for device in &mut self.logic {
+            device.step(&self.solution, &mut self.branches, time_step);
         }
         for device in &mut self.semiconductor_devices {
             let sample = diode_sample
@@ -1645,6 +1877,20 @@ impl Solver {
         false
     }
 
+    /// The solution index of the net at a point. The inner `None` is ground.
+    pub(crate) fn voltage_index(&self, point: Point) -> Option<Option<usize>> {
+        self.points.get(&point).copied()
+    }
+
+    /// The solved voltage at an index from [`Self::voltage_index`].
+    pub(crate) fn voltage_at(&self, index: Option<usize>) -> f64 {
+        index.map_or(0.0, |index| self.solution.get(index).copied().unwrap_or(0.0))
+    }
+
+    pub(crate) fn latest_trace(&self) -> Option<&TraceRow> {
+        self.trace_history.rows.back()
+    }
+
     pub fn trace_channels(&self) -> &TraceChannels {
         &self.trace_history.channels
     }
@@ -1753,7 +1999,6 @@ impl Solver {
         let available = self.error.is_none();
         let (wire_flow, pin_currents) = if available && flow {
             self.flow_topology.measure(
-                &self.branches[..self.compounds.len()],
                 (0..self.compounds.len()).map(|index| self.pin_currents(index)),
                 &self.solution,
                 &self.flow_shunts,
@@ -1762,21 +2007,27 @@ impl Solver {
         } else {
             (Vec::new(), Vec::new())
         };
-        Sample {
-            wire_flow,
-            pin_currents,
-            time: self.time,
-            active: self.active(),
-            switches: self
+        let switches: Vec<Option<u64>> = self
                 .branches
                 .iter()
                 .zip(&self.compounds)
                 .map(|(branch, compound)| {
                     branch
                         .and_then(|branch| branch.position)
-                        .or_else(|| compound.as_ref().and_then(|compound| compound.position))
+                        .or_else(|| {
+                            let compound = compound.as_ref()?;
+                            compound.position.or_else(|| {
+                                self.branches[compound.position_child?]?.position
+                            })
+                        })
                 })
-                .collect(),
+                .collect();
+        Sample {
+            wire_flow,
+            pin_currents,
+            time: self.time,
+            active: self.active(),
+            switches,
             voltage_nodes: Arc::clone(&self.points),
             node_values: if available {
                 self.solution.clone()
@@ -1796,6 +2047,7 @@ impl Solver {
             floating: self.floating,
             trace_channels: self.trace_history.channels.clone(),
             trace: self.trace_history.rows.clone(),
+            triggered: None,
         }
     }
 }
@@ -1825,12 +2077,18 @@ pub(crate) const SI_PREFIXES: [(f64, &str); 21] = [
 ];
 
 pub fn format_quantity(value: f64, unit: &str) -> String {
+    quantity_parts(value, unit).map_or_else(|| "—".into(), |(number, unit)| format!("{number} {unit}"))
+}
+
+/// The number and the prefixed unit of a quantity, or `None` when the value
+/// is not finite.
+pub fn quantity_parts(value: f64, unit: &str) -> Option<(String, String)> {
     let magnitude = value.abs();
     if !value.is_finite() {
-        return "—".into();
+        return None;
     }
     if magnitude == 0.0 {
-        return format!("0.00 {unit}");
+        return Some(("0.00".into(), unit.into()));
     }
 
     for (scale, prefix) in SI_PREFIXES {
@@ -1839,12 +2097,12 @@ pub fn format_quantity(value: f64, unit: &str) -> String {
         let absolute = scaled.abs();
         if absolute >= 0.999_995 {
             if absolute < 999.995 {
-                return format!("{scaled:.2} {prefix}{unit}");
+                return Some((format!("{scaled:.2}"), format!("{prefix}{unit}")));
             }
             break;
         }
     }
-    format!("{value:.2e} {unit}")
+    Some((format!("{value:.2e}"), unit.into()))
 }
 
 #[cfg(test)]
@@ -3395,6 +3653,7 @@ mod tests {
             load_b,
             node(Part::Ground, Point(80, 80)),
             node(Part::Ground, Point(200, 80)),
+            node(Part::Ground, Point(80, 80)),
         ];
         circuit.wires = vec![Wire(A, end)];
         for sign in [1.0, -1.0] {
@@ -3416,6 +3675,7 @@ mod tests {
             approx(frame.pin_currents[0][0], -sign * 0.01, 1e-12);
             approx(frame.pin_currents[1][0], sign * 0.005, 1e-12);
             approx(frame.pin_currents[3][0], sign * 0.005, 1e-12);
+            approx(frame.pin_currents[5][0], frame.pin_currents[3][0], 1e-12);
             assert!(solver.sample().wire_flow.is_empty());
         }
     }

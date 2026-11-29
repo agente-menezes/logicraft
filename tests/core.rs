@@ -1116,6 +1116,14 @@ fn nested_register_instances_keep_separate_state_and_round_trip_relative_paths()
     let sim = sim.after_edit(&parent, &edited);
     assert_eq!(sim.read_node(3, &edited.nodes[3]), Signal::Bits(9, 4));
     assert_eq!(sim.read_node(7, &edited.nodes[7]), Signal::Bits(3, 4));
+    let mut shifted = edited.clone();
+    shifted.nodes.insert(
+        0,
+        Node::new(Kind::Note, Point(100, 160), "Edit before both instances"),
+    );
+    let sim = sim.after_edit(&edited, &shifted);
+    assert_eq!(sim.read_node(4, &shifted.nodes[4]), Signal::Bits(9, 4));
+    assert_eq!(sim.read_node(8, &shifted.nodes[8]), Signal::Bits(3, 4));
     assert!(parent.save(&child_path).unwrap_err().contains("itself"));
 }
 
@@ -2488,6 +2496,48 @@ fn memory_images_patch_ranges_and_update_live_banks_across_kernels() {
 }
 
 #[test]
+fn ram_and_cpu_commands_respect_subcircuit_scope_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Storage.logicraft");
+    let mut ram = Node::new(Kind::Sram, Point(0, 0), "RAM");
+    ram.address_bits = 4;
+    ram.bits = 8;
+    let mut child = Circuit::default();
+    child.nodes.extend([
+        ram,
+        Node::new(Kind::Mos6502, Point(200, 0), "CPU"),
+        Node::new(Kind::Input, Point(0, 200), "Input"),
+    ]);
+    child.save(&path).unwrap();
+    let module = import::module(&path).unwrap();
+    let mut parent = Circuit::default();
+    parent.nodes.extend([
+        subcircuit::component(module.clone(), Point(0, 0)),
+        subcircuit::component(module, Point(300, 0)),
+    ]);
+    let mut sim = Simulator::new(&parent);
+    let first = sim.scope(&[0]).unwrap();
+    let second = sim.scope(&[1]).unwrap();
+    let bytes = rom::RomImage::from_bytes(&[0x6d]).unwrap();
+    sim.patch_ram(first, 0, 1, &bytes);
+    sim.patch_ram(first, child.nodes.len(), 1, &bytes);
+    sim.patch_ram(second, usize::MAX, 1, &bytes);
+    assert_eq!(
+        sim.register_words(first, 0).unwrap().get(1),
+        Signal::Bits(0x6d, 8)
+    );
+    assert_eq!(
+        sim.register_words(second, 0).unwrap().get(1),
+        Signal::Bits(0, 8)
+    );
+
+    sim.trace_cpu(Some((vec![1], 1)));
+    assert!(sim.instructions().is_some());
+    sim.trace_cpu(Some((vec![0], child.nodes.len() + 1)));
+    assert!(sim.instructions().is_none());
+}
+
+#[test]
 fn boxed_pin_layouts_preserve_pin_identity_and_keep_chip_and_symbol_geometry() {
     use circuit::{GRID, PinLayout};
 
@@ -2689,6 +2739,7 @@ fn spi_sd_card_persists_sectors_and_runs_under_every_kernel() {
         assert_eq!(master.read_sector(), vec![0; 512]);
         let pattern: Vec<_> = (0..512).map(|i| (i * 43) as u8).collect();
         let other = vec![0x69; 512];
+        let last = vec![0x17; 512];
 
         assert_eq!(master.command(24, 1, 1), 0);
         master.byte(0xfe);
@@ -2704,6 +2755,7 @@ fn spi_sd_card_persists_sectors_and_runs_under_every_kernel() {
         master.write_sector(0xfe, &pattern);
         assert_eq!(master.command(25, 2, 1), 0);
         master.write_sector(0xfc, &other);
+        master.write_sector(0xfc, &last);
         master.byte(0xfd);
         assert_eq!(master.byte(0xff), 0);
         assert_eq!(master.byte(0xff), 0xff);
@@ -2716,6 +2768,7 @@ fn spi_sd_card_persists_sectors_and_runs_under_every_kernel() {
         assert_eq!(master.command(18, 1, 1), 0);
         assert_eq!(master.read_sector(), pattern);
         assert_eq!(master.read_sector(), other);
+        assert_eq!(master.read_sector(), last);
         assert_eq!(master.command(12, 0, 1), 0);
         assert_eq!(master.byte(0xff), 0);
         assert_eq!(master.byte(0xff), 0xff);
@@ -2724,9 +2777,10 @@ fn spi_sd_card_persists_sectors_and_runs_under_every_kernel() {
 
         let mut file = std::fs::File::open(image).unwrap();
         file.seek(SeekFrom::Start(512)).unwrap();
-        let mut disk = vec![0; 1024];
+        let mut disk = vec![0; 1536];
         file.read_exact(&mut disk).unwrap();
         assert_eq!(&disk[..512], pattern);
-        assert_eq!(&disk[512..], other);
+        assert_eq!(&disk[512..1024], other);
+        assert_eq!(&disk[1024..], last);
     }
 }

@@ -120,10 +120,10 @@ fn eeprom_inverted_controls_write_to_the_address_latched_on_entry() {
     assert_eq!(
         offsets,
         [
-            Point(-20, 0),
-            Point(-20, 20),
-            Point(-20, 60),
-            Point(-20, 80),
+            Point(0, 0),
+            Point(0, 20),
+            Point(0, 60),
+            Point(0, 80),
             Point(60, 40)
         ]
     );
@@ -343,7 +343,9 @@ fn imported_attributes_and_nondefault_pin_geometry_round_trip() {
     );
     assert_eq!(circuit.nodes[1].delay_cycles, 3);
     assert_eq!(circuit.nodes[2].address_bits, 13);
-    assert_eq!(circuit.nodes[2].pins()[1].offset, Point(-20, 20));
+    let select = circuit.nodes[2].pins()[1];
+    assert!(select.inverted);
+    assert_eq!(select.offset, Point(0, 20));
     assert!(!circuit.nodes[3].invert_output);
     let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
     assert_eq!(circuit.nodes, reopened.nodes);

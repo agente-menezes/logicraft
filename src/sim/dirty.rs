@@ -60,6 +60,22 @@ impl Net {
     pub(super) fn direct(&self) -> bool {
         self.bias.direct()
     }
+
+    #[inline(never)]
+    fn resolve_shared(&self, outputs: &[Vec<Signal>]) -> Signal {
+        if self.bias.width_conflict {
+            return Signal::Conflict;
+        }
+        let Some((&(node, output), remaining)) = self.drivers.split_first() else {
+            return self.bias.pull;
+        };
+        let mut value = outputs[node][output];
+        for &(node, output) in remaining {
+            drive(&mut value, outputs[node][output]);
+        }
+        self.bias.finish(&mut value);
+        value
+    }
 }
 
 pub(super) struct DirtyScheduler {
@@ -162,12 +178,7 @@ impl DirtyScheduler {
                 let value = if let Some((node, output)) = net.single_driver {
                     sim.outputs[node][output]
                 } else {
-                    let mut value = net.bias.seed();
-                    for &(node, output) in &net.drivers {
-                        drive(&mut value, sim.outputs[node][output]);
-                    }
-                    net.bias.finish(&mut value);
-                    value
+                    net.resolve_shared(&sim.outputs)
                 };
                 if sim.view.nets[index] != value {
                     if delta == limit {

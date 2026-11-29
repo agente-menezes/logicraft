@@ -4,13 +4,13 @@ Logicraft is written in Rust, with an egui interface rendered through wgpu. [Bui
 
 ## Simulation kernels
 
-Choose a digital simulation kernel under **View options → Execution kernel**.
+The toolbar’s **Solver** panel exposes the digital execution kernels. The app and benchmarks use these names. [Simulation settings](user-guide.md#configure-simulation)
 
-- **Full scan** is the reference for checking the other two.
-- **Dirty scheduling** is the default. It evaluates components whose input nets changed and preserves full-scan propagation steps.
-- **Combinational plan** adds Boolean gate regions that run once in topological order to dirty scheduling.
+- **Full scan** (`FullScan`) is the reference for checking the other two.
+- **Changed signals** (`Dirty`) is the app default. It evaluates components whose input nets changed and preserves full-scan propagation steps.
+- **Combinational plan** (`Planned`) adds Boolean gate regions that run once in topological order to dirty scheduling.
 
-See the [simulation kernel reference](simulation-kernels.md) and [Execute mode](execute-mode.md) for architecture and verification. The [paused editor profile](editor-performance.md) records CPU and memory measurements. The [Logisim-evolution 5.1.0 review](logisim-5.1-review.md) documents importer and component work prompted by that release.
+See the [simulation kernel reference](simulation-kernels.md) and [the subcircuit execution design](execute-mode.md) for architecture and verification. The [paused editor profile](editor-performance.md) records CPU and memory measurements. The [Logisim-evolution 5.1.0 review](logisim-5.1-review.md) documents importer and component work prompted by that release.
 
 ## Command line
 
@@ -29,7 +29,7 @@ cargo run --release --locked -- [FILE] [--screenshot OUT.png]
 cargo test --locked
 ```
 
-Set these variables to include tests that read example circuits from other simulators. Each test skips its external corpus if the corresponding folder is unavailable.
+Set these variables to include tests that read example circuits from other simulators. Leave a variable unset to skip its external corpus.
 
 ```sh
 DIGITAL_EXAMPLES=/path/to/Digital/examples \
@@ -37,7 +37,7 @@ CIRCUITJS_EXAMPLES=/path/to/circuitjs1/ts/public/circuits \
 LOGISIM_EXAMPLES=/path/to/folder/of/circ/files cargo test --locked
 ```
 
-Adding `LOGICRAFT_IMPORT_AUDIT=1` with `-- --nocapture` prints what each importer left out.
+For the CircuitJS1 and Logisim-evolution corpora, set `LOGICRAFT_IMPORT_AUDIT=1` and pass `-- --nocapture` to print omitted items.
 
 Run the headless simulation benchmarks from the repository root.
 
@@ -48,8 +48,7 @@ cargo bench --locked --bench execution -- --analog   # analog fixtures
 
 [`benches/baseline.txt`](../benches/baseline.txt) records a reference run and the conditions for comparing results across engines.
 
-To track changes since the last public release, compare the `release` branch
-with the current commit on the same host.
+From a Git checkout with a local `release` branch, compare that branch with `HEAD`. The script reads committed Git trees and uses the same host for both.
 
 ```sh
 python3 benches/compare.py --offline --json > /tmp/logicraft-performance.json
@@ -73,7 +72,7 @@ even when the raw solver gets faster.
 | Path | Contents |
 | --- | --- |
 | `src/main.rs` | Argument parsing and window setup. |
-| `src/lib.rs` | Library crate with every module. The binary uses `workbench` and `snapshot`; the other modules are public only with the `internals` feature, which Cargo enables for tests and benchmarks, so a normal build still reports unused code. |
+| `src/lib.rs` | Declares the library modules. The desktop binary calls `workbench` and `snapshot`. The `internals` feature exposes additional modules to tests and benchmarks. |
 | `src/workbench.rs`, `src/workbench/` | Editor application: menus, canvas interaction, example browser, memory editor. |
 | `src/circuit.rs`, `src/circuit_connections.rs` | Circuit model and shared connectivity. |
 | `src/format.rs`, `src/format/` | Native `.logicraft` reader and writer. |

@@ -33,6 +33,7 @@ internal! {
     bus;
     chips;
     circuit;
+    circuitjs_examples;
     digital_examples;
     displays;
     examples;

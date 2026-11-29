@@ -1,5 +1,6 @@
 //! Workbench analysis modes, scope and truth-table panels, and data encoding.
 use super::*;
+use std::io::{self, Write};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Analysis {
@@ -22,6 +23,7 @@ impl Workbench {
         if trace != (self.analysis == Some(Analysis::Timing)) {
             if !trace {
                 self.scope_expanded = false;
+                self.scope_floating = false;
             }
             if self.circuit.analog.is_none() {
                 if !trace {
@@ -36,64 +38,77 @@ impl Workbench {
         self.analysis = mode;
     }
 
-    fn analysis_csv(&self, analysis: Analysis) -> Option<String> {
-        let mut csv = String::new();
+    fn write_analysis_csv(&self, analysis: Analysis, csv: &mut dyn Write) -> io::Result<()> {
         match analysis {
             Analysis::Truth => {
-                let table = self.table.as_ref()?.as_ref().ok()?;
-                csv_row(&mut csv, table.inputs.iter().chain(&table.outputs));
+                let table = self
+                    .table
+                    .as_ref()
+                    .and_then(|table| table.as_ref().ok())
+                    .ok_or_else(|| io::Error::other("The truth table is unavailable."))?;
+                csv_row(csv, table.inputs.iter().chain(&table.outputs))?;
                 for (inputs, outputs) in &table.rows {
                     csv_row(
-                        &mut csv,
+                        csv,
                         inputs.iter().chain(outputs).map(|signal| signal.display()),
-                    );
+                    )?;
                 }
             }
             Analysis::Timing => {
                 let frame = self.timing_view.frame(&self.sample);
                 if frame.trace_channels.is_empty() || frame.trace.is_empty() {
-                    return None;
+                    return Err(io::Error::other("The timing capture is empty."));
                 }
                 csv_row(
-                    &mut csv,
+                    csv,
                     std::iter::once("Update").chain(
                         frame
                             .trace_channels
                             .iter()
                             .map(|channel| channel.label.as_str()),
                     ),
-                );
+                )?;
                 let range = self.timing_view.export_range(frame.trace.len());
                 let first_update = timing::first_update(frame) + range.start as u64;
                 for (row, sample) in frame.trace.range(range).enumerate() {
                     csv_row(
-                        &mut csv,
+                        csv,
                         std::iter::once((first_update + row as u64).to_string())
                             .chain(sample.iter().map(|signal| signal.display())),
-                    );
+                    )?;
                 }
             }
         }
-        Some(csv)
+        Ok(())
     }
 
     fn save_analysis_csv(&mut self, analysis: Analysis) {
-        let Some(csv) = self.analysis_csv(analysis) else {
-            return;
+        let label = match analysis {
+            Analysis::Truth if self.table.as_ref().is_some_and(Result::is_ok) => "truth table",
+            Analysis::Timing => {
+                let frame = self.timing_view.frame(&self.sample);
+                if frame.trace_channels.is_empty() || frame.trace.is_empty() {
+                    return;
+                }
+                "timing"
+            }
+            Analysis::Truth => return,
         };
-        let label = if analysis == Analysis::Truth {
-            "truth table"
-        } else {
-            "timing"
-        };
-        self.save_analysis_file(csv, label, "CSV spreadsheet", "csv");
+        self.save_analysis_file(label, "CSV spreadsheet", "csv", |editor, output| {
+            editor.write_analysis_csv(analysis, output)
+        });
     }
 
     fn save_timing_vcd(&mut self) {
         let frame = self.timing_view.frame(&self.sample);
         let range = self.timing_view.export_range(frame.trace.len());
-        if let Some(contents) = timing::vcd(frame, range) {
-            self.save_analysis_file(contents, "timing", "VCD waveform", "vcd");
+        if !range.is_empty()
+            && frame.trace.get(range.start).is_some()
+            && !frame.trace_channels.is_empty()
+        {
+            self.save_analysis_file("timing", "VCD waveform", "vcd", |editor, output| {
+                timing::write_vcd(output, editor.timing_view.frame(&editor.sample), range)
+            });
         }
     }
 
@@ -121,34 +136,7 @@ impl Workbench {
         });
         ui.separator();
         match self.table.as_ref() {
-            Some(Ok(table)) => {
-                egui::ScrollArea::both()
-                    .show(ui, |ui| {
-                        egui::Grid::new("truth values")
-                            .striped(true)
-                            .min_col_width(51.0)
-                            .show(ui, |ui| {
-                                for name in &table.inputs {
-                                    text(ui, name, 13.0, BLUE);
-                                }
-                                for name in &table.outputs {
-                                    text(ui, name, 13.0, MINT);
-                                }
-                                ui.end_row();
-                                for (inputs, outputs) in &table.rows {
-                                    for signal in inputs.iter().chain(outputs) {
-                                        ui.label(
-                                            RichText::new(signal.display())
-                                                .monospace()
-                                                .color(signal_color(*signal)),
-                                        );
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    })
-                    .inner
-            }
+            Some(Ok(table)) => truth_rows(ui, table),
             Some(Err(message)) => text(ui, *message, 13.0, MUTED),
             None => text(ui, "Generating truth table…", 13.0, MUTED),
         }
@@ -171,13 +159,53 @@ impl Workbench {
         panel.frame(panel_frame(PANEL, 13, 5)).show(ui, |ui| {
             // Keep the chosen height even before the first sample arrives.
             ui.take_available_space();
-            self.scope_toolbar(ui);
-            if self.circuit.analog.is_some() {
-                self.analog_scope(ui);
-            } else {
-                self.timing_view.show(ui, &self.sample);
-            }
+            self.scope_contents(ui);
         });
+    }
+
+    pub(super) fn scope_window(&mut self, ctx: &Context) {
+        let title = if self.circuit.analog.is_some() {
+            "Logicraft · Analog scope"
+        } else {
+            "Logicraft · Digital scope"
+        };
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("Logicraft scope"),
+            egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size([1060.0, 540.0])
+                .with_min_inner_size([580.0, 280.0]),
+            |ui, class| {
+                if class != egui::ViewportClass::EmbeddedWindow
+                    && ui.input(|input| input.viewport().close_requested())
+                {
+                    self.scope_floating = false;
+                    return;
+                }
+                egui::CentralPanel::default()
+                    .frame(panel_frame(PANEL, 13, 8))
+                    .show(ui, |ui| self.scope_contents(ui));
+            },
+        );
+        if !self.scope_floating {
+            ctx.request_repaint();
+        }
+    }
+
+    fn scope_contents(&mut self, ui: &mut Ui) {
+        self.scope_toolbar(ui);
+        if self.analysis != Some(Analysis::Timing) {
+            return;
+        }
+        if self.circuit.analog.is_some() {
+            if let Some(live) = &self.sample.analog {
+                self.analog_timing_view.measurement_panel(ui, live);
+            }
+            self.analog_scope(ui);
+        } else {
+            self.timing_view.tools_panel(ui, &self.sample);
+            self.timing_view.show(ui, &self.sample);
+        }
     }
 
     pub(super) fn scope_toolbar(&mut self, ui: &mut Ui) {
@@ -186,14 +214,26 @@ impl Workbench {
         let analog = self.circuit.analog.is_some();
         let action = if analog {
             let live = self.sample.analog.clone().unwrap_or_default();
-            self.analog_timing_view
-                .toolbar(ui, &live, &mut self.scope_expanded)
+            self.analog_timing_view.toolbar(
+                ui,
+                &live,
+                &mut self.scope_expanded,
+                self.scope_floating,
+            )
         } else {
-            self.timing_view
-                .toolbar(ui, &self.sample, &mut self.scope_expanded)
+            self.timing_view.toolbar(
+                ui,
+                &self.sample,
+                &mut self.scope_expanded,
+                self.scope_floating,
+            )
         };
         match action {
             Some(ScopeAction::Close) => self.set_analysis_mode(None),
+            Some(ScopeAction::ToggleDock) => {
+                self.scope_floating = !self.scope_floating;
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            }
             Some(ScopeAction::BrowseSignals) => self.show_analog_signals(),
             Some(ScopeAction::ExportCsv) if analog => self.save_analog_scope_csv(),
             Some(ScopeAction::ExportCsv) => self.save_analysis_csv(Analysis::Timing),
@@ -207,26 +247,183 @@ impl Workbench {
     }
 }
 
-pub(super) fn csv_row(csv: &mut String, cells: impl IntoIterator<Item = impl AsRef<str>>) {
+struct TruthColumn {
+    heading: Arc<egui::Galley>,
+    left: f32,
+    right: f32,
+}
+
+impl TruthColumn {
+    fn cell(&self, row: Rect) -> Rect {
+        Rect::from_min_max(
+            pos2(row.left() + self.left + 4.0, row.top()),
+            pos2(row.left() + self.right - 4.0, row.bottom()),
+        )
+    }
+}
+
+fn truth_rows(ui: &mut Ui, table: &TruthTable) {
+    let heading_font = FontId::proportional(13.0);
+    let cell_font = FontId::monospace(13.0);
+    let display_chars = table.display_chars();
+    let (columns, width, heading_height, row_height) = ui.fonts_mut(|fonts| {
+        let glyph = fonts.glyph_width(&cell_font, '0');
+        let row_height = fonts.row_height(&cell_font).ceil();
+        let mut heading_height = row_height;
+        let mut width = 0.0;
+        let columns: Vec<_> = table
+            .inputs
+            .iter()
+            .map(|name| (name, BLUE))
+            .chain(table.outputs.iter().map(|name| (name, MINT)))
+            .zip(display_chars)
+            .map(|((name, color), &chars)| {
+                let heading = fonts.layout_no_wrap(name.clone(), heading_font.clone(), color);
+                heading_height = heading_height.max(heading.size().y.ceil());
+                let left = width;
+                width += (heading.size().x.max(chars as f32 * glyph).ceil() + 8.0).max(51.0);
+                TruthColumn {
+                    heading,
+                    left,
+                    right: width,
+                }
+            })
+            .collect();
+        (columns, width, heading_height, row_height)
+    });
+    egui::ScrollArea::both()
+        .id_salt("truth rows")
+        .show(ui, |ui| {
+            let (heading, _) = ui.allocate_exact_size(vec2(width, heading_height), Sense::hover());
+            let clip = ui.clip_rect().translate(-heading.left_top().to_vec2());
+            let first = columns.partition_point(|column| column.right <= clip.left());
+            let last = columns
+                .partition_point(|column| column.left < clip.right())
+                .max(first);
+            let visible = &columns[first..last];
+            if ui.is_rect_visible(heading) {
+                ui.skip_ahead_auto_ids(first);
+                for column in visible {
+                    ui.place(
+                        column.cell(heading),
+                        egui::Label::new(Arc::clone(&column.heading)),
+                    );
+                }
+            }
+            panel_rows(
+                ui,
+                "truth values",
+                table.rows.len(),
+                row_height,
+                |ui, index| {
+                    let (row, _) = ui.allocate_exact_size(vec2(width, row_height), Sense::hover());
+                    if index % 2 == 0 {
+                        ui.painter()
+                            .rect_filled(row, 0.0, ui.visuals().faint_bg_color);
+                    }
+                    let (inputs, outputs) = &table.rows[index];
+                    ui.skip_ahead_auto_ids(first);
+                    for (column, &signal) in
+                        visible.iter().zip(inputs.iter().chain(outputs).skip(first))
+                    {
+                        let text = RichText::new(signal.display())
+                            .font(cell_font.clone())
+                            .color(signal_color(signal));
+                        ui.place(
+                            column.cell(row),
+                            egui::Label::new(text).extend().halign(Align::Min),
+                        );
+                    }
+                },
+            );
+        });
+}
+
+pub(super) fn csv_row(
+    csv: &mut dyn Write,
+    cells: impl IntoIterator<Item = impl AsRef<str>>,
+) -> io::Result<()> {
     for (index, cell) in cells.into_iter().enumerate() {
         if index != 0 {
-            csv.push(',');
+            csv.write_all(b",")?;
         }
         let cell = cell.as_ref();
         if cell.contains([',', '"', '\r', '\n']) {
-            csv.push('"');
-            csv.push_str(&cell.replace('"', "\"\""));
-            csv.push('"');
+            csv.write_all(b"\"")?;
+            for (index, part) in cell.split('"').enumerate() {
+                if index != 0 {
+                    csv.write_all(b"\"\"")?;
+                }
+                csv.write_all(part.as_bytes())?;
+            }
+            csv.write_all(b"\"")?;
         } else {
-            csv.push_str(cell);
+            csv.write_all(cell.as_bytes())?;
         }
     }
-    csv.push_str("\r\n");
+    csv.write_all(b"\r\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truth_table_scrolls_in_both_directions_to_the_last_cell() {
+        let at = Point(0, 0);
+        let mut input = Node::new(Kind::Input, at, "Bus input");
+        input.bits = 10;
+        let mut circuit = Circuit::default();
+        circuit.nodes.push(input);
+        for number in 0..16 {
+            let mut output = Node::new(Kind::Output, at, format!("Result {number:02}"));
+            output.bits = 10;
+            circuit.nodes.push(output);
+        }
+        let table = TruthTable::analyze(&circuit).unwrap();
+        assert_eq!(table.rows.len(), 1024);
+        let ctx = Context::default();
+        let render = |offset| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(250.0, 220.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let id = ui.make_persistent_id(egui::IdSalt::new("truth rows"));
+                    if let Some(offset) = offset {
+                        let mut state =
+                            egui::scroll_area::State::load(&ctx, id).unwrap_or_default();
+                        state.offset = offset;
+                        state.store(&ctx, id);
+                    }
+                    truth_rows(ui, &table);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let contains = |frame: &egui::FullOutput, value| {
+            frame.shapes.iter().any(|entry| {
+                matches!(&entry.shape, egui::Shape::Text(text) if text.galley.text() == value)
+            })
+        };
+        let first = render(None);
+        assert!(contains(&first, "Bus input"));
+        assert!(contains(&first, "0x000"));
+        assert!(!contains(&first, "Result 15"));
+        assert!(!contains(&first, "0x3FF"));
+
+        render(Some(vec2(2000.0, 0.0)));
+        let right = render(None);
+        assert!(contains(&right, "Result 15"));
+        assert!(!contains(&right, "Bus input"));
+
+        render(Some(vec2(2000.0, 40_000.0)));
+        let bottom = render(None);
+        assert!(contains(&bottom, "0x3FF"));
+        assert!(!contains(&bottom, "0x000"));
+    }
 
     #[test]
     fn csv_exports_quote_labels_and_keep_the_retained_update_numbers() {
@@ -236,11 +433,17 @@ mod tests {
         circuit.nodes[0].label = r#"A,"left""#.into();
         editor.load(circuit, "CSV test".into(), None);
         editor.table = Some(TruthTable::analyze(&editor.circuit));
-        let mut header = String::new();
-        csv_row(&mut header, [r#"A,"left""#, "B", "SUM", "CARRY"]);
+        let capture = |editor: &Workbench, analysis| {
+            let mut bytes = Vec::new();
+            editor.write_analysis_csv(analysis, &mut bytes).unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
+        let mut header = Vec::new();
+        csv_row(&mut header, [r#"A,"left""#, "B", "SUM", "CARRY"]).unwrap();
+        let header = String::from_utf8(header).unwrap();
         assert_eq!(header, concat!(r#""A,""left""",B,SUM,CARRY"#, "\r\n"));
         assert_eq!(
-            editor.analysis_csv(Analysis::Truth).unwrap(),
+            capture(&editor, Analysis::Truth),
             format!("{header}0,0,0,0\r\n0,1,1,0\r\n1,0,1,0\r\n1,1,0,1\r\n")
         );
 
@@ -248,7 +451,7 @@ mod tests {
         for _ in 0..98 {
             editor.command(Command::SetInput(1, Signal::Bits(1, 1)));
         }
-        let timing = editor.analysis_csv(Analysis::Timing).unwrap();
+        let timing = capture(&editor, Analysis::Timing);
         assert!(timing.starts_with(&format!("Update,{header}3,1,1,0,1\r\n")));
         assert!(timing.ends_with("98,1,1,0,1\r\n"));
         assert_eq!(timing.lines().count(), 97);

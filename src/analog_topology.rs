@@ -36,7 +36,8 @@ impl Topology {
         let mut ordered: Vec<_> = points.into_iter().collect();
         ordered.sort_unstable_by_key(|&(point, _)| point);
 
-        let segments = join_wires(&circuit.wires, &ordered, &mut groups);
+        let mut segments = join_wires(&circuit.wires, &ordered, &mut groups);
+        join_tunnels(circuit, &raw_pins, &mut groups, &mut segments);
         validate_supplies(circuit, &raw_pins, &mut groups)?;
         let grounds = join_grounds(circuit, &raw_pins, &mut groups);
 
@@ -96,6 +97,30 @@ fn join_wires(
     segments
 }
 
+/// Tunnels with the same name share a net. Each link carries current like a
+/// wire between the two tunnels.
+fn join_tunnels(
+    circuit: &Circuit,
+    pins: &[[usize; PORTS]],
+    groups: &mut NetGroups,
+    segments: &mut HashSet<(usize, usize)>,
+) {
+    let mut named = HashMap::new();
+    for (node, pins) in circuit.nodes.iter().zip(pins) {
+        let name = node.label.trim();
+        if node.kind != Kind::Tunnel || name.is_empty() {
+            continue;
+        }
+        let id = pins[0];
+        if let Some(previous) = named.insert(name, id)
+            && previous != id
+        {
+            groups.join_lowest(previous, id);
+            segments.insert((previous.min(id), previous.max(id)));
+        }
+    }
+}
+
 fn validate_supplies(
     circuit: &Circuit,
     pins: &[[usize; PORTS]],
@@ -136,17 +161,17 @@ fn join_grounds(
     circuit: &Circuit,
     pins: &[[usize; PORTS]],
     groups: &mut NetGroups,
-) -> HashSet<usize> {
-    let mut grounds = HashSet::new();
+) -> Vec<(usize, usize)> {
+    let mut grounds = Vec::new();
     let mut rail = false;
     let mut fallback = None;
-    for (node, pins) in circuit.nodes.iter().zip(pins) {
+    for (index, (node, pins)) in circuit.nodes.iter().zip(pins).enumerate() {
         let Kind::Analog(kind) = node.kind else {
             continue;
         };
         rail |= kind.is_voltage_source() && kind.terminals() == 1;
         if kind == Part::Ground {
-            grounds.insert(pins[0]);
+            grounds.push((index, pins[0]));
             groups.join_lowest(GROUND, pins[0]);
         } else if kind.is_voltage_source() && kind.terminals() == 2 {
             fallback.get_or_insert(pins[1]);

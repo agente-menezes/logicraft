@@ -550,9 +550,18 @@ impl Catalog {
     }
 
     pub fn find(&self, model: Model) -> Option<&Preset> {
-        self.iter()
-            .flat_map(|library| &library.presets)
-            .find(|entry| entry.model.family() == model.family() && entry.model.id() == model.id())
+        self.locate(model).map(|(_, preset)| preset)
+    }
+
+    pub fn locate(&self, model: Model) -> Option<(usize, &Preset)> {
+        let key = (model.family(), model.id());
+        self.iter().enumerate().find_map(|(index, library)| {
+            let preset = library
+                .presets
+                .iter()
+                .find(|entry| (entry.model.family(), entry.model.id()) == key)?;
+            Some((index, preset))
+        })
     }
 
     fn check_import(&self, library: &Library) -> Result<(), LibraryError> {

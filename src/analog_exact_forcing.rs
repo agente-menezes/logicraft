@@ -57,7 +57,7 @@ impl Waveform {
     fn new(shape: Piecewise, frequency: f64, phase_offset: f64, step_cycles: f64) -> Self {
         Self {
             shape,
-            segments: shape.segments(),
+            segments: shape.segments().collect(),
             frequency,
             phase_offset,
             step_cycles,

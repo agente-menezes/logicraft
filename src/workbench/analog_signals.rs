@@ -19,6 +19,13 @@ struct Catalog {
     revision: u64,
     nets: Option<Arc<VoltageNodes>>,
     entries: Arc<[Entry]>,
+    results: Option<SearchResults>,
+}
+
+struct SearchResults {
+    query: String,
+    rows: Arc<[usize]>,
+    voltages: usize,
 }
 
 impl Catalog {
@@ -109,6 +116,7 @@ impl Catalog {
             revision,
             nets,
             entries: entries.into(),
+            results: None,
         }
     }
 
@@ -119,6 +127,37 @@ impl Catalog {
                 (None, None) => true,
                 _ => false,
             }
+    }
+
+    fn search(&mut self, query: &str) -> &SearchResults {
+        if !self
+            .results
+            .as_ref()
+            .is_some_and(|result| result.query == query)
+        {
+            let normalized = query.trim().to_lowercase();
+            let terms: Vec<_> = normalized.split_whitespace().collect();
+            let rows: Vec<_> = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entry)| {
+                    terms
+                        .iter()
+                        .all(|term| entry.search.contains(term))
+                        .then_some(index)
+                })
+                .collect();
+            let voltages = rows.partition_point(|&index| {
+                !matches!(self.entries[index].target, TraceTarget::Current(_))
+            });
+            self.results = Some(SearchResults {
+                query: query.to_owned(),
+                rows: rows.into(),
+                voltages,
+            });
+        }
+        self.results.as_ref().unwrap()
     }
 }
 
@@ -140,7 +179,6 @@ impl Workbench {
         {
             self.analog_signals.cache = Some(Catalog::new(revision, nets.cloned(), &self.circuit));
         }
-        let entries = Arc::clone(&self.analog_signals.cache.as_ref().unwrap().entries);
         ui.add(
             egui::TextEdit::singleline(&mut self.analog_signals.query)
                 .hint_text("Find a voltage or current")
@@ -155,7 +193,8 @@ impl Workbench {
             11.5,
             MUTED,
         );
-        if entries.is_empty() {
+        let catalog = self.analog_signals.cache.as_mut().unwrap();
+        if catalog.entries.is_empty() {
             text(
                 ui,
                 "Add components or wires to browse signals.",
@@ -164,54 +203,51 @@ impl Workbench {
             );
             return;
         }
-        let query = self.analog_signals.query.trim().to_lowercase();
-        let filtered = entries.iter().filter(|entry| {
-            query.is_empty()
-                || query
-                    .split_whitespace()
-                    .all(|word| entry.search.contains(word))
-        });
-        let rows: Vec<_> = filtered.collect();
+        let entries = Arc::clone(&catalog.entries);
+        let results = catalog.search(&self.analog_signals.query);
+        let rows = Arc::clone(&results.rows);
         if rows.is_empty() {
             text(ui, "No signals match your search.", 12.5, MUTED);
             return;
         }
+        let voltages = results.voltages;
         egui::ScrollArea::vertical()
             .id_salt("analog signals")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let voltages =
-                    rows.partition_point(|entry| !matches!(entry.target, TraceTarget::Current(_)));
-                for (id, title, group) in [
-                    ("analog voltages", "VOLTAGES", &rows[..voltages]),
-                    ("analog currents", "CURRENTS", &rows[voltages..]),
-                ] {
-                    if group.is_empty() {
-                        continue;
-                    }
-                    section(ui, title);
-                    panel_rows(ui, id, group.len(), 25.0, |ui, row| {
-                        let entry = group[row];
-                        let response = self.measurement_row(
-                            ui,
-                            &entry.label,
-                            live.as_ref()
-                                .and_then(|sample| sample.measurement(entry.target)),
-                            entry.target.unit(),
-                            Some((entry.target, &entry.label)),
-                        );
-                        if response.hovered() || ui.rect_contains_pointer(response.rect) {
-                            self.inspector_pin = match entry.target {
-                                TraceTarget::Voltage(point)
-                                | TraceTarget::VoltageBetween(point, _) => Some(point),
-                                TraceTarget::Current(index) => {
-                                    self.circuit.nodes.get(index).map(|node| node.pos)
-                                }
-                            };
+                signal_list(ui, |ui| {
+                    for (id, title, group) in [
+                        ("analog voltages", "VOLTAGES", &rows[..voltages]),
+                        ("analog currents", "CURRENTS", &rows[voltages..]),
+                    ] {
+                        if group.is_empty() {
+                            continue;
                         }
-                        response.on_hover_text(&entry.label);
-                    });
-                }
+                        section(ui, title);
+                        panel_rows(ui, id, group.len(), SIGNAL_ROW_HEIGHT, |ui, row| {
+                            let entry = &entries[group[row]];
+                            let response = self.measurement_row(
+                                ui,
+                                &entry.label,
+                                live.as_ref()
+                                    .and_then(|sample| sample.measurement(entry.target)),
+                                entry.target.unit(),
+                                Some((entry.target, &entry.label)),
+                            );
+                            if response.hovered() || ui.rect_contains_pointer(response.rect) {
+                                self.inspector_pin = match entry.target {
+                                    TraceTarget::Voltage(point)
+                                    | TraceTarget::VoltageBetween(point, _) => Some(point),
+                                    TraceTarget::Current(index) => {
+                                        self.circuit.nodes.get(index).map(|node| node.pos)
+                                    }
+                                };
+                            }
+                            response.on_hover_text(&entry.label);
+                        });
+                        ui.add_space(SIGNAL_SECTION_GAP);
+                    }
+                });
             });
     }
 }
@@ -319,5 +355,32 @@ mod tests {
         );
         click(&mut editor, false, voltage);
         assert!(editor.sample.analog.as_ref().unwrap().trace_channels[0].is_none());
+
+        editor.analog_signals.query = "  Q1 CURRENT  ".into();
+        let frame = render(&mut editor, false, Vec::new());
+        locate(&frame, "Q1 current");
+        let catalog = editor.analog_signals.cache.as_ref().unwrap();
+        let results = catalog.results.as_ref().unwrap();
+        assert_eq!(results.voltages, 0);
+        assert_eq!(results.rows.len(), 1);
+        let cached_rows = Arc::clone(&results.rows);
+        render(&mut editor, false, Vec::new());
+        assert!(Arc::ptr_eq(
+            &cached_rows,
+            &editor
+                .analog_signals
+                .cache
+                .as_ref()
+                .unwrap()
+                .results
+                .as_ref()
+                .unwrap()
+                .rows,
+        ));
+
+        editor.analog_signals.query.clear();
+        let frame = render(&mut editor, false, Vec::new());
+        locate(&frame, "VOLTAGES");
+        locate(&frame, "CURRENTS");
     }
 }

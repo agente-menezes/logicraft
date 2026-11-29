@@ -1,7 +1,11 @@
 use super::*;
 use crate::analog::{MAX_SWITCH_THROWS, Sample, TRACE_CHANNELS, TraceChannel, TraceTarget};
 use crate::model_library::Model;
-use crate::ui::{inspector_card, inspector_row, quantity_drag};
+use crate::ui::{
+    Form, Property, SIGNAL_ROW_HEIGHT, SIGNAL_SECTION_GAP, SignalMarker, SignalRow, SignalValue,
+    hint, inspector_card, signal_list, warning,
+};
+use std::io::{self, Write};
 #[path = "analog_signals.rs"]
 mod analog_signals;
 pub(super) use analog_signals::SignalList;
@@ -19,8 +23,11 @@ const THROW_NAMES: [&str; MAX_SWITCH_THROWS as usize] = [
     "Throw 9", "Throw 10",
 ];
 
+/// A quantity row for a caption such as `Amplitude (V)`. The unit in the
+/// parentheses moves into the control.
 fn numeric_property(
     ui: &mut Ui,
+    form: Form,
     caption: &str,
     value: &mut f64,
     range: std::ops::RangeInclusive<f64>,
@@ -32,42 +39,21 @@ fn numeric_property(
         .map(|(title, unit)| (title, unit.split_once(',').map_or(unit, |(unit, _)| unit)))
         .filter(|(_, unit)| unit.chars().count() <= 5)
         .unwrap_or((caption, ""));
-    inspector_row(ui, title, |ui| {
-        quantity_drag(ui, caption, value, unit, range, speed).changed()
-    })
+    Property::new(form, title)
+        .hover(caption)
+        .quantity(ui, value, unit, range, speed)
+        .changed()
 }
 
-pub(super) fn source_frequency(ui: &mut Ui, source: &mut Node) {
+pub(super) fn source_frequency(ui: &mut Ui, form: Form, source: &mut Node) {
     let mut value = source.analog.frequency();
-    if numeric_property(ui, "Frequency (Hz)", &mut value, 0.01..=1e6, 1.0) {
+    if numeric_property(ui, form, "Frequency (Hz)", &mut value, 0.01..=1e6, 1.0) {
         source.analog.set_frequency(value);
     }
 }
 
 fn boolean_property(ui: &mut Ui, caption: &str, enabled: &mut bool) -> bool {
-    inspector_row(ui, caption, |ui| {
-        let label = if *enabled { "On" } else { "Off" };
-        let response = ui.add(
-            egui::Button::new(RichText::new(label).size(12.5))
-                .selected(*enabled)
-                .min_size(ui.spacing().interact_size),
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *enabled, caption)
-        });
-        if response.clicked() {
-            *enabled = !*enabled;
-            true
-        } else {
-            false
-        }
-    })
-}
-
-fn measurement_rule(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
-    ui.painter()
-        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, BORDER));
+    Property::inspector(caption).toggle(ui, enabled)
 }
 
 pub(super) struct ElectronDisplay {
@@ -201,6 +187,7 @@ impl Workbench {
         })
     }
 
+    /// One analog reading. `trace` adds the scope toggle to the action slot.
     fn measurement_row(
         &mut self,
         ui: &mut Ui,
@@ -209,41 +196,22 @@ impl Workbench {
         unit: &str,
         trace: Option<(TraceTarget, &str)>,
     ) -> Response {
-        const ACTION_WIDTH: f32 = 24.0;
-        let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
-        let action = Rect::from_center_size(
-            rect.right_center() - vec2(ACTION_WIDTH / 2.0, 0.0),
-            vec2(ACTION_WIDTH, 23.0),
-        );
-        let value_right = action.left() - 7.0;
-        let value_width = (rect.width() * 0.48).clamp(55.0, 110.0);
-        let title_width = (value_right - value_width - rect.left()).max(1.0);
-        let painter = ui.painter().with_clip_rect(rect);
-        let title_galley = paint::one_line(
-            &painter,
-            title,
-            FontId::proportional(12.5),
-            MUTED,
-            title_width,
-        );
-        painter.galley(
-            pos2(rect.left(), rect.center().y - title_galley.size().y / 2.0),
-            title_galley,
-            MUTED,
-        );
-        let reading = value.map_or_else(|| "—".into(), |value| format_quantity(value, unit));
-        mono(
-            &painter,
-            pos2(value_right, rect.center().y),
-            Align2::RIGHT_CENTER,
-            &reading,
-            12.5,
-            if value.is_some() { TEXT } else { DIM },
-        );
-        if let Some((target, name)) = trace {
-            self.plot_button(ui, action, row.id.with("scope"), target, name);
+        let marker = trace
+            .and_then(|(target, _)| self.analog_trace_slot(target))
+            .map_or(SignalMarker::None, |slot| {
+                SignalMarker::Trace(CHANNEL_COLORS[slot])
+            });
+        let row = SignalRow {
+            name: title,
+            marker,
+            value: SignalValue::Quantity(value, unit),
+            sense: Sense::hover(),
         }
-        row
+        .show(ui);
+        if let Some((target, name)) = trace {
+            self.plot_button(ui, row.action, row.response.id.with("scope"), target, name);
+        }
+        row.response
     }
 
     fn plot_button(
@@ -321,94 +289,83 @@ impl Workbench {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if let Some(error) = self.sample.analog.as_ref().and_then(|sample| sample.error) {
-                    text(ui, error, 12.0, ORANGE);
+                    warning(ui, error);
                 }
                 match self.selected {
-                    Some(Selected::Node(index)) => {
-                        let mut draft = self.circuit.nodes[index].clone();
-                        let Kind::Analog(part) = draft.kind else {
-                            self.node_inspector(ui, index);
-                            return;
-                        };
-                        self.analog_node_header(ui, part);
-                        ui.add_space(3.0);
-                        let model = if part == AnalogPart::ConfigurableOpAmp {
-                            Some(Model::OpAmp(draft.analog.op_amp()))
-                        } else {
-                            draft.semiconductor_settings().map(Model::Semiconductor)
-                        };
-                        ui.push_id(index, |ui| {
-                            if let Some(model) = model {
-                                self.configurable_model(ui, &mut draft, model);
-                            } else {
-                                section(ui, "PROPERTIES");
-                                inspector_card(ui, |ui| {
-                                    Self::analog_label(ui, &mut draft);
-                                    self.analog_node_properties(ui, index, &mut draft, part);
-                                });
-                            }
-                        });
-                        ui.add_space(5.0);
-                        section(ui, "LIVE MEASUREMENTS");
-                        inspector_card(ui, |ui| self.node_measurements(ui, index, &draft, part));
-                        if draft != self.circuit.nodes[index] {
-                            self.edit_node(index, draft);
-                        }
-                    }
-                    Some(Selected::Wire(index)) => {
-                        section(ui, "SELECTED WIRE");
-                        let point = self.circuit.wires[index].0;
-                        inspector_card(ui, |ui| {
-                            self.voltage_row(
-                                ui,
-                                "Voltage",
-                                point,
-                                &format!("Wire {},{}", point.0, point.1),
-                            );
-                        });
-                        if ui.button("Delete wire").clicked() {
-                            self.delete();
-                        }
-                    }
+                    Some(Selected::Node(index)) => match self.circuit.nodes[index].kind {
+                        Kind::Analog(part) => self.analog_node_inspector(ui, index, part),
+                        _ => self.node_inspector(ui, index),
+                    },
+                    Some(Selected::Wire(index)) => self.wire_inspector(ui, index),
                     None if !self.region.is_empty() => self.region_inspector(ui),
-                    None => text(
-                        ui,
-                        "Select a part or wire to see its measurements.",
-                        13.0,
-                        MUTED,
-                    ),
+                    None => inspector::empty_state(ui),
                 }
             });
     }
 
-    fn analog_node_header(&self, ui: &mut Ui, part: AnalogPart) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 9.0;
-            let (tile, _) = ui.allocate_exact_size(vec2(31.0, 31.0), Sense::hover());
-            ui.painter().rect_filled(tile, 6.0, SURFACE);
-            paint::component_icon(ui.painter(), tile.center(), Kind::Analog(part), BLUE);
-            ui.add(egui::Label::new(RichText::new(part.name()).size(15.0).strong()).wrap());
+    /// The Inspector of an analog part. Its sections follow the order of the
+    /// digital Inspector: header, properties, model groups, live readings.
+    fn analog_node_inspector(&mut self, ui: &mut Ui, index: usize, part: AnalogPart) {
+        let original = self.circuit.nodes[index].clone();
+        let mut draft = original.clone();
+        let mut fields = self.take_property_draft(index);
+        inspector::node_header(
+            ui,
+            original.kind,
+            part.name(),
+            inspector::family(&original),
+            original.kind.description(),
+            |_| {},
+        );
+        let model = if part == AnalogPart::ConfigurableOpAmp {
+            Some(Model::OpAmp(draft.analog.op_amp()))
+        } else {
+            draft.semiconductor_settings().map(Model::Semiconductor)
+        };
+        let mut apply = false;
+        ui.push_id(index, |ui| {
+            inspector::inspector_section(ui, inspector::PROPERTIES);
+            inspector_card(ui, |ui| {
+                apply |= fields.label_row(ui, &draft);
+                Self::analog_caption(ui, &mut draft);
+                if model.is_none() {
+                    self.analog_node_properties(ui, index, &mut draft, part);
+                }
+                apply |= fields.apply_row(ui, &original);
+            });
+            if let Some(model) = model {
+                self.configurable_model(ui, &mut draft, model);
+            }
         });
+        inspector::inspector_section(ui, inspector::LIVE_MEASUREMENTS);
+        signal_list(ui, |ui| self.node_measurements(ui, index, &draft, part));
+        if apply {
+            fields.apply(&mut draft);
+        }
+        self.property = Some(fields);
+        if draft != original {
+            self.edit_node(index, draft);
+        }
     }
 
-    fn analog_label(ui: &mut Ui, draft: &mut Node) {
-        inspector_row(ui, "Label", |ui| {
-            let width = ui.spacing().interact_size.x;
-            ui.add(
-                egui::TextEdit::singleline(&mut draft.label)
-                    .hint_text("Optional")
-                    .desired_width(width)
-                    .font(FontId::proportional(12.5)),
-            )
-            .on_hover_text("Component label");
-        });
+    /// Where the caption of a part is drawn and whether it shows the value.
+    fn analog_caption(ui: &mut Ui, draft: &mut Node) {
+        Property::inspector("Caption")
+            .hover("Where the name and value are drawn on the canvas")
+            .choice(
+                ui,
+                &mut draft.caption,
+                crate::circuit::CaptionSide::ALL.map(|side| (side, side.name())),
+            );
+        if draft.caption != crate::circuit::CaptionSide::Hidden && paint::captions_value(draft) {
+            boolean_property(ui, "Value in caption", &mut draft.caption_value);
+        }
     }
 
     fn configurable_model(&mut self, ui: &mut Ui, draft: &mut Node, original: Model) {
         let mut model = original;
-        section(ui, "MODEL PROPERTIES");
+        inspector::inspector_section(ui, "MODEL PROPERTIES");
         inspector_card(ui, |ui| {
-            Self::analog_label(ui, draft);
             model = self.model_libraries.controls(ui, model);
             if let Model::Semiconductor(settings) = &mut model {
                 semiconductor_inspector::base_fields(ui, settings);
@@ -428,7 +385,7 @@ impl Workbench {
                 if Model::Semiconductor(settings) != original
                     && let Err(message) = draft.set_semiconductor_settings(settings)
                 {
-                    text(ui, message, 11.0, ORANGE);
+                    warning(ui, message);
                 }
             }
         }
@@ -444,22 +401,38 @@ impl Workbench {
         if let Some((title, _, range)) = part.parameter() {
             let mut value = draft.analog.value();
             let speed = (value.abs() * 0.01).max(0.001);
-            if numeric_property(ui, title, &mut value, range, speed) {
+            if numeric_property(ui, Form::Inspector, title, &mut value, range, speed) {
                 draft.analog.set_value(part, value);
             }
         }
         if part.periodic() {
-            source_frequency(ui, draft);
+            source_frequency(ui, Form::Inspector, draft);
         }
         if part.has_series_resistance() {
             let mut value = draft.analog.series_resistance();
-            if numeric_property(ui, "Series resistance (Ω)", &mut value, 0.0..=1e9, 0.1) {
+            if numeric_property(
+                ui,
+                Form::Inspector,
+                "Series resistance (Ω)",
+                &mut value,
+                0.0..=1e9,
+                0.1,
+            ) {
                 draft.analog.set_series_resistance(value);
             }
         }
         for (index, field) in part.extras().iter().copied().enumerate() {
             let mut value = draft.analog.extra(index);
-            let changed = if field.is_boolean() {
+            let changed = if let Some(choices) = field.choices() {
+                let mut selected = (value.max(0.0).round() as usize).min(choices.len() - 1);
+                let changed = Property::inspector(field.label).choice(
+                    ui,
+                    &mut selected,
+                    choices.iter().copied().enumerate(),
+                );
+                value = selected as f64;
+                changed
+            } else if field.is_boolean() {
                 let mut enabled = value != 0.0;
                 let changed = boolean_property(ui, field.label, &mut enabled);
                 value = f64::from(enabled);
@@ -471,7 +444,14 @@ impl Workbench {
                     0.00001
                 };
                 let speed = (value.abs() * 0.01).max(minimum_speed);
-                numeric_property(ui, field.label, &mut value, field.min..=field.max, speed)
+                numeric_property(
+                    ui,
+                    Form::Inspector,
+                    field.label,
+                    &mut value,
+                    field.min..=field.max,
+                    speed,
+                )
             };
             if changed {
                 draft.analog.set_extra(part, index, value);
@@ -480,25 +460,71 @@ impl Workbench {
 
         if part == AnalogPart::Spdt {
             let mut throws = draft.analog.throw_count();
-            let response = inspector_row(ui, "Throws", |ui| {
-                egui::ComboBox::from_id_salt("analog switch throws")
-                    .width(ui.spacing().interact_size.x)
-                    .selected_text(throws.to_string())
-                    .show_ui(ui, |ui| {
-                        for count in 2..=MAX_SWITCH_THROWS {
-                            ui.selectable_value(&mut throws, count, count.to_string());
-                        }
-                    })
-            });
+            Property::inspector("Throws")
+                .hover("Number of contacts that the common pin can select")
+                .count(ui, &mut throws, 2..=MAX_SWITCH_THROWS, "");
             if throws != draft.analog.throw_count() {
                 draft.analog.set_throw_count(throws);
                 if draft.initial >= u64::from(throws) {
                     draft.initial = 0;
                 }
             }
-            response
-                .response
-                .on_hover_text("Number of contacts that the common pin can select");
+        }
+        if part.is_gate() && part != AnalogPart::NotGate {
+            let mut inputs = draft.analog.gate_inputs();
+            Property::inspector("Inputs").count(
+                ui,
+                &mut inputs,
+                2..=crate::analog::MAX_GATE_INPUTS,
+                "",
+            );
+            draft.analog.set_gate_inputs(inputs);
+        }
+        for (index, field) in part.structure().iter().enumerate() {
+            use crate::analog::Choice;
+            let mut value = draft.analog.structure(part, index);
+            match field.choice {
+                Choice::Flag => {
+                    let mut on = value != 0;
+                    boolean_property(ui, field.label, &mut on);
+                    value = u8::from(on);
+                }
+                Choice::Count { min, max, .. } => {
+                    Property::inspector(field.label).count(ui, &mut value, min..=max, "");
+                }
+                Choice::Named(names, _) => {
+                    Property::inspector(field.label).choice(
+                        ui,
+                        &mut value,
+                        names
+                            .iter()
+                            .enumerate()
+                            .map(|(choice, name)| (choice as u8, *name)),
+                    );
+                }
+            }
+            draft.analog.set_structure(part, index, value);
+        }
+        if part.is_flip_flop() {
+            let mut shown = draft.analog.control_pins(part);
+            let mut reset = shown >= 1;
+            let mut set = shown >= 2;
+            boolean_property(ui, "Reset pin", &mut reset);
+            if part.max_control_pins() > 1 {
+                boolean_property(ui, "Set pin", &mut set);
+                // The set pin comes after the reset pin.
+                if set && shown < 2 {
+                    reset = true;
+                } else if !reset {
+                    set = false;
+                }
+            }
+            shown = u8::from(reset) + u8::from(reset && set);
+            draft.analog.set_control_pins(part, shown);
+        }
+        if part == AnalogPart::LogicInput {
+            // Leaving three-level mode can strand the middle or high position.
+            draft.initial = draft.initial.min(draft.analog.max_switch_position(part));
         }
         let positions: &[&str] = match part {
             AnalogPart::Spdt if draft.analog.throw_count() == 2 => {
@@ -507,6 +533,8 @@ impl Workbench {
             AnalogPart::Spdt => &THROW_NAMES[..usize::from(draft.analog.throw_count())],
             AnalogPart::Dpdt => &["Throw 1", "Throw 2"],
             AnalogPart::CrossSwitch => &["Straight", "Crossed"],
+            AnalogPart::LogicInput if draft.analog.extra(1) != 0.0 => &["Low", "Middle", "High"],
+            AnalogPart::LogicInput => &["Low", "High"],
             AnalogPart::MakeBeforeBreak => &["Throw 1", "Both → 2", "Throw 2", "Both → 1"],
             _ => &[],
         };
@@ -522,16 +550,16 @@ impl Workbench {
                 draft.initial = u64::from(closed);
             }
         } else if !positions.is_empty() {
-            inspector_row(ui, "Start position", |ui| {
-                egui::ComboBox::from_id_salt("analog switch position")
-                    .width(ui.spacing().interact_size.x)
-                    .selected_text(name(draft.initial))
-                    .show_ui(ui, |ui| {
-                        for (index, &label) in positions.iter().enumerate() {
-                            ui.selectable_value(&mut draft.initial, index as u64, label);
-                        }
-                    });
-            });
+            Property::inspector("Start position")
+                .placeholder("Unavailable")
+                .choice(
+                    ui,
+                    &mut draft.initial,
+                    positions
+                        .iter()
+                        .enumerate()
+                        .map(|(index, &label)| (index as u64, label)),
+                );
         }
         if draft.analog.toggle_positions(part) > 0 {
             let position = self
@@ -552,18 +580,15 @@ impl Workbench {
                     "Click to advance to the next switch position",
                 )
             };
-            if inspector_row(ui, caption, |ui| {
-                ui.add(
-                    egui::Button::new(RichText::new(button).size(12.5))
-                        .min_size(ui.spacing().interact_size),
-                )
-                .on_hover_text(tooltip)
+            if Property::inspector(caption)
+                .hover(tooltip)
+                .button(ui, button)
                 .clicked()
-            }) {
+            {
                 self.command(Command::ToggleAnalogSwitch(index));
             }
         } else if part == AnalogPart::PushSwitch {
-            text(ui, "Press and hold on the canvas.", 11.5, MUTED);
+            hint(ui, "Press and hold on the canvas.");
         }
     }
 
@@ -581,7 +606,6 @@ impl Workbench {
         };
         if let Some(direction) = part.current_direction() {
             let target = TraceTarget::Current(index);
-            measurement_rule(ui);
             self.measurement_row(
                 ui,
                 "Current",
@@ -620,7 +644,7 @@ impl Workbench {
         }
     }
 
-    fn voltage_row(&mut self, ui: &mut Ui, terminal: &str, point: Point, name: &str) {
+    pub(super) fn voltage_row(&mut self, ui: &mut Ui, terminal: &str, point: Point, name: &str) {
         let value = self
             .sample
             .analog
@@ -636,6 +660,7 @@ impl Workbench {
         if row.hovered() || ui.rect_contains_pointer(row.rect) {
             self.inspector_pin = Some(point);
         }
+        row.on_hover_text(name);
     }
 
     fn remove_analog_trace(&mut self, slot: usize) {
@@ -645,14 +670,18 @@ impl Workbench {
     }
 
     pub(super) fn save_analog_scope_csv(&mut self) {
-        if let Some(live) = &self.sample.analog {
-            let capture = self.analog_timing_view.frame(live);
-            let range = self.analog_timing_view.export_range(capture.trace.len());
+        if self.sample.analog.is_some() {
             self.save_analysis_file(
-                scope_csv(capture, range),
                 "analog scope",
                 "CSV spreadsheet",
                 "csv",
+                |editor, output| {
+                    let capture = editor
+                        .analog_timing_view
+                        .frame(editor.sample.analog.as_ref().unwrap());
+                    let range = editor.analog_timing_view.export_range(capture.trace.len());
+                    scope_csv(output, capture, range)
+                },
             );
         }
     }
@@ -1009,8 +1038,11 @@ fn paint_scope_line(painter: &Painter, line: Vec<Pos2>, stroke: Stroke) {
     }
 }
 
-fn scope_csv(sample: &Sample, range: std::ops::Range<usize>) -> String {
-    let mut csv = String::new();
+fn scope_csv(
+    csv: &mut dyn Write,
+    sample: &Sample,
+    range: std::ops::Range<usize>,
+) -> io::Result<()> {
     let channels = sample
         .trace_channels
         .iter()
@@ -1018,24 +1050,24 @@ fn scope_csv(sample: &Sample, range: std::ops::Range<usize>) -> String {
         .filter_map(|(slot, channel)| channel.as_ref().map(|channel| (slot, channel)))
         .collect::<Vec<_>>();
     csv_row(
-        &mut csv,
+        csv,
         std::iter::once("Time (s)".to_owned()).chain(channels.iter().map(|(_, channel)| {
             let unit = channel.target.unit();
             let name = if unit == "V" { "Voltage" } else { "Current" };
             format!("{name} {} ({unit})", channel.label)
         })),
-    );
+    )?;
     for row in sample.trace.range(range) {
-        csv_row(
-            &mut csv,
-            std::iter::once(row.time.to_string()).chain(channels.iter().map(|&(slot, _)| {
-                row.values[slot]
-                    .map(|value| value.to_string())
-                    .unwrap_or_default()
-            })),
-        );
+        write!(csv, "{}", row.time)?;
+        for &(slot, _) in &channels {
+            csv.write_all(b",")?;
+            if let Some(value) = row.values[slot] {
+                write!(csv, "{value}")?;
+            }
+        }
+        csv.write_all(b"\r\n")?;
     }
-    csv
+    Ok(())
 }
 
 pub(super) fn voltage_color(voltage: f64) -> Color32 {
@@ -1227,10 +1259,36 @@ mod tests {
             }
             let frame = render(&mut editor, Vec::new());
             let docked = locate(&frame, title).y;
-            click(&mut editor, locate(&frame, "Expand"), no_modifiers);
+            let options = |frame: &egui::FullOutput, toolbar_y: f32| {
+                let dots: Vec<_> = frame
+                    .shapes
+                    .iter()
+                    .filter_map(|entry| match &entry.shape {
+                        egui::Shape::Circle(circle)
+                            if (circle.center.y - toolbar_y).abs() < 4.0
+                                && (circle.radius - 1.36).abs() < 0.01 =>
+                        {
+                            Some(circle.center)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(dots.len(), 3, "scope options button has three dots");
+                dots[1]
+            };
+            click(&mut editor, options(&frame, docked), no_modifiers);
+            let menu = render(&mut editor, Vec::new());
+            click(&mut editor, locate(&menu, "Expand dock"), no_modifiers);
             let expanded = render(&mut editor, Vec::new());
-            assert!(locate(&expanded, title).y < docked - 100.);
-            click(&mut editor, locate(&expanded, "Restore"), no_modifiers);
+            let expanded_y = locate(&expanded, title).y;
+            assert!(expanded_y < docked - 100.);
+            click(&mut editor, options(&expanded, expanded_y), no_modifiers);
+            let menu = render(&mut editor, Vec::new());
+            click(
+                &mut editor,
+                locate(&menu, "Restore dock height"),
+                no_modifiers,
+            );
             let restored = render(&mut editor, Vec::new());
             assert!((locate(&restored, title).y - docked).abs() < 1.0);
         }
@@ -1253,7 +1311,7 @@ mod tests {
             let render = |editor: &mut Workbench, events| {
                 let mut output = ctx.run_ui(
                     egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1050.0))),
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1200.0))),
                         events,
                         ..Default::default()
                     },
@@ -1655,7 +1713,7 @@ mod tests {
         let frequency_value = locate("40.00 Hz");
         assert!((amplitude.y - amplitude_value.y).abs() < 3.0);
         assert!((frequency.y - frequency_value.y).abs() < 3.0);
-        assert!((frequency.y - amplitude.y - 27.0).abs() < 1.0);
+        assert!((frequency.y - amplitude.y - 31.0).abs() < 1.0);
         let click = |pressed| egui::Event::PointerButton {
             pos: amplitude_value,
             button: PointerButton::Primary,
@@ -1713,18 +1771,21 @@ mod tests {
         };
         let anode = locate("Anode");
         let cathode = locate("Cathode");
-        let volts = locate("0.00 V");
-        let amps = locate("0.00 A");
+        let volts = locate("0.00");
+        let volt_unit = locate("V");
+        let amp_unit = locate("A");
         let current = locate("Current");
         assert!((anode.left() - cathode.left()).abs() < 0.5);
-        assert!((volts.right() - amps.right()).abs() < 0.5);
-        assert!((current.center().y - amps.center().y).abs() < 1.0);
+        assert!((volt_unit.left() - amp_unit.left()).abs() < 0.5);
+        assert!(volts.right() < volt_unit.left());
+        assert!((current.center().y - amp_unit.center().y).abs() < 1.0);
+        assert!((anode.center().y - volts.center().y).abs() < 1.0);
         assert!(cathode.center().y - anode.center().y < 30.0);
         assert_eq!(format_quantity(-0.0, "V"), "0.00 V");
         frame(&mut editor, vec![egui::Event::PointerMoved(anode.center())]);
         assert_eq!(editor.inspector_pin, Some(pin));
 
-        let plot = volts.right_center() + vec2(19., 0.);
+        let plot = volt_unit.right_center() + vec2(19., 0.);
         let click = |pressed| egui::Event::PointerButton {
             pos: plot,
             button: PointerButton::Primary,
@@ -1748,6 +1809,135 @@ mod tests {
                     .iter()
                     .flatten()
                     .any(|channel| channel.target == target),
+                plotted,
+            );
+        }
+    }
+
+    #[test]
+    fn signal_lists_share_columns_between_analog_and_digital_panels() {
+        const SIZE: Vec2 = vec2(244., 620.);
+        let texts = |output: &egui::FullOutput, matches: &dyn Fn(&str) -> bool| -> Vec<Rect> {
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if matches(text.galley.text()) => {
+                        Some(Rect::from_min_size(text.pos, text.galley.size()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let render = |ctx: &Context, editor: &mut Workbench, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| editor.inspector(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        // Name left edge, number right edge and unit left edge of one list.
+        let columns = |output: &egui::FullOutput, name: &str| {
+            let name = texts(output, &|text| text.ends_with(name))[0];
+            let number = texts(output, &|text| text == "0.00")[0];
+            let unit = texts(output, &|text| text == "V")[0];
+            assert!((name.center().y - number.center().y).abs() < 1.0);
+            (name, number.right(), unit.left())
+        };
+
+        let ctx = Context::default();
+        let mut analog = Workbench::new(&ctx, None, None);
+        let mut circuit = Circuit::analog_circuit();
+        circuit.nodes.push(Node::new(
+            Kind::Analog(AnalogPart::Optocoupler),
+            Point(0, 0),
+            "",
+        ));
+        let pin = circuit.nodes[0].positioned_pins().next().unwrap().1;
+        analog.load(circuit, "Optocoupler test".into(), None);
+        analog.select(Some(Selected::Node(0)));
+        let mut lists = Vec::new();
+        for signals in [false, true] {
+            analog.signals_tab = signals;
+            render(&ctx, &mut analog, Vec::new());
+            let output = render(&ctx, &mut analog, Vec::new());
+            lists.push(columns(&output, "Anode"));
+        }
+        let (name, number_right, unit_left) = lists[0];
+        assert!((name.left() - lists[1].0.left()).abs() < 0.5);
+        assert!((number_right - lists[1].1).abs() < 0.5);
+        assert!((unit_left - lists[1].2).abs() < 0.5);
+
+        // A digital row has its name at the analog name edge and its badge
+        // ends where the analog unit column ends.
+        let ctx = Context::default();
+        let mut digital = Workbench::new(&ctx, None, None);
+        digital.signals_tab = true;
+        render(&ctx, &mut digital, Vec::new());
+        let output = render(&ctx, &mut digital, Vec::new());
+        let first = digital.circuit.nodes[digital.scene.signals[0]].display_label();
+        let digital_name = texts(&output, &|text| text == first)[0];
+        assert!((digital_name.left() - name.left()).abs() < 0.5);
+        let dot = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle) if circle.radius == 3.0 => Some(circle.center),
+                _ => None,
+            })
+            .expect("level dot");
+        assert!(dot.x < digital_name.left());
+        let row = Rect::from_min_max(
+            pos2(dot.x - 6.0, dot.y - SIGNAL_ROW_HEIGHT / 2.0),
+            pos2(SIZE.x, dot.y + SIGNAL_ROW_HEIGHT / 2.0),
+        );
+        let badge = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if (rect.rect.center().y - dot.y).abs() < 0.5 => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .next_back()
+            .expect("value badge");
+        let layout = crate::ui::SignalColumns::of(row.with_max_x(badge.right() + 30.0));
+        assert!((layout.name_left - name.left()).abs() < 0.5);
+        assert!((layout.unit_left - unit_left).abs() < 0.5);
+        assert!(number_right < layout.unit_left);
+
+        // The action slot found from the digital badge toggles the scope in
+        // both analog lists.
+        let plot = pos2(layout.action.center().x, name.center().y);
+        let target = TraceTarget::Voltage(pin);
+        for (signals, plotted) in [(false, true), (true, false)] {
+            analog.signals_tab = signals;
+            let y = lists[usize::from(signals)].0.center().y;
+            let pos = pos2(plot.x, y);
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            render(&ctx, &mut analog, Vec::new());
+            render(
+                &ctx,
+                &mut analog,
+                vec![egui::Event::PointerMoved(pos), click(true)],
+            );
+            render(&ctx, &mut analog, vec![click(false)]);
+            let live = analog.sample.analog.as_ref().unwrap();
+            assert_eq!(
+                live.trace_channels.iter().flatten().any(|channel| channel
+                    .target
+                    .same_signal(target, Some(live.voltage_nodes.as_ref()))),
                 plotted,
             );
         }
@@ -1869,7 +2059,9 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(scope_slots(&channels, "V"), [0, 1]);
         assert_eq!(scope_slots(&channels, "A"), [2]);
-        let csv = scope_csv(sample, 0..sample.trace.len());
+        let mut csv = Vec::new();
+        scope_csv(&mut csv, sample, 0..sample.trace.len()).unwrap();
+        let csv = String::from_utf8(csv).unwrap();
         assert_eq!(
             csv.lines().next(),
             Some("Time (s),Voltage Vin (V),Voltage Vout (V),Current R1 (A)")

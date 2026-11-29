@@ -1,5 +1,6 @@
 use super::*;
 use crate::model_library::{Catalog, Family, Model};
+use crate::ui::Property;
 
 #[derive(Default)]
 pub(in crate::workbench) struct Panel {
@@ -31,13 +32,10 @@ impl Panel {
 
     pub fn controls(&mut self, ui: &mut Ui, mut model: Model) -> Model {
         let family = model.family();
-        let selected = self
-            .catalog
-            .find(model)
-            .filter(|preset| preset.model == model);
-        model_inspector::selector_row(
+        let mut matched = self.catalog.find(model);
+        let selected = matched.filter(|preset| preset.model == model);
+        Property::inspector("Model preset").menu(
             ui,
-            "Model preset",
             selected.map_or("Custom", |preset| preset.name.as_str()),
             |ui| {
                 for library in self.catalog.iter() {
@@ -54,28 +52,29 @@ impl Panel {
                                 .clicked()
                             {
                                 model = preset.model;
+                                matched = Some(preset);
                             }
                         }
                     }
                 }
             },
         );
-        ui.horizontal_wrapped(|ui| {
-            if let Some(preset) = self
-                .catalog
-                .find(model)
-                .filter(|preset| preset.model != model)
-                && ui
-                    .small_button("Reset preset")
-                    .on_hover_text(format!("Apply the current {} revision", preset.name))
-                    .clicked()
-            {
-                model = preset.model;
-            }
-            if ui.small_button("Model libraries…").clicked() {
-                self.open_for(model);
-            }
-        });
+        let open = ui
+            .horizontal_wrapped(|ui| {
+                if let Some(preset) = matched.filter(|preset| preset.model != model)
+                    && ui
+                        .small_button("Reset preset")
+                        .on_hover_text(format!("Apply the current {} revision", preset.name))
+                        .clicked()
+                {
+                    model = preset.model;
+                }
+                ui.small_button("Model libraries…").clicked()
+            })
+            .inner;
+        if open {
+            self.open_for(model);
+        }
         model
     }
 
@@ -83,15 +82,9 @@ impl Panel {
         self.open();
         self.component = Some(model);
         self.family = Some(model.family());
-        self.library = self
-            .catalog
-            .iter()
-            .position(|library| {
-                library.presets.iter().any(|preset| {
-                    preset.model.family() == model.family() && preset.model.id() == model.id()
-                })
-            })
-            .unwrap_or(self.library);
+        if let Some((library, _)) = self.catalog.locate(model) {
+            self.library = library;
+        }
     }
 
     pub fn show(&mut self, ctx: &Context) {
@@ -212,14 +205,15 @@ impl Panel {
     }
 
     fn preset_list(&mut self, ui: &mut Ui) {
-        egui::ComboBox::from_label("Device family")
-            .selected_text(self.family.map_or("All", Family::label))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.family, None, "All");
-                for family in Family::ALL {
-                    ui.selectable_value(&mut self.family, Some(family), family.label());
-                }
-            });
+        Property::settings("Device family").choice(
+            ui,
+            &mut self.family,
+            std::iter::once((None, "All")).chain(
+                Family::ALL
+                    .into_iter()
+                    .map(|family| (Some(family), family.label())),
+            ),
+        );
         ui.horizontal_wrapped(|ui| {
             if ui.button("New preset").clicked() {
                 let family = self
@@ -307,24 +301,22 @@ impl Panel {
             return;
         };
         ui.label(RichText::new(format!("{} preset", draft.model.family().label())).strong());
-        ui.add(egui::TextEdit::singleline(&mut draft.name).hint_text("Preset name"));
+        Property::settings("Name").text(ui, &mut draft.name, "Preset name");
         if draft.existing.is_none() {
             let selected = self
                 .catalog
                 .get(draft.library)
                 .map_or("Choose library", |library| library.name.as_str());
-            egui::ComboBox::from_label("Save to")
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
-                    for (index, library) in self
-                        .catalog
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, _)| !Catalog::is_bundled(*index))
-                    {
-                        ui.selectable_value(&mut draft.library, index, &library.name);
-                    }
-                });
+            Property::settings("Save to").menu(ui, selected, |ui| {
+                for (index, library) in self
+                    .catalog
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| !Catalog::is_bundled(*index))
+                {
+                    ui.selectable_value(&mut draft.library, index, &library.name);
+                }
+            });
         }
         egui::ScrollArea::vertical()
             .id_salt("preset fields")

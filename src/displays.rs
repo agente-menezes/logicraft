@@ -91,6 +91,7 @@ impl DisplaySettings {
         let input = |x, y, name, bits| Pin {
             offset: Point(x, y),
             output: false,
+            inverted: false,
             name,
             channel: None,
             range: None,

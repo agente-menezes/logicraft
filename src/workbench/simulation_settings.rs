@@ -1,6 +1,6 @@
 use super::*;
 use crate::analog::{Integration, Settings};
-use crate::ui::{inspector_row, quantity_drag, settings_group};
+use crate::ui::{Form, Property, settings_group};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Page {
@@ -91,22 +91,20 @@ impl Workbench {
                 ui.radio_value(&mut settings.integration, Integration::ExactRcRl, "Hybrid")
                     .on_hover_text("Uses exact steps for supported circuits and trapezoidal integration for other steps.");
                 ui.separator();
-                inspector_row(ui, "Time step", |ui| {
-                    let mut step = f64::from(settings.step_ns) / 1_000.0;
-                    let range = Settings::STEP_RANGE;
-                    if quantity_drag(
+                let mut step = f64::from(settings.step_ns) / 1_000.0;
+                let range = Settings::STEP_RANGE;
+                if Property::settings("Time step")
+                    .quantity(
                         ui,
-                        "Time step",
                         &mut step,
                         "µs",
                         f64::from(*range.start()) / 1_000.0..=f64::from(*range.end()) / 1_000.0,
                         0.1,
                     )
                     .changed()
-                    {
-                        settings.step_ns = (step * 1_000.0).round() as u32;
-                    }
-                });
+                {
+                    settings.step_ns = (step * 1_000.0).round() as u32;
+                }
             });
             if Some(settings) != self.circuit.analog {
                 self.edit(|circuit| circuit.analog = Some(settings));
@@ -230,7 +228,7 @@ impl Workbench {
                             },
                             |ui| {
                                 if let Kind::Analog(part) = source.kind {
-                                    analog_ui::source_frequency(ui, &mut source);
+                                    analog_ui::source_frequency(ui, Form::Settings, &mut source);
                                     if matches!(
                                         part,
                                         AnalogPart::Clock
@@ -241,17 +239,10 @@ impl Workbench {
                                         // Pulse-shaped sources share the duty-cycle field.
                                         let duty = part.extras()[2];
                                         let mut value = source.analog.extra(2);
-                                        if inspector_row(ui, "High time", |ui| {
-                                            quantity_drag(
-                                                ui,
-                                                "High time",
-                                                &mut value,
-                                                "%",
-                                                duty.min..=duty.max,
-                                                1.0,
-                                            )
+                                        if Property::settings("High time")
+                                            .quantity(ui, &mut value, "%", duty.min..=duty.max, 1.0)
                                             .changed()
-                                        }) {
+                                        {
                                             source.analog.set_extra(part, 2, value);
                                         }
                                     }
@@ -259,6 +250,7 @@ impl Workbench {
                                 } else {
                                     clock_controls(
                                         ui,
+                                        Form::Settings,
                                         &mut source,
                                         self.signal(index),
                                         self.running,

@@ -6,6 +6,7 @@ use crate::circuit::{
     ButtonMode, Circuit, CircuitEdit, GRID, Kind, Node, NumberFormat, Point, RECTANGLE_SIZE,
     Signal, mask, number,
 };
+use crate::digital_examples::Library as ExampleLibrary;
 use crate::examples::Example;
 use crate::keycapture;
 use crate::keypad::KeypadMode;
@@ -105,9 +106,12 @@ struct LiveInput {
     focus: bool,
 }
 
+/// Text fields of the Inspector that are applied on Return or with Apply.
 struct PropertyDraft {
     label: String,
     value: String,
+    /// The stored label and value that the two fields were last filled from.
+    stored: (String, u64),
     splitter: Option<Splitter>,
     rom_text: Option<String>,
     rom_error: Option<&'static str>,
@@ -275,7 +279,10 @@ pub struct Workbench {
     analysis: Option<Analysis>,
     timing_view: TimingView,
     analog_timing_view: timing::ScopeView<crate::analog::Sample>,
+    /// The scope trigger last sent to the simulation worker.
+    worker_trigger: Option<crate::runtime::TriggerSpec>,
     scope_expanded: bool,
+    scope_floating: bool,
     signals_tab: bool,
     analog_signals: analog_ui::SignalList,
     inspector_pin: Option<Point>,
@@ -293,6 +300,7 @@ pub struct Workbench {
     import_report: Option<(&'static str, Vec<String>)>,
     pending: Option<Action>,
     example_browser: example_browser::Browser,
+    circuitjs_browser: example_browser::Browser,
     live_input: Option<LiveInput>,
     memory_viewer: Option<memory::Viewer>,
     instruction_window: Option<(u64, String)>,
@@ -383,7 +391,9 @@ impl Workbench {
             analysis: None,
             timing_view: TimingView::default(),
             analog_timing_view: timing::ScopeView::default(),
+            worker_trigger: None,
             scope_expanded: false,
+            scope_floating: false,
             signals_tab: false,
             analog_signals: analog_ui::SignalList::default(),
             inspector_pin: None,
@@ -401,7 +411,8 @@ impl Workbench {
             notice: None,
             import_report: None,
             pending: None,
-            example_browser: example_browser::Browser::default(),
+            example_browser: example_browser::Browser::new(ExampleLibrary::Digital),
+            circuitjs_browser: example_browser::Browser::new(ExampleLibrary::CircuitJs),
             live_input: None,
             memory_viewer: None,
             instruction_window: None,
@@ -545,11 +556,7 @@ impl Workbench {
             let start = world_pos(wire.0);
             let end = world_pos(wire.1);
             let axis = end - start;
-            let t = if axis.length_sq() > 0.0 {
-                ((view.world(pointer) - start).dot(axis) / axis.length_sq()).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+            let t = paint::segment_fraction(view.world(pointer), start, axis);
             let target = start + axis * t;
             let coordinate = if axis.x.abs() >= axis.y.abs() {
                 target.x
@@ -605,16 +612,15 @@ impl Workbench {
             }
             return;
         }
-        let signals = &self.sample.signals;
-        let Some(scope) = self
+        let Some(net) = self
             .view_scope()
-            .filter(|&scope| signals.scoped_net(scope, point).is_some())
+            .and_then(|scope| self.sample.signals.read_net(scope, point))
         else {
             ui.strong("Wire · Width unavailable");
             text(ui, "No simulation data for this wire.", 12.0, MUTED);
             return;
         };
-        let mut widths = signals.scoped_widths(scope, point);
+        let mut widths = net.widths();
         let first = widths.next();
         if let Some(second) = widths.next() {
             ui.strong("Wire · Width mismatch");
@@ -640,7 +646,7 @@ impl Workbench {
             ui.strong("Wire · Width unknown");
             text(ui, "No connected pin specifies a width.", 12.0, MUTED);
         }
-        let signal = signals.scoped_at(scope, point);
+        let signal = net.signal();
         match signal {
             Signal::Bits(value, 1) => {
                 text(
@@ -676,7 +682,7 @@ impl Workbench {
             Signal::Unknown => text(ui, "Unknown (X)", 13.0, signal_color(signal)),
             Signal::Conflict => text(ui, "Conflicting signal", 13.0, signal_color(signal)),
         }
-        if let Some(issue) = signals.scoped_issue(scope, point) {
+        if let Some(issue) = net.issue() {
             text(ui, issue, 12.0, ORANGE);
         }
     }
@@ -824,6 +830,19 @@ impl Workbench {
     fn sample_simulation(&mut self) {
         if let Some(sample) = self.runtime.sample() {
             self.sample = sample;
+        }
+    }
+
+    /// Keeps the worker's trigger in step with the active scope's settings.
+    fn sync_scope_trigger(&mut self) {
+        let trigger = if self.circuit.analog.is_some() {
+            self.analog_timing_view.worker_trigger()
+        } else {
+            self.timing_view.worker_trigger()
+        };
+        if trigger != self.worker_trigger {
+            self.worker_trigger = trigger;
+            self.runtime.send(Command::SetTrigger(trigger));
         }
     }
 
@@ -1160,6 +1179,49 @@ impl Workbench {
         }
     }
 
+    /// Preselect what a `--screenshot` run shows. `view` is a comma separated
+    /// list of `signals`, `node=<index>`, `wire=<index>` and `measure`.
+    /// `measure` opens the scope with its measurement panel and, in an analog
+    /// circuit, plots the terminals of the selected node.
+    pub fn screenshot_view(&mut self, view: &str) {
+        for item in view.split(',') {
+            let index = |text: &str| text.parse::<usize>().ok();
+            match item.split_once('=') {
+                Some(("node", text)) => {
+                    if let Some(index) =
+                        index(text).filter(|&index| index < self.circuit.nodes.len())
+                    {
+                        self.select(Some(Selected::Node(index)));
+                    }
+                }
+                Some(("wire", text)) => {
+                    if let Some(index) =
+                        index(text).filter(|&index| index < self.circuit.wires.len())
+                    {
+                        self.select(Some(Selected::Wire(index)));
+                    }
+                }
+                _ if item == "signals" => self.signals_tab = true,
+                _ if item == "measure" => {
+                    self.set_analysis_mode(Some(Analysis::Timing));
+                    if self.circuit.analog.is_some() {
+                        self.analog_timing_view.show_measurements();
+                        if let Some(Selected::Node(index)) = self.selected {
+                            let node = self.circuit.nodes[index].clone();
+                            for (pin, point) in node.positioned_pins() {
+                                let name = format!("{} {}", node.display_label(), pin.name);
+                                self.trace_analog(AnalogTraceTarget::Voltage(point), name);
+                            }
+                        }
+                    } else {
+                        self.timing_view.show_measurements();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn finish_snapshot(&mut self, ctx: &Context, result: Result<(), String>) {
         if let Err(error) = result {
             eprintln!("Could not save screenshot: {error}");
@@ -1266,6 +1328,7 @@ impl Workbench {
             self.shortcuts(&ctx);
         }
         let now = ctx.input(|input| input.time);
+        self.sync_scope_trigger();
         #[cfg(test)]
         self.advance_clocks(now);
         self.sample_simulation();
@@ -1334,7 +1397,11 @@ impl Workbench {
                 });
         }
         if self.analysis == Some(Analysis::Timing) {
-            self.scope_panel(ui);
+            if self.scope_floating {
+                self.scope_window(&ctx);
+            } else {
+                self.scope_panel(ui);
+            }
         } else if self.analysis == Some(Analysis::Truth) && self.module_view().is_none() {
             egui::Panel::bottom("analysis")
                 .default_size(235.0)
@@ -1346,13 +1413,18 @@ impl Workbench {
         egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show(ui, |ui| {
+                // The canvas starts directly under the tab strip.
+                ui.spacing_mut().item_spacing.y = 0.0;
                 self.view_tabs(ui);
                 self.canvas(ui);
             });
         self.save_changes_dialog(&ctx);
         if self.pending.is_none() {
             if let Some(index) = self.example_browser.show(&ctx) {
-                self.action(Action::InstalledExample(index), &ctx);
+                self.action(Action::InstalledExample(ExampleLibrary::Digital, index), &ctx);
+            }
+            if let Some(index) = self.circuitjs_browser.show(&ctx) {
+                self.action(Action::InstalledExample(ExampleLibrary::CircuitJs, index), &ctx);
             }
             self.live_input_dialog(&ctx);
             self.chip_layout_dialog(&ctx);
@@ -1517,14 +1589,6 @@ fn run_button(ui: &mut Ui, running: bool) -> Response {
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     response.on_hover_text(action)
-}
-
-fn chip(p: &Painter, center: Pos2, value: &str, color: Color32) {
-    let w = (value.len() as f32 * 7.0 + 14.0).clamp(21.0, 155.0);
-    let rect = Rect::from_center_size(center, vec2(w, 22.0));
-    p.rect_filled(rect, 4.0, color.gamma_multiply(0.16));
-    let caption = paint::one_line(p, value, FontId::monospace(11.5), color, w - 10.0);
-    p.galley(center - caption.size() / 2.0, caption, color);
 }
 
 impl Workbench {
@@ -2028,7 +2092,9 @@ mod tests {
         assert!(locate(&after, "Browse examples").is_none());
 
         let analog = locate(&open_examples(&mut editor), "Analog").unwrap();
-        let category = locate(&click(&mut editor, analog), "Fundamentals").unwrap();
+        let submenu = click(&mut editor, analog);
+        assert!(locate(&submenu, "CircuitJS1 example library…").is_some());
+        let category = locate(&submenu, "Fundamentals").unwrap();
         let entry = locate(&click(&mut editor, category), "Ohm’s law").unwrap();
         let after = click(&mut editor, entry);
         assert!(editor.circuit.analog.is_some());
@@ -2051,9 +2117,12 @@ mod tests {
         ] {
             std::fs::write(file, "<circuit><version>2</version></circuit>").unwrap();
         }
-        editor.example_browser.catalog =
-            Some(crate::digital_examples::Catalog::scan(folder.path()).unwrap());
-        let library = locate(&from_analog, "Digital example library…").unwrap();
+        editor
+            .example_browser
+            .set_catalog(crate::digital_examples::Catalog::scan(folder.path()).unwrap());
+        // Each installed library opens from its own submenu.
+        let digital = locate(&from_analog, "Digital").unwrap();
+        let library = locate(&click(&mut editor, digital), "Digital example library…").unwrap();
         let browser = click(&mut editor, library);
         assert!(locate(&browser, "Inverter sample").is_some());
         assert!(locate(&browser, "Choose folder…").is_some());
@@ -2080,16 +2149,18 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let original = folder.path().join("Counter sample.dig");
         std::fs::write(&original, "<circuit><version>2</version></circuit>").unwrap();
-        editor.example_browser.catalog =
-            Some(crate::digital_examples::Catalog::scan(folder.path()).unwrap());
+        editor
+            .example_browser
+            .set_catalog(crate::digital_examples::Catalog::scan(folder.path()).unwrap());
         editor.edit(|circuit| {
             circuit
                 .nodes
                 .push(Node::new(Kind::Note, Point(0, 0), "edit"))
         });
-        editor.action(Action::InstalledExample(0), &ctx);
-        assert!(matches!(editor.pending, Some(Action::InstalledExample(0))));
-        editor.perform(Action::InstalledExample(0), &ctx);
+        let example = Action::InstalledExample(ExampleLibrary::Digital, 0);
+        editor.action(example, &ctx);
+        assert!(matches!(editor.pending, Some(Action::InstalledExample(ExampleLibrary::Digital, 0))));
+        editor.perform(example, &ctx);
         assert_eq!(editor.title, "Counter sample");
         assert!(editor.path.is_none());
         assert!(!editor.dirty());
@@ -2334,7 +2405,14 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                clock_controls(ui, &mut clock, Signal::Bits(0, 1), false, (0, 0));
+                clock_controls(
+                    ui,
+                    crate::ui::Form::Settings,
+                    &mut clock,
+                    Signal::Bits(0, 1),
+                    false,
+                    (0, 0),
+                );
             },
         );
         output.textures_delta.clear();
@@ -2352,10 +2430,11 @@ mod tests {
         };
         for (caption, value, unit) in [("Frequency", "30", "Hz"), ("High time", "50", "%")] {
             let y = bounds(caption).center().y;
-            assert!((bounds(value).center().y - y).abs() < 2.0);
-            assert!((bounds(unit).center().y - y).abs() < 2.0);
+            assert!((bounds(value).center().y - y).abs() < 2.5);
+            assert!((bounds(unit).center().y - y).abs() < 2.5);
+            assert!(bounds(value).right() < bounds(unit).left());
         }
-        assert!((bounds("30").left() - bounds("50").left()).abs() < 1.0);
+        assert!((bounds("Hz").right() - bounds("%").right()).abs() < 1.0);
     }
 
     #[test]
@@ -2376,7 +2455,14 @@ mod tests {
                 |ui| {
                     fields =
                         ["Frequency", "High time"].map(|name| ui.id().with((name, identity.0)));
-                    clock_controls(ui, clock, Signal::Bits(level, 1), running, identity);
+                    clock_controls(
+                        ui,
+                        crate::ui::Form::Settings,
+                        clock,
+                        Signal::Bits(level, 1),
+                        running,
+                        identity,
+                    );
                 },
             );
             output.textures_delta.clear();

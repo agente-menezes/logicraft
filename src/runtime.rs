@@ -3,7 +3,7 @@ use crate::audio::{AudioMonitor, AudioStatus, REFILL_INTERVAL, SpeakerOutput};
 use crate::circuit::{Circuit, Kind, Node, NumberFormat, Point, Signal};
 use crate::keypad::KeypadMode;
 use crate::peripherals::Peripherals;
-use crate::sim::{Instruction, Kernel, SignalView, Simulator, TruthTable};
+use crate::sim::{Instruction, Kernel, SignalTarget, SignalView, Simulator, TruthTable};
 use std::collections::VecDeque;
 use std::sync::{
     Arc, Mutex,
@@ -23,6 +23,7 @@ const CLOCK_SLICE: Duration = Duration::from_millis(3);
 const MAX_CLOCK_LAG: Duration = Duration::from_millis(100);
 pub(crate) const HISTORY_LENGTH: usize = 96;
 pub(crate) const MAX_HISTORY_LENGTH: usize = 2048;
+const MAX_ADDED_NET_TRACES: usize = 128;
 
 #[derive(Clone)]
 pub struct TraceChannel {
@@ -54,18 +55,27 @@ impl TraceChannel {
     }
 }
 
+mod trace_rows;
+mod trigger;
+pub use trace_rows::TraceRows;
+use trace_rows::TraceHistory;
+use trigger::Detector;
+pub use trigger::{TriggerSpec, Triggered};
+
 #[derive(Clone, Default)]
 pub struct SimulationFrame {
     pub analog: Option<Arc<analog::Sample>>,
     pub signals: SignalView,
-    pub trace: VecDeque<Vec<Signal>>,
+    pub trace: TraceRows,
     pub trace_channels: Arc<Vec<TraceChannel>>,
-    pub trace_times: VecDeque<f64>,
+    pub trace_times: Vec<f64>,
     pub trace_capacity: usize,
     pub instructions: Option<VecDeque<Instruction>>,
     pub updates: u64,
     pub clock_limited: bool,
     pub audio_status: AudioStatus,
+    /// The latest digital record retained by the worker's trigger.
+    pub triggered: Option<Triggered<SimulationFrame>>,
     revision: u64,
     serial: u64,
 }
@@ -78,14 +88,13 @@ impl SimulationFrame {
         timing_column: Option<usize>,
     ) -> Self {
         let mut preview = self.clone();
+        preview.triggered = None;
         preview.signals.remove_root_node(index, previous_count);
         if let Some(column) = timing_column {
             if column < preview.trace_channels.len() {
                 Arc::make_mut(&mut preview.trace_channels).remove(column);
             }
-            for row in &mut preview.trace {
-                row.remove(column);
-            }
+            preview.trace.remove_column(column);
         }
         preview
     }
@@ -122,6 +131,7 @@ pub enum Command {
     PeripheralBytes(usize, Vec<u8>),
     ShowTrace(bool),
     TraceDepth(usize),
+    SetTrigger(Option<TriggerSpec>),
     TraceCpu(Option<(Vec<usize>, usize)>),
     TraceNet {
         instance: Vec<usize>,
@@ -202,6 +212,7 @@ impl Runtime {
         if let Some(engine) = &mut self.manual {
             engine.handle(request, engine.now);
             publish(&self.latest, engine.frame());
+            engine.trigger.release();
             return;
         }
         self.sender
@@ -249,6 +260,7 @@ impl Runtime {
         engine.now = now;
         let delay = engine.advance(now, None);
         publish(&self.latest, engine.frame());
+        engine.trigger.release();
         delay
     }
 
@@ -395,11 +407,6 @@ impl Clocks {
     }
 }
 
-struct TraceSample {
-    time: f64,
-    values: Vec<Signal>,
-}
-
 struct Engine {
     analog_flow: bool,
     analog: Option<analog::Solver>,
@@ -407,13 +414,21 @@ struct Engine {
     circuit: Circuit,
     sim: Simulator,
     audio: Option<SpeakerOutput>,
+    /// Solution index and gain per volt of each audible analog speaker.
+    analog_speakers: Vec<(Option<usize>, f32)>,
     peripherals: Peripherals,
     network: bool,
     clocks: Clocks,
     timing: Arc<Vec<TraceChannel>>,
-    trace: VecDeque<TraceSample>,
+    trace_readers: Vec<Option<SignalTarget>>,
+    timing_limit: usize,
+    trace: TraceHistory,
     capture_trace: bool,
     trace_capacity: usize,
+    trigger: Detector,
+    triggered: Option<Triggered<SimulationFrame>>,
+    analog_triggered: Option<Triggered<analog::Sample>>,
+    analog_trace_time: Option<f64>,
     updates: u64,
     running: bool,
     paused_at: Option<f64>,
@@ -438,20 +453,28 @@ impl Engine {
             Simulator::with_kernel(&circuit, DEFAULT_DIGITAL_KERNEL)
         };
         let peripherals = Peripherals::build(&mut sim, Peripherals::default(), network, false);
+        let (timing, trace_readers) = timing_channels(&circuit, &sim);
         Self {
             analog_flow: false,
             analog,
             analog_wall_time: 0.0,
             clocks: Clocks::new(&circuit),
-            timing: Arc::new(timing_channels(&circuit)),
+            timing_limit: timing.len() + MAX_ADDED_NET_TRACES,
+            timing: Arc::new(timing),
+            trace_readers,
             circuit,
             sim,
             audio: None,
+            analog_speakers: Vec::new(),
             peripherals,
             network,
-            trace: VecDeque::with_capacity(HISTORY_LENGTH),
+            trace: TraceHistory::default(),
             capture_trace: false,
             trace_capacity: HISTORY_LENGTH,
+            trigger: Detector::default(),
+            triggered: None,
+            analog_triggered: None,
+            analog_trace_time: None,
             updates: 0,
             running: true,
             paused_at: None,
@@ -528,17 +551,24 @@ impl Engine {
                 if let Some(solver) = &mut self.analog {
                     solver.add_trace(channel);
                 }
+                self.restart_trigger();
             }
             Command::RemoveAnalogTrace(slot) => {
                 if let Some(solver) = &mut self.analog {
                     solver.remove_trace(slot);
                 }
+                self.restart_trigger();
             }
             Command::ShowAnalogFlow(show) => self.analog_flow = show,
             Command::ClearAnalogTraces => {
                 if let Some(solver) = &mut self.analog {
                     solver.set_traces(Default::default());
                 }
+                self.restart_trigger();
+            }
+            Command::SetTrigger(spec) => {
+                self.trigger.arm(spec);
+                self.restart_trigger();
             }
             Command::Step if self.analog.is_some() => {
                 self.running = false;
@@ -628,8 +658,8 @@ impl Engine {
             }
             Command::TraceDepth(depth) => {
                 self.trace_capacity = depth.clamp(HISTORY_LENGTH, MAX_HISTORY_LENGTH);
-                let excess = self.trace.len().saturating_sub(self.trace_capacity);
-                self.trace.drain(..excess);
+                self.trace.trim(self.trace_capacity);
+                self.restart_trigger();
             }
             Command::TraceNet {
                 instance,
@@ -642,17 +672,21 @@ impl Engine {
                     self.sim.scope(&instance)
                 };
                 if let Some(scope) = scope
-                    && let Some(net) = self.sim.scoped_net(scope, point)
-                    && self.timing.len() < timing_indices(&self.circuit).count() + 128
+                    && let Some(net) = self.sim.read_net(scope, point)
+                    && self.timing.len() < self.timing_limit
                 {
-                    let target = TraceTarget::Net { scope, net };
+                    let target = TraceTarget::Net {
+                        scope,
+                        net: net.index,
+                    };
                     if !self.timing.iter().any(|channel| channel.target == target) {
                         Arc::make_mut(&mut self.timing).push(TraceChannel {
                             target,
                             label,
-                            bits: self.sim.scoped_width(scope, point).unwrap_or(1),
+                            bits: net.width().unwrap_or(1),
                             format: NumberFormat::Automatic,
                         });
+                        self.trace_readers.push(Some(SignalTarget::Net(net.index)));
                         self.reset_trace(now);
                     }
                 }
@@ -675,6 +709,7 @@ impl Engine {
             let mut next = solver.after_switch(&self.circuit);
             next.advance();
             self.analog = Some(next);
+            self.resolve_analog_speakers();
             self.updates += 1;
         }
     }
@@ -729,7 +764,6 @@ impl Engine {
             self.paused_at = None;
         }
         self.clocks = clocks;
-        self.timing = Arc::new(timing_channels(&circuit));
         self.sim = if self.analog.is_some() {
             Simulator::with_kernel(&Circuit::default(), self.sim.kernel())
         } else if let Some(positions) = positions.as_ref().filter(|_| !was_analog) {
@@ -738,6 +772,10 @@ impl Engine {
         } else {
             Simulator::with_kernel(&circuit, self.sim.kernel())
         };
+        let (timing, readers) = timing_channels(&circuit, &self.sim);
+        self.timing_limit = timing.len() + MAX_ADDED_NET_TRACES;
+        self.timing = Arc::new(timing);
+        self.trace_readers = readers;
         self.peripherals = Peripherals::build(
             &mut self.sim,
             std::mem::take(&mut self.peripherals),
@@ -771,8 +809,37 @@ impl Engine {
         self.record(now);
     }
 
+    /// Finds the nets of the analog circuit's speakers and returns the
+    /// largest buffer they ask for.
+    fn resolve_analog_speakers(&mut self) -> Option<u16> {
+        self.analog_speakers.clear();
+        let solver = self.analog.as_ref()?;
+        let mut buffer_ms = None;
+        for node in &self.circuit.nodes {
+            if node.kind != Kind::Analog(AnalogPart::Speaker) || node.analog.extra(0) <= 0.0 {
+                continue;
+            }
+            let Some(pin) = node.pins().first().map(|pin| node.transform(pin.offset)) else {
+                continue;
+            };
+            let Some(index) = solver.voltage_index(pin) else {
+                continue;
+            };
+            let gain = node.analog.extra(0) / 100.0 / node.analog.value();
+            self.analog_speakers.push((index, gain as f32));
+            buffer_ms = buffer_ms.max(Some(node.analog.extra(1) as u16));
+        }
+        buffer_ms
+    }
+
     fn configure_audio(&mut self, now: f64) {
-        if let Some(audio) = &mut self.audio {
+        if self.analog.is_some() {
+            let buffer_ms = self.resolve_analog_speakers();
+            if let Some(audio) = &mut self.audio {
+                audio.configure_analog(buffer_ms, now, self.running);
+            }
+        } else if let Some(audio) = &mut self.audio {
+            self.analog_speakers.clear();
             audio.configure(&self.sim, now, self.running, |index| {
                 self.clocks.deadline_for(index)
             });
@@ -780,7 +847,9 @@ impl Engine {
     }
 
     fn restart_audio(&mut self, now: f64) {
-        if let Some(audio) = &mut self.audio {
+        if self.analog.is_some() {
+            self.configure_audio(now);
+        } else if let Some(audio) = &mut self.audio {
             audio.restart(&self.sim, now, self.running, |index| {
                 self.clocks.deadline_for(index)
             });
@@ -794,26 +863,43 @@ impl Engine {
     }
 
     fn reset_trace(&mut self, now: f64) {
-        self.trace.clear();
+        self.trace = TraceHistory::default();
+        self.restart_trigger();
         self.record(now);
+    }
+
+    /// Discards retained records and the trigger's view of earlier samples.
+    fn restart_trigger(&mut self) {
+        self.trigger.restart();
+        self.triggered = None;
+        self.analog_triggered = None;
+        self.analog_trace_time = None;
     }
 
     fn record(&mut self, now: f64) {
         if !self.capture_trace || self.timing.is_empty() {
             return;
         }
-        let time = self.trace.back().map_or(now, |last| now.max(last.time));
-        let mut values = if self.trace.len() == self.trace_capacity {
-            self.trace.pop_front().unwrap().values
-        } else {
-            Vec::with_capacity(self.timing.len())
+        let values = self.trace_readers.iter().map(|&target| self.sim.sample_target(target));
+        self.trace.push(now, self.trace_capacity, values);
+        let Some(spec) = self.trigger.spec() else {
+            return;
         };
-        values.clear();
-        values.extend(self.timing.iter().map(|channel| match channel.target {
-            TraceTarget::Root(index) => self.sim.read_node(index, &self.circuit.nodes[index]),
-            TraceTarget::Net { net, .. } => self.sim.net_signal(net),
-        }));
-        self.trace.push_back(TraceSample { time, values });
+        let value = match self.trace_readers.get(spec.channel) {
+            Some(&target) => match self.sim.sample_target(target) {
+                Signal::Bits(value, 1) => Some(value as f64),
+                _ => None,
+            },
+            None => None,
+        };
+        if self.trigger.sample(value) {
+            // The retained frame must not carry the previous record.
+            self.triggered = None;
+            self.triggered = Some(Triggered {
+                frame: Arc::new(self.frame()),
+                arming: spec.arming,
+            });
+        }
     }
 
     fn shift_schedules(&mut self, by: f64) {
@@ -843,6 +929,35 @@ impl Engine {
                         return None;
                     }
                     completed += 1;
+                    if let Some(audio) = &mut self.audio
+                        && !self.analog_speakers.is_empty()
+                    {
+                        // Simulated time advances with the wall clock, so each
+                        // step extends the sound by its own duration.
+                        let level: f32 = self
+                            .analog_speakers
+                            .iter()
+                            .map(|&(index, gain)| solver.voltage_at(index) as f32 * gain)
+                            .sum();
+                        let level = level / self.analog_speakers.len() as f32;
+                        audio.render_level(
+                            level.clamp(-1.0, 1.0),
+                            self.analog_wall_time + completed as f64 * step,
+                        );
+                    }
+                    if let Some(spec) = self.trigger.spec()
+                        && let Some(row) = solver.latest_trace()
+                        && self.analog_trace_time != Some(row.time)
+                    {
+                        self.analog_trace_time = Some(row.time);
+                        let value = row.values.get(spec.channel).copied().flatten();
+                        if self.trigger.sample(value) {
+                            self.analog_triggered = Some(Triggered {
+                                frame: Arc::new(solver.sample_with_flow(false)),
+                                arming: spec.arming,
+                            });
+                        }
+                    }
                     if stop.is_some_and(|deadline| Instant::now() >= deadline) {
                         break;
                     }
@@ -935,7 +1050,8 @@ impl Engine {
             && self.running
             && audio.producing()
         {
-            if next_edge != Some(0.0) {
+            // An analog circuit renders its own time span after every step.
+            if next_edge != Some(0.0) && !audio.is_analog() {
                 audio.render_to(time);
             }
             audio.flush();
@@ -947,21 +1063,17 @@ impl Engine {
 
     fn frame(&self) -> SimulationFrame {
         let (trace_times, trace) = if self.capture_trace {
-            let mut times = VecDeque::with_capacity(self.trace.len());
-            let mut rows = VecDeque::with_capacity(self.trace.len());
-            for sample in &self.trace {
-                times.push_back(sample.time);
-                rows.push_back(sample.values.clone());
-            }
-            (times, rows)
+            self.trace.snapshot()
         } else {
             Default::default()
         };
         SimulationFrame {
-            analog: self
-                .analog
-                .as_ref()
-                .map(|solver| Arc::new(solver.sample_with_flow(self.analog_flow))),
+            analog: self.analog.as_ref().map(|solver| {
+                let mut sample = solver.sample_with_flow(self.analog_flow);
+                sample.triggered = self.analog_triggered.clone();
+                Arc::new(sample)
+            }),
+            triggered: self.triggered.clone(),
             signals: self.sim.signal_view(),
             trace,
             trace_channels: Arc::clone(&self.timing),
@@ -995,8 +1107,9 @@ fn run_worker(
     monitor: Arc<AudioMonitor>,
     on_frame: impl Fn(),
 ) {
-    let publish_frame = |engine: &Engine| {
+    let publish_frame = |engine: &mut Engine| {
         publish(&latest, engine.frame());
+        engine.trigger.release();
         on_frame();
     };
     let mut engine = Engine::new(circuit, audio_enabled);
@@ -1010,7 +1123,7 @@ fn run_worker(
     let mut published_limited = false;
     let mut next_telnet_poll = 0.0;
     let mut network_changed = false;
-    publish_frame(&engine);
+    publish_frame(&mut engine);
     loop {
         let now = Instant::now();
         let seconds = now.duration_since(origin).as_secs_f64();
@@ -1024,7 +1137,7 @@ fn run_worker(
             || engine.updates != published_updates
             || engine.clock_limited != published_limited;
         if changed && published_at.elapsed() >= SAMPLE_INTERVAL {
-            publish_frame(&engine);
+            publish_frame(&mut engine);
             published_at = Instant::now();
             published_updates = engine.updates;
             published_limited = engine.clock_limited;
@@ -1067,7 +1180,7 @@ fn run_worker(
         let next = engine.advance(seconds, Some(now + CLOCK_SLICE));
         engine.refill_audio(seconds, next);
         engine.handle(request, origin.elapsed().as_secs_f64());
-        publish_frame(&engine);
+        publish_frame(&mut engine);
         published_at = Instant::now();
         published_updates = engine.updates;
         published_limited = engine.clock_limited;
@@ -1075,27 +1188,60 @@ fn run_worker(
     }
 }
 
-fn timing_channels(circuit: &Circuit) -> Vec<TraceChannel> {
-    timing_indices(circuit)
-        .map(|index| TraceChannel::root(index, &circuit.nodes[index]))
-        .collect()
-}
-
-pub fn timing_indices(circuit: &Circuit) -> impl Iterator<Item = usize> {
+fn timing_channels(
+    circuit: &Circuit,
+    sim: &Simulator,
+) -> (Vec<TraceChannel>, Vec<Option<SignalTarget>>) {
     circuit
         .nodes
         .iter()
         .enumerate()
-        .filter_map(|(index, node)| {
-            let kind = node.kind;
-            (kind.shows_live_signal() || kind.button() || kind.stores_data()).then_some(index)
-        })
+        .filter(|(_, node)| node.kind.has_automatic_trace())
+        .map(|(index, node)| (TraceChannel::root(index, node), sim.node_target(index, node)))
+        .unzip()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::examples::Example;
+
+    #[test]
+    fn replacing_a_circuit_recomputes_the_limit_for_manual_net_traces() {
+        use crate::circuit::Wire;
+
+        let point = |index: usize| Point(index as i32 * 80, 0);
+        let mut circuit = Circuit {
+            wires: (0..=MAX_ADDED_NET_TRACES)
+                .map(|index| Wire(point(index), point(index) + Point(40, 0)))
+                .collect(),
+            ..Circuit::default()
+        };
+        let mut runtime = Runtime::manual(circuit.clone());
+        let add_traces = |runtime: &mut Runtime| {
+            for index in 0..=MAX_ADDED_NET_TRACES {
+                runtime.send(Command::TraceNet {
+                    instance: Vec::new(),
+                    point: point(index),
+                    label: index.to_string(),
+                });
+            }
+        };
+        add_traces(&mut runtime);
+        assert_eq!(current(&runtime).trace_channels.len(), MAX_ADDED_NET_TRACES);
+
+        circuit
+            .nodes
+            .push(Node::new(Kind::Input, Point(0, 80), "Automatic"));
+        runtime.send(Command::Replace {
+            circuit,
+            preserve: false,
+        });
+        add_traces(&mut runtime);
+        let frame = current(&runtime);
+        assert_eq!(frame.trace_channels.len(), MAX_ADDED_NET_TRACES + 1);
+        assert_eq!(frame.trace_channels[0].label, "Automatic");
+    }
 
     #[test]
     fn digital_history_resizes_keep_samples_and_timestamps_aligned() {
@@ -1119,8 +1265,9 @@ mod tests {
         let shortened = current(&runtime);
         assert_eq!(shortened.trace.len(), HISTORY_LENGTH);
         assert_eq!(shortened.trace_times.len(), HISTORY_LENGTH);
-        assert_eq!(shortened.trace.back(), full.trace.back());
-        assert_eq!(shortened.trace_times.back(), full.trace_times.back());
+        let start = full.trace.len() - HISTORY_LENGTH;
+        assert!(shortened.trace.iter().eq(full.trace.range(start..full.trace.len())));
+        assert_eq!(shortened.trace_times, full.trace_times[start..]);
     }
 
     #[test]
@@ -1163,6 +1310,89 @@ mod tests {
             (resumed.analog.as_ref().unwrap().time - initial - resumed.updates as f64 * step).abs()
                 < 1e-10
         );
+    }
+
+    #[test]
+    fn analog_trigger_retains_the_record_around_a_rising_crossing() {
+        let example = analog::examples::Example::GROUPS
+            .iter()
+            .flat_map(|(_, examples)| *examples)
+            .find(|example| example.id == "amp-invert")
+            .unwrap();
+        let circuit = example.circuit().unwrap();
+        let channel = example.traces(&circuit).swap_remove(0);
+        let mut runtime = Runtime::manual(circuit);
+        runtime.send(Command::AddAnalogTrace(channel));
+        let mut now = 0.0;
+        let mut run = |runtime: &mut Runtime, seconds: f64| {
+            let end = now + seconds;
+            while now < end {
+                now += 0.008;
+                runtime.advance(now);
+            }
+            current(runtime)
+        };
+        let frame = run(&mut runtime, 0.2);
+        let values = frame.analog.as_ref().unwrap().trace.iter().filter_map(|row| row.values[0]);
+        let (low, high) = values.fold((f64::MAX, f64::MIN), |(low, high), value| {
+            (low.min(value), high.max(value))
+        });
+        assert!(high - low > 1e-3, "the traced signal varies");
+        assert!(frame.analog.as_ref().unwrap().triggered.is_none());
+
+        let spec = TriggerSpec {
+            channel: 0,
+            rising: Some(true),
+            level: (low + high) * 0.5,
+            band: 0.0,
+            before: 16,
+            after: 48,
+            single: true,
+            arming: 7,
+        };
+        runtime.send(Command::SetTrigger(Some(spec)));
+        let frame = run(&mut runtime, 0.2);
+        let record = frame.analog.as_ref().unwrap().triggered.clone().unwrap();
+        assert_eq!(record.arming, 7);
+        let rows = &record.frame.trace;
+        let edge = rows.len() - spec.after;
+        assert!(edge >= spec.before);
+        assert!(rows[edge - 1].values[0].unwrap() < spec.level);
+        assert!(rows[edge].values[0].unwrap() >= spec.level);
+        // Single keeps the first record.
+        let later = run(&mut runtime, 0.2);
+        let kept = later.analog.as_ref().unwrap().triggered.clone().unwrap();
+        assert!(Arc::ptr_eq(&kept.frame, &record.frame));
+    }
+
+    #[test]
+    fn analog_speakers_resolve_their_nets_gain_and_buffer() {
+        let rail = Point(0, 0);
+        let mut source = Node::new(Kind::Analog(AnalogPart::AcRail), rail, "");
+        source.analog.set_frequency(440.0);
+        let mut speaker = Node::new(Kind::Analog(AnalogPart::Speaker), rail, "");
+        speaker.analog.set_value(AnalogPart::Speaker, 10.0);
+        speaker.analog.set_extra(AnalogPart::Speaker, 0, 80.0);
+        speaker.analog.set_extra(AnalogPart::Speaker, 1, 120.0);
+        let mut muted = Node::new(Kind::Analog(AnalogPart::Speaker), rail, "");
+        muted.analog.set_extra(AnalogPart::Speaker, 0, 0.0);
+        let mut circuit = Circuit::analog_circuit();
+        circuit.nodes.extend([source, speaker, muted]);
+        let mut engine = Engine::new(circuit, false);
+        assert_eq!(engine.resolve_analog_speakers(), Some(120));
+        let [(index, gain)] = engine.analog_speakers[..] else {
+            panic!("{} speakers", engine.analog_speakers.len());
+        };
+        assert!((gain - 0.08).abs() < 1e-6);
+        // The speaker reads the rail it is attached to.
+        engine.advance(0.02, None);
+        let solver = engine.analog.as_ref().unwrap();
+        let sample = solver.sample();
+        assert_eq!(solver.voltage_at(index), sample.voltage(rail).unwrap());
+        assert!(sample.voltage(rail).unwrap().abs() > 0.1);
+        // A digital circuit has no analog speakers.
+        let mut digital = Engine::new(Circuit::default(), false);
+        assert_eq!(digital.resolve_analog_speakers(), None);
     }
 
     #[test]
@@ -1468,7 +1698,7 @@ mod tests {
                 &frame.trace.back().unwrap()[2..],
                 &[Signal::Bits(0, 1), Signal::Bits(0, 1)]
             );
-            assert_eq!(frame.trace_times.back(), Some(&0.001));
+            assert_eq!(frame.trace_times.last(), Some(&0.001));
             let mut edited = circuit.clone();
             edited.nodes.remove(0);
             runtime.send(Command::Replace {
@@ -1522,13 +1752,13 @@ mod tests {
                 frame.signals.read_node(index + 1, node),
             );
         }
-        assert_eq!(preview.trace[0].as_slice(), &frame.trace[0][1..]);
+        assert_eq!(&preview.trace[0], &frame.trace[0][1..]);
         let powered_wire = circuit.wires[0].0;
         assert_eq!(preview.signals.at(powered_wire), Signal::Bits(1, 1));
 
         remaining.nodes.remove(0);
         let preview = preview.without_node(0, remaining.nodes.len() + 1, Some(0));
-        assert_eq!(preview.trace[0].as_slice(), &frame.trace[0][2..]);
+        assert_eq!(&preview.trace[0], &frame.trace[0][2..]);
         assert_eq!(
             preview.signals.read_node(2, &remaining.nodes[2]),
             Signal::Bits(1, 1),

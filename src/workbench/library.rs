@@ -140,7 +140,10 @@ static ANALOG_COMPONENT_GROUPS: LazyLock<Vec<(&str, Vec<Kind>)>> = LazyLock::new
     AnalogPart::GROUPS
         .iter()
         .map(|&(title, parts)| (title, parts.iter().copied().map(Kind::Analog).collect()))
-        .chain([("Annotations", vec![Kind::Note, Kind::Rectangle])])
+        .chain([
+            ("Connections", vec![Kind::Tunnel]),
+            ("Annotations", vec![Kind::Note, Kind::Rectangle]),
+        ])
         .collect()
 });
 
@@ -462,12 +465,11 @@ impl Workbench {
     }
 
     fn choose_subcircuit(&mut self) {
+        let (native_name, native_extensions) = document::NATIVE_CIRCUITS;
+        let (import_name, import_extensions) = document::IMPORTED_CIRCUITS;
         let mut dialog = rfd::FileDialog::new()
-            .add_filter("Logicraft circuits", &[crate::format::EXTENSION])
-            .add_filter(
-                "Circuits from other applications",
-                crate::import::EXTENSIONS,
-            );
+            .add_filter(native_name, native_extensions)
+            .add_filter(import_name, import_extensions);
         if let Some(directory) = self.path.as_deref().and_then(std::path::Path::parent) {
             dialog = dialog.set_directory(directory);
         }
@@ -579,12 +581,12 @@ mod tests {
             .flat_map(|(_, kinds)| kinds)
             .copied()
             .collect();
-        assert_eq!(analog.len(), AnalogPart::ALL.len() + 2);
+        assert_eq!(analog.len(), AnalogPart::ALL.len() + 3);
         let expected = AnalogPart::ALL
             .iter()
             .copied()
             .map(Kind::Analog)
-            .chain([Kind::Note, Kind::Rectangle]);
+            .chain([Kind::Tunnel, Kind::Note, Kind::Rectangle]);
         for kind in expected {
             assert_eq!(
                 analog.iter().filter(|&&entry| entry == kind).count(),
