@@ -621,8 +621,8 @@ pub(crate) fn card_frame(fill: Color32, radius: u8, margin: Margin) -> Frame {
 }
 
 pub(crate) fn inspector_card(ui: &mut Ui, rows: impl FnOnce(&mut Ui)) {
-    card_frame(BG, 6, Margin::symmetric(9, 4)).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
+    card_frame(BG, 6, Margin::symmetric(9, 7)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
         rows(ui);
     });
 }

@@ -1767,7 +1767,7 @@ mod tests {
         let frequency_value = locate("40.00 Hz");
         assert!((amplitude.y - amplitude_value.y).abs() < 3.0);
         assert!((frequency.y - frequency_value.y).abs() < 3.0);
-        assert!((frequency.y - amplitude.y - 27.0).abs() < 1.0);
+        assert!((frequency.y - amplitude.y - 31.0).abs() < 1.0);
         let click = |pressed| egui::Event::PointerButton {
             pos: amplitude_value,
             button: PointerButton::Primary,
