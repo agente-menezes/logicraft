@@ -1086,9 +1086,10 @@ The **Logic** group adds a logic input, an inverter, and AND, NAND, OR, NOR and 
 
 The group also has a D flip-flop, a JK flip-flop, a counter and a 555 timer.
 
-- The D flip-flop stores D on the rising clock edge. **Reset pin** and **Set pin** add asynchronous inputs, and **Active-low set and reset** inverts them. Asserting both raises both outputs.
+- The D flip-flop stores D on the rising clock edge. **Reset pin** and **Set pin** add asynchronous inputs, and **Active-low set and reset** inverts them. Asserting both raises both outputs. With **Toggle when D is high** it changes state on each clock edge while D is high, which makes it a T flip-flop.
 - The JK flip-flop holds, sets, clears or toggles on the rising clock edge, or on the falling edge with **Falling-edge clock**. **Reset pin** adds an asynchronous reset.
-- The counter has 2 to 8 output bits, most significant first. It advances on the rising clock edge, or the falling edge with **Falling-edge clock**. **Modulus** wraps the count below the full range, **Up/down pin** adds a pin that counts down while high, and the reset clears the count while asserted.
+- The counter has 2 to 10 outputs, highest first. It advances on the rising clock edge, or the falling edge with **Falling-edge clock**. **Modulus** wraps the count below the full range, **Up/down pin** adds a pin that counts down while high, **Inhibit pin** adds a pin that holds the count while high, and the reset clears the count while asserted. **One output per count** raises only the output whose number equals the count, as in a ring counter.
+- The analog-to-digital converter has 2 to 8 output bits. Its code is the input as a fraction of the reference voltage, rounded down and limited to the range. The digital-to-analog converter drives its output at the code's fraction of the reference voltage, with no output resistance.
 - Flip-flop and counter inputs and outputs use the selected logic family, like the gates.
 - The 555 timer follows CircuitJS1's `TimerElm`: 5 kΩ from Vcc to the control pin and 10 kΩ from the control pin to ground, an output that switches between the Vcc and ground pin voltages behind 1 Ω, and a 10 Ω discharge switch that closes while the output is low. The output goes low when the threshold pin exceeds the control pin, high when the trigger pin falls below half the control voltage, and low while the reset pin is within 0.7 V of ground.
 - An astable test with 1 kΩ, 4.7 kΩ and 0.1 µF checks the 555 against 1.44 / ((R1 + 2 R2) C), the 1/3 and 2/3 supply limits, and the duty cycle, under Trapezoidal and Hybrid.
@@ -1122,6 +1123,16 @@ Limits of the model:
 - Inputs have no capacitance, leakage or clamp diodes. A floating 74LS input reads low, where the real part reads high.
 - Supply current is not modelled.
 - Two gates that start in the same state and drive each other alternate every step. Set **Start high** on one of them.
+
+## Relays, thyristors and the MOSFET body pin
+
+- A relay has 1 to 4 poles. **Operation** selects Standard, On-delay, Off-delay or Latching. An on-delay relay takes the switching time to operate and releases at once, an off-delay relay does the opposite, and a latching relay changes over each time the coil is energised. The poles after the first follow it one time step later.
+- The thyristor conducts from anode to cathode once the gate current divided by the trigger current plus the anode current divided by the holding current exceeds one. With **Bidirectional (triac)** it conducts both ways, starts when the gate current magnitude exceeds the trigger current and stops when the main current magnitude falls below the holding current. The gate connects to the cathode through the gate resistance. The state changes one time step after the currents that cause it.
+- **Body pin** gives an N-channel or P-channel MOSFET a fourth pin. The channel then conducts in either direction, and **Intrinsic body diode** adds a junction from the body to each end of the channel.
+
+## Named nets
+
+The **Tunnel** component from digital circuits is available in analog circuits. Tunnels with the same name share one net, and current through that net is reported on the wires at each tunnel.
 
 ## Speaker
 

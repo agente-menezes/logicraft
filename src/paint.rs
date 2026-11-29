@@ -4342,6 +4342,15 @@ fn analog_chip_symbol(
             ),
         )
     };
+    // Pins less than two insets apart leave no room between them. The body
+    // then surrounds them.
+    let mut body = body;
+    if body.width() < 4.0 * zoom {
+        (body.min.x, body.max.x) = (bounds.left() - margin, bounds.right() + margin);
+    }
+    if body.height() < 4.0 * zoom {
+        (body.min.y, body.max.y) = (bounds.top() - margin, bounds.bottom() + margin);
+    }
     painter.rect(body, 3.0, SURFACE, outline, StrokeKind::Inside);
     let size = (zoom * 8.5).clamp(6.0, 15.0);
     for (index, (pin, lead)) in pins.iter().zip(leads).enumerate() {

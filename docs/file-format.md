@@ -57,7 +57,9 @@ A component stores `kind`, `at`, and the properties that differ from the default
 - A subcircuit has exactly one of `builtin` (a 74xx chip number), `definition` (a name in `definitions`) or `file` (a `.logicraft` path relative to the referring file).
 - A multi-throw analog switch stores its contact count as `throws` when it is not 2.
 - An analog logic gate stores its input count as `inputs` when it is not 2.
-- An analog counter stores its output count as `bits` when it is not 4, and `directionPin` when it shows the up/down pin.
+- An analog counter stores its output count as `bits` when it is not 4, `directionPin` and `inhibitPin` when it shows those pins, and `decoded` when it raises one output per count.
+- An analog relay stores `poles` when it has more than one and `operation` (`onDelay`, `offDelay` or `latching`) when it is not standard. A converter stores `bits` when it is not 4. A MOSFET stores `bodyPin` and a thyristor `bidirectional` when set.
+- Tunnels are valid in analog circuits.
 - An analog flip-flop stores the number of asynchronous control pins it shows as `controls` when it is not 0.
 - A configurable op-amp with settings beyond the Ideal default stores its
   effective settings in `opAmp`. Model encoding
@@ -141,8 +143,11 @@ Logicraft identifies a JSON object as native and uses the XML roots `circuit`, `
 - A 555 timer without a reset pin has its reset tied to Vcc, and one without a ground pin gets a ground symbol.
 - An audio output becomes a [speaker](analog.md#speaker) that plays while the circuit runs. Its recording length and sample rate are dropped.
 - Dropped with a report: inductor saturation current, a memristor's starting state, a counter's stored count, a logic output's pull-down, and named diode, LED and transistor models other than the defaults.
-- A relay keeps its coil and contact values and starts released. Its off resistance has no counterpart.
-- Logicraft reports gates with more than 8 inputs, relays with more than one pole, flipped chips, and other unsupported element types. Named diode models are reported and replaced by the default diode. To measure coverage of a local CircuitJS1 example set, run the importer test with `CIRCUITJS_EXAMPLES` pointing to its folder and `LOGICRAFT_IMPORT_AUDIT=1`. [Coverage test](../src/import/circuitjs.rs)
+- A relay keeps its coil and contact values and starts released. Its off resistance has no counterpart. A relay coil and the relay contacts that share its label become one relay with up to four poles.
+- Imported through existing parts: a Darlington pair, triode, tapped transformer and crossover switch map directly. A diac becomes a spark gap, with a report that its junction drop is omitted. An external voltage becomes an adjustable rail at 0 V with the same name. A labelled node becomes a tunnel. A ring counter becomes a counter with one output per count. A T flip-flop becomes a D flip-flop that toggles. An SCR and a triac become the thyristor.
+- Imported as several parts: a register becomes one D flip-flop per bit with shared clock and reset wires. A multiplexer or demultiplexer with up to three select lines becomes inverters, AND gates and an OR gate whose pins sit on the points they connect to. An LED array becomes one LED per cell with row and column wires. A seven-segment display with LED segments becomes one LED per segment. A numeric display, or a seven-segment display with logic inputs, becomes one labelled probe per input, with a report.
+- Side terminals of transistors, MOSFETs and op-amps follow CircuitJS1's mirroring for elements drawn leftward or upward.
+- Logicraft reports gates with more than 8 inputs, relays with more than four poles, flipped chips, transparent registers, expression-controlled sources, voltage-controlled oscillators, phase comparators, unijunction transistors, custom logic and other unsupported element types. Named diode models are reported and replaced by the default diode. To measure coverage of a local CircuitJS1 example set, run the importer test with `CIRCUITJS_EXAMPLES` pointing to its folder and `LOGICRAFT_IMPORT_AUDIT=1`. [Coverage test](../src/import/circuitjs.rs)
 - XML exports (`<cir>`) are rejected.
 
 ## Editing imported circuits
