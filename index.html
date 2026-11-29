@@ -18,81 +18,43 @@
     </div>
   </header>
   <main id="main">
-<section class="hero" id="run-locally">
+<section class="hero">
   <div class="wrap hero-inner">
     <div>
       <p class="eyebrow">Open-source desktop circuit workbench</p>
-      <h1>Follow the signal.</h1>
-      <p class="intro">Flip a switch, measure a waveform, then follow a byte into RAM. Logicraft is a desktop schematic editor and simulator for digital and analog circuits.</p>
+      <h1>Build a circuit.<br>Follow the signal.</h1>
+      <p class="intro">Logicraft is a schematic editor and simulator for digital logic and analog circuits. Start with two logic gates, read a waveform on the scope, then watch a processor write to RAM.</p>
       <div class="actions">
-        <a class="button" href="learn.html">Explore the circuit labs</a>
-        <a class="secondary" href="start.html">Run Logicraft · desktop alpha</a>
+        <a class="button" href="learn.html">Start the circuit labs</a>
+        <a class="secondary" href="#run-locally">Run Logicraft</a>
       </div>
     </div>
-    <div>
-      <h2 class="experiment-title">What happens when both inputs are high?</h2>
-      <p>Toggle <strong>B</strong> and follow the highlighted wires.</p>
-      <div class="lab-display adder" data-adder>
-  <fieldset class="switches" disabled>
-    <legend>Set the inputs</legend>
-    <label><input type="checkbox" data-input="a" checked> A</label>
-    <label><input type="checkbox" data-input="b"> B</label>
-  </fieldset>
-  <svg class="signal-board" viewBox="0 0 380 150" role="img" aria-label="A and B each connect to XOR and AND. XOR drives Sum; AND drives Carry.">
-    <g class="wire high" data-net="a"><path d="M30 40H145 M81 40V98H145"/><circle cx="81" cy="40" r="3" class="junction"/></g>
-    <g class="wire" data-net="b"><path class="bridge" d="M74 57Q81 43 88 57"/><path d="M30 105H54V57H74Q81 43 88 57H145 M54 105V115H145"/><circle cx="54" cy="105" r="3" class="junction"/></g>
-    <path class="wire high" data-net="sum" d="M203 49H290"/>
-    <path class="wire" data-net="carry" d="M203 106H290"/>
-    <rect x="145" y="27" width="58" height="43" rx="7"/>
-    <rect x="145" y="85" width="58" height="43" rx="7"/>
-    <text x="11" y="45">A</text><text x="11" y="111">B</text>
-    <text x="159" y="54">XOR</text><text x="159" y="112">AND</text>
-    <text x="299" y="54">Sum</text><text x="299" y="112">Carry</text>
-  </svg>
-  <p class="readout" data-adder-result aria-live="polite">1 + 0 = 1₂ · Sum 1 · Carry 0</p>
-  <details class="truth">
-    <summary>Check all four inputs</summary>
-    <table>
-      <caption>Half-adder truth table</caption>
-      <thead><tr><th scope="col">A</th><th scope="col">B</th><th scope="col">Sum</th><th scope="col">Carry</th></tr></thead>
-      <tbody>
-        <tr><td>0</td><td>0</td><td>0</td><td>0</td></tr>
-        <tr><td>0</td><td>1</td><td>1</td><td>0</td></tr>
-        <tr data-active><td>1</td><td>0</td><td>1</td><td>0</td></tr>
-        <tr><td>1</td><td>1</td><td>0</td><td>1</td></tr>
-      </tbody>
-    </table>
-  </details>
-</div>
-
-    </div>
+    <figure class="hero-shot">
+      <a href="assets/half-adder.png"><img src="assets/half-adder.png" width="2704" height="1696" alt="Logicraft’s half-adder schematic with XOR and AND gates, live pin values, and the Inspector."></a>
+      <figcaption>The half-adder in the Logicraft workbench</figcaption>
+    </figure>
   </div>
 </section>
-<section class="wrap section feature" aria-labelledby="feature-title">
+<section class="wrap section" aria-labelledby="learn-title">
+  <h2 id="learn-title">Three circuits to learn with</h2>
+  <div class="lesson-grid">
+    <article><p class="eyebrow">Digital logic</p><h3><a href="learn.html#half-adder">Add two bits</a></h3><p>Toggle two inputs and explain why XOR supplies Sum and AND supplies Carry.</p></article>
+    <article><p class="eyebrow">Analog signals</p><h3><a href="learn.html#rc-filter">Read a low-pass filter</a></h3><p>Change the input frequency and see how attenuation and phase lag show up on the scope.</p></article>
+    <article><p class="eyebrow">Computer architecture</p><h3><a href="learn.html#mos-6502">Follow a 6502 memory write</a></h3><p>Connect the instruction trace to a changing byte in RAM.</p></article>
+  </div>
+</section>
+<section class="wrap section install" id="run-locally">
   <div>
-    <p class="eyebrow">Featured investigation</p>
-    <h2 id="feature-title">Can a 5 V source charge this capacitor to 5.61 V?</h2>
-    <p>Close the switch on an ideal RC circuit. Predict what the capacitor will do, then put your prediction up against samples from two simulators.</p>
-    <a class="button" href="investigate.html">Investigate the waveform</a>
+    <h2>Run Logicraft locally</h2>
+    <p>Install stable Rust, then build the public release. On Linux, install the ALSA development files before building.</p>
+    <p><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/development.md">Platform setup and build guide</a></p>
   </div>
-  <figure class="feature-figure">
-    <svg viewBox="0 0 360 175" role="img" aria-label="Schematic of a 5 volt supply connected to a switch, resistor, and capacitor in series.">
-      <g fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round">
-        <path d="M50 65V35H108 M148 35H184 l7 -10 12 20 12 -20 12 20 12 -20 7 10 H304 V91 M304 108V145H50V97 M288 91H320 M288 108H320 M34 65H66 M41 97H59 M111 35l33 -17"/>
-        <circle cx="108" cy="35" r="4"/><circle cx="148" cy="35" r="4"/>
-      </g>
-      <g fill="currentColor" font-size="16"><text x="70" y="89">5 V</text><text x="187" y="76">1 kΩ</text><text x="236" y="107">1 nF</text></g>
-    </svg>
-    <figcaption>One switch, one resistor, one capacitor</figcaption>
-  </figure>
-</section>
-<section class="wrap section pathway" aria-labelledby="learn-title">
-  <h2 id="learn-title">Continue in the workbench</h2>
-  <ol>
-    <li><a href="learn.html#half-adder">Add two bits</a><span>Inspect the pins that drive Sum and Carry.</span></li>
-    <li><a href="learn.html#rc-filter">Read a low-pass filter</a><span>Measure amplitude and delay on a real scope capture.</span></li>
-    <li><a href="learn.html#mos-6502">Follow a 6502 memory write</a><span>Step through the instruction and the bus transaction.</span></li>
-  </ol>
+  <div>
+    <pre><code>git clone https://github.com/hugoferreira/logicraft.git
+cd logicraft
+cargo run --release --locked</code></pre>
+    <p>The desktop app opens a half-adder. <kbd>F9</kbd> opens its truth table and <kbd>F6</kbd> opens the scope.</p>
+  </div>
 </section>
 <aside class="wrap alpha">
   <p><strong>Public alpha.</strong> Component and import coverage are still growing. Keep the original files when converting a design.</p>
