@@ -41,6 +41,24 @@ Proptest shrinks failing inputs and prints the reproduced case. Keep a saved
 regression seed when it reproduces a defect. Add a named fixed case when it can
 express the failure more clearly.
 
+## Mathematical kernel properties
+
+- Digital tests compose scalar truth tables into generated acyclic bus
+  circuits and check each intermediate output after input updates. They also
+  check signed quotient and remainder laws and double-width multiplication
+  on FullScan, Dirty, and Planned.
+- Analog tests compare the Hybrid solver to the underdamped series RLC step
+  response and check the discrete poles of Backward Euler and Trapezoidal on
+  RC circuits. Matrix tests use manufactured solutions to check pivoting,
+  row scaling, reused factors, residual certification, and singular rejection.
+  They exercise portable and sparse factors, and Accelerate on macOS.
+
+```sh
+PROPTEST_RNG_SEED=9001 PROPTEST_CASES=2048 cargo test --locked -p logicraft-digital --test kernel_properties
+PROPTEST_RNG_SEED=9001 PROPTEST_CASES=2048 cargo test --locked -p logicraft-analog kernel_properties
+PROPTEST_RNG_SEED=9001 PROPTEST_CASES=2048 cargo test --locked -p logicraft-analog matrix::properties
+```
+
 ## Coverage
 
 Use LLVM source coverage with the tools that match `rustc`. Run before and

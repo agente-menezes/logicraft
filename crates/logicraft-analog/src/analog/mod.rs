@@ -20,6 +20,8 @@ mod analog_example_tests;
 mod compounds;
 mod diode_reduction;
 mod exact;
+#[cfg(test)]
+mod kernel_properties;
 pub mod logic;
 mod matrix;
 use matrix::{Lu, Matrix, SparseRows, Stamp, refine_residual, stamp_current};

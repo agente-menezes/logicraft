@@ -4,6 +4,9 @@
 mod accelerate;
 mod sparse_lu;
 
+#[cfg(test)]
+mod properties;
+
 // Below this size, the portable factorization avoids LAPACK setup overhead.
 pub(super) const DENSE_KERNEL_MIN_SIZE: usize = 24;
 
