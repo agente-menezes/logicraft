@@ -106,9 +106,12 @@ struct LiveInput {
     focus: bool,
 }
 
+/// Text fields of the Inspector that are applied on Return or with Apply.
 struct PropertyDraft {
     label: String,
     value: String,
+    /// The stored label and value that the two fields were last filled from.
+    stored: (String, u64),
     splitter: Option<Splitter>,
     rom_text: Option<String>,
     rom_error: Option<&'static str>,

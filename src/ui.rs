@@ -1,7 +1,8 @@
 //! Shared editor widgets and layouts.
 use crate::analog::{SI_PREFIXES, format_quantity, quantity_parts};
 use crate::paint::{
-    BG, BORDER, DIM, Icon, MINT, MINT_BG, MUTED, PANEL, SURFACE, TEXT, icon, label, one_line,
+    BG, BORDER, DIM, Icon, MINT, MINT_BG, MUTED, ORANGE, PANEL, SURFACE, TEXT, icon, label,
+    one_line,
 };
 use eframe::egui::emath::GuiRounding;
 use eframe::egui::{
@@ -134,6 +135,16 @@ pub(crate) fn panel_frame(fill: Color32, x: i8, y: i8) -> Frame {
 
 pub(crate) fn text(ui: &mut Ui, value: impl Into<String>, size: f32, color: Color32) {
     ui.label(RichText::new(value).size(size).color(color));
+}
+
+/// A note under the row of a form that it explains.
+pub(crate) fn hint(ui: &mut Ui, value: impl Into<String>) {
+    text(ui, value, 11.5, MUTED);
+}
+
+/// A problem with a value of a form or with the selected item.
+pub(crate) fn warning(ui: &mut Ui, value: impl Into<String>) {
+    text(ui, value, 11.5, ORANGE);
 }
 
 pub(crate) fn section(ui: &mut Ui, value: &str) {

@@ -3,7 +3,7 @@ use crate::analog::{MAX_SWITCH_THROWS, Sample, TRACE_CHANNELS, TraceChannel, Tra
 use crate::model_library::Model;
 use crate::ui::{
     Form, Property, SIGNAL_ROW_HEIGHT, SIGNAL_SECTION_GAP, SignalMarker, SignalRow, SignalValue,
-    inspector_card, signal_list,
+    hint, inspector_card, signal_list, warning,
 };
 use std::io::{self, Write};
 #[path = "analog_signals.rs"]
@@ -289,82 +289,67 @@ impl Workbench {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if let Some(error) = self.sample.analog.as_ref().and_then(|sample| sample.error) {
-                    text(ui, error, 12.0, ORANGE);
+                    warning(ui, error);
                 }
                 match self.selected {
-                    Some(Selected::Node(index)) => {
-                        let mut draft = self.circuit.nodes[index].clone();
-                        let Kind::Analog(part) = draft.kind else {
-                            self.node_inspector(ui, index);
-                            return;
-                        };
-                        self.analog_node_header(ui, part);
-                        ui.add_space(3.0);
-                        let model = if part == AnalogPart::ConfigurableOpAmp {
-                            Some(Model::OpAmp(draft.analog.op_amp()))
-                        } else {
-                            draft.semiconductor_settings().map(Model::Semiconductor)
-                        };
-                        ui.push_id(index, |ui| {
-                            if let Some(model) = model {
-                                self.configurable_model(ui, &mut draft, model);
-                            } else {
-                                section(ui, "PROPERTIES");
-                                inspector_card(ui, |ui| {
-                                    Self::analog_label(ui, &mut draft);
-                                    self.analog_node_properties(ui, index, &mut draft, part);
-                                });
-                            }
-                        });
-                        ui.add_space(5.0);
-                        section(ui, "LIVE MEASUREMENTS");
-                        signal_list(ui, |ui| self.node_measurements(ui, index, &draft, part));
-                        if draft != self.circuit.nodes[index] {
-                            self.edit_node(index, draft);
-                        }
-                    }
-                    Some(Selected::Wire(index)) => {
-                        section(ui, "SELECTED WIRE");
-                        let point = self.circuit.wires[index].0;
-                        signal_list(ui, |ui| {
-                            self.voltage_row(
-                                ui,
-                                "Voltage",
-                                point,
-                                &format!("Wire {},{}", point.0, point.1),
-                            );
-                        });
-                        if ui.button("Delete wire").clicked() {
-                            self.delete();
-                        }
-                    }
+                    Some(Selected::Node(index)) => match self.circuit.nodes[index].kind {
+                        Kind::Analog(part) => self.analog_node_inspector(ui, index, part),
+                        _ => self.node_inspector(ui, index),
+                    },
+                    Some(Selected::Wire(index)) => self.wire_inspector(ui, index),
                     None if !self.region.is_empty() => self.region_inspector(ui),
-                    None => text(
-                        ui,
-                        "Select a part or wire to see its measurements.",
-                        13.0,
-                        MUTED,
-                    ),
+                    None => inspector::empty_state(ui),
                 }
             });
     }
 
-    fn analog_node_header(&self, ui: &mut Ui, part: AnalogPart) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 9.0;
-            let (tile, _) = ui.allocate_exact_size(vec2(31.0, 31.0), Sense::hover());
-            ui.painter().rect_filled(tile, 6.0, SURFACE);
-            paint::component_icon(ui.painter(), tile.center(), Kind::Analog(part), BLUE);
-            ui.add(egui::Label::new(RichText::new(part.name()).size(15.0).strong()).wrap());
+    /// The Inspector of an analog part. Its sections follow the order of the
+    /// digital Inspector: header, properties, model groups, live readings.
+    fn analog_node_inspector(&mut self, ui: &mut Ui, index: usize, part: AnalogPart) {
+        let original = self.circuit.nodes[index].clone();
+        let mut draft = original.clone();
+        let mut fields = self.take_property_draft(index);
+        inspector::node_header(
+            ui,
+            original.kind,
+            part.name(),
+            inspector::family(&original),
+            original.kind.description(),
+            |_| {},
+        );
+        let model = if part == AnalogPart::ConfigurableOpAmp {
+            Some(Model::OpAmp(draft.analog.op_amp()))
+        } else {
+            draft.semiconductor_settings().map(Model::Semiconductor)
+        };
+        let mut apply = false;
+        ui.push_id(index, |ui| {
+            inspector::inspector_section(ui, inspector::PROPERTIES);
+            inspector_card(ui, |ui| {
+                apply |= fields.label_row(ui, &draft);
+                Self::analog_caption(ui, &mut draft);
+                if model.is_none() {
+                    self.analog_node_properties(ui, index, &mut draft, part);
+                }
+                apply |= fields.apply_row(ui, &original);
+            });
+            if let Some(model) = model {
+                self.configurable_model(ui, &mut draft, model);
+            }
         });
+        inspector::inspector_section(ui, inspector::LIVE_MEASUREMENTS);
+        signal_list(ui, |ui| self.node_measurements(ui, index, &draft, part));
+        if apply {
+            fields.apply(&mut draft);
+        }
+        self.property = Some(fields);
+        if draft != original {
+            self.edit_node(index, draft);
+        }
     }
 
-    fn analog_label(ui: &mut Ui, draft: &mut Node) {
-        Property::inspector("Label").hover("Component label").text(
-            ui,
-            &mut draft.label,
-            "Optional",
-        );
+    /// Where the caption of a part is drawn and whether it shows the value.
+    fn analog_caption(ui: &mut Ui, draft: &mut Node) {
         Property::inspector("Caption")
             .hover("Where the name and value are drawn on the canvas")
             .choice(
@@ -379,9 +364,8 @@ impl Workbench {
 
     fn configurable_model(&mut self, ui: &mut Ui, draft: &mut Node, original: Model) {
         let mut model = original;
-        section(ui, "MODEL PROPERTIES");
+        inspector::inspector_section(ui, "MODEL PROPERTIES");
         inspector_card(ui, |ui| {
-            Self::analog_label(ui, draft);
             model = self.model_libraries.controls(ui, model);
             if let Model::Semiconductor(settings) = &mut model {
                 semiconductor_inspector::base_fields(ui, settings);
@@ -401,7 +385,7 @@ impl Workbench {
                 if Model::Semiconductor(settings) != original
                     && let Err(message) = draft.set_semiconductor_settings(settings)
                 {
-                    text(ui, message, 11.0, ORANGE);
+                    warning(ui, message);
                 }
             }
         }
@@ -604,7 +588,7 @@ impl Workbench {
                 self.command(Command::ToggleAnalogSwitch(index));
             }
         } else if part == AnalogPart::PushSwitch {
-            text(ui, "Press and hold on the canvas.", 11.5, MUTED);
+            hint(ui, "Press and hold on the canvas.");
         }
     }
 
@@ -660,7 +644,7 @@ impl Workbench {
         }
     }
 
-    fn voltage_row(&mut self, ui: &mut Ui, terminal: &str, point: Point, name: &str) {
+    pub(super) fn voltage_row(&mut self, ui: &mut Ui, terminal: &str, point: Point, name: &str) {
         let value = self
             .sample
             .analog
@@ -1327,7 +1311,7 @@ mod tests {
             let render = |editor: &mut Workbench, events| {
                 let mut output = ctx.run_ui(
                     egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1050.0))),
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 1200.0))),
                         events,
                         ..Default::default()
                     },
