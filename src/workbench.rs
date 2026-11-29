@@ -1410,6 +1410,8 @@ impl Workbench {
         egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show(ui, |ui| {
+                // The canvas starts directly under the tab strip.
+                ui.spacing_mut().item_spacing.y = 0.0;
                 self.view_tabs(ui);
                 self.canvas(ui);
             });
