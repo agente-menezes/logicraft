@@ -52,3 +52,23 @@ behavior each assertion proves. [cargo-llvm-cov](https://github.com/taiki-e/carg
 cargo llvm-cov --workspace --locked \
   --ignore-filename-regex '(^|/)(tests|logicraft-test-support)/|tests\.rs$'
 ```
+
+### Test-suite overhaul checkpoint
+
+The test runner grew from 485 to 554 cases between `ebb12ee` and `92bbbb4`,
+including cases that previously ran inside a single test. Both runs used
+Rust 1.99.0 on arm64 macOS with the installed Digital and CircuitJS1 corpora
+and GTKWave enabled. Matching LLVM tools measured the same 42,055 instrumented
+production lines, excluding test files and inline test modules.
+
+| Scope | Before | After | Additional lines exercised |
+| --- | ---: | ---: | ---: |
+| Workspace | 85.34% | 85.41% | 29 |
+| Trace | 93.61% | 96.58% | 13 |
+| Circuit | 93.21% | 93.36% | 8 |
+| Formats | 90.71% | 90.83% | 6 |
+
+In a temporary snapshot, four injected defects each produced a shrunk
+counterexample. The properties caught selection of the wrong net representative,
+reversal of trace timestamp clamping, RAM returning newly written data on the
+same clock edge, and a trigger retaining one extra sample.
