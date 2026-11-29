@@ -136,7 +136,6 @@ impl Chip {
         Point(self.origin.0, self.origin.1 + self.pitch * row)
     }
 
-    #[allow(dead_code)]
     fn east(&self, row: i32) -> Point {
         Point(
             self.origin.0 + self.pitch * (self.columns + 1),
@@ -372,7 +371,8 @@ impl Reader {
             "i", "a", "174", "O", "p", "x", "L", "M", "I", "150", "151", "152", "153", "154",
             "n", "m", "187", "181", "175", "j", "159", "155", "156", "165", "T", "171", "178",
             "179", "402", "211", "160", "182", "183", "176", "A", "370", "164", "400", "173",
-            "169", "430", "203", "418", "207", "425", "426", "163",
+            "169", "430", "203", "418", "207", "425", "426", "163", "168", "193", "184", "185",
+            "167", "166", "419", "157", "405",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -1301,6 +1301,172 @@ impl Reader {
                 // The reset pin is active low unless flag 4 is set.
                 node.analog.set_extra(part, 3, f64::from(flags & 4 == 0));
             }
+            "168" | "184" | "185" | "167" | "166" | "419" => {
+                if flags & (7 << 10) != 0 {
+                    self.report
+                        .unsupported(&format!("flipped {}", element_name(kind)));
+                    return Ok(());
+                }
+                // A register or converter stores its bit count before a
+                // custom high voltage. The other chips store their size
+                // after it.
+                let custom = flags & (1 << 13) != 0;
+                let leading = matches!(kind, "168" | "167" | "166");
+                let own = usize::from(custom && !leading);
+                let high = if custom { p.or(usize::from(leading), 5.0) } else { 5.0 };
+                let size = p.or(own, if kind == "184" || kind == "185" { 2.0 } else { 4.0 }) as i64;
+                let (part, range, unsupported) = match kind {
+                    // Flags 16, 32 and 64 add set and enable pins.
+                    "168" => (Part::Register, 2..=6, 16 | 32 | 64),
+                    // Flags 2, 4 and 8 add an inverted output, a strobe and
+                    // a select bus.
+                    "184" => (Part::Multiplexer, 1..=3, 2 | 4 | 8),
+                    // Flags 8 and 16 add a select bus and invert the outputs.
+                    "185" => (Part::Demultiplexer, 1..=3, 8 | 16),
+                    "167" => (Part::Adc, 2..=8, 0),
+                    "166" => (Part::Dac, 2..=8, 0),
+                    _ => (Part::NumericDisplay, 1..=8, 0),
+                };
+                if !range.contains(&size) || flags & unsupported != 0 {
+                    self.report.unsupported(&format!(
+                        "{} with {size} bits or optional pins",
+                        element_name(kind)
+                    ));
+                    return Ok(());
+                }
+                let bits = size as i32;
+                let lines = 1 << bits.min(3);
+                let reset = kind == "168" && flags & 8 != 0;
+                // Bit 0 is the bottom row of a column of data pins.
+                let rows = |chip: &Chip, east: bool| -> Vec<Point> {
+                    (0..bits)
+                        .map(|bit| {
+                            let row = bits - 1 - bit;
+                            if east { chip.east(row) } else { chip.west(row) }
+                        })
+                        .collect()
+                };
+                let pins = match kind {
+                    "168" => {
+                        let chip = Chip::new(a, flags, 2, 0);
+                        let mut pins = rows(&chip, false);
+                        pins.extend(rows(&chip, true));
+                        pins.push(chip.west(bits));
+                        if reset {
+                            pins.push(chip.west(bits + 1));
+                        }
+                        pins
+                    }
+                    "184" => {
+                        let chip = Chip::new(a, flags, bits + 1, lines + 1);
+                        let mut pins: Vec<Point> = (0..lines).map(|row| chip.west(row)).collect();
+                        pins.extend((0..bits).map(|bit| chip.south(bit + 1)));
+                        pins.push(chip.east(0));
+                        pins
+                    }
+                    "185" => {
+                        let chip = Chip::new(a, flags, bits + 1, lines + 1);
+                        let mut pins: Vec<Point> = (0..lines).map(|row| chip.east(row)).collect();
+                        pins.extend((0..bits).map(|bit| chip.south(bit)));
+                        pins.push(chip.west(0));
+                        pins
+                    }
+                    "167" | "166" => {
+                        let chip = Chip::new(a, flags, 2, 0);
+                        let data_east = kind == "167";
+                        let mut pins = rows(&chip, data_east);
+                        let last = bits.max(2) - 1;
+                        pins.extend(if data_east {
+                            [chip.west(0), chip.west(last)]
+                        } else {
+                            [chip.east(0), chip.east(last)]
+                        });
+                        pins
+                    }
+                    _ => rows(&Chip::new(a, flags, 3, 0), false),
+                };
+                let node = self.configured(part, &pins, |node| {
+                    node.analog.set_structure(part, 0, size as u8);
+                    match kind {
+                        "168" => node.analog.set_structure(part, 1, u8::from(reset)),
+                        // Decimal, hexadecimal or octal.
+                        "419" => node
+                            .analog
+                            .set_structure(part, 1, p.or(own + 1, 0.0).clamp(0.0, 2.0) as u8),
+                        _ => {}
+                    }
+                });
+                if kind == "419" {
+                    node.analog.set_extra(part, 0, high * 0.5);
+                } else {
+                    node.analog.set_extra(part, 0, Family::Ideal.field());
+                    node.analog.set_extra(part, 1, high);
+                }
+                if kind == "168" {
+                    // Flag 4 makes the register transparent and flag 128
+                    // inverts its reset pin.
+                    node.analog.set_extra(part, 2, f64::from(flags & 4 != 0));
+                    node.analog.set_extra(part, 3, f64::from(flags & 128 != 0));
+                }
+            }
+            "157" => {
+                // Tokens: the segment count, an extra segment and the diode
+                // direction: 1 for a common cathode, -1 for a common anode.
+                let (segments, extra, direction) =
+                    (p.or(0, 7.0) as i64, p.or(1, 0.0) as i64, p.or(2, 0.0) as i64);
+                if segments != 7 || !(0..=1).contains(&extra) || flags & (7 << 10) != 0 {
+                    self.report
+                        .unsupported("CircuitJS1 display with 14 or 16 segments, a colon or a flip");
+                    return Ok(());
+                }
+                let common = match direction {
+                    0 => 0,
+                    1 => 1,
+                    _ => 2,
+                };
+                let chip = Chip::new(a, flags, 4, 4);
+                let mut pins: Vec<Point> = (0..4).map(|row| chip.west(row)).collect();
+                if common == 0 && extra == 0 {
+                    // The plain display keeps its older layout, with three
+                    // segments below.
+                    pins.extend((1..4).map(|column| chip.south(column)));
+                } else {
+                    let count = 3 + extra as i32 + i32::from(common != 0);
+                    let chip = Chip::new(a, flags, if count > 3 { 5 } else { 4 }, 4);
+                    pins.extend((0..count).map(|row| chip.east(row)));
+                }
+                let part = Part::SevenSegment;
+                self.configured(part, &pins, |node| {
+                    node.analog.set_structure(part, 0, extra as u8);
+                    node.analog.set_structure(part, 1, common);
+                });
+            }
+            "405" => {
+                // An LED joins each row pin on the west side to each column
+                // pin on the south side.
+                let (columns, rows) = (p.or(0, 8.0) as i32, p.or(1, 8.0) as i32);
+                if columns < 1 || rows < 1 || columns * rows > 256 || flags & (7 << 10) != 0 {
+                    self.report
+                        .unsupported(&format!("{} of that size", element_name(kind)));
+                    return Ok(());
+                }
+                let chip = Chip::new(a, flags, columns, rows);
+                let half = chip.pitch / 2;
+                for row in 0..rows {
+                    let start = chip.west(row);
+                    let end = Point(chip.south(columns - 1).0 - half, start.1);
+                    self.circuit.wires.push(Wire(start, end));
+                }
+                for column in 0..columns {
+                    let start = chip.south(column);
+                    // The wire stops short of the first row.
+                    self.circuit.wires.push(Wire(start, Point(start.0, a.1 + half)));
+                    for row in 0..rows {
+                        let y = chip.west(row).1;
+                        self.part(Part::Led, &[Point(start.0 - half, y), Point(start.0, y + half)]);
+                    }
+                }
+            }
             "164" => {
                 // Tokens: the bit count, an optional high voltage, one stored
                 // voltage per output, then the reset polarity and modulus.
@@ -1345,7 +1511,7 @@ impl Reader {
                 node.analog.set_extra(part, 4, f64::from(flags & 8 != 0));
                 self.circuit.nodes.push(node);
             }
-            "155" | "156" | "165" => {
+            "155" | "156" | "165" | "193" => {
                 // A chip is placed by its first point. Pins sit one pitch
                 // outside a body of `columns` by `rows` cells.
                 if flags & (7 << 10) != 0 {
@@ -1364,7 +1530,7 @@ impl Reader {
                 let high = if custom { p.or(0, 5.0) } else { 5.0 };
                 let start_high = p.or(usize::from(custom), 0.0) > high * 0.5;
                 let (part, pins, controls) = match kind {
-                    "155" => {
+                    "155" | "193" => {
                         let (reset, set) = (flags & 6 != 0, flags & 4 != 0);
                         let mut pins =
                             vec![west(0), east(0), east(if set { 1 } else { 2 }), west(1)];
@@ -1417,6 +1583,11 @@ impl Reader {
                     node.analog.set_extra(part, 3, f64::from(flags & 8 != 0));
                     if part == Part::JkFlipFlop {
                         node.analog.set_extra(part, 4, f64::from(flags & 4 == 0));
+                    }
+                    // A T flip-flop is a D flip-flop that toggles.
+                    if kind == "193" {
+                        node.analog.set_extra(part, 3, 0.0);
+                        node.analog.set_extra(part, 4, 1.0);
                     }
                 }
                 self.circuit.nodes.push(node);
@@ -2375,6 +2546,96 @@ mod tests {
         assert!(pins[4].0 < pins[3].0 && pins[3].0 < pins[2].0);
         let reread = Circuit::from_json(&circuit.to_json()).unwrap();
         assert_eq!(reread, circuit);
+    }
+
+    #[test]
+    fn logic_chips_and_displays_keep_their_pins_and_options() {
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\n168 480 304 512 304 137 4\n193 848 112 912 112 0 5\n\
+             184 560 208 592 208 0 1\n185 480 656 656 656 0 3\n167 288 96 296 96 1 4\n\
+             166 376 96 400 96 1 4\n419 632 88 648 88 1 8 1\n157 880 232 1000 232 0 7 0 0\n\
+             157 80 232 100 232 0 7 1 1\n405 720 336 784 336 1 3 2\n184 0 0 32 0 4 2",
+        )
+        .unwrap();
+        assert_eq!(
+            report.lines(),
+            ["Unsupported component CircuitJS1 multiplexer with 2 bits or optional pins."]
+        );
+        let names = |node: &Node| -> Vec<&str> { node.pins().iter().map(|pin| pin.name).collect() };
+        let at = |node: &Node, name: &str| -> Point {
+            let pin = node.pins().into_iter().find(|pin| pin.name == name).unwrap();
+            node.transform(pin.offset)
+        };
+        let [register, toggle, mux, demux, adc, dac, number, plain, cathode, leds @ ..] =
+            &circuit.nodes[..]
+        else {
+            panic!("{} components", circuit.nodes.len());
+        };
+        // A small register with an active-low reset pin.
+        assert_eq!(register.kind, Kind::Analog(Part::Register));
+        assert_eq!(names(register).len(), 10);
+        assert_eq!(register.analog.extra(3), 1.0);
+        // Bit 3 is the top row, with the clock and the reset below bit 0.
+        assert!(at(register, "D3").1 < at(register, "D0").1);
+        assert!(at(register, "D0").1 < at(register, "Clock").1);
+        assert!(at(register, "Clock").1 < at(register, "Reset").1);
+        assert!(at(register, "D0").0 < at(register, "Q0").0);
+        // A T flip-flop that starts high.
+        assert_eq!(toggle.kind, Kind::Analog(Part::DFlipFlop));
+        assert_eq!((toggle.analog.extra(2), toggle.analog.extra(4)), (1.0, 1.0));
+        assert_eq!(names(mux), ["I0", "I1", "S0", "Out"]);
+        assert!(at(mux, "I0").1 < at(mux, "I1").1 && at(mux, "I1").1 < at(mux, "S0").1);
+        assert!(at(mux, "I0").0 < at(mux, "S0").0 && at(mux, "S0").0 < at(mux, "Out").0);
+        assert_eq!(names(demux).len(), 12);
+        assert!(at(demux, "Q0").1 < at(demux, "Q7").1 && at(demux, "Q7").1 < at(demux, "S2").1);
+        assert!(at(demux, "S0").0 < at(demux, "S2").0 && at(demux, "In").0 < at(demux, "Q0").0);
+        assert_eq!(names(adc), ["D0", "D1", "D2", "D3", "In", "Reference"]);
+        assert!(at(adc, "In").0 < at(adc, "D0").0 && at(adc, "D3").1 < at(adc, "D0").1);
+        assert!(at(dac, "D3").0 < at(dac, "Out").0 && at(dac, "Out").1 < at(dac, "Reference").1);
+        assert_eq!(number.kind, Kind::Analog(Part::NumericDisplay));
+        assert_eq!(
+            (number.analog.structure(Part::NumericDisplay, 0), number.analog.structure(Part::NumericDisplay, 1)),
+            (8, 1)
+        );
+        assert_eq!(names(plain), ["a", "b", "c", "d", "e", "f", "g"]);
+        // The plain display has its last three segments below.
+        assert!(at(plain, "d").1 < at(plain, "e").1 && at(plain, "e").0 < at(plain, "g").0);
+        assert_eq!(names(cathode).last(), Some(&"Common"));
+        assert_eq!(names(cathode).len(), 9);
+        // Three columns by two rows of LEDs with their row and column wires.
+        assert_eq!(leds.len(), 6);
+        assert!(leds.iter().all(|led| led.kind == Kind::Analog(Part::Led)));
+        assert_eq!(circuit.wires.len(), 5);
+        let reread = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(reread, circuit);
+    }
+
+    #[test]
+    fn an_led_array_lights_the_led_between_a_driven_row_and_column() {
+        use crate::analog::Solver;
+        // Row 1 at 5 V through 330 Ω and column 2 grounded.
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\n405 160 160 224 160 0 3 2\nR 96 192 64 192 0 0 40 5 0\n\
+             r 96 192 160 192 0 330\ng 256 224 256 256 0",
+        )
+        .unwrap();
+        assert!(report.is_empty(), "{:?}", report.lines());
+        let mut solver = Solver::new(&circuit, circuit.analog.unwrap());
+        for _ in 0..3 {
+            assert!(solver.advance());
+        }
+        let sample = solver.sample_with_flow(true);
+        let lit: Vec<usize> = circuit
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(index, node)| {
+                node.kind == Kind::Analog(Part::Led) && sample.pin_currents[*index][0].abs() > 1e-3
+            })
+            .map(|(index, _)| index)
+            .collect();
+        // LEDs are added column by column, so column 2 row 1 is the last.
+        assert_eq!(lit, [5]);
     }
 
     #[test]

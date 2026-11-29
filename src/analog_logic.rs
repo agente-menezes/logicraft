@@ -130,8 +130,9 @@ pub(super) struct Device {
     modulus: u16,
     /// A counter's output bits or a relay's poles.
     bits: usize,
-    /// A counter raises the one output that matches its value.
-    decoded: bool,
+    /// A counter raises the one output that matches its value, a D
+    /// flip-flop toggles and a register is transparent.
+    variant: bool,
     /// A counter's optional direction and inhibit pins.
     direction_pin: Option<usize>,
     inhibit_pin: Option<usize>,
@@ -169,7 +170,7 @@ impl Device {
                 falling_edge: false,
                 modulus: 0,
                 bits: usize::from(analog.relay_poles()),
-                decoded: false,
+                variant: false,
                 direction_pin: None,
                 inhibit_pin: None,
                 count: 0,
@@ -202,7 +203,8 @@ impl Device {
             outputs,
             rising: profile.rising,
             falling: profile.falling,
-            active_low: (kind.is_flip_flop() || kind == Part::Counter) && analog.extra(3) != 0.0,
+            active_low: (kind.is_flip_flop() || matches!(kind, Part::Counter | Part::Register))
+                && analog.extra(3) != 0.0,
             falling_edge: matches!(kind, Part::JkFlipFlop | Part::Counter)
                 && analog.extra(4) != 0.0,
             modulus: if kind == Part::Counter {
@@ -210,12 +212,16 @@ impl Device {
             } else {
                 0
             },
-            bits: if counter {
-                usize::from(analog.counter_bits())
-            } else {
-                0
+            bits: analog
+                .structure_values(kind)
+                .first()
+                .map_or(0, |size| usize::from(*size)),
+            variant: match kind {
+                Part::Counter => analog.counter_decoded(),
+                Part::DFlipFlop => analog.extra(4) != 0.0,
+                Part::Register => analog.extra(2) != 0.0,
+                _ => false,
             },
-            decoded: counter && analog.counter_decoded(),
             direction_pin: (counter && analog.counter_direction()).then_some(optional),
             inhibit_pin: (counter && analog.counter_inhibit())
                 .then_some(optional + usize::from(analog.counter_direction())),
@@ -275,15 +281,78 @@ impl Device {
         self.levels = levels;
         let level = |pin: usize| levels >> pin & 1 != 0;
         let asserted = |pin: usize| pin < self.pin_count && level(pin) != self.active_low;
+        let bits = self.bits;
+        let mask = (1u16 << bits) - 1;
+        let drive = |branches: &mut [Option<super::Branch>], stage: usize, high: bool| {
+            if let Some(branch) = &mut branches[self.outputs[stage]] {
+                branch.drive_gate(high, dt);
+            }
+        };
+        match self.kind {
+            Part::Register => {
+                // Pins: inputs, outputs, the clock and the optional reset.
+                let clock = level(2 * bits);
+                if clock && (self.variant || self.state & CLOCK == 0) {
+                    self.count = levels & mask;
+                }
+                if asserted(2 * bits + 1) {
+                    self.count = 0;
+                }
+                self.state = if clock { CLOCK } else { 0 };
+                for bit in 0..bits {
+                    drive(branches, bit, self.count >> bit & 1 != 0);
+                }
+                return;
+            }
+            Part::Multiplexer => {
+                // Pins: inputs, select lines, the output.
+                let selected = usize::from(levels >> (1 << bits) & mask);
+                drive(branches, 0, level(selected));
+                return;
+            }
+            Part::Demultiplexer => {
+                // Pins: outputs, select lines, the input.
+                let outputs = 1 << bits;
+                let selected = usize::from(levels >> outputs & mask);
+                let input = level(outputs + bits);
+                for output in 0..outputs {
+                    drive(branches, output, input && output == selected);
+                }
+                return;
+            }
+            Part::Adc => {
+                // Pins: data bits, the analog input, the reference. The
+                // code is the input as a fraction of the reference,
+                // rounded down.
+                let (input, reference) = (voltage(bits), voltage(bits + 1));
+                let code = if reference > 0.0 {
+                    (f64::from(mask) * input / reference).clamp(0.0, f64::from(mask)) as u16
+                } else {
+                    0
+                };
+                for bit in 0..bits {
+                    drive(branches, bit, code >> bit & 1 != 0);
+                }
+                return;
+            }
+            Part::Dac => {
+                // Pins: data bits, the analog output, the reference.
+                let level = f64::from(levels & mask) / f64::from(mask) * voltage(bits + 1);
+                if let Some(output) = &mut branches[self.outputs[0]] {
+                    output.hold_gate_voltage(level);
+                }
+                return;
+            }
+            _ => {}
+        }
         if self.kind == Part::Counter {
             // Pins: clock, reset, the outputs from the highest down, then
             // the optional direction and inhibit pins.
-            let bits = self.bits;
             let clock = level(0);
             let was = self.state & CLOCK != 0;
             let edge = if self.falling_edge { !clock && was } else { clock && !was };
             // A decoded counter steps through its outputs.
-            let range = if self.decoded { bits as i32 } else { 1i32 << bits };
+            let range = if self.variant { bits as i32 } else { 1i32 << bits };
             if edge && !self.inhibit_pin.is_some_and(level) {
                 let step = if self.direction_pin.is_some_and(level) { -1 } else { 1 };
                 let mut value = i32::from(self.count) + step;
@@ -298,7 +367,7 @@ impl Device {
             self.state = if clock { CLOCK } else { 0 };
             for (row, &output) in self.outputs[..bits].iter().enumerate() {
                 let index = bits - 1 - row;
-                let high = if self.decoded {
+                let high = if self.variant {
                     usize::from(self.count) == index
                 } else {
                     self.count >> index & 1 != 0
@@ -320,7 +389,7 @@ impl Device {
                     [set, reset]
                 } else {
                     if clock && self.state & CLOCK == 0 {
-                        q = level(0);
+                        q = if self.variant { q != level(0) } else { level(0) };
                     }
                     [q, !q]
                 };

@@ -252,17 +252,23 @@ impl Parameters {
         }
     }
 
+    /// Values of the part's structural options, in order.
+    pub fn structure_values(self, part: Part) -> Vec<u8> {
+        (0..part.structure().len())
+            .map(|index| self.structure(part, index))
+            .collect()
+    }
+
+    /// The pins the part drives as logic outputs.
+    pub fn logic_outputs(self, part: Part) -> Option<std::ops::Range<usize>> {
+        part.logic_outputs(&self.structure_values(part))
+    }
+
     pub fn pins(self, part: Part) -> &'static [(Point, &'static str)] {
-        if part == Part::Spdt {
+        if !part.structure().is_empty() {
+            part.structured_pins(&self.structure_values(part))
+        } else if part == Part::Spdt {
             &parts::SPDT_PINS[..=usize::from(self.throws)]
-        } else if part == Part::Relay {
-            parts::relay_pins(self.relay_poles())
-        } else if part == Part::Counter {
-            parts::counter_pins(
-                self.counter_bits(),
-                self.counter_direction(),
-                self.counter_inhibit(),
-            )
         } else if part == Part::DFlipFlop {
             &parts::D_FLIP_FLOP_PINS[..4 + usize::from(self.control_pins(part))]
         } else if part == Part::JkFlipFlop {
@@ -1203,6 +1209,29 @@ impl NonlinearReduction {
     }
 }
 
+/// The pins a display shows as a bit pattern.
+struct Readout {
+    node: usize,
+    pins: [Option<usize>; PORTS],
+    count: usize,
+    /// Net the pin voltages are measured against. Ground when absent.
+    reference: Option<Option<usize>>,
+    threshold: f64,
+    /// A pin reads as lit when it is below the threshold.
+    inverted: bool,
+}
+
+impl Readout {
+    fn bits(&self, solution: &[f64]) -> u64 {
+        let voltage = |net: Option<usize>| net.map_or(0.0, |net| solution[net]);
+        let reference = self.reference.map_or(0.0, voltage);
+        (0..self.count).fold(0, |bits, pin| {
+            let lit = (voltage(self.pins[pin]) - reference > self.threshold) != self.inverted;
+            bits | u64::from(lit) << pin
+        })
+    }
+}
+
 pub struct Solver {
     flow_topology: wire_flow::Topology,
     flow_shunts: Vec<(usize, usize)>,
@@ -1211,6 +1240,7 @@ pub struct Solver {
     semiconductor_devices: Vec<semiconductor_solver::Device>,
     compounds: Vec<Option<compounds::Compound>>,
     logic: Vec<logic::Device>,
+    readouts: Vec<Readout>,
     lines: Vec<Option<models::Line>>,
     points: Arc<VoltageNodes>,
     base: Matrix,
@@ -1253,6 +1283,7 @@ impl Solver {
             semiconductor_devices: Vec::new(),
             compounds: Vec::new(),
             logic: Vec::new(),
+            readouts: Vec::new(),
             lines: Vec::new(),
             points: Arc::default(),
             base: Matrix::zero(0),
@@ -1319,10 +1350,10 @@ impl Solver {
                     Some(compound) if kind == Part::Timer555 => {
                         outputs[..2].copy_from_slice(&[compound.child(2), compound.child(4)]);
                     }
-                    Some(compound) if kind == Part::Counter => {
-                        let bits = usize::from(node.analog.counter_bits());
-                        for (bit, output) in outputs[..bits].iter_mut().enumerate() {
-                            *output = compound.child(bit);
+                    Some(compound) if node.analog.logic_outputs(kind).is_some() => {
+                        let count = node.analog.logic_outputs(kind).unwrap().len();
+                        for (stage, output) in outputs[..count].iter_mut().enumerate() {
+                            *output = compound.child(stage);
                         }
                     }
                     Some(compound) if kind == Part::Relay => {
@@ -1341,6 +1372,38 @@ impl Solver {
             })
             .collect();
         self.compounds = compounds;
+        self.readouts = circuit
+            .nodes
+            .iter()
+            .zip(&logic_pins)
+            .enumerate()
+            .filter_map(|(index, (node, pins))| {
+                let Kind::Analog(kind @ (Part::NumericDisplay | Part::SevenSegment)) = node.kind
+                else {
+                    return None;
+                };
+                let count = node.analog.pins(kind).len();
+                // LED segments light at about 1.5 V across them. A common
+                // anode display lights the segments it pulls low.
+                let common = if kind == Part::SevenSegment {
+                    node.analog.structure(kind, 1)
+                } else {
+                    0
+                };
+                Some(Readout {
+                    node: index,
+                    pins: *pins,
+                    count: count - usize::from(common != 0),
+                    reference: (common != 0).then(|| pins[count - 1]),
+                    threshold: match common {
+                        0 => node.analog.extra(0),
+                        1 => 1.5,
+                        _ => -1.5,
+                    },
+                    inverted: common == 2,
+                })
+            })
+            .collect();
         let physical_count = next_index;
         let mut branches = Vec::with_capacity(components.len());
         for (index, component) in components.into_iter().enumerate() {
@@ -1988,12 +2051,7 @@ impl Solver {
         } else {
             (Vec::new(), Vec::new())
         };
-        Sample {
-            wire_flow,
-            pin_currents,
-            time: self.time,
-            active: self.active(),
-            switches: self
+        let mut switches: Vec<Option<u64>> = self
                 .branches
                 .iter()
                 .zip(&self.compounds)
@@ -2007,7 +2065,17 @@ impl Solver {
                             })
                         })
                 })
-                .collect(),
+                .collect();
+        // A display reports the pins it shows as lit.
+        for readout in &self.readouts {
+            switches[readout.node] = Some(readout.bits(&self.solution));
+        }
+        Sample {
+            wire_flow,
+            pin_currents,
+            time: self.time,
+            active: self.active(),
+            switches,
             voltage_nodes: Arc::clone(&self.points),
             node_values: if available {
                 self.solution.clone()

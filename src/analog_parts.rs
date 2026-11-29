@@ -135,6 +135,13 @@ catalog! {
     Timer555 => ("timer555", "555 timer", "555"),
     Speaker => ("speaker", "Speaker", "SPK"),
     Counter => ("counter", "Counter", "CTR"),
+    Register => ("register", "Register", "REG"),
+    Multiplexer => ("multiplexer", "Multiplexer", "MUX"),
+    Demultiplexer => ("demultiplexer", "Demultiplexer", "DEMUX"),
+    Adc => ("adc", "Analog-to-digital converter", "ADC"),
+    Dac => ("dac", "Digital-to-analog converter", "DAC"),
+    NumericDisplay => ("numericDisplay", "Numeric display", "123"),
+    SevenSegment => ("sevenSegment", "Seven-segment display", "7SEG"),
 }
 
 #[derive(Clone, Copy)]
@@ -306,6 +313,98 @@ pub fn counter_pins(bits: u8, direction: bool, inhibit: bool) -> PinTable {
     })
 }
 
+const DATA_NAMES: [&str; 8] = ["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"];
+const INPUT_NAMES: [&str; 8] = ["I0", "I1", "I2", "I3", "I4", "I5", "I6", "I7"];
+const SELECT_NAMES: [&str; 3] = ["S0", "S1", "S2"];
+const SEGMENT_NAMES: [&str; 7] = ["a", "b", "c", "d", "e", "f", "g"];
+
+/// Pins of a part with structural options, for the given option values.
+/// Rows and columns are one grid interval apart and start at the first west
+/// pin, as in the CircuitJS1 chip layouts.
+fn structured_pins(part: Part, values: &[u8]) -> PinTable {
+    let variant = part
+        .structure()
+        .iter()
+        .zip(values)
+        .fold(0, |packed, (field, value)| packed | value << field.shift);
+    let at = |column: usize, row: usize| Point(column as i32 * GRID, row as i32 * GRID);
+    let size = usize::from(values.first().copied().unwrap_or(0));
+    let flag = |index: usize| values.get(index).is_some_and(|value| *value != 0);
+    match part {
+        Part::Relay => relay_pins(values[0]),
+        Part::Counter => counter_pins(values[0], flag(1), flag(2)),
+        _ => pin_table(part, variant, || match part {
+            Part::Register => {
+                // Inputs, outputs, the clock and the optional reset.
+                let mut pins: Vec<_> = (0..size)
+                    .map(|bit| (at(0, size - 1 - bit), DATA_NAMES[bit]))
+                    .collect();
+                pins.extend((0..size).map(|bit| (at(3, size - 1 - bit), OUTPUT_NAMES[bit])));
+                pins.push((at(0, size), "Clock"));
+                if flag(1) {
+                    pins.push((at(0, size + 1), "Reset"));
+                }
+                pins
+            }
+            Part::Multiplexer => {
+                // Inputs, select lines, then the output.
+                let inputs = 1 << size;
+                let mut pins: Vec<_> = (0..inputs).map(|row| (at(0, row), INPUT_NAMES[row])).collect();
+                pins.extend((0..size).map(|bit| (at(bit + 2, inputs + 1), SELECT_NAMES[bit])));
+                pins.push((at(size + 2, 0), "Out"));
+                pins
+            }
+            Part::Demultiplexer => {
+                // Outputs, select lines, then the input.
+                let outputs = 1 << size;
+                let mut pins: Vec<_> = (0..outputs)
+                    .map(|row| (at(size + 2, row), OUTPUT_NAMES[row]))
+                    .collect();
+                pins.extend((0..size).map(|bit| (at(bit + 1, outputs + 1), SELECT_NAMES[bit])));
+                pins.push((at(0, 0), "In"));
+                pins
+            }
+            Part::Adc | Part::Dac => {
+                // The data bits, the analog pin, then the reference.
+                let (data, analog) = if part == Part::Adc { (3, 0) } else { (0, 3) };
+                let mut pins: Vec<_> = (0..size)
+                    .map(|bit| (at(data, size - 1 - bit), DATA_NAMES[bit]))
+                    .collect();
+                pins.push((at(analog, 0), if part == Part::Adc { "In" } else { "Out" }));
+                pins.push((at(analog, size.max(2) - 1), "Reference"));
+                pins
+            }
+            Part::NumericDisplay => (0..size)
+                .map(|bit| (at(0, size - 1 - bit), DATA_NAMES[bit]))
+                .collect(),
+            Part::SevenSegment => {
+                // Four segments on the west side. The others, the decimal
+                // point and the common pin follow on the east side.
+                let mut pins: Vec<_> = (0..4).map(|row| (at(0, row), SEGMENT_NAMES[row])).collect();
+                let east = SEGMENT_NAMES[4..]
+                    .iter()
+                    .copied()
+                    .chain(flag(0).then_some("Point"))
+                    .chain((values[1] != 0).then_some("Common"));
+                pins.extend(east.enumerate().map(|(row, name)| (at(5, row), name)));
+                pins
+            }
+            Part::Nmos | Part::Pmos => {
+                let mut pins = vec![
+                    (Point(0, 0), "G"),
+                    (Point(3 * GRID, -GRID), "D"),
+                    (Point(3 * GRID, GRID), "S"),
+                ];
+                if flag(0) {
+                    pins.push((Point(3 * GRID, 0), "Body"));
+                }
+                pins
+            }
+            _ => unreachable!("{part:?} has no structural options"),
+        }),
+    }
+}
+
 /// How a structural option is edited and stored.
 #[derive(Clone, Copy)]
 pub enum Choice {
@@ -395,7 +494,13 @@ impl Part {
             Self::LogicInput => "digital input logic level high low toggle",
             part if part.is_gate() => "digital logic gate 74 hc hct ls ac act cmos ttl",
             Self::DFlipFlop | Self::JkFlipFlop => "digital logic latch register edge triggered 74",
-            Self::Counter => "digital logic binary divider modulus up down 74",
+            Self::Counter => "digital logic binary divider modulus up down ring decade 4017 74",
+            Self::Register => "digital logic latch d flip-flop parallel 74",
+            Self::Multiplexer | Self::Demultiplexer => "digital logic mux selector decoder 74",
+            Self::Adc | Self::Dac => "converter quantizer data",
+            Self::NumericDisplay => "decimal hex octal readout digits",
+            Self::SevenSegment => "7 segment led digit display",
+            Self::SparkGap => "diac breakover",
             Self::Timer555 => "ne555 lm555 astable monostable oscillator",
             Self::Speaker => "audio output sound loudspeaker",
             _ => "",
@@ -533,6 +638,11 @@ impl Part {
                 Self::DFlipFlop,
                 Self::JkFlipFlop,
                 Self::Counter,
+                Self::Register,
+                Self::Multiplexer,
+                Self::Demultiplexer,
+                Self::Adc,
+                Self::Dac,
                 Self::Timer555,
             ],
         ),
@@ -556,6 +666,8 @@ impl Part {
                 Self::Ohmmeter,
                 Self::AnalogOutput,
                 Self::Speaker,
+                Self::NumericDisplay,
+                Self::SevenSegment,
             ],
         ),
     ];
@@ -563,6 +675,10 @@ impl Part {
     pub fn pins(self) -> &'static [(Point, &'static str)] {
         const END: Point = Point(4 * GRID, 0);
         const START: Point = Point(0, 0);
+        if !self.structure().is_empty() {
+            let defaults: Vec<u8> = self.structure().iter().map(|field| field.default()).collect();
+            return structured_pins(self, &defaults);
+        }
         match self {
             Self::Ground | Self::Probe => &[(START, "A")],
             Self::AnalogOutput | Self::Speaker => &[(START, "In")],
@@ -586,7 +702,7 @@ impl Part {
                 (Point(3 * GRID, -GRID), "C"),
                 (Point(3 * GRID, GRID), "E"),
             ],
-            Self::Nmos | Self::Pmos | Self::Njfet | Self::Pjfet | Self::ConfigurableMosfet => &[
+            Self::Njfet | Self::Pjfet | Self::ConfigurableMosfet => &[
                 (START, "G"),
                 (Point(3 * GRID, -GRID), "D"),
                 (Point(3 * GRID, GRID), "S"),
@@ -630,7 +746,6 @@ impl Part {
             Self::DFlipFlop => &D_FLIP_FLOP_PINS[..4],
             Self::JkFlipFlop => &JK_FLIP_FLOP_PINS[..5],
             Self::Timer555 => &TIMER_PINS,
-            Self::Counter => counter_pins(4, false, false),
             Self::TriStateBuffer => &[
                 (START, "In"),
                 (END, "Out"),
@@ -688,7 +803,6 @@ impl Part {
                 (END, "Tap"),
                 (Point(4 * GRID, GRID), "S−"),
             ],
-            Self::Relay => relay_pins(1),
             Self::TransmissionLine => &[
                 (Point(0, -GRID), "Left +"),
                 (Point(0, GRID), "Left return"),
@@ -1054,6 +1168,7 @@ impl Part {
                         field("Supply voltage (V)", 5.0, 0.5, 100.0),
                         field("Start high", 0.0, 0.0, 1.0),
                         field("Active-low set and reset", 0.0, 0.0, 1.0),
+                        field("Toggle when D is high", 0.0, 0.0, 1.0),
                     ]
                 }
             }
@@ -1069,6 +1184,34 @@ impl Part {
                 }
             }
             Self::Timer555 => const { &[field("Start high", 0.0, 0.0, 1.0)] },
+            Self::Register => {
+                const {
+                    &[
+                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field("Supply voltage (V)", 5.0, 0.5, 100.0),
+                        field("Transparent while the clock is high", 0.0, 0.0, 1.0),
+                        field("Active-low reset", 0.0, 0.0, 1.0),
+                    ]
+                }
+            }
+            Self::Multiplexer | Self::Demultiplexer | Self::Adc | Self::Dac => {
+                const {
+                    &[
+                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field("Supply voltage (V)", 5.0, 0.5, 100.0),
+                    ]
+                }
+            }
+            Self::NumericDisplay => const { &[field("Threshold (V)", 2.5, -1e4, 1e4)] },
+            Self::SevenSegment => {
+                const {
+                    &[
+                        field("Threshold (V)", 2.5, -1e4, 1e4),
+                        field("Saturation current (A)", 93.2e-12, 1e-24, 0.001),
+                        field("Ideality factor", 3.73, 0.5, 12.0),
+                    ]
+                }
+            }
             Self::Counter => {
                 const {
                     &[
@@ -1185,8 +1328,77 @@ impl Part {
                     ]
                 }
             }
+            Self::Register => {
+                const {
+                    &[
+                        count("Bits", "bits", 0, 3, (2, 6, 4)),
+                        flag("Reset pin", "resetPin", 3),
+                    ]
+                }
+            }
+            Self::Multiplexer | Self::Demultiplexer => {
+                const { &[count("Select lines", "selectBits", 0, 2, (1, 3, 2))] }
+            }
+            Self::Adc | Self::Dac => const { &[count("Bits", "bits", 0, 4, (2, 8, 4))] },
+            Self::NumericDisplay => {
+                const {
+                    &[
+                        count("Bits", "bits", 0, 4, (1, 8, 4)),
+                        Structure {
+                            label: "Number base",
+                            key: "base",
+                            shift: 4,
+                            width: 2,
+                            choice: Choice::Named(
+                                &["Decimal", "Hexadecimal", "Octal"],
+                                &["decimal", "hexadecimal", "octal"],
+                            ),
+                            pins: false,
+                        },
+                    ]
+                }
+            }
+            Self::SevenSegment => {
+                const {
+                    &[
+                        flag("Decimal point", "decimalPoint", 0),
+                        Structure {
+                            label: "LED segments",
+                            key: "common",
+                            shift: 1,
+                            width: 2,
+                            choice: Choice::Named(
+                                &["Logic inputs", "Common cathode", "Common anode"],
+                                &["none", "cathode", "anode"],
+                            ),
+                            pins: true,
+                        },
+                    ]
+                }
+            }
+            Self::Nmos | Self::Pmos => const { &[flag("Body pin", "bodyPin", 0)] },
             _ => &[],
         }
+    }
+
+    /// Pins for the given structural option values.
+    pub fn structured_pins(self, values: &[u8]) -> &'static [(Point, &'static str)] {
+        structured_pins(self, values)
+    }
+
+    /// The pins that the part drives as logic outputs, for the given
+    /// structural option values. Each has one output stage.
+    pub fn logic_outputs(self, values: &[u8]) -> Option<std::ops::Range<usize>> {
+        let size = usize::from(values.first().copied().unwrap_or(0));
+        Some(match self {
+            Self::Counter => 2..2 + size,
+            Self::Register => size..2 * size,
+            Self::Multiplexer => (1 << size) + size..(1 << size) + size + 1,
+            Self::Demultiplexer => 0..1 << size,
+            Self::Adc => 0..size,
+            Self::Dac => size..size + 1,
+            _ => return None,
+        })
     }
 
     /// Short pin names drawn inside a chip body. `>` marks a clock.
@@ -1204,7 +1416,17 @@ impl Part {
     pub fn is_chip(self) -> bool {
         matches!(
             self,
-            Self::DFlipFlop | Self::JkFlipFlop | Self::Timer555 | Self::Counter
+            Self::DFlipFlop
+                | Self::JkFlipFlop
+                | Self::Timer555
+                | Self::Counter
+                | Self::Register
+                | Self::Multiplexer
+                | Self::Demultiplexer
+                | Self::Adc
+                | Self::Dac
+                | Self::NumericDisplay
+                | Self::SevenSegment
         )
     }
 
@@ -1344,7 +1566,11 @@ impl Part {
             Self::DelayBuffer | Self::TriStateBuffer => Some("Out to ground"),
             part if part.is_gate() => Some("Out to ground"),
             Self::DFlipFlop | Self::JkFlipFlop => Some("Q to ground"),
-            Self::Counter => Some("Top output to ground"),
+            Self::Counter | Self::Register | Self::Demultiplexer | Self::Adc => {
+                Some("First output to ground")
+            }
+            Self::Multiplexer | Self::Dac => Some("Out to ground"),
+            Self::NumericDisplay | Self::SevenSegment => None,
             Self::Timer555 => Some("Out to load"),
             Self::Npn | Self::Pnp | Self::Ndarlington | Self::Pdarlington | Self::Optocoupler => {
                 Some("into collector")
@@ -1388,6 +1614,8 @@ impl Field {
                 | "Active-low set and reset"
                 | "Active-low reset"
                 | "Falling-edge clock"
+                | "Toggle when D is high"
+                | "Transparent while the clock is high"
                 | "Schmitt inputs"
                 | "Three levels"
                 | "Logarithmic"

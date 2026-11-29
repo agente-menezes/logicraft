@@ -29,7 +29,14 @@ fn current_pin(kind: Part, analog: Parameters) -> Option<usize> {
     match kind {
         // A single-pole relay is one primitive.
         Part::Relay => (analog.relay_poles() > 1).then_some(0),
-        _ => kind.compound_current_pin(),
+        // LED segments return through the common pin, which comes last.
+        Part::SevenSegment => {
+            (analog.structure(kind, 1) != 0).then(|| analog.pins(kind).len() - 1)
+        }
+        _ => analog
+            .logic_outputs(kind)
+            .map(|outputs| outputs.start)
+            .or(kind.compound_current_pin()),
     }
 }
 
@@ -239,13 +246,36 @@ pub(super) fn expand(
                     });
                 }
             }
-            Part::Counter => {
-                // One output driver per bit, on nets 3 onward.
+            part if node.analog.logic_outputs(part).is_some() => {
+                // One output stage per driven pin. A converter's analog
+                // output has no family resistance or delay.
                 let source = node.analog;
-                for bit in 0..usize::from(source.counter_bits()) {
-                    expansion.add(Part::NotGate, &[0, 3 + bit], |parameters| {
-                        parameters.set_extra(Part::NotGate, 0, source.extra(0));
+                let family = if part == Part::Dac {
+                    super::logic::Family::Ideal.field()
+                } else {
+                    source.extra(0)
+                };
+                for pin in source.logic_outputs(part).unwrap() {
+                    expansion.add(Part::NotGate, &[0, pin + 1], |parameters| {
+                        parameters.set_extra(Part::NotGate, 0, family);
                         parameters.set_extra(Part::NotGate, 1, source.extra(1));
+                    });
+                }
+            }
+            Part::SevenSegment => {
+                // One LED per segment between its pin and the common pin.
+                let source = node.analog;
+                let common = source.pins(kind).len();
+                let anode_common = source.structure(kind, 1) == 2;
+                for segment in 1..common {
+                    let pins = if anode_common {
+                        [common, segment]
+                    } else {
+                        [segment, common]
+                    };
+                    expansion.add(Part::Led, &pins, |parameters| {
+                        parameters.set_extra(Part::Led, 0, source.extra(1));
+                        parameters.set_extra(Part::Led, 1, source.extra(2));
                     });
                 }
             }
