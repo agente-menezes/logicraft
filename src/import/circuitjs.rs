@@ -163,6 +163,28 @@ fn element_name(kind: &str) -> String {
         "165" => "555 timer",
         "171" => "transmission line",
         "164" => "counter",
+        "419" => "numeric display",
+        "157" => "seven-segment display",
+        "405" => "LED array",
+        "425" => "relay coil",
+        "426" => "relay contact",
+        "212" => "voltage-controlled voltage source",
+        "213" => "voltage-controlled current source",
+        "163" => "ring counter",
+        "168" => "register",
+        "193" => "T flip-flop",
+        "184" => "multiplexer",
+        "185" => "demultiplexer",
+        "167" => "analog-to-digital converter",
+        "166" => "digital-to-analog converter",
+        "177" => "SCR",
+        "206" => "triac",
+        "417" => "unijunction transistor",
+        "158" => "voltage-controlled oscillator",
+        "161" => "phase comparator",
+        "208" => "custom logic chip",
+        "427" => "three-phase motor",
+        "428" => "motor protection switch",
         "178" => "relay",
         "211" => "audio output",
         "179" => "current conveyor",
@@ -213,7 +235,8 @@ impl Reader {
             "w", "g", "r", "c", "l", "v", "R", "172", "170", "s", "S", "d", "z", "162", "t", "f",
             "i", "a", "174", "O", "p", "x", "L", "M", "I", "150", "151", "152", "153", "154",
             "n", "m", "187", "181", "175", "j", "159", "155", "156", "165", "T", "171", "178",
-            "179", "402", "211", "160", "182", "183", "176", "A", "370", "164",
+            "179", "402", "211", "160", "182", "183", "176", "A", "370", "164", "400", "173",
+            "169", "430", "203", "418",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -246,6 +269,8 @@ impl Reader {
         let rest = &tokens[5..];
         let p = Parameters(rest);
         let side = GRID;
+        // CircuitJS1 mirrors side terminals for leftward and upward elements.
+        let direction = if dy == 0 { dx.signum() } else { dy.signum() };
         match kind {
             "w" => {
                 if a != b {
@@ -484,7 +509,7 @@ impl Reader {
                 let pnp = p.or(0, 1.0) < 0.0;
                 let part = if pnp { Part::Pnp } else { Part::Npn };
                 let flip = (flags & 1 != 0) != pnp;
-                let offset = if flip { -side } else { side };
+                let offset = if flip { -side } else { side } * direction;
                 let pins = [a, beside(a, b, b, offset), beside(a, b, b, -offset)];
                 if let Some(model) = rest.get(4).filter(|model| **model != "default") {
                     let model = (*model).to_owned();
@@ -504,7 +529,7 @@ impl Reader {
                 let p_channel = flags & 1 != 0;
                 let part = if p_channel { Part::Pmos } else { Part::Nmos };
                 let flip = (flags & 8 != 0) != p_channel;
-                let offset = if flip { -side } else { side };
+                let offset = if flip { -side } else { side } * direction;
                 let pins = [a, beside(a, b, b, offset), beside(a, b, b, -offset)];
                 let node = self.part(part, &pins);
                 node.analog.set_value(part, p.or(1, 0.02));
@@ -514,7 +539,7 @@ impl Reader {
             "a" => {
                 // Flag 2 draws the small symbol with inputs 8 units apart.
                 let offset = if flags & 2 != 0 { side / 2 } else { side };
-                let offset = if flags & 1 != 0 { -offset } else { offset };
+                let offset = if flags & 1 != 0 { -offset } else { offset } * direction;
                 let pins = [beside(a, b, a, offset), beside(a, b, a, -offset), b];
                 let node = self.part(Part::OpAmp, &pins);
                 let gain = if flags & 4 != 0 { 1000.0 } else { 100_000.0 };
@@ -680,7 +705,6 @@ impl Reader {
                 } else {
                     Part::Njfet
                 };
-                let direction = if dy == 0 { dx.signum() } else { dy.signum() };
                 let swap = if flags & 8 != 0 { -1 } else { 1 };
                 let offset = side * direction * swap;
                 let pins = [a, beside(a, b, b, offset), beside(a, b, b, -offset)];
@@ -842,7 +866,6 @@ impl Reader {
                 }
                 // The throws sit beside the second point and the coil on the
                 // other side of the contacts. Flag 8 mirrors the part.
-                let direction = if dy == 0 { dx.signum() } else { dy.signum() };
                 let mirror = if flags & 8 != 0 { -1 } else { 1 };
                 let step = -side * direction * mirror;
                 // Flag 1 puts both coil terminals at the second point, flag 4
@@ -920,7 +943,6 @@ impl Reader {
                         .filter(|voltage| voltage.is_finite())
                         .unwrap_or(default)
                 };
-                let direction = if dy == 0 { dx.signum() } else { dy.signum() };
                 let spread = 2 * side * direction;
                 let before_end = Point(b.0 - dx.signum() * side, b.1 - dy.signum() * side);
                 let pins = [
@@ -934,6 +956,116 @@ impl Reader {
                 let node = self.part(Part::Ota, &pins);
                 node.analog.set_extra(Part::Ota, 0, negative);
                 node.analog.set_extra(Part::Ota, 1, positive);
+            }
+            "400" => {
+                // Two transistor states, each written as
+                // flags_type_Vbe_Vbc_gain, precede the polarity.
+                let pnp = p.or(2, 1.0) < 0.0;
+                let part = if pnp {
+                    Part::Pdarlington
+                } else {
+                    Part::Ndarlington
+                };
+                let gain = rest
+                    .first()
+                    .and_then(|state| state.split('_').nth(4))
+                    .and_then(|gain| gain.parse::<f64>().ok())
+                    .filter(|gain| gain.is_finite())
+                    .unwrap_or(100.0);
+                let offset = if pnp { -side } else { side } * direction;
+                let pins = [a, beside(a, b, b, offset), beside(a, b, b, -offset)];
+                let node = self.part(part, &pins);
+                node.analog.set_value(part, gain);
+            }
+            "173" => {
+                // The plate sits 32 units beside the second point. The
+                // cathode sits across from it and 16 units back. Flag 1
+                // mirrors them, and flag 2 also mirrors a leftward or
+                // upward element.
+                let sign = if flags & 2 != 0 { direction } else { 1 };
+                let flip = if flags & 1 != 0 { -sign } else { sign };
+                let (ux, uy) = frame(a, b);
+                let back = Point((ux * f64::from(side)).round() as i32, (uy * f64::from(side)).round() as i32);
+                let pins = [
+                    a,
+                    beside(a, b, b, 2 * side * flip),
+                    beside(a, b, b, -2 * side * flip) - back,
+                ];
+                let node = self.part(Part::Triode, &pins);
+                node.analog.set_value(Part::Triode, p.or(0, 93.0));
+                node.analog.set_extra(Part::Triode, 0, p.or(1, 680.0));
+            }
+            "169" => {
+                // The primary joins the first point to a point 64 units
+                // beside it. The secondary ends and its tap sit beside the
+                // second point. Flag 1 mirrors the part.
+                let step = if flags & 1 != 0 { 2 * side } else { -2 * side };
+                let pins = [
+                    a,
+                    beside(a, b, a, 2 * step),
+                    b,
+                    beside(a, b, b, step),
+                    beside(a, b, b, 2 * step),
+                ];
+                // Winding currents follow the ratio. The third current and
+                // the coupling coefficient are newer additions.
+                let coupling = if rest.len() >= 6 { p.or(5, 0.99) } else { 0.99 };
+                let part = Part::TappedTransformer;
+                let node = self.part(part, &pins);
+                node.analog.set_value(part, p.or(0, 4.0));
+                node.analog.set_extra(part, 0, p.or(1, 1.0));
+                node.analog.set_extra(part, 1, coupling);
+            }
+            "430" => {
+                // The second pole sits 48 units beside the first. The
+                // outputs sit 48 units past the second point.
+                let (ux, uy) = frame(a, b);
+                let past = Point(
+                    b.0 + (ux * f64::from(3 * side)).round() as i32,
+                    b.1 + (uy * f64::from(3 * side)).round() as i32,
+                );
+                let pins = [
+                    a,
+                    beside(a, b, past, side),
+                    beside(a, b, a, -3 * side),
+                    beside(a, b, past, -4 * side),
+                ];
+                let crossed = match rest.first() {
+                    Some(&"true") => true,
+                    Some(token) => token.parse::<i64>().is_ok_and(|position| position != 0),
+                    None => false,
+                };
+                let label = Self::switch_label(flags, rest);
+                let node = self.part(Part::CrossSwitch, &pins);
+                node.initial = u64::from(crossed);
+                node.label = label;
+            }
+            "203" => {
+                // A diac conducts above its breakdown voltage until the
+                // current falls below the holding current, like a spark gap.
+                // CircuitJS1 adds a diode drop in each direction.
+                self.report
+                    .note("A diac became a spark gap without its 0.6 V junction drop.");
+                let node = self.part(Part::SparkGap, &[a, b]);
+                node.analog.set_value(Part::SparkGap, p.or(2, 30.0));
+                for (index, value) in [p.or(0, 500.0), p.or(1, 1e8), p.or(3, 0.01)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    node.analog.set_extra(Part::SparkGap, index, value);
+                }
+                node.label = "Diac".into();
+            }
+            "418" => {
+                // A script sets this voltage in CircuitJS1. It starts at
+                // zero and is adjusted by hand here.
+                let name = rest
+                    .get(6)
+                    .map(|name| name.replace("\\s", " "))
+                    .unwrap_or_default();
+                let node = self.part(Part::VariableRail, &[a]);
+                node.analog.set_value(Part::VariableRail, 0.0);
+                node.label = name;
             }
             "164" => {
                 // Tokens: the bit count, an optional high voltage, one stored
@@ -1151,14 +1283,21 @@ mod tests {
                 .map(|pin| node.transform(pin.offset))
                 .collect()
         };
-        // An NPN transistor has its collector on the left of base → emitter
-        // travel; a PNP transistor and the flip flag each mirror it.
+        // An NPN transistor has its collector above a horizontal element and
+        // to the right of a vertical one. A PNP transistor and the flip flag
+        // each mirror it.
         for (line, collector) in [
             ("t 0 0 48 0 0 1 0 0 100", Point(60, -20)),
             ("t 0 0 48 0 0 -1 0 0 100", Point(60, 20)),
             ("t 0 0 48 0 1 1 0 0 100", Point(60, 20)),
-            ("t 0 0 -48 0 0 1 0 0 100", Point(-60, 20)),
+            ("t 0 0 -48 0 0 1 0 0 100", Point(-60, -20)),
             ("t 0 0 0 48 0 1 0 0 100", Point(20, 60)),
+            ("t 0 0 0 -48 0 1 0 0 100", Point(20, -60)),
+            // An N-channel MOSFET has its drain there, and a P-channel one
+            // its source.
+            ("f 0 0 48 0 0 1.5 0.02", Point(60, -20)),
+            ("f 0 0 -48 0 0 1.5 0.02", Point(-60, -20)),
+            ("f 0 0 -48 0 1 1.5 0.02", Point(-60, 20)),
         ] {
             let circuit = import(line);
             assert_eq!(terminals(&circuit.nodes[0])[1], collector, "{line}");
@@ -1837,6 +1976,67 @@ mod tests {
             }
         }
         assert!(files > 0);
+    }
+
+    #[test]
+    fn darlingtons_triodes_tapped_transformers_and_crossover_switches_are_imported() {
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\n\
+             400 368 464 416 464 0 0_1_-7.1_0.4_150 0_1_-7.6_0.5_150 1\n\
+             400 416 464 368 464 0 0_-1_0_0_100 0_-1_0_0_100 -1\n\
+             173 304 240 368 240 0 93.0 1360.0\n\
+             169 144 144 208 144 0 0.1 2.0 0.3 -0.1\n\
+             430 1088 160 1216 160 2 1 false\n\
+             203 1264 432 1328 432 0 500 100000000 30 0.01\n\
+             418 304 160 256 160 0 1 40 5 0 0 0.5 pin\\s10",
+        )
+        .unwrap();
+        assert_eq!(
+            report.lines(),
+            ["A diac became a spark gap without its 0.6 V junction drop."]
+        );
+        let terminals = |node: &Node| -> Vec<Point> {
+            node.pins()
+                .iter()
+                .map(|pin| node.transform(pin.offset))
+                .collect()
+        };
+        let [npn, pnp, triode, tapped, cross, diac, external] = &circuit.nodes[..] else {
+            panic!("{} components", circuit.nodes.len());
+        };
+        // The collector of an NPN pair is above a horizontal element in
+        // either direction. A PNP pair has its emitter there.
+        assert_eq!(npn.kind, Kind::Analog(Part::Ndarlington));
+        assert_eq!(npn.analog.value(), 150.0);
+        assert_eq!(terminals(npn)[1], Point(520, 560));
+        assert_eq!(pnp.kind, Kind::Analog(Part::Pdarlington));
+        assert_eq!(terminals(pnp)[1], Point(460, 600));
+        assert_eq!(triode.kind, Kind::Analog(Part::Triode));
+        assert_eq!(
+            (triode.analog.value(), triode.analog.extra(0)),
+            (93.0, 1360.0)
+        );
+        // The plate is above the grid and the cathode below it.
+        let [grid, plate, cathode] = terminals(triode)[..] else {
+            panic!("a triode has three terminals");
+        };
+        assert!(plate.1 < grid.1 && grid.1 < cathode.1 && cathode.0 < plate.0);
+        assert_eq!(tapped.kind, Kind::Analog(Part::TappedTransformer));
+        assert_eq!(
+            (tapped.analog.value(), tapped.analog.extra(0), tapped.analog.extra(1)),
+            (0.1, 2.0, 0.99)
+        );
+        assert_eq!(cross.kind, Kind::Analog(Part::CrossSwitch));
+        assert_eq!(cross.initial, 1);
+        assert_eq!(diac.kind, Kind::Analog(Part::SparkGap));
+        assert_eq!(
+            (diac.analog.value(), diac.analog.extra(0), diac.analog.extra(2)),
+            (30.0, 500.0, 0.01)
+        );
+        assert_eq!(external.kind, Kind::Analog(Part::VariableRail));
+        assert_eq!((external.analog.value(), external.label.as_str()), (0.0, "pin 10"));
+        let reread = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(reread, circuit);
     }
 
     #[test]
