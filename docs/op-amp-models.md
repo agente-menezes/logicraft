@@ -74,11 +74,13 @@ that state when it accepts a timestep. [Native model encoding](file-format.md#co
 
 ### Analytical models and closed-form stepping
 
-Hybrid integration uses closed-form updates in supported regions and
-numerical integration where its analytical assumptions do not hold. A
-solved linear region can give exponential evolution, while an active
-slew-rate bound can produce a ramp. The analog solver reference describes
-the eligible circuit shapes and numerical fallback. [Exact linear integration](analog.md#exact-linear-integration)
+Hybrid can integrate a configurable op-amp with one dynamic drive in a
+constant affine circuit. It checks the output constraints and can integrate a
+slew-limited ramp followed by exponential settling within a single step.
+Outside the eligible region, the drive uses a backward-Euler companion.
+A linear-acting op-amp can also take part in exact RC, RL, and coupled
+network integration. [Solver behavior and fixtures](analog.md#configurable-op-amp) ·
+[Op-amp equations and preview fixtures](../crates/logicraft-analog/src/analog/op_amp.rs)
 
 ## Diodes, BJTs, and MOSFETs
 
@@ -107,7 +109,7 @@ Select **Configurable diode**, **Configurable BJT**, or **Configurable MOSFET** 
 | **2N3904** | Maximum current-gain error was 3.4% over 0.1 mA to 100 mA at 5 V and 25 °C. Gain at 1 mA is checked at −40 °C and 125 °C. The 3 V switching fixture at approximately 10 mA collector current and ±1 mA base drive measured 136 ns storage and 10 ns fall time with 2 ns steps. [onsemi 2N3904, pages 2–3](https://www.onsemi.com/download/data-sheet/pdf/2n3904-d.pdf#page=2) |
 | **IRLZ44N** | Maximum transfer-current error was 18.8% over 2.35 V to 6.2 V gate drive at 25 V drain bias and 25 °C. The three published on-resistance test points and normalized resistance at 100 °C and 175 °C are checked. Maximum gate-voltage error was 0.081 V on the 28 V, 25 A gate-charge curve. The clamped, current-ramp body-diode fixture at 25 A and 100 A/µs measured 67 ns and 217 nC with 1 ns steps. [Infineon IRLZ44N, pages 2–4](https://www.infineon.com/assets/row/public/documents/24/49/infineon-irlz44n-datasheet-en.pdf#page=2) |
 
-The point errors describe the compact fits against digitized typical curves. The switching results depend on the stated fixtures and sampling intervals. Thermal behavior uses the configured junction temperature and covers the reference conditions above. Device ratings and guaranteed production limits remain datasheet specifications.
+The point errors describe the compact fits against digitized typical curves. The switching results depend on the stated fixtures and sampling intervals. Thermal behavior uses the configured junction temperature and covers the reference conditions above. Device ratings and guaranteed production limits remain datasheet specifications. [Fit and switching-fixture tests](../crates/logicraft-analog/src/analog/semiconductor/preview.rs) · [Transient solver tests](../crates/logicraft-analog/src/analog/model_tests.rs) · [Inspector](../src/workbench/analog_ui/semiconductor_inspector.rs)
 
 ### Device Inspector screenshots
 

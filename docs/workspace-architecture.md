@@ -2,8 +2,7 @@
 
 Logicraft uses one Cargo workspace and lockfile. The root package remains
 `logic-workbench` and owns the desktop executable. Each library has a single
-responsibility and can be built and tested with `cargo test -p <package>`. Packages can
-share a release cadence while their dependencies and public APIs stay explicit.
+responsibility and can be built and tested with `cargo test -p <package>`. The table lists production dependencies within the workspace.
 
 ## Dependency graph
 
@@ -13,9 +12,12 @@ share a release cadence while their dependencies and public APIs stay explicit.
 | `logicraft-formats` | Native JSON, bounded reads and atomic writes, file references, Digital, Logisim-evolution, and CircuitJS1 import, and installed example catalogues. | Circuit |
 | `logicraft-digital` | FullScan, Dirty, and Planned execution, digital device state, RAM, CPU integration, and digital signal snapshots. | Circuit |
 | `logicraft-analog` | Device equations, analog topology and stamping, matrix kernels, integration, and numerical samples. | Circuit |
-| `logicraft-trace` | Packed trace rows, bounded history, UART/I²C/SPI decoding, timestamped measurements, and VCD export. | Circuit |
+| `logicraft-trace` | Packed digital rows and history, UART/I²C/SPI decoding, timestamped measurements, and VCD export. | Circuit |
 | `logicraft-runtime` | Real-time scheduling, commands and frames, trigger retention, audio output, and live peripheral I/O. | Circuit, Digital, Analog, Trace |
-| `logic-workbench` | Desktop startup, editing, rendering, inspectors, scope controls, example browsing, and screenshots. | The libraries it uses |
+| `logic-workbench` | Desktop startup, editing, rendering, inspectors, scope controls, example browsing, and screenshots. | Circuit, Formats, Digital, Analog, Trace, Runtime |
+| `logicraft-test-support` | Shared synthetic circuit fixtures and temporary test file trees. | Circuit |
+
+[Workspace manifest](../Cargo.toml)
 
 Importers return an in-memory circuit and import diagnostics. Either engine can
 run a circuit built in Rust without loading a file or starting a worker. The
@@ -64,9 +66,9 @@ dependency of the suites that use it. [Testing workflows](testing.md)
 
 ## Crate placement
 
-Trace storage and analysis have a headless crate because they accept captured
-rows and timestamps. The live worker, the scope, and offline consumers can use
-the same operations. Installed example discovery belongs in the formats crate
+The trace crate owns digital history and analysis over captured rows and
+timestamps. The analog engine retains its numerical sample history. The scope
+uses shared measurement functions for both signal types. Installed example discovery belongs in the formats crate
 because it needs the same import and reference-resolution rules. Scene layout,
 painting, and native window capture share the desktop's egui theme and graphics
 context. User preset writes and file-backed SD images stay in desktop storage.
@@ -90,6 +92,8 @@ module owns native retry and offscreen fallback timing.
 
 ## Migration
 
+The extraction is complete. These steps record which responsibilities moved.
+
 1. **Complete.** The circuit crate owns the schematic model, resolved
    subcircuits, persisted settings, bundled preset data, and shared topology.
    The root package re-exports circuit types for existing callers and benchmark
@@ -109,15 +113,13 @@ module owns native retry and offscreen fallback timing.
    live terminal I/O. The desktop supplies an SD image factory when mounting
    a file. The runtime's `manual` feature allows deterministic clock stepping
    in desktop tests. Root benchmarks use explicit re-exports.
-5. **Complete.** The trace crate owns capture buffers, protocol decoding,
-   measurements, and waveform export. The runtime owns the live capture policy
+5. **Complete.** The trace crate owns packed digital capture buffers, protocol decoding,
+   shared measurements, and VCD export. The runtime owns the live capture policy
    and the desktop supplies the channel labels and selected range for export.
 
-Every extraction runs workspace tests and Clippy. Build each extracted package
-independently and inspect its dependency tree. Use the existing revision
-comparison harness to check setup and per-update costs separately. For analog
-changes, compare the waveform oracles as well as throughput. Keep third-party
-fixtures and their attribution with the suites that use them.
+The following sections record the extraction benchmarks and desktop smoke
+tests. The [development guide](development.md#tests-and-benchmarks) lists
+the current checks.
 
 ## First extraction verification
 

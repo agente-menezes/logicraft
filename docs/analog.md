@@ -1,13 +1,28 @@
 # Analog simulation
 
+Use [Solver and source](#solver-and-source) for integration settings and
+implementation limits, [Hybrid nonlinear solving](#hybrid-nonlinear-solving)
+for junction reduction and Newton, [Exact linear integration](#exact-linear-integration)
+for eligible storage networks, and [Component library and example verification](#component-library-and-example-verification)
+for parts and waveform regressions. Timings below record the workloads and
+revisions measured during solver development.
+
 Choose **File → New analog circuit**. The canvas, component list, editing tools, view tabs, and Inspector are shared with the digital editor. Analog designs save as Logicraft circuits with the `.logicraft` extension. The **RC filter with live scope** under **File → Browse examples → Analog** starts with input and output voltage traces.
 
-- Use the Inspector to configure a part and read its terminal voltages and signed branch current. Click the plot control beside a measurement, right-click a wire or terminal, or use the scope’s **Add signal…** button to browse signals in the Inspector. The scope compares up to four signals, with shared time and separate voltage and current scales. Hover over a sample to read its values, or choose **Export CSV…** from the docked scope’s download button to save the visible recording.
+- Use the Inspector to configure a part and read its terminal voltages and signed branch current. Click the plot control beside a measurement, right-click a wire or terminal, or use the scope’s **Add signal…** button to browse signals in the Inspector. The scope compares up to four signals, with shared time and separate voltage and current scales. Hover over a sample to read its values, or choose **More (…) → Export CSV…** to save the retained capture or active trigger sweep.
 - In **View options**, use the **Analog signal display** section to switch between voltage colour and moving electrons. The speed control changes the animation from 0.25× to 4×. Dots follow electron direction along wires and component leads and freeze when simulation is paused. Enable **Also show voltage colours** to see voltage on branches that draw no current, such as ideal op-amp inputs. An ideal wire loop stays plain where its individual branch currents are indeterminate.
 - Click a switch on the canvas to change its live state. **Start closed** sets the saved reset state for an on/off switch. For a **Multi-throw switch**, use **Throws** to choose 2–10 contacts and **Start position** to choose which one connects to common when the circuit opens. The **DC current source** is under **Supplies & ground**.
 - Open the toolbar’s **Solver** panel to change **Integration method** or **Time step**. Press **.** to pause and advance one integration step. [Simulation settings](user-guide.md#configure-simulation) Editing the circuit starts a fresh simulation, while a live switch event preserves charge, current and time.
 
 ## Solver and source
+
+**Trapezoidal** and **Backward Euler** use fixed-step companion models.
+**Hybrid** selects from exact storage updates, reduced junction or Newton
+solves, and the numerical solver according to topology and per-step checks.
+All three use the configured step as the simulator's time increment.
+[Analog settings and limits](../crates/logicraft-circuit/src/analog/mod.rs) ·
+[Solver dispatch](../crates/logicraft-analog/src/analog/mod.rs) ·
+[Matrix assembly](../crates/logicraft-analog/src/analog/assembly.rs)
 
 The Rust implementation follows [CircuitJS1's internals](https://github.com/pfalstad/circuitjs1/blob/602b43ac2c3b17ca7afcd6a2649ead84bec6054f/INTERNALS.md), at revision `602b43ac2c3b17ca7afcd6a2649ead84bec6054f`.
 
@@ -27,7 +42,7 @@ The solver scales pivot selection by equation and checks the residual of each so
 
 On macOS, the solver tries Apple Accelerate LAPACK for systems with at least 24 unknowns. It uses the portable path for smaller systems, on other platforms, or when native factorization fails. A reusable factor can use sparse triangular solves when its fill permits. Row scaling uses powers of two on the Accelerate path, and the residual check uses the original equations.
 
-Run `cargo bench --locked --bench execution -- --analog` to benchmark the current solver. The historical before/after results below are medians of nine runs on Apple silicon, in microseconds per solver step. They exclude drawing and UI work. [Release performance](performance.md)
+The `--analog` suite exercises these cases. Run `cargo bench --locked --bench execution -- --analog` to measure your checkout. The historical before/after results below are medians of nine runs on Apple silicon, in microseconds per solver step. They exclude drawing and UI work. [Release performance](performance.md)
 
 | Circuit fixture | Before | After |
 | --- | ---: | ---: |
@@ -46,9 +61,9 @@ Run `cargo bench --locked --bench execution -- --analog` to benchmark the curren
 Choose **Hybrid** under **Integration method** in the toolbar’s **Solver** panel to use exact stepping on eligible linear circuits
 and smaller Newton systems on eligible nonlinear circuits.
 
-The current solver already factors a linear circuit once per topology and
-skips recurring steps for static DC circuits. A single nonlinear device,
-however, makes Newton rebuild and refactor the entire matrix each iteration.
+A linear circuit can reuse its factorization and a static DC circuit skips
+recurring steps. Full Newton rebuilds and refactors the matrix on each
+iteration when a nonlinear stamp changes.
 The diode-loaded RC ladder fixtures have just one diode, so they exercise this
 cost directly.
 
@@ -353,8 +368,9 @@ At the default 5 µs step with a 1 µs time constant, the exact decay multiplier
 is about 0.0067. The trapezoidal multiplier is about −0.43 and produces
 alternating error. A zero-resistance inductor driven by an ideal DC source,
 or a capacitor driven by an ideal current source, can also have zero decay
-and a linear ramp. FM and swept sources and singular or unstable
-clamped-port systems use trapezoidal integration.
+and a linear ramp. Eligible circuits with FM or swept sources can still use
+the network path, which holds each sampled source value for the step.
+Singular or unstable clamped-port systems use trapezoidal integration.
 
 Run `cargo bench --locked --bench execution -- --analog-one-pole` to compare
 step times and errors against analytic waveforms. The fixtures use a 5 V DC
@@ -1034,9 +1050,9 @@ took 1.58 ms, compared with 0.41 ms for dense Newton.
 
 ## Component library and example verification
 
-**File → Browse examples → Analog** groups 28 CircuitJS1 ports across fundamentals, filters, diodes and rectifiers, amplifiers, switches and power, bipolar transistors, and MOSFETs. Each port opens with relevant scope channels already connected. The original RC scope example is still available. The ports retain the reference connections, source timing, and the saved capacitor and inductor states where used. Long legacy terminals load as compact symbols joined to their original contacts by editable wires. The minimap and selection use the symbol body bounds. The app draws its own schematic symbols.
+**File → Browse examples → Analog** groups 28 CircuitJS1 ports across fundamentals, filters, diodes and rectifiers, amplifiers, switches and power, bipolar transistors, and MOSFETs. Each port opens with scope channels from its example definition or, for the divider examples, from its voltage probes. The original RC scope example is still available. The ports retain the reference connections, source timing, and the saved capacitor and inductor states where used. Long legacy terminals load as compact symbols joined to their original contacts by editable wires. The minimap and selection use the symbol body bounds. The app draws its own schematic symbols.
 
-| Models added | CircuitJS1 reference implementation |
+| Device models | CircuitJS1 reference implementation |
 | --- | --- |
 | DC, AC, square and adjustable rails, square, triangle, sawtooth and pulse sources, and frequency sweep | `ts/VoltageElm.ts`, `ts/RailElm.ts`, `ts/VarRailElm.ts`, `ts/SweepElm.ts` |
 | Potentiometer, photoresistor and NTC thermistor | `ts/PotElm.ts`, `ts/LDRElm.ts`, `ts/ThermistorNTCElm.ts` |
@@ -1047,15 +1063,15 @@ took 1.58 ms, compared with 0.41 ms for dense Newton.
 | Ammeter and differential voltmeter | `ts/AmmeterElm.ts`, `ts/ProbeElm.ts` |
 | Linear voltage-controlled voltage and current sources, and finite-gain op-amp with output limits | `ts/VCVSElm.ts`, `ts/VCCSElm.ts`, `ts/OpAmpElm.ts` |
 
-The new models have electrical checks for source levels and phase, sweep turnaround, device laws, switch thresholds, meter loading, controlled-source gain and polarity, and amplifier clipping. The controlled sources use configurable linear gains. The meters report instantaneous readings. The basic transistor parts use DC device equations and expose collector or drain current in the Inspector and scope. The configurable BJT and MOSFET models add optional terminal charge and associated displacement currents. [Configurable devices](op-amp-models.md#diodes-bjts-and-mosfets)
+The model tests include electrical checks for source levels and phase, sweep turnaround, device laws, switch thresholds, meter loading, controlled-source gain and polarity, and amplifier clipping. The controlled sources use configurable linear gains. The meters report instantaneous readings. The basic transistor parts use DC device equations and expose collector or drain current in the Inspector and scope. The configurable BJT and MOSFET models add optional terminal charge and associated displacement currents. [Configurable devices](op-amp-models.md#diodes-bjts-and-mosfets)
 
-`tests/fixtures/circuitjs/analog-observations.tsv` contains 4,104 reference voltages and currents from the original TypeScript solver at the pinned revision above. The reference run used the upstream `cxx/tools/simtrace.ts` harness, reading each original circuit from `ts/public/circuits` and recording each measured element's post voltages and branch current at steps 1, 10, 50, 200, 500, 1,000, 2,000, and 4,000. Five additional runs apply switch events with the harness's `TOGGLE` option (zero-based element and step): `resistors` uses `4:50,5:500,4:2000`, `cap` uses `1:200,1:1000`, `3way` uses `4:50,7:500,4:2000`, `transswitch` uses `4:200,4:1000`, and `mosswitch` uses `0:200,0:1000`. Values use the Rust terminal order and current orientation. Wire currents and meter readings that the reference harness does not report as branch current are excluded. The regression checks use 1 mV and 0.1 mA absolute tolerances at the recorded checkpoints. The bipolar switch allows 2 mV because CircuitJS1’s first Newton solve leaves its open base slightly above the settled bias. They exercise the analog solver and circuit files independently of Craft Anything's startup check.
+`tests/fixtures/circuitjs/analog-observations.tsv` contains 4,104 reference voltages and currents from the original TypeScript solver at the pinned revision above. The reference run used the upstream `cxx/tools/simtrace.ts` harness, reading each original circuit from `ts/public/circuits` and recording each measured element's post voltages and branch current at steps 1, 10, 50, 200, 500, 1,000, 2,000, and 4,000. Five additional runs apply switch events with the harness's `TOGGLE` option (zero-based element and step): `resistors` uses `4:50,5:500,4:2000`, `cap` uses `1:200,1:1000`, `3way` uses `4:50,7:500,4:2000`, `transswitch` uses `4:200,4:1000`, and `mosswitch` uses `0:200,0:1000`. Values use the Rust terminal order and current orientation. Wire currents and meter readings that the reference harness does not report as branch current are excluded. The regression checks use 1 mV and 0.1 mA absolute tolerances at the recorded checkpoints. The bipolar switch allows 2 mV because CircuitJS1’s first Newton solve leaves its open base slightly above the settled bias. [Waveform regression](../crates/logicraft-analog/src/analog/analog_example_tests.rs) · [Reference observations](../tests/fixtures/circuitjs/analog-observations.tsv)
 
 CircuitJS1's example data is credited to Paul Falstad, Iain Sharp, and CircuitJS1 contributors. The original example names are the fixture file stems. Source and license are included by reference in the examples folder.
 
 ## Expanded analog library
 
-This expansion added 43 analog part types. The added models use the Rust solver, editable properties, saved pin layouts, terminal voltages, and wire current display. Packaged devices such as the Darlington pairs and 741 expand into internal electrical networks, so their intermediate nodes stay out of the editor.
+The library includes the following CircuitJS1-derived model families. These parts have editable properties and saved pin layouts, with terminal voltages and branch currents available where defined by the model. Packaged devices such as the Darlington pairs and 741 expand into internal electrical networks, so their intermediate nodes stay out of the editor.
 
 | Additions | CircuitJS1 model in `ts/` |
 | --- | --- |
@@ -1067,9 +1083,12 @@ This expansion added 43 analog part types. The added models use the Rust solver,
 | DPDT, crossover, make-before-break and voltage-controlled SPDT switches, SPDT relay, both Schmitt triggers, analog delay buffer, and tri-state buffer | `DPDTSwitchElm`, `CrossSwitchElm`, `MBBSwitchElm`, `AnalogSwitch2Elm`, `RelayElm`, `SchmittElm`, `InvertingSchmittElm`, `DelayBufferElm`, `TriStateElm` |
 | Analog output indicator and live ohmmeter | `OutputElm`, `OhmMeterElm` |
 
-The battery uses the lithium-ion charge curve; its capacity and equivalent-circuit values are editable. The controlled sources have one linear sense pair. The relay has one pole and the tri-state buffer has one lane. The clocked models use the configured analog time step. Noise is reproducible per source and simulation time. The analog delay buffer rejects input changes shorter than its configured delay. The transmission line uses a bounded travelling-wave buffer and expects grounded return terminals.
+The battery uses the lithium-ion charge curve; its capacity and equivalent-circuit values are editable. The controlled sources have one linear sense pair. A new relay has one pole and supports up to four. The tri-state buffer has one lane. The clocked models use the configured analog time step. Noise is reproducible per source and simulation time. The analog delay buffer rejects input changes shorter than its configured delay. The transmission line uses a bounded travelling-wave buffer and expects grounded return terminals.
 
-Remaining CircuitJS1 coverage includes custom transformers, linked relay coils and contacts, motor and motor-protection models, DIACs, TRIACs, SCRs and unijunction transistors, the LM324 op-amp models, analog multiplexers, programmable sources, wattmeters and specialized instruments, audio and data file components, native external-voltage control, analog subcircuits and regulator packages, and the 555, phase comparator, ADC, DAC, VCO and monostable. The current settings format is Logicraft's own.
+For the full part list and Inspector parameters, see the [analog part
+definitions](../crates/logicraft-circuit/src/analog/parts.rs). See the
+[CircuitJS1 import reference](file-format.md#circuitjs1-text-export) for
+external file coverage and approximations.
 
 ## Logic gates
 
@@ -1084,7 +1103,7 @@ The **Logic** group adds a logic input, an inverter, and AND, NAND, OR, NOR and 
 
 ### Flip-flops and the 555 timer
 
-The group also has a D flip-flop, a JK flip-flop, a counter and a 555 timer.
+The **Logic** group also includes flip-flops, counters, converters and a 555 timer.
 
 - The D flip-flop stores D on the rising clock edge. **Reset pin** and **Set pin** add asynchronous inputs, and **Active-low set and reset** inverts them. Asserting both raises both outputs. With **Toggle when D is high** it changes state on each clock edge while D is high, which makes it a T flip-flop.
 - The JK flip-flop holds, sets, clears or toggles on the rising clock edge, or on the falling edge with **Falling-edge clock**. **Reset pin** adds an asynchronous reset.

@@ -6,6 +6,11 @@ The CPU replay, gate workloads and analog fixtures each have their own
 measurement conditions. Waveform accuracy is measured separately against
 analytical responses. [CircuitJS1 waveform fidelity](circuitjs-fidelity.md)
 
+For current benchmark entry points, see [Development](development.md#tests-and-benchmarks).
+The figures here are measurements at the stated checkpoints. The
+[release comparison record](../benches/release-performance.md) tracks the
+application workloads and their revisions.
+
 ## Head-to-head development measurements
 
 ### Digital vs. Logicraft
@@ -41,6 +46,9 @@ The ranges overlap for the single-input case. The all-input cases retain
 their ordering across the observed samples, with Logicraft ahead on the
 chains and Digital ahead on the independent inverters.
 [Digital runner](../benches/DigitalGateBench.java) · [Kernel selection](user-guide.md#configure-simulation)
+
+Run the commands below from the repository root. To replay the benchmark
+at the same Logicraft revision, use `526fda6dc9d0`.
 
 ```sh
 digital_root=/path/to/Digital-v0.31
@@ -81,7 +89,7 @@ cargo bench --locked --bench execution -- --circuitjs-throughput
 
 ## Changes since public Alpha 2
 
-The release baseline is `v0.1.0-alpha.2` (`482bca089a7e`). These are selected
+The baseline for these historical comparisons is `v0.1.0-alpha.2` (`482bca089a7e`). These are selected
 medians from separate probes and the full release suite. The revisions and
 ranges are recorded with each checkpoint. [Release measurements and commands](../benches/release-performance.md#reproduce-the-release-comparisons)
 
@@ -119,7 +127,7 @@ cargo bench --locked --bench execution -- --analog-one-pole
 
 ## Alpha 1 reference measurements
 
-The following internal baseline used the public `v0.1.0-alpha.1` source on
+The following baseline used the first public alpha source on
 an Apple M1 Pro, macOS 27.2.1, and Rust 1.99.0. Each Logicraft timing is the
 median of nine optimized runs. The headless benchmarks time steady simulation
 separately from setup and omit UI drawing and wall-clock pacing.

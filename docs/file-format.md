@@ -37,6 +37,10 @@ Logicraft saves digital and analog circuits as `.logicraft` JSON. Use **File →
 
 ### Document
 
+The top-level object requires `format`, `version`, and `domain`. The reader
+defaults omitted `symbol`, `components`, `wires`, and `definitions`. Definitions
+inherit the document version and default to the digital domain when omitted.
+
 | Member | Meaning |
 | --- | --- |
 | `format` | Always `"logicraft"`. |
@@ -54,7 +58,7 @@ A component stores `kind`, `at`, and the properties that differ from the default
 
 - `kind` is the lower-camel-case name of the component, such as `jkFlipFlop`, `sevenSegment` or `analog.resistor`.
 - Coordinates are integers within ±10,000,000. The editor snaps to a 20-unit grid. The format also accepts off-grid positions.
-- A subcircuit has exactly one of `builtin` (a 74xx chip number), `definition` (a name in `definitions`) or `file` (a `.logicraft` path relative to the referring file).
+- A subcircuit has exactly one of `builtin` (a 74xx chip number), `definition` (a name in `definitions`) or `file` (a path to a native circuit, resolved against the referring file if relative).
 - A multi-throw analog switch stores its contact count as `throws` when it is not 2.
 - An analog logic gate stores its input count as `inputs` when it is not 2.
 - An analog counter stores its output count as `bits` when it is not 4, `directionPin` and `inhibitPin` when it shows those pins, and `decoded` when it raises one output per count.
@@ -96,13 +100,15 @@ A component stores `kind`, `at`, and the properties that differ from the default
 | Input | Result |
 | --- | --- |
 | Unknown member or component kind | Error naming the member and component. |
-| Wrong value type, unknown enumeration value | Error. |
+| Wrong value type or unknown value for a strict enumeration | Error. For symbol layouts, known spellings are case-insensitive and other names are preserved as unsupported layouts. |
 | Out-of-range value for a clamped property, such as bus width or `stepNs` | Clamped into the property range. Invalid coordinates and model parameters are rejected. |
 | Subcircuit that is missing, cyclic or invalid | The component stays, marked unsupported, and keeps its reference when saved. |
 | File over 64 MiB, or not UTF-8 | Error. |
 | Nesting deeper than 32 subcircuits | Error on the component. |
 
-Saving writes a temporary file in the target folder, syncs it, and renames it over the target.
+Saving writes a temporary file in the target folder, syncs it, and renames it over the target. File-based loading resolves external modules relative to the circuit file. In-memory `decode` has no referring directory.
+
+[Native reader](../crates/logicraft-formats/src/format/read.rs) · [Writer](../crates/logicraft-formats/src/format/write.rs) · [Path rules](../crates/logicraft-formats/src/format/paths.rs)
 
 ### Compatibility
 
@@ -117,7 +123,12 @@ Spellings written by earlier builds of version 1 are still read: `"element": "Dr
 
 ## Importers
 
-Logicraft identifies a JSON object as native and uses the XML roots `circuit`, `fsm` and `project` for Digital circuits, Digital state machines and Logisim-evolution. A leading `$ ` options line identifies CircuitJS1 text. The `.logicraft`, `.dig`, `.fsm`, and `.circ` extensions provide a fallback when the content does not identify the format.
+Detection uses a leading `{` for native JSON and a leading `$ ` options line
+for CircuitJS1 text. XML roots `circuit`, `fsm`, and `project` select Digital
+circuits, Digital state machines, and Logisim-evolution respectively. The
+`cir` root selects CircuitJS1 so the importer can report that it requires
+text. For other non-XML input, detection falls back to the `.logicraft`,
+`.dig`, `.fsm`, and `.circ` extensions. [Format detection](../crates/logicraft-formats/src/import/mod.rs)
 
 ### Digital (`.dig`, `.fsm`)
 
@@ -134,11 +145,19 @@ Logicraft identifies a JSON object as native and uses the XML roots `circuit`, `
 - Coordinates scale from the 10-unit grid by 2. Pin locations follow Logisim-evolution's sources. A component whose native pins differ is aligned on one pin; each other connected pin is joined by a wire, or by a pair of tunnels named `import N` where a wire would touch another net.
 - Unconnected gate inputs are removed, as Logisim ignores them. Unconnected preset and reset inputs are tied low.
 - Reported: every other component (splitters, plexers, arithmetic, registers, memories), level-triggered flip-flops, exclusive-or gates with more than two inputs in "exactly one" mode, and clocks inside subcircuits.
-- Files saved by original Logisim (2.7.x and earlier) are rejected.
+- A nonempty `source` version below 2.8 is rejected with a prompt to resave the project in Logisim-evolution. [Importer](../crates/logicraft-formats/src/import/logisim.rs)
 
 ### CircuitJS1 (text export)
 
-- Covered: wires, grounds, resistors, capacitors, inductors, voltage sources and rails (DC, AC, square, triangle and sawtooth; pulse for two-terminal sources), noise rails, adjustable rails, sweeps, current sources, switches, switches with 2 to 10 throws or a centre-off position, voltage-controlled SPST and SPDT switches, diodes, Zener diodes, tunnel diodes, varactors, LEDs with the current or legacy model, bipolar transistors, MOSFETs, JFETs, memristors, spark gaps, lamps, transformers, transmission lines, single-pole relays, current conveyors with a gain of 1 or −1, transconductance amplifiers, Schmitt triggers, antennas, ammeters, audio outputs, op-amps, potentiometers, outputs, probes, text, logic inputs with two or three levels, logic outputs, inverters, AND, NAND, OR, NOR and XOR gates with 2 to 8 inputs and optional Schmitt inputs, D and JK flip-flops, counters with 2 to 8 bits, and 555 timers.
+| Family | Imported elements |
+| --- | --- |
+| Wiring and passives | Wires, grounds, resistors, capacitors, inductors, potentiometers, memristors, spark gaps, lamps, transformers, and transmission lines. |
+| Sources | DC, AC, square, triangle and sawtooth sources and rails. Pulse for two-terminal sources. Noise rails, adjustable rails, sweeps, current sources, and antennas. |
+| Switches and relays | On/off switches, switches with 2 to 10 throws or a centre-off position, voltage-controlled SPST and SPDT, and single-pole relays. |
+| Semiconductors and amplifiers | Diodes, Zener and tunnel diodes, varactors, LEDs with current or legacy models, BJTs, MOSFETs, JFETs, unijunction transistors, op-amps, transconductance amplifiers, current conveyors with gain 1 or −1, and Schmitt triggers. |
+| Logic and timing | Logic inputs with two or three levels, logic outputs, inverters, AND, NAND, OR, NOR and XOR with 2 to 8 inputs and optional Schmitt inputs, D and JK flip-flops, binary counters with 2 to 10 bits, ring counters with 2 to 10 outputs, ADCs and DACs with 2 to 8 bits, voltage-controlled oscillators, and 555 timers. |
+| Instrumentation and labels | Ammeters, audio outputs, output indicators, probes, and text. |
+
 - A triangle or sawtooth rail becomes a two-terminal source with a ground at the rail's far end. A lamp starts cold and a memristor starts with no doped width.
 - Logic elements import as [analog logic parts](analog.md#logic-gates) with the Ideal family. A gate keeps its high voltage and starting output level. A logic output becomes a voltage probe.
 - Coordinates scale from the 16-unit grid by 1.25. Long component spans are shortened to native symbols and the remainder becomes wire.
@@ -155,7 +174,7 @@ Logicraft identifies a JSON object as native and uses the XML roots `circuit`, `
 
 #### CircuitJS1 elements that are not imported
 
-Each of these is left out of the circuit and listed in the import report. The counts are from the 337 text circuits installed with CircuitJS1.
+These cases are reported as unsupported. The counts come from a historical run on 337 installed CircuitJS1 example circuits. [Importer](../crates/logicraft-formats/src/import/circuitjs.rs)
 
 | Element | Type | Files | What it would need |
 | --- | --- | ---: | --- |

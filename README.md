@@ -81,17 +81,9 @@ Development and release checks focus on macOS on Apple silicon. The app uses wgp
 
 ## Documentation
 
-| Start here | What it covers |
-| --- | --- |
-| [User guide](docs/user-guide.md) | Editing, running the example circuits, and importing existing designs. |
-| [Oscilloscope guide](docs/oscilloscope.md) | Trigger modes, measurements, protocol decoding, and acquisition limits. |
-| [Digital component reference](MECHANICS.md) | Gates, buses, chip packages, peripherals, and the 6502 memory map. |
-| [CircuitJS1 waveform fidelity](docs/circuitjs-fidelity.md) | Same-timestep comparisons against analytical RC and RL responses. |
-| [Solver benchmarks](docs/performance.md) | Measured speed, numerical error, setup cost, and reproduction commands. |
-| [Analog simulation](docs/analog.md) and [device models](docs/op-amp-models.md) | Supported components, model settings, solver behavior, and verification. |
-| [File format and import coverage](docs/file-format.md) | Native JSON format, external file coverage, and known import gaps. |
-| [Development](docs/development.md) | Build and test commands, screenshot capture, and source layout. |
-| [Workspace architecture](docs/workspace-architecture.md) | Crate boundaries, migration order, and compatibility checks. |
+Start with the [user guide](docs/user-guide.md) and [oscilloscope
+guide](docs/oscilloscope.md). The [documentation index](docs/README.md) links
+to the file format, solver references, benchmarks, and development guides.
 
 ## License and attribution
 

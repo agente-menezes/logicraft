@@ -1,7 +1,7 @@
 # Paused editor profile
 
 This historical profile compares two optimized native macOS builds on Apple
-silicon with simulation paused. A temporary driver panned the canvas or requested frames at the same
+silicon with simulation paused, around the editor changes in `53ed3f9`. A temporary driver panned the canvas or requested frames at the same
 cadence in both builds. The large fixture had 4,096 gates, 4,096 wires, and one
 rectangle. The tab case kept 40 views of that same design open. The library
 case displayed the 74xx list, and the scope case displayed a paused digital
@@ -25,7 +25,7 @@ collected for the large canvas, library, and paused scope.
 
 The large-canvas runs sustained about 120 frame callbacks per second in
 both builds. The original stacks showed repeated whole-circuit comparisons
-just to display the unsaved indicator. The editor now compares on demand
+just to display the unsaved indicator. The measured build compares on demand
 after an edit or undo and caches that result until the next change. Large
 scenes also use indexed bounds for hit testing and drawing, and keep one
 mesh for the stationary portion of the navigation map. The library caches
@@ -37,3 +37,10 @@ time to apply the local changes and submit the worker commands fell from
 next paint. Scope and library repaint CPU remained close to their original
 measurements. The post-change large-canvas stacks spent much of their wall
 time waiting for the Metal drawable.
+
+For the current code paths, see [document and dirty-state handling](../src/workbench/document.rs),
+[undo history](../src/workbench/history.rs), [scene indexing and minimap caching](../src/render/scene.rs),
+and [component library](../src/workbench/library.rs). The
+[application benchmarks](development.md#tests-and-benchmarks) cover headless
+workloads such as scene construction. The native-window figures above came
+from the profiling driver.

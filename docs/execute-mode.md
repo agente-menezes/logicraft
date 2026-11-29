@@ -1,6 +1,8 @@
 # Proposed subcircuit execution
 
-This design note proposes an optimization across a whole subcircuit. The [simulation kernel reference](simulation-kernels.md) documents the controls and behavior available in the app today.
+**Status.** Proposed. The current simulator expands subcircuit instances into
+its netlist. Combinational plan optimizes eligible gate regions and retains
+their internal net values for inspection. [Simulation kernel reference](simulation-kernels.md#combinational-plan)
 
 ## Subcircuit boundaries
 
@@ -16,6 +18,10 @@ The compiled circuit can account for that edge without publishing the internal
 signal or falling back to gate-by-gate simulation. UI snapshots need only the
 values the current view displays.
 
-In a keyboard → box → VT100 circuit, replay the same timed keyboard input in the reference simulator and in the proposed executor. Compare the timestamped serial transitions at the VT100
-connection and the resulting terminal output. Use that boundary check alongside
-the headless execution benchmarks.
+Use the existing keyboard → subcircuit → terminal regression as a starting
+point. It replays keyboard input and compares timestamped transitions and
+terminal bytes across the shipped kernels. A whole-subcircuit executor
+should pass that same boundary check, including fixtures with internal state,
+feedback, and device interactions. Measure startup and steady-state cost
+separately. [Runtime regression](../crates/logicraft-runtime/src/runtime/mod.rs) ·
+[Execution benchmarks](simulation-kernels.md#verification)

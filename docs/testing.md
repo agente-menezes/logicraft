@@ -1,13 +1,23 @@
 # Testing Logicraft
 
-`cargo test --workspace --locked` runs the test suite. The crate-local tests own
+`cargo test --workspace --locked` runs the test suite. An offline run can add `--offline` when the lockfile’s dependencies are cached. The crate-local tests own
 implementation contracts. The `core` integration target covers topology,
 signals, state, chip packages, catalogues, and memory and CPU behavior. The
 `formats` integration target exercises documents through the public importer,
 codec, and simulator APIs. Its `import/`, `native.rs`, and `corpus/` groups
 cover format-specific contracts, native compatibility, and fixture collections.
 Desktop canvas, inspector, and scope tests drive egui input and observed output.
-[Optional external corpora](development.md#tests-and-benchmarks)
+
+| Check | Command |
+| --- | --- |
+| Digital core integration | `cargo test --locked --test core` |
+| Native format and importer integration | `cargo test --locked --test formats` |
+| A headless crate | `cargo test --locked -p logicraft-analog` |
+| Desktop package | `cargo test --locked -p logic-workbench --lib` |
+
+[Optional external corpora](development.md#tests-and-benchmarks) ·
+[Kernel property sources](../crates/logicraft-digital/tests/kernel_properties.rs) ·
+[Analog property sources](../crates/logicraft-analog/src/analog/kernel_properties.rs)
 
 ## Cases, fixtures, and properties
 

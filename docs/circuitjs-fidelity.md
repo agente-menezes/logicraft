@@ -10,8 +10,9 @@ mode matches their analytical responses at the same sample times.
 ## The circuits
 
 Both fixtures connect an ideal 5 V source through an initially open switch
-and a 1 kΩ resistor to a grounded component. The switch closes after ten
-steps. Time in the chart starts at closure.
+and a 1 kΩ resistor to a grounded component. The replay runs ten open-switch
+steps and closes the switch before the next step. The chart sets closure to
+time zero.
 
 | Circuit | Component and initial state | Analytical voltage after closure |
 | --- | --- | --- |
@@ -59,9 +60,9 @@ component values and the stated switch event.
 Run from the Logicraft repository root with CircuitJS1 checked out at
 `602b43ac2c3b17ca7afcd6a2649ead84bec6054f`. Use the Node dependencies
 listed in the [CircuitJS1 throughput comparison](performance.md#circuitjs1-vs-logicraft).
-The runner invokes the upstream headless simulator, imports the same
-fixtures into Logicraft, and checks the measured traces against the
-closed-form voltage. The optional chart requires Matplotlib.
+The runner invokes the upstream headless simulator and imports the same
+fixtures into Logicraft. It checks the returned sample counts and timestamps
+and reports the peak errors against the closed-form voltage. The optional chart requires Matplotlib.
 
 ```sh
 python3 benches/circuitjs-fidelity.py /path/to/circuitjs1
@@ -72,4 +73,8 @@ To inspect either circuit in the app, use **File → Import…** with its text
 fixture. In the toolbar's **Solver** panel, choose **Hybrid** or
 **Trapezoidal** under **Integration method**. Pause, right-click the wire
 at the storage component's ungrounded terminal and choose **Plot voltage
-in scope**. Close the switch and press **.** to advance one 5 µs step at a time.
+in scope**. Close the switch and press **.** to advance the solver one 5 µs
+step at a time. The scope records a time-dependent circuit every four steps
+at this setting, so it can miss the overshoot or undershoot. Use the replay
+for the per-step readings in the table.
+[Replay script](../benches/circuitjs-fidelity.py) · [Scope sampling](oscilloscope.md#acquisition-limits)

@@ -4,24 +4,28 @@ Logicraft is written in Rust, with an egui interface rendered through wgpu. [Bui
 
 ## Simulation kernels
 
-The toolbar’s **Solver** panel exposes the digital execution kernels. The app and benchmarks use these names. [Simulation settings](user-guide.md#configure-simulation)
-
-- **Full scan** (`FullScan`) is the reference for checking the other two.
-- **Changed signals** (`Dirty`) is the app default. It evaluates components whose input nets changed and preserves full-scan propagation steps.
-- **Combinational plan** (`Planned`) adds Boolean gate regions that run once in topological order to dirty scheduling.
-
-See the [simulation kernel reference](simulation-kernels.md) and [the subcircuit execution design](execute-mode.md) for architecture and verification. The [paused editor profile](editor-performance.md) records CPU and memory measurements. The [Logisim-evolution 5.1.0 review](logisim-5.1-review.md) documents importer and component work prompted by that release.
+Use the [workspace architecture](workspace-architecture.md) to find the owning
+crate. Solver behavior and compatibility checks live in the [digital kernel
+reference](simulation-kernels.md) and the [analog solver reference](analog.md).
 
 ## Command line
 
-```
-cargo run --release --locked -- [FILE] [--screenshot OUT.png]
+```text
+cargo run --release --locked -- [FILE] [--screenshot OUT.png] [--screenshot-view VIEW]
 ```
 
 | Argument | Effect |
 | --- | --- |
-| `FILE` | Circuit to open at startup. |
-| `--screenshot OUT.png` | Writes a PNG of the startup view to `OUT.png` and closes the window. Requires a graphical session. |
+| `FILE` | Circuit to open at startup. Omit it to open the half-adder. |
+| `--screenshot OUT.png` | Writes a PNG of the startup view and closes the window. Requires a graphical session. |
+| `--screenshot-view VIEW` | Applies comma-separated selectors in order. Use `node=N` or `wire=N` with zero-based indices, `signals` for the Signals tab, and `measure` to open scope measurements. For analog terminal traces, select the node before `measure`. |
+
+```sh
+cargo run --release --locked -- crates/logicraft-formats/examples/analog/fullrectf.logicraft \
+  --screenshot /tmp/logicraft-rectifier.png --screenshot-view node=0,measure
+```
+
+[Argument parsing](../src/main.rs) · [Screenshot view selection](../src/workbench/screenshot.rs)
 
 ## Tests and benchmarks
 
@@ -35,6 +39,8 @@ tests, and coverage.
 ```sh
 cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
 ```
+
+CI runs tests on macOS, Linux, and Windows. The strict Clippy job runs on macOS, where the audio backend is built. [CI workflow](../.github/workflows/ci.yml)
 
 The workspace shares one lint policy. Use `name/mod.rs` for modules with
 submodules and `name.rs` for leaf modules. Import production dependencies
@@ -68,7 +74,7 @@ cargo bench --locked --bench execution -- --analog   # analog fixtures
 
 [`benches/baseline.txt`](../benches/baseline.txt) records a reference run and the conditions for comparing results across engines.
 
-From a Git checkout with a local `release` branch, compare that branch with `HEAD`. The script reads committed Git trees and uses the same host for both.
+From a Git checkout with a local `release` branch, compare that branch with `HEAD`. Both names resolve to their current commits. Use the exact revisions in the linked checkpoint record to replay a historical comparison.
 
 ```sh
 python3 benches/compare.py --offline --json > /tmp/logicraft-performance.json
@@ -90,7 +96,7 @@ even when the raw solver gets faster.
 
 ## Source layout
 
-The [workspace architecture spec](workspace-architecture.md) describes the crate boundaries and migration order.
+The [workspace package map](workspace-architecture.md#dependency-graph) lists library ownership and production dependencies.
 
 | Path | Contents |
 | --- | --- |
@@ -103,7 +109,7 @@ The [workspace architecture spec](workspace-architecture.md) describes the crate
 | `crates/logicraft-runtime/` | Clock worker, pacing, frame publication, audio, and Telnet. |
 | `crates/logicraft-analog/` | Analog solver, device equations, numerical kernels, and preview calculations. |
 | `src/scope/` | Scope UI, acquisition, triggers, and presentation of measurements and decoded events. |
-| `crates/logicraft-trace/` | Captured sample buffers, UART/I²C/SPI decoding, measurement algorithms, and VCD export. |
+| `crates/logicraft-trace/` | Packed digital history, UART/I²C/SPI decoding, measurement algorithms, and VCD export. |
 | `src/storage/` | Desktop storage for model libraries and file-backed SD images. |
 | `src/render/`, `src/widgets/` | Schematic rendering, screenshot output, and shared controls. |
 | `tests/core/`, `tests/formats/` | Cross-crate circuit and import-to-engine integration tests. |

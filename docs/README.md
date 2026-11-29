@@ -1,0 +1,32 @@
+# Logicraft documentation
+
+## Use the workbench
+
+| Guide | Covers |
+| --- | --- |
+| [User guide](user-guide.md) | Schematic editing, solver settings, built-in examples, and importing designs. |
+| [Oscilloscope](oscilloscope.md) | Channels, triggering, measurements, serial decoding, and waveform export. |
+| [Analog simulation](analog.md) | Integration methods, supported circuit shapes, component behavior, and waveform checks. |
+| [Configurable device models](op-amp-models.md) | Op-amp and semiconductor presets, model libraries, and characteristic curves. |
+| [Digital component reference](../MECHANICS.md) | Gates, chip packages, peripherals, and 6502 behavior. |
+| [File format and import coverage](file-format.md) | Native JSON, compatibility, and limitations of Digital, Logisim-evolution, and CircuitJS1 import. |
+
+## Develop and verify
+
+| Reference | Covers |
+| --- | --- |
+| [Development](development.md) | Build, screenshot, test, lint, and benchmark commands. |
+| [Workspace architecture](workspace-architecture.md) | Crate ownership, dependency boundaries, and the extraction record. |
+| [Testing](testing.md) | Fixtures, property tests, mathematical oracles, and coverage. |
+| [Digital simulation kernels](simulation-kernels.md) | Net resolution, delta timing, and execution strategies. |
+
+## Measurements and design notes
+
+- [Performance](performance.md) records dated solver and application benchmarks and their reproduction commands.
+- [CircuitJS1 waveform fidelity](circuitjs-fidelity.md) reproduces the switched RC and RL accuracy comparison.
+- [Paused editor profile](editor-performance.md) records native-window CPU and memory measurements.
+- [Logisim-evolution 5.1.0 review](logisim-5.1-review.md) records the changes prompted by that release.
+- [Proposed subcircuit execution](execute-mode.md) describes the proposed port-level execution contract.
+
+The screenshots illustrate example circuits, captures, and model plots. For
+the current commands and controls, use the guides above.
