@@ -185,6 +185,7 @@ impl Reader {
         const SUPPORTED: &[&str] = &[
             "w", "g", "r", "c", "l", "v", "R", "172", "170", "s", "S", "d", "z", "162", "t", "f",
             "i", "a", "174", "O", "p", "x", "L", "M", "I", "150", "151", "152", "153", "154",
+            "n", "m", "187", "181", "175", "j", "159",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -242,9 +243,11 @@ impl Reader {
                 node.analog.set_series_resistance(0.0);
                 node.analog.set_extra(Part::Inductor, 0, p.or(1, 0.0));
             }
-            "v" | "R" => {
-                let rail = kind == "R";
-                let part = match (p.or(0, 0.0) as i64, rail) {
+            "v" | "R" | "n" => {
+                let rail = kind != "v";
+                // The legacy noise element is a rail with a fixed waveform.
+                let waveform = if kind == "n" { 6 } else { p.or(0, 0.0) as i64 };
+                let part = match (waveform, rail) {
                     (0, false) => Part::DcVoltage,
                     (1, false) => Part::AcVoltage,
                     (2, false) => Part::SquareVoltage,
@@ -254,6 +257,9 @@ impl Reader {
                     (0, true) => Part::DcRail,
                     (1, true) => Part::AcRail,
                     (2, true) => Part::SquareRail,
+                    (3, true) if a != b => Part::TriangleVoltage,
+                    (4, true) if a != b => Part::SawVoltage,
+                    (6, true) => Part::Noise,
                     (waveform, _) => {
                         self.report.unsupported(&format!(
                             "CircuitJS1 {} with waveform {waveform}",
@@ -262,8 +268,13 @@ impl Reader {
                         return Ok(());
                     }
                 };
-                // A two-terminal source lists its negative terminal first.
-                let node = if rail {
+                // Triangle and sawtooth rails become a source between the
+                // rail's terminal and a ground at its far end. A two-terminal
+                // source lists its negative terminal first.
+                let node = if rail && part.terminals() == 2 {
+                    self.part(Part::Ground, &[b]);
+                    self.part(part, &[a, b])
+                } else if rail {
                     self.part(part, &[a])
                 } else {
                     self.part(part, &[b, a])
@@ -451,6 +462,85 @@ impl Reader {
             }
             "p" => {
                 self.part(Part::DifferentialProbe, &[a, b]);
+            }
+            "m" => {
+                if p.or(2, 0.0) != 0.0 {
+                    self.report
+                        .note("A memristor's starting doped width was reset to zero.");
+                }
+                let node = self.part(Part::Memristor, &[a, b]);
+                node.analog.set_value(Part::Memristor, p.or(0, 100.0));
+                for (index, value) in [
+                    p.or(1, 16000.0),
+                    p.or(3, 1e-8) * 1e9,
+                    p.or(4, 1e-10) * 1e12,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    node.analog.set_extra(Part::Memristor, index, value);
+                }
+            }
+            "187" => {
+                let node = self.part(Part::SparkGap, &[a, b]);
+                node.analog.set_value(Part::SparkGap, p.or(2, 1000.0));
+                for (index, value) in [p.or(0, 1000.0), p.or(1, 1e9), p.or(3, 0.001)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    node.analog.set_extra(Part::SparkGap, index, value);
+                }
+            }
+            "181" => {
+                // The filament temperature comes first and restarts cold.
+                let node = self.part(Part::Lamp, &[a, b]);
+                node.analog.set_value(Part::Lamp, p.or(1, 100.0));
+                for (index, value) in [p.or(2, 120.0), p.or(3, 0.4), p.or(4, 0.4)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    node.analog.set_extra(Part::Lamp, index, value);
+                }
+            }
+            "175" => {
+                self.part(Part::TunnelDiode, &[a, b]);
+            }
+            "j" => {
+                // The source sits on the left of gate → channel travel for a
+                // rightward or downward element. Flag 8 swaps the two.
+                let part = if flags & 1 != 0 {
+                    Part::Pjfet
+                } else {
+                    Part::Njfet
+                };
+                let direction = if dy == 0 { dx.signum() } else { dy.signum() };
+                let swap = if flags & 8 != 0 { -1 } else { 1 };
+                let offset = side * direction * swap;
+                let pins = [a, beside(a, b, b, offset), beside(a, b, b, -offset)];
+                let node = self.part(part, &pins);
+                node.analog.set_value(part, p.or(1, 0.00125));
+                node.analog.set_extra(part, 0, p.or(0, -4.0));
+            }
+            "159" => {
+                // The control terminal sits beside the midpoint. An odd
+                // number of the flip flags 4, 8 and 16 moves it across.
+                let flipped = (flags & 28).count_ones() % 2 == 1;
+                let offset = if flipped { side } else { -side };
+                let middle = Point((a.0 + b.0) / 2, (a.1 + b.1) / 2);
+                let pins = [a, b, beside(a, b, middle, offset)];
+                let node = self.part(Part::AnalogSwitch, &pins);
+                node.analog.set_value(Part::AnalogSwitch, p.or(0, 20.0));
+                for (index, value) in [
+                    p.or(1, 1e10),
+                    p.or(2, 2.5),
+                    f64::from(flags & 1 != 0),
+                    f64::from(flags & 2 != 0),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    node.analog.set_extra(Part::AnalogSwitch, index, value);
+                }
             }
             "L" => {
                 // Flag 1 adds a third level halfway between low and high.
@@ -674,6 +764,120 @@ mod tests {
         let sample = solver.sample();
         assert_eq!(sample.voltage(Point(260, 340)), Some(0.0));
         assert_eq!(sample.voltage(Point(340, 340)), Some(5.0));
+    }
+
+    #[test]
+    fn additional_elements_keep_their_terminals_and_parameters() {
+        let import = |body: &str| {
+            let (circuit, report) = parse(&format!("$ 1 5.0E-6 10 50 5.0\n{body}")).unwrap();
+            assert!(report.is_empty(), "{body}: {:?}", report.lines());
+            circuit
+        };
+        let terminals = |node: &Node| -> Vec<Point> {
+            node.pins()
+                .iter()
+                .map(|pin| node.transform(pin.offset))
+                .collect()
+        };
+        let extras = |node: &Node, count: usize| -> Vec<f64> {
+            (0..count).map(|index| node.analog.extra(index)).collect()
+        };
+        // Gate, drain, source. The source is on the left of a rightward or
+        // downward element, and the swap flag or a reversed direction moves it.
+        for (line, part, drain) in [
+            ("j 0 0 48 0 0 -4 0.00125", Part::Njfet, Point(60, -20)),
+            ("j 0 0 48 0 8 -4 0.00125", Part::Njfet, Point(60, 20)),
+            ("j 0 0 -48 0 0 -4 0.00125", Part::Njfet, Point(-60, -20)),
+            ("j 0 0 0 48 0 -4 0.00125", Part::Njfet, Point(20, 60)),
+            ("j 0 0 48 0 1 -3 0.002", Part::Pjfet, Point(60, -20)),
+        ] {
+            let circuit = import(line);
+            let node = &circuit.nodes[0];
+            assert_eq!(node.kind, Kind::Analog(part), "{line}");
+            assert_eq!(terminals(node)[1], drain, "{line}");
+        }
+        let jfet = &import("j 0 0 48 0 1 -3 0.002").nodes[0];
+        assert_eq!((jfet.analog.value(), jfet.analog.extra(0)), (0.002, -3.0));
+
+        let switch = &import("159 0 0 64 0 3 30 1e9 1.5").nodes[0];
+        assert_eq!(
+            terminals(switch),
+            [Point(0, 0), Point(80, 0), Point(40, 20)]
+        );
+        assert_eq!(switch.analog.value(), 30.0);
+        assert_eq!(extras(switch, 4), [1e9, 1.5, 1.0, 1.0]);
+        let flipped = &import("159 0 0 64 0 4").nodes[0];
+        assert_eq!(terminals(flipped)[2], Point(40, -20));
+        assert_eq!(extras(flipped, 4), [1e10, 2.5, 0.0, 0.0]);
+
+        let memristor = &import("m 0 0 64 0 0 200 8000 0 2.0E-8 5.0E-11").nodes[0];
+        assert_eq!(memristor.kind, Kind::Analog(Part::Memristor));
+        assert_eq!(memristor.analog.value(), 200.0);
+        let [off, thickness, mobility] = extras(memristor, 3)[..] else {
+            unreachable!()
+        };
+        assert_eq!(off, 8000.0);
+        assert!((thickness - 20.0).abs() < 1e-9 && (mobility - 50.0).abs() < 1e-9);
+
+        let gap = &import("187 0 0 64 0 0 500 1.0E8 2000 0.002").nodes[0];
+        assert_eq!(gap.analog.value(), 2000.0);
+        assert_eq!(extras(gap, 3), [500.0, 1e8, 0.002]);
+
+        let lamp = &import("181 0 0 64 0 0 293 60 12 0.2 0.3").nodes[0];
+        assert_eq!(lamp.analog.value(), 60.0);
+        assert_eq!(extras(lamp, 3), [12.0, 0.2, 0.3]);
+
+        assert_eq!(
+            import("175 0 0 64 0 0").nodes[0].kind,
+            Kind::Analog(Part::TunnelDiode)
+        );
+
+        for line in ["n 0 0 0 -32 0 1 40 2 0.5 0 0.5", "R 0 0 0 -32 0 6 40 2 0.5 0 0.5"] {
+            let noise = &import(line).nodes[0];
+            assert_eq!(noise.kind, Kind::Analog(Part::Noise), "{line}");
+            assert_eq!((noise.analog.value(), noise.analog.extra(0)), (2.0, 0.5));
+        }
+    }
+
+    #[test]
+    fn triangle_and_sawtooth_rails_become_grounded_sources() {
+        use crate::analog::Solver;
+        // A 1 kHz, 2 V triangle on a 3 V offset and a sawtooth, each read by a probe.
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\nR 0 0 0 -64 0 3 1000 2 3 0 0.5\nO 0 0 48 0 0\n\
+             R 160 0 160 -64 0 4 1000 2 3 0 0.5\nO 160 0 208 0 0",
+        )
+        .unwrap();
+        assert!(report.is_empty(), "{:?}", report.lines());
+        let kinds: Vec<Kind> = circuit.nodes.iter().map(|node| node.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                Kind::Analog(Part::Ground),
+                Kind::Analog(Part::TriangleVoltage),
+                Kind::Analog(Part::Probe),
+                Kind::Analog(Part::Ground),
+                Kind::Analog(Part::SawVoltage),
+                Kind::Analog(Part::Probe),
+            ]
+        );
+        let mut solver = Solver::new(&circuit, circuit.analog.unwrap());
+        let (mut triangle, mut saw) = ((f64::MAX, f64::MIN), (f64::MAX, f64::MIN));
+        let mut first = None;
+        for _ in 0..200 {
+            assert!(solver.advance());
+            let sample = solver.sample();
+            let value = sample.voltage(Point(0, 0)).unwrap();
+            first.get_or_insert(value);
+            triangle = (triangle.0.min(value), triangle.1.max(value));
+            let value = sample.voltage(Point(200, 0)).unwrap();
+            saw = (saw.0.min(value), saw.1.max(value));
+        }
+        // CircuitJS1's triangle starts at its minimum and its sawtooth ramps up.
+        assert!((first.unwrap() - 1.0).abs() < 0.05, "{first:?}");
+        for (low, high) in [triangle, saw] {
+            assert!((low - 1.0).abs() < 0.05 && (high - 5.0).abs() < 0.05, "{low} {high}");
+        }
     }
 
     #[test]

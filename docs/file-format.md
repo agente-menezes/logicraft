@@ -130,7 +130,8 @@ Logicraft identifies a JSON object as native and uses the XML roots `circuit`, `
 
 ### CircuitJS1 (text export)
 
-- Covered: wires, grounds, resistors, capacitors, inductors, voltage sources and rails (DC, AC, square; triangle, sawtooth and pulse for two-terminal sources), adjustable rails, sweeps, current sources, switches, switches with 2 to 10 throws, diodes, Zener diodes, LEDs, bipolar transistors, MOSFETs, op-amps, potentiometers, outputs, probes, text, two-level logic inputs, logic outputs, inverters, and two-input AND, NAND, OR, NOR and XOR gates.
+- Covered: wires, grounds, resistors, capacitors, inductors, voltage sources and rails (DC, AC, square, triangle and sawtooth; pulse for two-terminal sources), noise rails, adjustable rails, sweeps, current sources, switches, switches with 2 to 10 throws, voltage-controlled switches, diodes, Zener diodes, tunnel diodes, LEDs, bipolar transistors, MOSFETs, JFETs, memristors, spark gaps, lamps, op-amps, potentiometers, outputs, probes, text, two-level logic inputs, logic outputs, inverters, and two-input AND, NAND, OR, NOR and XOR gates.
+- A triangle or sawtooth rail becomes a two-terminal source with a ground at the rail's far end. A lamp starts cold and a memristor starts with no doped width.
 - Logic elements import as [analog logic parts](analog.md#logic-gates) with the Ideal family. A gate keeps its high voltage and starting output level. A logic output becomes a voltage probe.
 - Coordinates scale from the 16-unit grid by 1.25. Long component spans are shortened to native symbols and the remainder becomes wire.
 - The [bundled analog examples](../examples/analog/README.md) document their CircuitJS1 sources.
