@@ -12,6 +12,8 @@ const MAX_ELEMENTS: usize = 100_000;
 /// Thermal voltage and emission coefficient of CircuitJS1's default diode.
 const THERMAL_VOLTAGE: f64 = 0.025865;
 const DEFAULT_FORWARD_DROP: f64 = 0.805904783;
+/// Forward drop at 1 A of the LED model in older CircuitJS1 files.
+const LEGACY_LED_DROP: f64 = 2.1024259;
 
 pub fn parse(text: &str) -> Result<(Circuit, Report), String> {
     let text = text.trim_start_matches('\u{feff}');
@@ -51,10 +53,20 @@ pub fn parse(text: &str) -> Result<(Circuit, Report), String> {
             }
             continue;
         }
-        // Scopes, hints and slider definitions carry no circuit content.
-        if matches!(kind, "o" | "h" | "38" | "&" | "%" | "?" | "B" | "!") {
+        // Scopes, hints, slider definitions, boxes and lines carry no
+        // circuit content.
+        if matches!(
+            kind,
+            "o" | "h" | "38" | "&" | "%" | "?" | "B" | "b" | "!" | "403" | "423"
+        ) {
             continue;
         }
+        // Rails and voltage sources are also written with numeric types.
+        let kind = match kind {
+            "82" => "R",
+            "118" => "v",
+            other => other,
+        };
         if reader.circuit.nodes.len() + reader.circuit.wires.len() >= MAX_ELEMENTS {
             return Err("The circuit has too many elements.".into());
         }
@@ -164,6 +176,17 @@ fn element_name(kind: &str) -> String {
 }
 
 impl Reader {
+    /// The label a switch stores after its position and momentary tokens
+    /// when flag 4 is set.
+    fn switch_label(flags: i64, rest: &[&str]) -> String {
+        if flags & 4 == 0 {
+            return String::new();
+        }
+        rest.get(2)
+            .map(|label| label.replace("\\s", " "))
+            .unwrap_or_default()
+    }
+
     /// CircuitJS1 gates switch between ground and the high voltage with no
     /// output resistance or delay beyond one time step.
     fn ideal_gate(node: &mut Node, part: Part, high: f64, start_high: bool) {
@@ -189,7 +212,7 @@ impl Reader {
             "w", "g", "r", "c", "l", "v", "R", "172", "170", "s", "S", "d", "z", "162", "t", "f",
             "i", "a", "174", "O", "p", "x", "L", "M", "I", "150", "151", "152", "153", "154",
             "n", "m", "187", "181", "175", "j", "159", "155", "156", "165", "T", "171", "178",
-            "179", "402", "211",
+            "179", "402", "211", "160", "182", "183", "176", "A", "370",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -239,6 +262,10 @@ impl Reader {
                 let node = self.part(Part::Capacitor, &[a, b]);
                 node.analog.set_value(Part::Capacitor, p.or(0, 1e-5) * 1e6);
                 node.analog.set_extra(Part::Capacitor, 0, p.or(1, 0.0));
+                // Flag 4 adds a series resistance after the initial voltage.
+                if flags & 4 != 0 {
+                    node.analog.set_series_resistance(p.or(3, 0.0));
+                }
             }
             "l" => {
                 let node = self.part(Part::Inductor, &[a, b]);
@@ -246,6 +273,10 @@ impl Reader {
                 // CircuitJS1 inductors are ideal.
                 node.analog.set_series_resistance(0.0);
                 node.analog.set_extra(Part::Inductor, 0, p.or(1, 0.0));
+                if p.or(3, 0.0) != 0.0 {
+                    self.report
+                        .note("An inductor's saturation current was omitted.");
+                }
             }
             "v" | "R" | "n" => {
                 let rail = kind != "v";
@@ -290,9 +321,17 @@ impl Reader {
                     node.analog.set_value(part, amplitude);
                     node.analog.set_frequency(p.or(1, 40.0));
                     node.analog.set_extra(part, 0, bias);
-                    node.analog
-                        .set_extra(part, 1, p.or(4, 0.0).to_degrees() % 360.0);
-                    if matches!(part, Part::SquareVoltage | Part::SquareRail) {
+                    // Flag 2 is the legacy cosine phase.
+                    let phase = if flags & 2 != 0 {
+                        90.0
+                    } else {
+                        p.or(4, 0.0).to_degrees() % 360.0
+                    };
+                    node.analog.set_extra(part, 1, phase);
+                    // A pulse keeps its legacy duty unless flag 4 stores one.
+                    if matches!(part, Part::SquareVoltage | Part::SquareRail)
+                        || part == Part::PulseVoltage && flags & 4 != 0
+                    {
                         node.analog.set_extra(part, 2, p.or(5, 0.5) * 100.0);
                     }
                 }
@@ -333,14 +372,20 @@ impl Reader {
                     Some(token) => token.parse::<i64>().is_ok_and(|position| position != 0),
                     None => false,
                 };
-                if rest.get(1) == Some(&"true") {
-                    self.part(Part::PushSwitch, &[a, b]);
+                let label = Self::switch_label(flags, rest);
+                let node = if rest.get(1) == Some(&"true") {
+                    self.part(Part::PushSwitch, &[a, b])
                 } else {
-                    self.part(Part::Switch, &[a, b]).initial = u64::from(!open);
-                }
+                    let node = self.part(Part::Switch, &[a, b]);
+                    node.initial = u64::from(!open);
+                    node
+                };
+                node.label = label;
             }
             "S" => {
-                let throws = match rest.get(3) {
+                // A label, present with flag 4, precedes the link and the
+                // throw count.
+                let throws = match rest.get(3 + usize::from(flags & 4 != 0)) {
                     Some(token) => token.parse::<usize>().unwrap_or(0),
                     None => 2,
                 };
@@ -370,7 +415,10 @@ impl Reader {
                 node.analog.set_throw_count(throws as u8);
                 let relative: Vec<Point> = pins.iter().map(|pin| *pin - a).collect();
                 node.analog.set_geometry(Part::Spdt, &relative);
-                node.initial = position.min(throws as u64 - 1);
+                // Flag 1 gives a two-throw switch a disconnected third position.
+                let positions = if flags & 1 != 0 && throws == 2 { 3 } else { throws };
+                node.initial = position.min(positions as u64 - 1);
+                node.label = Self::switch_label(flags, rest);
                 self.circuit.nodes.push(node);
             }
             "i" => {
@@ -386,12 +434,17 @@ impl Reader {
                 };
                 let node = self.part(part, &[a, b]);
                 // Flag 2 selects a named model, which has no counterpart here.
+                // Flag 1 stores a forward drop before the Zener voltage.
                 let named = flags & 2 != 0;
+                let custom_drop = flags & 1 != 0;
                 if !named {
-                    node.analog
-                        .set_extra(part, 0, leakage(p.or(0, DEFAULT_FORWARD_DROP)));
+                    if custom_drop {
+                        node.analog
+                            .set_extra(part, 0, leakage(p.or(0, DEFAULT_FORWARD_DROP)));
+                    }
                     if part == Part::Zener {
-                        node.analog.set_value(part, p.or(1, 5.6));
+                        node.analog
+                            .set_value(part, p.or(usize::from(custom_drop), 5.6));
                     }
                 } else if rest
                     .first()
@@ -404,7 +457,27 @@ impl Reader {
                 }
             }
             "162" => {
-                self.part(Part::Led, &[a, b]);
+                // The current default LED model is Logicraft's own default.
+                // Older files use an ideality of 2 with no series resistance,
+                // at a 2.1024259 V drop or the one stored with flag 1.
+                let legacy = match (flags & 2 != 0, rest.first()) {
+                    (true, Some(&"default-led")) => None,
+                    (true, Some(&"old-default-led")) | (true, None) => Some(LEGACY_LED_DROP),
+                    (true, Some(model)) => {
+                        let model = (*model).to_owned();
+                        self.report
+                            .note(format!("LED model {model} was replaced by the default LED."));
+                        None
+                    }
+                    (false, _) if flags & 1 != 0 => Some(p.or(0, LEGACY_LED_DROP)),
+                    (false, _) => Some(LEGACY_LED_DROP),
+                };
+                let node = self.part(Part::Led, &[a, b]);
+                if let Some(drop) = legacy {
+                    node.analog.set_extra(Part::Led, 0, leakage(drop));
+                    node.analog.set_extra(Part::Led, 1, 2.0);
+                    node.analog.set_series_resistance(0.0);
+                }
             }
             "t" => {
                 let pnp = p.or(0, 1.0) < 0.0;
@@ -412,6 +485,12 @@ impl Reader {
                 let flip = (flags & 1 != 0) != pnp;
                 let offset = if flip { -side } else { side };
                 let pins = [a, beside(a, b, b, offset), beside(a, b, b, -offset)];
+                if let Some(model) = rest.get(4).filter(|model| **model != "default") {
+                    let model = (*model).to_owned();
+                    self.report.note(format!(
+                        "Transistor model {model} was replaced by the default transistor."
+                    ));
+                }
                 let node = self.part(part, &pins);
                 node.analog.set_value(part, p.or(3, 100.0));
             }
@@ -445,13 +524,22 @@ impl Reader {
             "174" => {
                 // The body is forced onto one axis. The wiper sits beside its
                 // centre, on the side the second point was dragged to.
+                // Flag 2 swaps the axis, and flag 4 moves a centred wiper
+                // to the other side.
                 let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-                let (end, offset) = if dx.abs() > dy.abs() {
+                let horizontal = (dx.abs() > dy.abs()) != (flags & 2 != 0);
+                let (end, offset) = if horizontal && dx != 0 {
                     (Point(b.0, a.1), if dx < 0 { dy } else { -dy })
-                } else {
+                } else if !horizontal && dy != 0 {
                     (Point(a.0, b.1), if dy > 0 { dx } else { -dx })
+                } else {
+                    (b, 0)
                 };
-                let offset = if offset == 0 { GRID / 2 } else { offset };
+                let offset = match offset {
+                    0 if flags & 4 != 0 => -GRID / 2,
+                    0 => GRID / 2,
+                    offset => offset,
+                };
                 let centre = Point((a.0 + end.0) / 2, (a.1 + end.1) / 2);
                 let pins = [a, end, beside(a, end, centre, offset)];
                 let node = self.part(Part::Potentiometer, &pins);
@@ -465,7 +553,81 @@ impl Reader {
                 self.part(Part::Probe, &[a]).label = label;
             }
             "p" => {
-                self.part(Part::DifferentialProbe, &[a, b]);
+                // The meter type and scale are display settings.
+                let node = self.part(Part::DifferentialProbe, &[a, b]);
+                node.analog
+                    .set_value(Part::DifferentialProbe, p.or(2, 0.0));
+            }
+            "370" => {
+                self.part(Part::Ammeter, &[a, b]);
+            }
+            "A" => {
+                self.part(Part::Antenna, &[a]);
+            }
+            "182" | "183" => {
+                let part = if kind == "182" {
+                    Part::Schmitt
+                } else {
+                    Part::InvertingSchmitt
+                };
+                let node = self.part(part, &[a, b]);
+                node.analog.set_value(part, p.or(0, 0.5));
+                for (index, value) in [p.or(1, 1.66), p.or(2, 3.33), p.or(3, 5.0), p.or(4, 0.0)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    node.analog.set_extra(part, index, value);
+                }
+            }
+            "176" => {
+                // A diode's model name or forward drop precedes the stored
+                // capacitor voltage and the zero-bias capacitance.
+                let named = flags & 2 != 0;
+                let custom_drop = flags & 1 != 0 && !named;
+                let skip = usize::from(named || custom_drop);
+                if named
+                    && let Some(model) = rest.first().filter(|model| !model.starts_with("default"))
+                {
+                    let model = (*model).to_owned();
+                    self.report.note(format!(
+                        "Diode model {model} was replaced by the default diode."
+                    ));
+                }
+                let node = self.part(Part::Varactor, &[a, b]);
+                node.analog
+                    .set_value(Part::Varactor, p.or(skip + 1, 4e-12) * 1e12);
+                if custom_drop {
+                    node.analog
+                        .set_extra(Part::Varactor, 0, leakage(p.or(0, DEFAULT_FORWARD_DROP)));
+                }
+            }
+            "160" => {
+                // The throws sit beside the second point and the control
+                // beside the midpoint, on the first throw's side. An odd
+                // number of the flip flags 4, 8 and 16 mirrors them.
+                let flipped = (flags & 28).count_ones() % 2 == 1;
+                let offset = if flipped { -side } else { side };
+                let middle = Point((a.0 + b.0) / 2, (a.1 + b.1) / 2);
+                let pins = [
+                    a,
+                    beside(a, b, b, offset),
+                    beside(a, b, b, -offset),
+                    beside(a, b, middle, offset),
+                ];
+                let part = Part::AnalogSwitchSpdt;
+                let node = self.part(part, &pins);
+                node.analog.set_value(part, p.or(0, 20.0));
+                for (index, value) in [
+                    p.or(1, 1e10),
+                    p.or(2, 2.5),
+                    f64::from(flags & 1 != 0),
+                    f64::from(flags & 2 != 0),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    node.analog.set_extra(part, index, value);
+                }
             }
             "m" => {
                 if p.or(2, 0.0) != 0.0 {
@@ -578,14 +740,22 @@ impl Reader {
                 Self::ideal_gate(node, Part::NotGate, high, false);
             }
             "150" | "151" | "152" | "153" | "154" => {
-                let part = match kind {
-                    "150" => Part::AndGate,
-                    "151" => Part::NandGate,
-                    "152" => Part::OrGate,
-                    "153" => Part::NorGate,
-                    _ => Part::XorGate,
-                };
                 let inputs = p.or(0, 2.0) as i64;
+                // Flag 4 inverts every input, which De Morgan's laws turn
+                // into another gate. Flag 8 only changes the drawn shape.
+                let part = match (kind, flags & 4 != 0) {
+                    ("150", false) | ("153", true) => Part::AndGate,
+                    ("151", false) | ("152", true) => Part::NandGate,
+                    ("152", false) | ("151", true) => Part::OrGate,
+                    ("153", false) | ("150", true) => Part::NorGate,
+                    (_, inverted) if !inverted || inputs % 2 == 0 => Part::XorGate,
+                    _ => {
+                        self.report.unsupported(
+                            "CircuitJS1 XOR gate with an odd number of inverted inputs",
+                        );
+                        return Ok(());
+                    }
+                };
                 if !(2..=i64::from(MAX_GATE_INPUTS)).contains(&inputs) {
                     self.report
                         .unsupported(&format!("{} with {inputs} inputs", element_name(kind)));
@@ -1252,6 +1422,130 @@ mod tests {
         assert!(first.0 == reference.0 && second.0 == reference.0);
         assert_eq!((bias.1, output.1), (-40, 0));
         assert!(reference.0 < bias.0 && bias.0 <= output.0);
+    }
+
+    #[test]
+    fn element_flags_and_optional_parameters_are_honoured() {
+        let import = |body: &str| parse(&format!("$ 1 5.0E-6 10 50 5.0\n{body}")).unwrap();
+        let first = |body: &str| {
+            let (circuit, report) = import(body);
+            assert!(report.is_empty(), "{body}: {:?}", report.lines());
+            circuit.nodes[0].clone()
+        };
+        let terminals = |node: &Node| -> Vec<Point> {
+            node.pins()
+                .iter()
+                .map(|pin| node.transform(pin.offset))
+                .collect()
+        };
+        // Numeric type codes for rails and voltage sources.
+        assert_eq!(first("82 0 0 0 -32 0 0 40 9 0 0 0.5").kind, Kind::Analog(Part::DcRail));
+        assert_eq!(
+            first("118 0 32 0 0 0 1 100 5 0 0 0.5").kind,
+            Kind::Analog(Part::AcVoltage)
+        );
+        // The legacy cosine flag and a stored pulse duty.
+        assert_eq!(first("v 0 32 0 0 2 1 30 5 0").analog.extra(1), 90.0);
+        let legacy_pulse = first("v 0 32 0 0 0 5 30 5 0 0 0.25");
+        let pulse = first("v 0 32 0 0 4 5 30 5 0 0 0.25");
+        assert!((legacy_pulse.analog.extra(2) - 100.0 / std::f64::consts::TAU).abs() < 1e-9);
+        assert_eq!(pulse.analog.extra(2), 25.0);
+        // Capacitor series resistance and differential probe resistance.
+        assert_eq!(first("c 0 0 64 0 4 1e-6 0 0 2.5").analog.series_resistance(), 2.5);
+        assert_eq!(first("c 0 0 64 0 0 1e-6 0").analog.series_resistance(), 0.0);
+        assert_eq!(first("p 0 0 64 0 0 0 0 1e7").analog.value(), 1e7);
+        let (_, report) = import("l 0 0 64 0 0 1 0 0 0.5");
+        assert_eq!(report.lines(), ["An inductor's saturation current was omitted."]);
+
+        // A Zener voltage follows the forward drop only when flag 1 stores one.
+        let plain = first("z 0 0 64 0 0 3.3");
+        assert_eq!(plain.analog.value(), 3.3);
+        assert_eq!(plain.analog.extra(0), first("d 0 0 64 0 0").analog.extra(0));
+        let dropped = first("z 0 0 64 0 1 0.6 4.7");
+        assert_eq!(dropped.analog.value(), 4.7);
+        assert_eq!(dropped.analog.extra(0), leakage(0.6));
+
+        // LEDs: the current default model, the legacy model and a stored drop.
+        let modern = first("162 0 0 64 0 2 default-led 1 0 0 0.01");
+        let fresh = Node::new(Kind::Analog(Part::Led), Point(0, 0), "");
+        assert_eq!(modern.analog.extra(0), fresh.analog.extra(0));
+        assert_eq!(modern.analog.series_resistance(), fresh.analog.series_resistance());
+        for line in ["162 0 0 64 0 0 1 0 0", "162 0 0 64 0 2 old-default-led 1 0 0 0.01"] {
+            let legacy = first(line);
+            assert!((legacy.analog.extra(0) / 2.2349907006671927e-18 - 1.0).abs() < 1e-6);
+            assert_eq!(legacy.analog.extra(1), 2.0);
+            assert_eq!(legacy.analog.series_resistance(), 0.0);
+        }
+        assert_eq!(first("162 0 0 64 0 1 1.8 1 0 0 0.01").analog.extra(0), leakage(1.8));
+        let (_, report) = import("t 0 0 48 0 0 1 0 0 100 early");
+        assert_eq!(
+            report.lines(),
+            ["Transistor model early was replaced by the default transistor."]
+        );
+
+        // A centre-off switch keeps its disconnected position, and a label
+        // shifts the throw count.
+        let centre_off = first("S 0 0 64 0 1 2 false 0 2");
+        assert_eq!((centre_off.analog.throw_count(), centre_off.initial), (2, 2));
+        let labelled = first("S 0 0 64 0 4 1 false Range\\sA 0 3");
+        assert_eq!(labelled.analog.throw_count(), 3);
+        assert_eq!(labelled.label, "Range A");
+        assert_eq!(first("s 0 0 64 0 4 0 false Power").label, "Power");
+
+        // Potentiometer wiper side.
+        let wiper = |line: &str| terminals(&first(line))[2];
+        assert_eq!(wiper("174 0 0 64 0 0 1000 0.5 R"), Point(40, -10));
+        assert_eq!(wiper("174 0 0 64 0 4 1000 0.5 R"), Point(40, 10));
+        // Flag 2 turns the body onto the other axis.
+        let turned = terminals(&first("174 0 0 64 16 2 1000 0.5 R"));
+        assert!(turned[0].0 == turned[1].0 && turned[2].0 > turned[0].0);
+
+        // Inverted inputs turn a gate into its De Morgan counterpart.
+        for (line, part) in [
+            ("150 0 0 64 0 4 2 0 5", Part::NorGate),
+            ("151 0 0 64 0 4 2 0 5", Part::OrGate),
+            ("152 0 0 64 0 4 3 0 5", Part::NandGate),
+            ("153 0 0 64 0 12 2 0 5", Part::AndGate),
+            ("154 0 0 64 0 4 2 0 5", Part::XorGate),
+        ] {
+            assert_eq!(first(line).kind, Kind::Analog(part), "{line}");
+        }
+        let (_, report) = import("154 0 0 64 0 4 3 0 5");
+        assert_eq!(report.lines().len(), 1);
+
+        // Parts that only lacked a mapping.
+        let spdt = first("160 0 0 64 0 3 30 1e9 1.5");
+        assert_eq!(spdt.kind, Kind::Analog(Part::AnalogSwitchSpdt));
+        assert_eq!(
+            terminals(&spdt),
+            [Point(0, 0), Point(80, -20), Point(80, 20), Point(40, -20)]
+        );
+        assert_eq!(spdt.analog.value(), 30.0);
+        assert_eq!(
+            (0..4).map(|index| spdt.analog.extra(index)).collect::<Vec<_>>(),
+            [1e9, 1.5, 1.0, 1.0]
+        );
+        let schmitt = first("182 0 0 64 0 0 0.25 1 4 9 0.5");
+        assert_eq!(schmitt.kind, Kind::Analog(Part::Schmitt));
+        assert_eq!(schmitt.analog.value(), 0.25);
+        assert_eq!(
+            (0..4).map(|index| schmitt.analog.extra(index)).collect::<Vec<_>>(),
+            [1.0, 4.0, 9.0, 0.5]
+        );
+        assert_eq!(
+            first("183 0 0 64 0 0 0.5 -0.1 0.1").kind,
+            Kind::Analog(Part::InvertingSchmitt)
+        );
+        let varactor = first("176 0 0 64 0 1 0.7 -0.4 1e-11");
+        assert_eq!(varactor.kind, Kind::Analog(Part::Varactor));
+        assert!((varactor.analog.value() - 10.0).abs() < 1e-9);
+        assert_eq!(varactor.analog.extra(0), leakage(0.7));
+        assert_eq!(first("A 0 0 0 -32 0").kind, Kind::Analog(Part::Antenna));
+        assert_eq!(first("370 0 0 64 0 1 0").kind, Kind::Analog(Part::Ammeter));
+        assert_eq!(first("211 0 0 64 0 0 1 8000 1").kind, Kind::Analog(Part::Speaker));
+        // Scopes, lines and boxes add nothing.
+        let (circuit, report) = import("403 0 0 64 64 0 1\n423 0 0 64 0 0\nb 0 0 64 64 0");
+        assert!(circuit.nodes.is_empty() && report.is_empty());
     }
 
     #[test]

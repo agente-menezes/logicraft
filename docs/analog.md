@@ -1122,6 +1122,17 @@ Limits of the model:
 - Supply current is not modelled.
 - Two gates that start in the same state and drive each other alternate every step. Set **Start high** on one of them.
 
+## Speaker
+
+The **Speaker** in **Meters & probes** plays a node voltage through the computer's audio output. It uses the digital speaker's filter, buffer and host output, so a circuit of either type sounds through the same path.
+
+- **Full-scale voltage** is the voltage that maps to full level. Larger voltages clip.
+- **Volume** scales the level, and 0 mutes the speaker. Several speakers are averaged.
+- **Audio buffer** absorbs scheduling gaps and adds delay. Speakers share the largest buffer.
+- The output is AC-coupled, so a constant voltage is silent.
+
+Sound is correct only while the simulation keeps up with real time. A circuit that runs slower than real time produces gaps. Host audio is available on macOS.
+
 ## Solver throughput and runtime pacing
 
 Run `cargo bench --locked --bench execution -- --analog-speed` from the app
