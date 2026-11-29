@@ -3881,3 +3881,26 @@ fn counter_counts_wraps_resets_and_reverses() {
     let names: Vec<&str> = plain.pins().iter().map(|pin| pin.name).collect();
     assert_eq!(names, ["Clock", "Reset", "Q3", "Q2", "Q1", "Q0"]);
 }
+
+#[test]
+fn tunnels_with_the_same_name_share_a_net_and_carry_its_current() {
+    let far = Point(400, 0);
+    let mut solver = solve(&circuit(vec![
+        rail(INPUT, 5.0),
+        Node::new(Kind::Tunnel, INPUT, "BUS"),
+        Node::new(Kind::Tunnel, far, " BUS "),
+        // Another name and an unnamed tunnel stay separate.
+        Node::new(Kind::Tunnel, Point(400, 200), "OTHER"),
+        Node::new(Kind::Tunnel, Point(600, 200), ""),
+        valued(Part::Resistor, &[far, Point(400, 120)], 1000.0),
+        valued(Part::Resistor, &[Point(400, 200), Point(400, 120)], 1000.0),
+        valued(Part::Resistor, &[Point(600, 200), Point(400, 120)], 1000.0),
+        component(Part::Ground, &[Point(400, 120)]),
+    ]));
+    let sample = step(&mut solver);
+    near(sample.voltage(far).unwrap(), 5.0, 1e-9);
+    near(sample.voltage(Point(400, 200)).unwrap(), 0.0, 1e-9);
+    near(sample.voltage(Point(600, 200)).unwrap(), 0.0, 1e-9);
+    // The rail supplies the load behind the tunnel.
+    near(sample.pin_currents[0][0].abs(), 0.005, 1e-9);
+}

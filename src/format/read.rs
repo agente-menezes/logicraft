@@ -860,7 +860,7 @@ impl Scope<'_> {
         members.finish()?;
         for node in &circuit.nodes {
             let analog_part = matches!(node.kind, Kind::Analog(_));
-            let shared = matches!(node.kind, Kind::Note | Kind::Rectangle);
+            let shared = matches!(node.kind, Kind::Note | Kind::Rectangle | Kind::Tunnel);
             if !shared && analog_part != circuit.analog.is_some() {
                 return Err("The circuit contains a part from another execution kernel.".into());
             }

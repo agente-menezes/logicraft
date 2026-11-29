@@ -140,7 +140,10 @@ static ANALOG_COMPONENT_GROUPS: LazyLock<Vec<(&str, Vec<Kind>)>> = LazyLock::new
     AnalogPart::GROUPS
         .iter()
         .map(|&(title, parts)| (title, parts.iter().copied().map(Kind::Analog).collect()))
-        .chain([("Annotations", vec![Kind::Note, Kind::Rectangle])])
+        .chain([
+            ("Connections", vec![Kind::Tunnel]),
+            ("Annotations", vec![Kind::Note, Kind::Rectangle]),
+        ])
         .collect()
 });
 
@@ -578,12 +581,12 @@ mod tests {
             .flat_map(|(_, kinds)| kinds)
             .copied()
             .collect();
-        assert_eq!(analog.len(), AnalogPart::ALL.len() + 2);
+        assert_eq!(analog.len(), AnalogPart::ALL.len() + 3);
         let expected = AnalogPart::ALL
             .iter()
             .copied()
             .map(Kind::Analog)
-            .chain([Kind::Note, Kind::Rectangle]);
+            .chain([Kind::Tunnel, Kind::Note, Kind::Rectangle]);
         for kind in expected {
             assert_eq!(
                 analog.iter().filter(|&&entry| entry == kind).count(),

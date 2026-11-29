@@ -236,7 +236,7 @@ impl Reader {
             "i", "a", "174", "O", "p", "x", "L", "M", "I", "150", "151", "152", "153", "154",
             "n", "m", "187", "181", "175", "j", "159", "155", "156", "165", "T", "171", "178",
             "179", "402", "211", "160", "182", "183", "176", "A", "370", "164", "400", "173",
-            "169", "430", "203", "418",
+            "169", "430", "203", "418", "207",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -1055,6 +1055,19 @@ impl Reader {
                     node.analog.set_extra(Part::SparkGap, index, value);
                 }
                 node.label = "Diac".into();
+            }
+            "207" => {
+                // Nodes with the same label are connected. Newer exports
+                // escape spaces in the label.
+                let name = if flags & 4 != 0 {
+                    rest.first().map(|name| name.replace("\\s", " "))
+                } else {
+                    Some(rest.join(" "))
+                };
+                let mut node = Node::new(Kind::Tunnel, a, name.unwrap_or_default());
+                // A tunnel's body extends right of its pin before rotation.
+                node.rotation = [3, 0, 1, 2][usize::from(self.facing)];
+                self.circuit.nodes.push(node);
             }
             "418" => {
                 // A script sets this voltage in CircuitJS1. It starts at
@@ -2037,6 +2050,35 @@ mod tests {
         assert_eq!((external.analog.value(), external.label.as_str()), (0.0, "pin 10"));
         let reread = Circuit::from_json(&circuit.to_json()).unwrap();
         assert_eq!(reread, circuit);
+    }
+
+    #[test]
+    fn labelled_nodes_become_tunnels_that_join_their_nets() {
+        use crate::analog::Solver;
+        // A 5 V rail reaches a grounded resistor through two labelled nodes.
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\nR 0 0 -32 0 0 0 40 5 0\n207 0 0 48 0 4 data\\sbus\n\
+             207 320 0 320 -48 0 data bus\nr 320 0 320 96 0 1000\ng 320 96 320 112 0",
+        )
+        .unwrap();
+        assert!(report.is_empty(), "{:?}", report.lines());
+        let tunnels: Vec<&Node> = circuit
+            .nodes
+            .iter()
+            .filter(|node| node.kind == Kind::Tunnel)
+            .collect();
+        assert_eq!(tunnels.len(), 2);
+        assert!(tunnels.iter().all(|tunnel| tunnel.label == "data bus"));
+        // The body points right for a rightward element and up for an
+        // upward one.
+        assert_eq!(tunnels[0].transform(Point(GRID, 0)), Point(GRID, 0));
+        assert_eq!(tunnels[1].transform(Point(GRID, 0)), Point(400, -GRID));
+        let reread = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(reread, circuit);
+        let mut solver = Solver::new(&circuit, circuit.analog.unwrap());
+        assert!(solver.advance());
+        let voltage = solver.sample().voltage(Point(400, 0)).unwrap();
+        assert!((voltage - 5.0).abs() < 1e-9, "{voltage}");
     }
 
     #[test]
