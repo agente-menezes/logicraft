@@ -523,18 +523,16 @@ mod tests {
 
     #[test]
     fn auto_analog_sweep_glows_after_rolling_view_returns() {
-        let frame = Arc::new(Sample {
-            trace: [-1.0, -1.0, 1.0, 2.0, 1.0]
+        let mut analog = Sample::default();
+        analog.trace.extend([-1.0, -1.0, 1.0, 2.0, 1.0]
                 .into_iter()
                 .enumerate()
                 .map(|(i, value)| TraceRow {
                     time: i as f64 * 1e-3,
                     values: [Some(value), None, None, None],
-                })
-                .collect(),
-            ..Sample::default()
-        });
-        let mut capture = Acquisition::<Sample>::default();
+                }));
+        let frame = Arc::new(crate::runtime::AnalogFrame::from(analog));
+        let mut capture = Acquisition::<crate::runtime::AnalogFrame>::default();
         capture.trigger.mode = Mode::Auto;
         capture.trigger.samples = 4;
         capture.persistence = Persistence::Fade;
@@ -551,7 +549,7 @@ mod tests {
 
     #[test]
     fn analog_hysteresis_requires_both_thresholds_and_unavailable_values_break_edges() {
-        let mut capture = Acquisition::<Sample>::default();
+        let mut capture = Acquisition::<crate::runtime::AnalogFrame>::default();
         capture.trigger.mode = Mode::Normal;
         capture.trigger.samples = 4;
         capture.trigger.hysteresis = 0.2;
@@ -568,17 +566,15 @@ mod tests {
             Some(0.1),
             Some(0.0),
         ];
-        let sample = Arc::new(Sample {
-            trace: input
+        let mut analog = Sample::default();
+        analog.trace.extend(input
                 .into_iter()
                 .enumerate()
                 .map(|(index, value)| TraceRow {
                     time: index as f64 * 1e-6,
                     values: [value, None, None, None],
-                })
-                .collect(),
-            ..Sample::default()
-        });
+                }));
+        let sample = Arc::new(crate::runtime::AnalogFrame::from(analog));
         capture.advance(&sample, 0.0, None);
         let sweep = capture.latest.as_ref().unwrap();
         assert_eq!(sweep.edge, 8);

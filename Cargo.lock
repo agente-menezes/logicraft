@@ -1336,6 +1336,7 @@ dependencies = [
  "eframe",
  "image",
  "logic-workbench",
+ "logicraft-analog",
  "logicraft-circuit",
  "logicraft-digital",
  "logicraft-formats",
@@ -1343,6 +1344,14 @@ dependencies = [
  "serde_json",
  "tempfile",
  "winit",
+]
+
+[[package]]
+name = "logicraft-analog"
+version = "0.1.0"
+dependencies = [
+ "logicraft-circuit",
+ "logicraft-formats",
 ]
 
 [[package]]

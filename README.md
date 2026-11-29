@@ -98,6 +98,6 @@ Development and release checks focus on macOS on Apple silicon. The app uses wgp
 Logicraft’s original code is licensed under MIT. Bundled third-party material retains its upstream terms. The linked desktop application is subject to GPL distribution terms. [MIT license](LICENSE) · [Binary distribution](docs/development.md#binary-distribution)
 
 - Digital component behavior follows Digital by Helmut Neemann. [Component reference and source mapping](MECHANICS.md)
-- The analog solver follows CircuitJS1 by Paul Falstad, Iain Sharp, and contributors. The adapted analog examples and their upstream circuit fixtures are licensed under GPL-2.0-or-later. [Example provenance](examples/analog/README.md) · [GPL v2 text](examples/analog/COPYING.txt)
+- The analog solver follows CircuitJS1 by Paul Falstad, Iain Sharp, and contributors. The adapted analog examples and their upstream circuit fixtures are licensed under GPL-2.0-or-later. [Example provenance](crates/logicraft-formats/examples/analog/README.md) · [GPL v2 text](crates/logicraft-formats/examples/analog/COPYING.txt)
 - Pin geometry in the Logisim importer follows the Logisim-evolution sources. [Import coverage](docs/file-format.md#logisim-evolution-circ)
 - The MOS 6502 component uses the GPL-2.0-or-later `emu198x-mos-6502` core. [6502 implementation notes](MECHANICS.md#mos-6502)

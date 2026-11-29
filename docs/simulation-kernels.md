@@ -18,7 +18,7 @@ Component outputs and resolved net values have separate storage because several
 outputs can drive the same net. The runtime supplies clock and peripheral
 events to the simulator and observes the settled values after each update.
 The UI receives snapshots at its own cadence.
-[Netlist and evaluator](../src/sim.rs) · [Runtime](../src/runtime.rs)
+[Netlist and evaluator](../crates/logicraft-digital/src/sim.rs) · [Runtime](../src/runtime.rs)
 
 In a delta step, components read the previous set of net values and update
 their own outputs or state. The scheduler then resolves the affected nets
@@ -54,7 +54,7 @@ second net array from the driver outputs, mismatches, and pulls. If the two net
 arrays are equal, the circuit has settled. Otherwise the arrays swap roles and
 evaluation repeats. At the propagation limit, the kernel marks the circuit as
 oscillating and sets the nets still changing on that delta to unknown.
-[Full scan implementation](../src/sim.rs)
+[Full scan implementation](../crates/logicraft-digital/src/sim.rs)
 
 Full scan pays for every visit and resolution on each delta. A change near the
 start of a long chain can therefore require repeated passes over unrelated
@@ -72,7 +72,7 @@ resolve their cached drivers in circuit order. A net
 whose resolved value changes queues its readers for the next delta.
 Scheduler initialization seeds the work queues. After reaching the oscillation
 limit, the scheduler also reseeds them for the next update.
-[Dirty scheduler implementation](../src/sim/dirty.rs)
+[Dirty scheduler implementation](../crates/logicraft-digital/src/sim/dirty.rs)
 
 The scheduler skips work on stable branches while retaining the same
 propagation steps. This is why a derived clock pulse can still reach a
@@ -87,7 +87,7 @@ topological order and checks their depth against the propagation limit. A
 backward pass keeps gates on the dirty scheduler when their outputs feed an
 active component outside the plan. In particular, a path to a flip-flop clock
 retains its delta timing.
-[Plan builder and executor](../src/sim/plan.rs)
+[Plan builder and executor](../crates/logicraft-digital/src/sim/plan.rs)
 
 When a boundary net changes, the dirty scheduler queues the region. After
 delta propagation finishes, the region runs once in topological order, writing
@@ -103,7 +103,7 @@ three kernels. The harness checks expected outputs before timing, measures
 startup separately, and includes a deadline-driven UART replay. Simulator tests
 also compare settled nets and state across kernels and exercise a derived clock
 pulse alongside a planned branch.
-[Benchmark harness](../benches/execution.rs) · [Measured baseline](../benches/baseline.txt) · [Kernel tests](../src/sim/dirty.rs)
+[Benchmark harness](../benches/execution.rs) · [Measured baseline](../benches/baseline.txt) · [Kernel tests](../crates/logicraft-digital/src/sim/dirty.rs)
 
 The component integration tests replay a 6502 ROM boot and bus write and an
 SD card SPI session under each kernel. The SD test also checks the sectors

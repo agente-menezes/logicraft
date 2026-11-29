@@ -63,8 +63,28 @@ use trigger::Detector;
 pub use trigger::{TriggerSpec, Triggered};
 
 #[derive(Clone, Default)]
+pub struct AnalogFrame {
+    sample: analog::Sample,
+    pub triggered: Option<Triggered<AnalogFrame>>,
+}
+
+impl From<analog::Sample> for AnalogFrame {
+    fn from(sample: analog::Sample) -> Self {
+        Self { sample, triggered: None }
+    }
+}
+
+impl std::ops::Deref for AnalogFrame {
+    type Target = analog::Sample;
+
+    fn deref(&self) -> &Self::Target {
+        &self.sample
+    }
+}
+
+#[derive(Clone, Default)]
 pub struct SimulationFrame {
-    pub analog: Option<Arc<analog::Sample>>,
+    pub analog: Option<Arc<AnalogFrame>>,
     pub signals: SignalView,
     pub trace: TraceRows,
     pub trace_channels: Arc<Vec<TraceChannel>>,
@@ -427,7 +447,7 @@ struct Engine {
     trace_capacity: usize,
     trigger: Detector,
     triggered: Option<Triggered<SimulationFrame>>,
-    analog_triggered: Option<Triggered<analog::Sample>>,
+    analog_triggered: Option<Triggered<AnalogFrame>>,
     analog_trace_time: Option<f64>,
     updates: u64,
     running: bool,
@@ -953,7 +973,7 @@ impl Engine {
                         let value = row.values.get(spec.channel).copied().flatten();
                         if self.trigger.sample(value) {
                             self.analog_triggered = Some(Triggered {
-                                frame: Arc::new(solver.sample_with_flow(false)),
+                                frame: Arc::new(AnalogFrame::from(solver.sample_with_flow(false))),
                                 arming: spec.arming,
                             });
                         }
@@ -1069,7 +1089,7 @@ impl Engine {
         };
         SimulationFrame {
             analog: self.analog.as_ref().map(|solver| {
-                let mut sample = solver.sample_with_flow(self.analog_flow);
+                let mut sample = AnalogFrame::from(solver.sample_with_flow(self.analog_flow));
                 sample.triggered = self.analog_triggered.clone();
                 Arc::new(sample)
             }),

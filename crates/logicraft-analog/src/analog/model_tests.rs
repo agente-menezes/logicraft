@@ -1,7 +1,7 @@
-use crate::format::CircuitDocument as _;
 use super::NonlinearReduction::{DeferredNewton, Diode};
 use super::{Integration, Part, Solver, exact::StoragePlan};
 use crate::circuit::{Circuit, Kind, Node, Point};
+use crate::format::CircuitDocument as _;
 use std::f64::consts::TAU;
 
 const GND: Point = Point(0, 120);
@@ -3459,7 +3459,12 @@ fn logic_families_set_thresholds_levels_and_output_resistance() {
 fn hc_inverter_shows_its_propagation_delay_and_edge_at_a_nanosecond_step() {
     let mut circuit = circuit(vec![
         logic_input(INPUT, false),
-        gate(Part::NotGate, &[INPUT, OUTPUT], super::logic::Family::Hc, true),
+        gate(
+            Part::NotGate,
+            &[INPUT, OUTPUT],
+            super::logic::Family::Hc,
+            true,
+        ),
     ]);
     circuit.analog.as_mut().unwrap().step_ns = 1;
     let mut solver = solve(&circuit);
@@ -3482,7 +3487,11 @@ fn hc_inverter_shows_its_propagation_delay_and_edge_at_a_nanosecond_step() {
     // 9 ns of delay, then 5 V at 0.8 × 5 V / 7 ns.
     let (started, finished) = (started.unwrap(), finished.unwrap());
     assert!((9..=11).contains(&started), "edge began at {started} ns");
-    assert!((8..=10).contains(&(finished - started)), "edge took {} ns", finished - started);
+    assert!(
+        (8..=10).contains(&(finished - started)),
+        "edge took {} ns",
+        finished - started
+    );
 }
 
 #[test]
@@ -3536,7 +3545,12 @@ fn hybrid_charges_an_rc_load_from_a_gate_along_the_analytical_curve() {
     let build = |integration| {
         let mut circuit = circuit(vec![
             logic_input(INPUT, false),
-            gate(Part::NotGate, &[INPUT, OUTPUT], super::logic::Family::Hc, false),
+            gate(
+                Part::NotGate,
+                &[INPUT, OUTPUT],
+                super::logic::Family::Hc,
+                false,
+            ),
             valued(Part::Resistor, &[OUTPUT, load], 1000.0),
             valued(Part::Capacitor, &[load, GND], 0.1),
         ]);
@@ -3644,7 +3658,11 @@ fn three_level_logic_input_adds_a_middle_position() {
 }
 
 /// Runs a few steps after changing logic input positions, keeping history.
-fn settle_inputs(solver: &mut Solver, circuit: &mut Circuit, inputs: &[(usize, u64)]) -> super::Sample {
+fn settle_inputs(
+    solver: &mut Solver,
+    circuit: &mut Circuit,
+    inputs: &[(usize, u64)],
+) -> super::Sample {
     for &(index, level) in inputs {
         circuit.nodes[index].initial = level;
     }
@@ -3673,8 +3691,12 @@ fn d_flip_flop_latches_on_the_rising_edge_and_obeys_set_and_reset() {
         flip_flop
             .analog
             .set_geometry(Part::DFlipFlop, &[d, q, q_bar, clock, reset, set]);
-        flip_flop.analog.set_extra(Part::DFlipFlop, 0, Ideal.field());
-        flip_flop.analog.set_extra(Part::DFlipFlop, 3, f64::from(active_low));
+        flip_flop
+            .analog
+            .set_extra(Part::DFlipFlop, 0, Ideal.field());
+        flip_flop
+            .analog
+            .set_extra(Part::DFlipFlop, 3, f64::from(active_low));
         let mut circuit = circuit(vec![
             logic_input(d, true),
             logic_input(clock, false),
@@ -3696,8 +3718,14 @@ fn d_flip_flop_latches_on_the_rising_edge_and_obeys_set_and_reset() {
         assert_eq!(outputs(&mut solver, &mut circuit, &[(1, 0)]), (5.0, 0.0));
         assert_eq!(outputs(&mut solver, &mut circuit, &[(1, 1)]), (0.0, 5.0));
         // Set and reset act without a clock, and both together raise both outputs.
-        assert_eq!(outputs(&mut solver, &mut circuit, &[(3, 1 - idle)]), (5.0, 0.0));
-        assert_eq!(outputs(&mut solver, &mut circuit, &[(2, 1 - idle)]), (5.0, 5.0));
+        assert_eq!(
+            outputs(&mut solver, &mut circuit, &[(3, 1 - idle)]),
+            (5.0, 0.0)
+        );
+        assert_eq!(
+            outputs(&mut solver, &mut circuit, &[(2, 1 - idle)]),
+            (5.0, 5.0)
+        );
         assert_eq!(outputs(&mut solver, &mut circuit, &[(3, idle)]), (0.0, 5.0));
         assert_eq!(outputs(&mut solver, &mut circuit, &[(2, idle)]), (0.0, 5.0));
     }
@@ -3723,8 +3751,12 @@ fn jk_flip_flop_toggles_on_its_selected_clock_edge() {
         flip_flop
             .analog
             .set_geometry(Part::JkFlipFlop, &[j, clock, k, q, q_bar, reset]);
-        flip_flop.analog.set_extra(Part::JkFlipFlop, 0, Ideal.field());
-        flip_flop.analog.set_extra(Part::JkFlipFlop, 4, f64::from(falling));
+        flip_flop
+            .analog
+            .set_extra(Part::JkFlipFlop, 0, Ideal.field());
+        flip_flop
+            .analog
+            .set_extra(Part::JkFlipFlop, 4, f64::from(falling));
         let mut circuit = circuit(vec![
             logic_input(j, true),
             logic_input(clock, false),
@@ -3770,7 +3802,9 @@ fn timer_555_runs_as_an_astable_oscillator_between_one_and_two_thirds_of_the_sup
     let build = |integration| {
         let timer = component(
             Part::Timer555,
-            &[discharge, sense, sense, supply, control, output, supply, GND],
+            &[
+                discharge, sense, sense, supply, control, output, supply, GND,
+            ],
         );
         let mut circuit = circuit(vec![
             rail(supply, 5.0),
@@ -3803,7 +3837,10 @@ fn timer_555_runs_as_an_astable_oscillator_between_one_and_two_thirds_of_the_sup
             was_high = is_high;
         }
         // f = 1.44 / ((R1 + 2 R2) C) = 1385 Hz, so 20 ms holds 27.7 periods.
-        assert!((26..=29).contains(&rises), "{integration:?}: {rises} periods");
+        assert!(
+            (26..=29).contains(&rises),
+            "{integration:?}: {rises} periods"
+        );
         near(low, 5.0 / 3.0, 0.12);
         near(high, 10.0 / 3.0, 0.12);
         // Duty = (R1 + R2) / (R1 + 2 R2) = 0.548.
@@ -3859,7 +3896,10 @@ fn counter_counts_wraps_resets_and_reverses() {
     assert_eq!(pulse(&mut solver, &mut circuit), 0);
     assert_eq!(pulse(&mut solver, &mut circuit), 7);
     // Reset clears without a clock and holds while asserted.
-    assert_eq!(value(&settle_inputs(&mut solver, &mut circuit, &[(1, 1)])), 0);
+    assert_eq!(
+        value(&settle_inputs(&mut solver, &mut circuit, &[(1, 1)])),
+        0
+    );
     assert_eq!(pulse(&mut solver, &mut circuit), 0);
 
     // A modulus of five wraps in both directions.
@@ -3874,8 +3914,14 @@ fn counter_counts_wraps_resets_and_reverses() {
     // A falling-edge counter advances when the clock returns low.
     let mut circuit = build(0.0, true);
     let mut solver = solve(&circuit);
-    assert_eq!(value(&settle_inputs(&mut solver, &mut circuit, &[(0, 1)])), 0);
-    assert_eq!(value(&settle_inputs(&mut solver, &mut circuit, &[(0, 0)])), 1);
+    assert_eq!(
+        value(&settle_inputs(&mut solver, &mut circuit, &[(0, 1)])),
+        0
+    );
+    assert_eq!(
+        value(&settle_inputs(&mut solver, &mut circuit, &[(0, 0)])),
+        1
+    );
 
     // The standard layout has four bits and no direction pin.
     let plain = Node::new(Kind::Analog(Part::Counter), INPUT, "");
@@ -3945,7 +3991,10 @@ fn every_pole_of_a_relay_follows_the_coil() {
         // The poles change in the same step.
         for _ in 0..8 {
             let moving = levels(&step(&mut solver));
-            assert!(moving[2..].chunks(2).all(|pole| pole == &moving[..2]), "{moving:?}");
+            assert!(
+                moving[2..].chunks(2).all(|pole| pole == &moving[..2]),
+                "{moving:?}"
+            );
         }
         let pulled = solver.sample();
         assert_eq!(pulled.switches[2], Some(1));
@@ -3960,7 +4009,9 @@ fn relay_modes_delay_one_direction_or_latch() {
     let build = |mode: u8| {
         let mut relay = Node::new(Kind::Analog(Part::Relay), INPUT, "");
         relay.analog.set_relay(1, mode);
-        relay.analog.set_geometry(Part::Relay, &[coil, GND, INPUT, nc, no]);
+        relay
+            .analog
+            .set_geometry(Part::Relay, &[coil, GND, INPUT, nc, no]);
         relay.analog.set_value(Part::Relay, 1e-6);
         // Ten steps of travel.
         relay.analog.set_extra(Part::Relay, 3, 0.05);
@@ -4050,13 +4101,17 @@ fn decoded_counter_raises_one_output_per_count_and_holds_while_inhibited() {
     assert_eq!(pulse(&mut solver, &mut circuit), [1]);
     settle_inputs(&mut solver, &mut circuit, &[(2, 0)]);
     assert_eq!(pulse(&mut solver, &mut circuit), [2]);
-    assert_eq!(active(&settle_inputs(&mut solver, &mut circuit, &[(1, 1)])), [0]);
+    assert_eq!(
+        active(&settle_inputs(&mut solver, &mut circuit, &[(1, 1)])),
+        [0]
+    );
 }
 
 /// A part in its standard layout with ideal logic levels.
 fn chip(part: Part, at: Point, configure: impl FnOnce(&mut Node)) -> Node {
     let mut node = Node::new(Kind::Analog(part), at, "");
-    node.analog.set_extra(part, 0, super::logic::Family::Ideal.field());
+    node.analog
+        .set_extra(part, 0, super::logic::Family::Ideal.field());
     configure(&mut node);
     node
 }
@@ -4078,8 +4133,16 @@ fn driven(part: Node, names: &[&str]) -> Circuit {
     circuit
 }
 
-fn set_bits(solver: &mut Solver, circuit: &mut Circuit, first: usize, count: usize, value: u64) -> super::Sample {
-    let inputs: Vec<(usize, u64)> = (0..count).map(|bit| (first + bit, value >> bit & 1)).collect();
+fn set_bits(
+    solver: &mut Solver,
+    circuit: &mut Circuit,
+    first: usize,
+    count: usize,
+    value: u64,
+) -> super::Sample {
+    let inputs: Vec<(usize, u64)> = (0..count)
+        .map(|bit| (first + bit, value >> bit & 1))
+        .collect();
     settle_inputs(solver, circuit, &inputs)
 }
 
@@ -4101,7 +4164,9 @@ fn converters_scale_between_a_code_and_the_reference_voltage() {
         let mut solver = solve(&circuit);
         step(&mut solver);
         let sample = step(&mut solver);
-        let read = (0..4).fold(0, |value, bit| value | u64::from(high(&sample, outputs[bit])) << bit);
+        let read = (0..4).fold(0, |value, bit| {
+            value | u64::from(high(&sample, outputs[bit])) << bit
+        });
         assert_eq!(read, code, "{input} V");
     }
 
@@ -4114,8 +4179,12 @@ fn converters_scale_between_a_code_and_the_reference_voltage() {
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let mut circuit = driven(dac, &names);
     circuit.nodes.push(reference);
-    circuit.nodes.push(valued(Part::Resistor, &[out, Point(600, 600)], 1000.0));
-    circuit.nodes.push(component(Part::Ground, &[Point(600, 600)]));
+    circuit
+        .nodes
+        .push(valued(Part::Resistor, &[out, Point(600, 600)], 1000.0));
+    circuit
+        .nodes
+        .push(component(Part::Ground, &[Point(600, 600)]));
     assert_eq!(Circuit::from_json(&circuit.to_json()).unwrap(), circuit);
     let mut solver = solve(&circuit);
     for code in [0u64, 1, 128, 255] {
@@ -4147,7 +4216,9 @@ fn mosfet_body_pin_separates_the_body_junctions_from_the_source() {
     let build = |part: Part, body_volts: f64, drain_volts: f64| {
         let mut mosfet = Node::new(Kind::Analog(part), gate, "");
         mosfet.analog.set_structure(part, 0, 1);
-        mosfet.analog.set_geometry(part, &[gate, drain, source, body]);
+        mosfet
+            .analog
+            .set_geometry(part, &[gate, drain, source, body]);
         let load = Point(200, -20);
         circuit(vec![
             rail(gate, 0.0),
@@ -4177,7 +4248,12 @@ fn mosfet_body_pin_separates_the_body_junctions_from_the_source() {
 
 #[test]
 fn unijunction_transistor_runs_a_relaxation_oscillator() {
-    let (supply, emitter, base1, base2) = (Point(0, -200), Point(200, 0), Point(260, 20), Point(260, -20));
+    let (supply, emitter, base1, base2) = (
+        Point(0, -200),
+        Point(200, 0),
+        Point(260, 20),
+        Point(260, -20),
+    );
     let mut solver = solve(&circuit(vec![
         rail(supply, 10.0),
         valued(Part::Resistor, &[supply, emitter], 10_000.0),
@@ -4196,7 +4272,10 @@ fn unijunction_transistor_runs_a_relaxation_oscillator() {
     let valley = trace[4000..].iter().copied().fold(f64::MAX, f64::min);
     assert!((5.5..8.0).contains(&peak), "peak {peak}");
     assert!(valley < 3.0, "valley {valley}");
-    let falls = trace.windows(2).filter(|pair| pair[0] > 4.5 && pair[1] <= 4.5).count();
+    let falls = trace
+        .windows(2)
+        .filter(|pair| pair[0] > 4.5 && pair[1] <= 4.5)
+        .count();
     assert!(falls >= 3, "{falls} cycles in 100 ms");
 }
 
@@ -4229,6 +4308,9 @@ fn oscillator_frequency_follows_the_control_voltage() {
     for control in [1.0, 2.5, 4.0] {
         let expected = (control / 10_000.0 + 5.0 / 100_000.0) / (2.0 * 4.0 * 0.01e-6);
         let measured = frequency(control);
-        assert!((measured / expected - 1.0).abs() < 0.05, "{control} V: {measured} vs {expected}");
+        assert!(
+            (measured / expected - 1.0).abs() < 0.05,
+            "{control} V: {measured} vs {expected}"
+        );
     }
 }

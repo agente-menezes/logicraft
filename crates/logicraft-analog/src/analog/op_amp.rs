@@ -8,9 +8,9 @@ pub use logicraft_circuit::analog::op_amp::*;
 pub(super) struct OpAmpModel(pub(super) OpAmpSettings);
 
 impl OpAmpModel {
-
     pub(super) fn gain(&self) -> Option<f64> {
-        self.0.enabled(Effect::FiniteGain)
+        self.0
+            .enabled(Effect::FiniteGain)
             .then(|| self.0.value(Parameter::Gain))
     }
 
@@ -19,7 +19,8 @@ impl OpAmpModel {
     }
 
     fn angular_bandwidth(&self) -> Option<f64> {
-        self.0.enabled(Effect::Bandwidth)
+        self.0
+            .enabled(Effect::Bandwidth)
             .then(|| TAU * self.0.value(Parameter::UnityGainBandwidth))
     }
 

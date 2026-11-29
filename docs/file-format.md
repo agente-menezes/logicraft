@@ -2,8 +2,8 @@
 
 Logicraft saves digital and analog circuits as `.logicraft` JSON. Use **File → Open…** for native documents and **File → Import…** for Digital, Logisim-evolution, or CircuitJS1 files. An import opens as an untitled circuit. If the conversion reports omissions, Logicraft shows an import report. Save the untitled circuit to keep a native copy.
 
-- Reader and writer: [`src/format.rs`](../src/format.rs), [`src/format/`](../src/format)
-- Format detection and importers: [`src/import.rs`](../src/import.rs), [`src/import/`](../src/import)
+- Reader and writer: [`crates/logicraft-formats/src/format.rs`](../crates/logicraft-formats/src/format.rs), [`crates/logicraft-formats/src/format/`](../crates/logicraft-formats/src/format)
+- Format detection and importers: [`crates/logicraft-formats/src/import.rs`](../crates/logicraft-formats/src/import.rs), [`crates/logicraft-formats/src/import/`](../crates/logicraft-formats/src/import)
 
 ## Native format
 
@@ -106,7 +106,7 @@ Saving writes a temporary file in the target folder, syncs it, and renames it ov
 
 ### Compatibility
 
-`tests/fixtures/format/defaults-v1.jsonl` lists every property of every kind at its default. The test `defaults_and_kind_identifiers_match_the_pinned_schema` in `src/format/tests.rs` compares it with the current build:
+`tests/fixtures/format/defaults-v1.jsonl` lists every property of every kind at its default. The test `defaults_and_kind_identifiers_match_the_pinned_schema` in `crates/logicraft-formats/src/format/tests.rs` compares it with the current build:
 
 - A changed default, a renamed or removed kind, or a renamed or removed property fails. Omitted properties mean "default", so each of these changes the meaning of existing files and needs a `version` bump with a migration.
 - A new kind or property asks for the fixture to be extended: run the tests once with `LOGICRAFT_UPDATE_FIXTURES=1`.
@@ -142,7 +142,7 @@ Logicraft identifies a JSON object as native and uses the XML roots `circuit`, `
 - A triangle or sawtooth rail becomes a two-terminal source with a ground at the rail's far end. A lamp starts cold and a memristor starts with no doped width.
 - Logic elements import as [analog logic parts](analog.md#logic-gates) with the Ideal family. A gate keeps its high voltage and starting output level. A logic output becomes a voltage probe.
 - Coordinates scale from the 16-unit grid by 1.25. Long component spans are shortened to native symbols and the remainder becomes wire.
-- The [bundled analog examples](../examples/analog/README.md) document their CircuitJS1 sources.
+- The [bundled analog examples](../crates/logicraft-formats/examples/analog/README.md) document their CircuitJS1 sources.
 - A 555 timer without a reset pin has its reset tied to Vcc, and one without a ground pin gets a ground symbol.
 - An audio output becomes a [speaker](analog.md#speaker) that plays while the circuit runs. Its recording length and sample rate are dropped.
 - Dropped with a report: inductor saturation current, a memristor's starting state, a counter's stored count, a logic output's pull-down, and named diode, LED and transistor models other than the defaults.
@@ -150,7 +150,7 @@ Logicraft identifies a JSON object as native and uses the XML roots `circuit`, `
 - Imported through existing parts: a Darlington pair, triode, tapped transformer and crossover switch map directly. A diac becomes a spark gap, with a report that its junction drop is omitted. An external voltage becomes an adjustable rail at 0 V with the same name. A labelled node becomes a tunnel. A ring counter becomes a counter with one output per count. A register or latch becomes a register, and a multiplexer or demultiplexer the multiplexer. A T flip-flop becomes a D flip-flop that toggles. An SCR and a triac become the thyristor.
 - Imported as several parts: an LED array becomes one LED per cell with row and column wires. A seven-segment display with LED segments becomes one LED per segment. A numeric display, or a seven-segment display with logic inputs, becomes one labelled probe per input, with a report.
 - Side terminals of transistors, MOSFETs and op-amps follow CircuitJS1's mirroring for elements drawn leftward or upward.
-- Logicraft reports gates with more than 8 inputs, relays with more than four poles, flipped chips, registers with enable pins, [expression-controlled sources](analog.md#future-work-expression-sources), phase comparators, custom logic and other unsupported element types. Named diode models are reported and replaced by the default diode. To measure coverage of a local CircuitJS1 example set, run the importer test with `CIRCUITJS_EXAMPLES` pointing to its folder and `LOGICRAFT_IMPORT_AUDIT=1`. [Coverage test](../src/import/circuitjs.rs)
+- Logicraft reports gates with more than 8 inputs, relays with more than four poles, flipped chips, registers with enable pins, [expression-controlled sources](analog.md#future-work-expression-sources), phase comparators, custom logic and other unsupported element types. Named diode models are reported and replaced by the default diode. To measure coverage of a local CircuitJS1 example set, run the importer test with `CIRCUITJS_EXAMPLES` pointing to its folder and `LOGICRAFT_IMPORT_AUDIT=1`. [Coverage test](../src/format_integration/circuitjs.rs)
 - XML exports (`<cir>`) are rejected.
 
 #### CircuitJS1 elements that are not imported

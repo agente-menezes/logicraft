@@ -7,7 +7,7 @@ description = "Desktop schematic editor and simulator for digital and analog cir
 license = "MIT AND GPL-2.0-or-later"
 
 [workspace]
-members = ["crates/logicraft-circuit", "crates/logicraft-formats", "crates/logicraft-digital"]
+members = ["crates/logicraft-circuit", "crates/logicraft-formats", "crates/logicraft-digital", "crates/logicraft-analog"]
 resolver = "3"
 
 [features]
@@ -23,6 +23,7 @@ name = "release_application"
 harness = false
 
 [dependencies]
+logicraft-analog = { path = "crates/logicraft-analog" }
 logicraft-digital = { path = "crates/logicraft-digital" }
 logicraft-formats = { path = "crates/logicraft-formats" }
 logicraft-circuit = { path = "crates/logicraft-circuit" }

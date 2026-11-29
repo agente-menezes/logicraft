@@ -5,7 +5,7 @@ use crate::circuit::{Circuit, Kind, Node, Point};
 use std::ops::RangeInclusive;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Plot {
+pub enum Plot {
     Forward,
     Reverse,
     JunctionCapacitance,
@@ -19,7 +19,7 @@ pub(crate) enum Plot {
     BodyRecovery,
 }
 
-pub(crate) struct Field {
+pub struct Field {
     pub label: &'static str,
     pub unit: &'static str,
     pub default: f64,
@@ -35,12 +35,12 @@ const fn field(label: &'static str, unit: &'static str, default: f64, min: f64, 
     }
 }
 
-pub(crate) struct Series {
+pub struct Series {
     pub label: String,
     pub points: Vec<[f64; 2]>,
 }
 
-pub(crate) struct Curve {
+pub struct Curve {
     pub series: Vec<Series>,
     pub status: Option<&'static str>,
 }
@@ -451,7 +451,7 @@ fn transient(circuit: &Circuit, terminal: usize, sign: f64, duration_ns: u32) ->
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Reference {
+pub struct Reference {
     pub label: &'static str,
     pub points: &'static [[f64; 2]],
 }

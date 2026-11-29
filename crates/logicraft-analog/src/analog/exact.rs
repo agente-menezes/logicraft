@@ -1,13 +1,9 @@
 use super::{Branch, Matrix, Part, Settings, Stamp, models};
 use std::{collections::VecDeque, f64::consts::TAU};
 
-#[path = "analog_exact_network.rs"]
 mod network;
-#[path = "analog_exact_periodic.rs"]
 mod periodic;
-#[path = "analog_exact_ports.rs"]
 mod ports;
-#[path = "analog_exact_variable.rs"]
 mod variable;
 use variable::VariablePlan;
 

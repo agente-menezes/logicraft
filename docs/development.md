@@ -81,7 +81,7 @@ The [workspace architecture spec](workspace-architecture.md) describes the crate
 | `crates/logicraft-formats/` | Native documents, file references, format detection, and Digital, Logisim-evolution and CircuitJS1 importers. |
 | `crates/logicraft-digital/` | Digital simulator, three execution kernels, 6502 integration, and digital devices. |
 | `src/runtime.rs` | Clock worker and real-time pacing. |
-| `src/analog*.rs` | Analog solver, device models, parts and examples. |
+| `crates/logicraft-analog/` | Analog solver, device equations, numerical kernels, and preview calculations. |
 | `src/timing.rs`, `src/timing/` | Scope acquisition, triggers, measurements and protocol decoding. |
 | `src/terminal.rs`, `src/sdcard.rs`, `src/audio.rs` | Host Telnet, file-backed SD storage, and audio. |
 | `src/paint.rs`, `src/scene.rs`, `src/ui.rs` | Rendering and shared widgets. |
@@ -90,6 +90,6 @@ The [workspace architecture spec](workspace-architecture.md) describes the crate
 
 ## Binary distribution
 
-The MIT license covers Logicraft’s original code. The source package includes GPL-2.0-or-later CircuitJS1 materials. Keep their license and attribution with the source. [MIT license](../LICENSE) · [CircuitJS1 example provenance](../examples/analog/README.md)
+The MIT license covers Logicraft’s original code. The source package includes GPL-2.0-or-later CircuitJS1 materials. Keep their license and attribution with the source. [MIT license](../LICENSE) · [CircuitJS1 example provenance](../crates/logicraft-formats/examples/analog/README.md)
 
 The desktop build links the GPL-2.0-or-later 6502 core and Apache-2.0 dependencies, including winit. GPLv3 is compatible with both. Distributing the combined desktop binary under GPLv3 requires supplying its corresponding source or a source offer as allowed by GPLv3, and preserving the applicable third-party notices. [6502 dependency](../MECHANICS.md#mos-6502) · [GNU license compatibility](https://www.gnu.org/licenses/license-list.html#apache2) · [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6)

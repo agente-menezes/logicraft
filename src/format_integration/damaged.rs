@@ -144,7 +144,7 @@ fn damaged_native_documents_never_panic() {
     });
     survive(
         "native analog",
-        include_str!("../../examples/analog/ceamp.logicraft"),
+        include_str!("../../crates/logicraft-formats/examples/analog/ceamp.logicraft"),
         Circuit::from_json,
     );
 }

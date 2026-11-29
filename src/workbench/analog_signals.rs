@@ -172,7 +172,7 @@ impl Workbench {
     pub(super) fn analog_signal_list(&mut self, ui: &mut Ui) {
         let revision = self.runtime.revision();
         let live = self.sample.analog.clone();
-        let nets = live.as_ref().map(|sample| &sample.voltage_nodes);
+        let nets = live.as_ref().map(|sample| sample.voltage_nodes());
         if !self
             .analog_signals
             .cache
@@ -263,7 +263,7 @@ mod tests {
         let ctx = Context::default();
         let mut editor = Workbench::new(&ctx, None, None);
         let mut circuit =
-            Circuit::from_json(include_str!("../../examples/analog/pnp.logicraft")).unwrap();
+            Circuit::from_json(include_str!("../../crates/logicraft-formats/examples/analog/pnp.logicraft")).unwrap();
         circuit.nodes[1].label = "Q1".into();
         editor.load(circuit, "PNP scope".into(), None);
         editor.set_analysis_mode(Some(Analysis::Timing));
@@ -344,7 +344,7 @@ mod tests {
         );
         assert!(TraceTarget::Voltage(Point(260, 220)).same_signal(
             TraceTarget::Voltage(Point(340, 220)),
-            Some(live.voltage_nodes.as_ref()),
+            Some(live.voltage_nodes().as_ref()),
         ));
         let current = pos2(232.0, locate(&frame, "Q1 current").y);
         click(&mut editor, false, current);

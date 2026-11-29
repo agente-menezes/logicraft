@@ -1,6 +1,6 @@
 //! Configurable semiconductor settings and terminal equations.
-pub use logicraft_circuit::analog::semiconductor::*;
 use super::{THERMAL_VOLTAGE, exponential};
+pub use logicraft_circuit::analog::semiconductor::*;
 
 const JUNCTION_LEAKAGE: f64 = 1e-12;
 const CHANNEL_LEAKAGE: f64 = 1e-8;
@@ -829,8 +829,7 @@ fn gate_charge_ramp(offset: f64, norm: f64) -> f64 {
     }
 }
 
-#[path = "analog_semiconductor_preview.rs"]
-pub(crate) mod preview;
+pub mod preview;
 
 #[cfg(test)]
 mod tests {

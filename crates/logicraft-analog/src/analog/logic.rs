@@ -4,8 +4,8 @@
 //! and drives its output from a voltage source behind the family's output
 //! resistance. The new level appears on the following step, so gates in a
 //! feedback loop settle or oscillate without an algebraic loop.
-pub use logicraft_circuit::analog::logic::*;
 use super::Part;
+pub use logicraft_circuit::analog::logic::*;
 
 /// The gate's logic function over the low `count` bits of `levels`.
 pub fn evaluate(part: Part, levels: u8, count: usize) -> bool {
@@ -115,7 +115,10 @@ impl Device {
         // A register's reset and set pins follow its data pins and clock.
         let register = kind == Part::Register;
         let (reset, set) = if register {
-            (analog.structure(kind, 1) != 0, analog.structure(kind, 2) != 0)
+            (
+                analog.structure(kind, 1) != 0,
+                analog.structure(kind, 2) != 0,
+            )
         } else {
             (false, false)
         };
@@ -355,11 +358,23 @@ impl Device {
             // the optional direction and inhibit pins.
             let clock = level(0);
             let was = self.state & CLOCK != 0;
-            let edge = if self.falling_edge { !clock && was } else { clock && !was };
+            let edge = if self.falling_edge {
+                !clock && was
+            } else {
+                clock && !was
+            };
             // A decoded counter steps through its outputs.
-            let range = if self.variant { bits as i32 } else { 1i32 << bits };
+            let range = if self.variant {
+                bits as i32
+            } else {
+                1i32 << bits
+            };
             if edge && !self.inhibit_pin.is_some_and(level) {
-                let step = if self.direction_pin.is_some_and(level) { -1 } else { 1 };
+                let step = if self.direction_pin.is_some_and(level) {
+                    -1
+                } else {
+                    1
+                };
                 let mut value = i32::from(self.count) + step;
                 if self.modulus != 0 {
                     value = value.rem_euclid(i32::from(self.modulus));
@@ -394,7 +409,11 @@ impl Device {
                     [set, reset]
                 } else {
                     if clock && self.state & CLOCK == 0 {
-                        q = if self.variant { q != level(0) } else { level(0) };
+                        q = if self.variant {
+                            q != level(0)
+                        } else {
+                            level(0)
+                        };
                     }
                     [q, !q]
                 };
@@ -405,7 +424,11 @@ impl Device {
                 // Pins: J, clock, K, Q, complement, reset.
                 let clock = level(1);
                 let was = self.state & CLOCK != 0;
-                let edge = if self.falling_edge { !clock && was } else { clock && !was };
+                let edge = if self.falling_edge {
+                    !clock && was
+                } else {
+                    clock && !was
+                };
                 let mut q = self.state & STORED != 0;
                 if edge {
                     q = match (level(0), level(2)) {
@@ -436,4 +459,3 @@ impl Device {
         }
     }
 }
-

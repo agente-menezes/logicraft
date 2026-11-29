@@ -1,5 +1,6 @@
 //! Native circuit documents and importers for external schematic formats.
 
+pub mod analog_examples;
 pub mod atomic_file;
 pub mod bounded_file;
 pub mod format;

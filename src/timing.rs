@@ -99,7 +99,7 @@ impl Capture for SimulationFrame {
     }
 }
 
-impl Capture for crate::analog::Sample {
+impl Capture for crate::runtime::AnalogFrame {
     const TITLE: &'static str = "Analog scope";
     const SUPPORTS_VCD: bool = false;
     const BROWSE_SIGNALS: bool = true;

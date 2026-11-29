@@ -5,6 +5,9 @@ pub mod logic;
 pub mod op_amp;
 pub mod parts;
 pub mod semiconductor;
+mod trace;
+
+pub use trace::{TraceChannel, TraceTarget, VoltageKey, VoltageNodes};
 
 pub use parts::{Choice, MAX_GATE_INPUTS, MAX_SWITCH_THROWS, PORTS, Part};
 

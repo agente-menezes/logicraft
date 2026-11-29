@@ -2,7 +2,7 @@
 name = "logicraft-formats"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "MIT AND GPL-2.0-or-later"
 publish = false
 description = "Native circuit documents and schematic importers for Logicraft"
 

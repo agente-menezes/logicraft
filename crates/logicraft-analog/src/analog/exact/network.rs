@@ -5,7 +5,6 @@ use super::variable::conductance_update;
 use super::{Harmonic, harmonics, held_sample, held_voltage, sampled_control};
 use std::f64::consts::TAU;
 
-#[path = "analog_exact_forcing.rs"]
 mod forcing;
 
 const MAX_STATES: usize = 16;

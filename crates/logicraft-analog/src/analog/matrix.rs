@@ -1,9 +1,7 @@
 //! Matrix assembly, LU factorization, and residual certification.
 
 #[cfg(target_os = "macos")]
-#[path = "analog_accelerate.rs"]
 mod accelerate;
-#[path = "analog_sparse_lu.rs"]
 mod sparse_lu;
 
 // Below this size, the portable factorization avoids LAPACK setup overhead.

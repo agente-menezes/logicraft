@@ -278,7 +278,7 @@ pub struct Workbench {
     truth_task: TruthTask,
     analysis: Option<Analysis>,
     timing_view: TimingView,
-    analog_timing_view: timing::ScopeView<crate::analog::Sample>,
+    analog_timing_view: timing::ScopeView<crate::runtime::AnalogFrame>,
     /// The scope trigger last sent to the simulation worker.
     worker_trigger: Option<crate::runtime::TriggerSpec>,
     scope_expanded: bool,

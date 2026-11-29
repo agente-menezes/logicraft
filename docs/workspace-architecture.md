@@ -66,12 +66,13 @@ Preserve accepted ranges and defaults during extraction.
    and the importers. Its tests cover nested circuits, legacy content, and
    native round trips. Tests that drive circuits through an engine run at the
    integration layer.
-3. **Digital complete, analog pending.** The digital crate owns all three
+3. **Complete.** The digital crate owns all three
    execution kernels, digital device state, and the 6502 integration. An SD
    image factory opens a sector backend on demand. Integration tests retain
    coverage of file locking, sparse storage, and read/write behavior.
-   Extract the analog engine with its unit tests and keep cross-engine and
-   import-to-simulation tests at the workspace integration layer.
+   The analog crate owns solver algorithms and numerical samples. The
+   formats crate supplies example data for solver tests. The runtime frame
+   owns trigger capture metadata.
 4. **Extract the runtime and tighten the interfaces.** Move scheduling,
    capture, and live I/O with their tests. Build the desktop binary and verify
    screenshots and live input. Replace the broad `internals` feature as tests

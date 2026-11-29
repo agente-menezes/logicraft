@@ -3,7 +3,7 @@
 [Build and run Logicraft](../README.md#try-it) from the repository root. To open a specific file on launch, pass its path after `--`.
 
 ```sh
-cargo run --release --locked -- examples/analog/fullrectf.logicraft
+cargo run --release --locked -- crates/logicraft-formats/examples/analog/fullrectf.logicraft
 ```
 
 ## Edit a schematic

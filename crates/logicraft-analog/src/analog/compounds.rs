@@ -251,7 +251,11 @@ pub(super) fn expand(
             Part::DFlipFlop | Part::JkFlipFlop => {
                 // Q and its complement are gate outputs that the solver's
                 // logic device drives. Net 0 is ground.
-                let outputs = if kind == Part::DFlipFlop { [2, 3] } else { [4, 5] };
+                let outputs = if kind == Part::DFlipFlop {
+                    [2, 3]
+                } else {
+                    [4, 5]
+                };
                 for (net, inverted) in outputs.into_iter().zip([false, true]) {
                     let source = node.analog;
                     expansion.add(Part::NotGate, &[0, net], |parameters| {
@@ -290,7 +294,11 @@ pub(super) fn expand(
                 });
                 if source.extra(2) != 0.0 {
                     for end in [2, 3] {
-                        let pins = if kind == Part::Nmos { [4, end] } else { [end, 4] };
+                        let pins = if kind == Part::Nmos {
+                            [4, end]
+                        } else {
+                            [end, 4]
+                        };
                         expansion.add(Part::Diode, &pins, |_| {});
                     }
                 }
@@ -336,8 +344,13 @@ pub(super) fn expand(
                         parameters.set_extra(Part::SparkGap, 1, 1e9);
                         parameters.set_extra(Part::SparkGap, 2, 0.0);
                     });
-                    expansion.children.last_mut().unwrap().as_mut().unwrap().initial =
-                        u64::from(closed);
+                    expansion
+                        .children
+                        .last_mut()
+                        .unwrap()
+                        .as_mut()
+                        .unwrap()
+                        .initial = u64::from(closed);
                 }
                 expansion.value(Part::Vcvs, &[1, 0, follower, 0], 1.0);
                 expansion.value(Part::Cccs, &[follower, 5, from, to], VCO_MIRROR);
@@ -404,10 +417,14 @@ pub(super) fn expand(
                 });
                 for pole in 1..usize::from(source.relay_poles()) {
                     let common = 3 + 3 * pole;
-                    expansion.add(Part::Relay, &[0, 0, common, common + 1, common + 2], |parameters| {
-                        *parameters = source;
-                        parameters.set_relay(1, source.relay_mode());
-                    });
+                    expansion.add(
+                        Part::Relay,
+                        &[0, 0, common, common + 1, common + 2],
+                        |parameters| {
+                            *parameters = source;
+                            parameters.set_relay(1, source.relay_mode());
+                        },
+                    );
                 }
             }
             Part::OpAmp741 => op_amp_741(&mut expansion, node.analog),

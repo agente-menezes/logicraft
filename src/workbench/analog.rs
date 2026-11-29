@@ -182,7 +182,7 @@ impl Workbench {
             channel.as_ref().is_some_and(|channel| {
                 channel
                     .target
-                    .same_signal(target, Some(sample.voltage_nodes.as_ref()))
+                    .same_signal(target, Some(sample.voltage_nodes().as_ref()))
             })
         })
     }
@@ -1107,16 +1107,17 @@ mod tests {
 
     #[test]
     fn analog_afterglow_preserves_the_scale_of_earlier_peaks() {
-        let sample = |values: [f64; 3], start: f64| Sample {
-            trace: values
+        let sample = |values: [f64; 3], start: f64| {
+            let mut sample = Sample::default();
+            sample.trace.extend(values
                 .into_iter()
                 .enumerate()
                 .map(|(i, value)| crate::analog::TraceRow {
                     time: start + i as f64,
                     values: [Some(value), None, None, None],
                 })
-                .collect(),
-            ..Sample::default()
+            );
+            sample
         };
         let live = sample([0.0, 0.0, 0.0], 10.0);
         let previous = sample([0.0, 5.0, 0.0], 0.0);
@@ -1937,7 +1938,7 @@ mod tests {
             assert_eq!(
                 live.trace_channels.iter().flatten().any(|channel| channel
                     .target
-                    .same_signal(target, Some(live.voltage_nodes.as_ref()))),
+                    .same_signal(target, Some(live.voltage_nodes().as_ref()))),
                 plotted,
             );
         }
@@ -2011,14 +2012,12 @@ mod tests {
         };
         let start = Point(0, 0);
         let end = Point(80, 0);
-        let mut sample = Sample {
-            wire_flow: vec![crate::analog::wire_flow::Segment {
-                start,
-                end,
-                current: 0.001,
-            }],
-            ..Sample::default()
-        };
+        let mut sample = Sample::default();
+        sample.wire_flow.push(crate::analog::wire_flow::Segment {
+            start,
+            end,
+            current: 0.001,
+        });
         assert!(display.advance(&sample, 0.0, true));
         let initial = display.wire_phase(start, end);
         display.advance(&sample, 0.01, true);
