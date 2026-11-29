@@ -13,7 +13,7 @@ the public release. The cropped scope capture is from its docs/screenshots.
 The capture program drives the built-in clock high, records address, R/W,
 and the selected data pin, then drives it low. It reads RAM at $0200 on both
 sides of that falling edge and records the latest instruction trace row.
-The interactive view selects cycles 20–23. The CSV includes 48 cycles
+The tour shows cycles 20–23. The CSV includes 48 cycles
 starting at power-on. To reproduce, save capture-6502.rs as
 crates/logicraft-digital/examples/pages-capture.rs in a disposable checkout
 of the pinned release. From its root, run:
@@ -32,5 +32,5 @@ engine is pinned to 602b43ac2c3b17ca7afcd6a2649ead84bec6054f.
 Reproduction and comparison methodology:
 https://github.com/hugoferreira/logicraft/blob/7ab098ccaf24cf942dfb9a791588d3ce0cca3444/docs/circuitjs-fidelity.md#reproduce
 
-The web plot consumes the accepted solver samples. The desktop scope uses
+The comparison uses the accepted solver samples. The desktop scope uses
 a separate acquisition rate, so playback can omit an early excursion.

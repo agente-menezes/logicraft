@@ -13,7 +13,7 @@
   <header class="site-header">
     <div class="bar">
       <a class="brand" href="index.html"><img src="icon.svg" width="32" height="32" alt="">Logicraft</a>
-      <nav aria-label="Main"><a href="index.html">Overview</a><a href="learn.html">Circuit labs</a><a href="investigate.html">5.61 V mystery</a><a href="start.html">Run Logicraft</a><a href="reference.html" aria-current="page">Reference</a></nav>
+      <nav aria-label="Main"><a href="index.html">Overview</a><a href="learn.html">Circuit labs</a><a href="investigate.html">Solver comparison</a><a href="start.html">Run Logicraft</a><a href="reference.html" aria-current="page">Reference</a></nav>
       <a class="repo" href="https://github.com/hugoferreira/logicraft">GitHub</a>
     </div>
   </header>
@@ -51,7 +51,7 @@
       <h3>Reproduce a waveform comparison</h3>
       <p>The switched RC and RL fixtures have monotonic ideal responses. At a 5 µs timestep, the comparison records ringing in CircuitJS1 and Logicraft’s Trapezoidal method. Logicraft Hybrid follows the analytical curves for these two fixtures.</p>
       <figure class="capture"><a href="assets/circuitjs-ringing.png"><img loading="lazy" src="assets/circuitjs-ringing.png" width="1800" height="666" alt="RC charging and RL decay plots comparing CircuitJS1, Logicraft Hybrid, and the analytical reference."></a><figcaption>Matched-timestep RC and RL step-response fixtures</figcaption></figure>
-      <p><a href="investigate.html">Explore the recorded RC samples</a> · <a href="https://github.com/hugoferreira/logicraft/blob/release/docs/circuitjs-fidelity.md">Full RC and RL methodology</a></p>
+      <p><a href="investigate.html">Compare the recorded RC waveforms</a> · <a href="https://github.com/hugoferreira/logicraft/blob/release/docs/circuitjs-fidelity.md">Full RC and RL methodology</a></p>
     </section>
     <section class="lab" id="development">
       <h2>Development</h2>
@@ -71,6 +71,5 @@
       <a href="https://github.com/hugoferreira/logicraft/blob/release/README.md#license-and-attribution">License and attribution</a>
     </div>
   </footer>
-  <script src="labs.js" defer></script>
 </body>
 </html>
