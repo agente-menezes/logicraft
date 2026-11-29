@@ -28,6 +28,7 @@ pub(super) fn linear_algebraic(branch: &Branch) -> bool {
         | Part::Probe
         | Part::DifferentialProbe
         | Part::AnalogOutput
+        | Part::Speaker
         | Part::Vcvs
         | Part::Vccs
         | Part::Ccvs
@@ -336,6 +337,7 @@ impl Divider {
                 | Part::Probe
                 | Part::DifferentialProbe
                 | Part::AnalogOutput
+                | Part::Speaker
                 | Part::Ground => continue,
                 _ => {}
             }

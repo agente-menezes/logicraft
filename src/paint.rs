@@ -3566,6 +3566,11 @@ fn analog_symbol(
             circle(0., 17., 12.);
             line(&[(-5., 13.), (0., 22.), (5., 13.)]);
         }
+        AnalogPart::Speaker => {
+            lead(0, (0., 0.), (0., 8.));
+            line(&[(-5., 8.), (5., 8.), (5., 16.), (-5., 16.), (-5., 8.)]);
+            line(&[(-5., 16.), (-12., 26.), (12., 26.), (5., 16.)]);
+        }
         AnalogPart::DcRail
         | AnalogPart::VariableRail
         | AnalogPart::AcRail
@@ -3773,6 +3778,7 @@ pub fn analog_node(
         part,
         AnalogPart::Probe
             | AnalogPart::AnalogOutput
+            | AnalogPart::Speaker
             | AnalogPart::DifferentialProbe
             | AnalogPart::Ammeter
             | AnalogPart::Ohmmeter

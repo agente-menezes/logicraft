@@ -587,6 +587,18 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
                 g.line((6., 0.), (10., 0.));
             }
         }
+        Speaker => {
+            g.path(&[
+                (-7., -3.),
+                (-3., -3.),
+                (3., -7.),
+                (3., 7.),
+                (-3., 3.),
+                (-7., 3.),
+                (-7., -3.),
+            ]);
+            g.path(&[(5.5, -3.5), (7.5, 0.), (5.5, 3.5)]);
+        }
         DFlipFlop | JkFlipFlop | Timer555 => {
             g.path(&[(-7., -7.5), (7., -7.5), (7., 7.5), (-7., 7.5), (-7., -7.5)]);
             g.line((-10., -3.5), (-7., -3.5));

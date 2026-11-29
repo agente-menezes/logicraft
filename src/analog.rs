@@ -510,7 +510,7 @@ impl Sample {
         let difference = || Some(voltage(0)? - voltage(1)?);
         let current = || self.currents.get(index).copied().flatten();
         Some(match part {
-            Part::Probe | Part::AnalogOutput => ("V", voltage(0)?),
+            Part::Probe | Part::AnalogOutput | Part::Speaker => ("V", voltage(0)?),
             Part::DifferentialProbe | Part::Battery => ("V", difference()?),
             Part::Ammeter | Part::Led => ("A", current()?),
             Part::Lamp => ("W", difference()? * current()?),
@@ -1751,6 +1751,16 @@ impl Solver {
             std::mem::swap(&mut self.candidate, &mut next);
         }
         false
+    }
+
+    /// The solution index of the net at a point. The inner `None` is ground.
+    pub(crate) fn voltage_index(&self, point: Point) -> Option<Option<usize>> {
+        self.points.get(&point).copied()
+    }
+
+    /// The solved voltage at an index from [`Self::voltage_index`].
+    pub(crate) fn voltage_at(&self, index: Option<usize>) -> f64 {
+        index.map_or(0.0, |index| self.solution.get(index).copied().unwrap_or(0.0))
     }
 
     pub(crate) fn latest_trace(&self) -> Option<&TraceRow> {

@@ -133,6 +133,7 @@ catalog! {
     DFlipFlop => ("dFlipFlop", "D flip-flop", "D FF"),
     JkFlipFlop => ("jkFlipFlop", "JK flip-flop", "JK FF"),
     Timer555 => ("timer555", "555 timer", "555"),
+    Speaker => ("speaker", "Speaker", "SPK"),
 }
 
 #[derive(Clone, Copy)]
@@ -262,6 +263,7 @@ impl Part {
             part if part.is_gate() => "digital logic gate 74 hc hct ls ac act cmos ttl",
             Self::DFlipFlop | Self::JkFlipFlop => "digital logic latch register edge triggered 74",
             Self::Timer555 => "ne555 lm555 astable monostable oscillator",
+            Self::Speaker => "audio output sound loudspeaker",
             _ => "",
         }
     }
@@ -418,6 +420,7 @@ impl Part {
                 Self::Ammeter,
                 Self::Ohmmeter,
                 Self::AnalogOutput,
+                Self::Speaker,
             ],
         ),
     ];
@@ -427,7 +430,7 @@ impl Part {
         const START: Point = Point(0, 0);
         match self {
             Self::Ground | Self::Probe => &[(START, "A")],
-            Self::AnalogOutput => &[(START, "In")],
+            Self::AnalogOutput | Self::Speaker => &[(START, "In")],
             Self::DcRail
             | Self::AcRail
             | Self::SquareRail
@@ -658,6 +661,7 @@ impl Part {
             Self::Ccvs => ("Transresistance (Ω)", 2.0, -1e9..=1e9),
             Self::Schmitt | Self::InvertingSchmitt => ("Slew rate (V/ns)", 0.5, 1e-9..=1e6),
             Self::LogicInput => ("High voltage (V)", 5.0, -1e4..=1e4),
+            Self::Speaker => ("Full-scale voltage (V)", 5.0, 1e-3..=1e4),
             _ => return None,
         })
     }
@@ -935,6 +939,19 @@ impl Part {
                 }
             }
             Self::Timer555 => const { &[field("Start high", 0.0, 0.0, 1.0)] },
+            Self::Speaker => {
+                const {
+                    &[
+                        field("Volume (%)", 50.0, 0.0, 100.0),
+                        field(
+                            "Audio buffer (ms)",
+                            crate::circuit::DEFAULT_SPEAKER_BUFFER_MS as f64,
+                            *crate::circuit::SPEAKER_BUFFER_MS.start() as f64,
+                            *crate::circuit::SPEAKER_BUFFER_MS.end() as f64,
+                        ),
+                    ]
+                }
+            }
             Self::Comparator => const { &[field("Off resistance (Ω)", 1e10, 1e-6, 1e12)] },
             Self::TransmissionLine => {
                 const { &[field("Propagation delay (µs)", 5000.0, 0.001, 1e9)] }
@@ -1124,7 +1141,7 @@ impl Part {
             Self::ConfigurableDiode => Some("into anode"),
             Self::ConfigurableBjt => Some("into collector"),
             Self::ConfigurableMosfet => Some("into drain"),
-            Self::Ground | Self::Probe | Self::AnalogOutput => None,
+            Self::Ground | Self::Probe | Self::AnalogOutput | Self::Speaker => None,
             Self::OpAmp
             | Self::Schmitt
             | Self::InvertingSchmitt

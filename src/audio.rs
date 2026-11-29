@@ -450,6 +450,8 @@ type Samples = Arc<PlaybackBuffer>;
 #[derive(Default)]
 pub struct SpeakerOutput {
     taps: Vec<SpeakerTap>,
+    /// Buffer length when analog speakers supply the level directly.
+    analog: Option<u16>,
     clock: Option<(usize, [f64; 2])>,
     mode: PlaybackMode,
     dac: PwmDac,
@@ -474,13 +476,49 @@ impl SpeakerOutput {
         running: bool,
         deadline: impl FnOnce(usize) -> Option<f64>,
     ) {
+        self.analog = None;
         self.taps = sim.speaker_taps();
         self.clock = match self.taps.as_slice() {
             [tap] => sim.isolated_speaker_clock(tap.net),
             _ => None,
         };
         self.restart(sim, now, running, deadline);
-        if self.taps.is_empty() {
+        self.open_device(!self.taps.is_empty());
+    }
+
+    /// Plays the levels that an analog circuit supplies through
+    /// [`Self::render_level`]. `buffer_ms` is `None` without a speaker.
+    pub fn configure_analog(&mut self, buffer_ms: Option<u16>, now: f64, running: bool) {
+        self.taps.clear();
+        self.clock = None;
+        self.analog = buffer_ms;
+        self.pending.clear();
+        self.mode = if running && buffer_ms.is_some() {
+            PlaybackMode::Buffered
+        } else {
+            PlaybackMode::Silent
+        };
+        let buffer_ms = buffer_ms.unwrap_or(DEFAULT_SPEAKER_BUFFER_MS);
+        let buffer_frames = usize::from(buffer_ms) * SAMPLE_RATE as usize / 1000;
+        self.samples.reset(buffer_frames, self.mode);
+        self.dac.reset(now, 0.0);
+        self.open_device(self.analog.is_some());
+    }
+
+    pub fn is_analog(&self) -> bool {
+        self.analog.is_some()
+    }
+
+    /// Holds `level`, from −1 to 1, from the last rendered time until `until`.
+    pub fn render_level(&mut self, level: f32, until: f64) {
+        if self.producing() {
+            self.dac.level = level;
+            self.dac.render_to(until, &mut self.pending);
+        }
+    }
+
+    fn open_device(&mut self, active: bool) {
+        if !active {
             self.device = None;
         } else if self.device.is_none() {
             self.monitor.generated.get_or_init(PcmHistory::default);
@@ -508,7 +546,8 @@ impl SpeakerOutput {
     }
 
     pub fn producing(&self) -> bool {
-        !self.taps.is_empty() && (!self.available() || matches!(self.mode, PlaybackMode::Buffered))
+        (!self.taps.is_empty() || self.analog.is_some())
+            && (!self.available() || matches!(self.mode, PlaybackMode::Buffered))
     }
 
     pub fn clock_index(&self) -> Option<usize> {
@@ -819,6 +858,38 @@ mod host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analog_levels_render_at_the_host_rate_without_their_offset() {
+        // A 440 Hz sine on a constant offset, supplied in 5 µs steps as an
+        // analog circuit does.
+        let mut speaker = SpeakerOutput {
+            analog: Some(DEFAULT_SPEAKER_BUFFER_MS),
+            mode: PlaybackMode::Buffered,
+            ..SpeakerOutput::default()
+        };
+        speaker.dac.reset(0.0, 0.0);
+        let step = 5e-6;
+        for index in 1..=100_000 {
+            let time = f64::from(index) * step;
+            let level = 0.5 + 0.4 * (std::f64::consts::TAU * 440.0 * time).sin();
+            speaker.render_level(level as f32, time);
+        }
+        assert!(speaker.is_analog() && speaker.producing());
+        let samples = &speaker.pending;
+        assert!(samples.len().abs_diff(SAMPLE_RATE as usize / 2) <= 1);
+        // Skip the settling of the offset filter.
+        let settled = &samples[samples.len() / 2..];
+        let rises = settled
+            .windows(2)
+            .filter(|pair| pair[0] <= 0.0 && pair[1] > 0.0)
+            .count();
+        assert!((109..=111).contains(&rises), "{rises} cycles in a quarter second");
+        let peak = settled.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert!((0.4 * OUTPUT_GAIN * 0.9..=0.4 * OUTPUT_GAIN * 1.1).contains(&peak), "{peak}");
+        let mean = settled.iter().sum::<f32>() / settled.len() as f32;
+        assert!(mean.abs() < 0.01, "{mean}");
+    }
 
     #[test]
     fn pcm_history_reads_and_writes_across_the_ring_boundary() {

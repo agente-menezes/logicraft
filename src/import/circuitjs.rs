@@ -151,6 +151,7 @@ fn element_name(kind: &str) -> String {
         "165" => "555 timer",
         "171" => "transmission line",
         "178" => "relay",
+        "211" => "audio output",
         "179" => "current conveyor",
         "402" => "transconductance amplifier",
         "181" => "lamp",
@@ -188,7 +189,7 @@ impl Reader {
             "w", "g", "r", "c", "l", "v", "R", "172", "170", "s", "S", "d", "z", "162", "t", "f",
             "i", "a", "174", "O", "p", "x", "L", "M", "I", "150", "151", "152", "153", "154",
             "n", "m", "187", "181", "175", "j", "159", "155", "156", "165", "T", "171", "178",
-            "179", "402",
+            "179", "402", "211",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -544,6 +545,11 @@ impl Reader {
                 {
                     node.analog.set_extra(Part::AnalogSwitch, index, value);
                 }
+            }
+            "211" => {
+                // The recording length and sample rate have no counterpart:
+                // a speaker plays the node voltage while the circuit runs.
+                self.part(Part::Speaker, &[a]);
             }
             "L" => {
                 // Flag 1 adds a third level halfway between low and high.

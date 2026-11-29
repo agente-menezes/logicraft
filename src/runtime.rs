@@ -414,6 +414,8 @@ struct Engine {
     circuit: Circuit,
     sim: Simulator,
     audio: Option<SpeakerOutput>,
+    /// Solution index and gain per volt of each audible analog speaker.
+    analog_speakers: Vec<(Option<usize>, f32)>,
     peripherals: Peripherals,
     network: bool,
     clocks: Clocks,
@@ -463,6 +465,7 @@ impl Engine {
             circuit,
             sim,
             audio: None,
+            analog_speakers: Vec::new(),
             peripherals,
             network,
             trace: TraceHistory::default(),
@@ -706,6 +709,7 @@ impl Engine {
             let mut next = solver.after_switch(&self.circuit);
             next.advance();
             self.analog = Some(next);
+            self.resolve_analog_speakers();
             self.updates += 1;
         }
     }
@@ -805,8 +809,37 @@ impl Engine {
         self.record(now);
     }
 
+    /// Finds the nets of the analog circuit's speakers and returns the
+    /// largest buffer they ask for.
+    fn resolve_analog_speakers(&mut self) -> Option<u16> {
+        self.analog_speakers.clear();
+        let solver = self.analog.as_ref()?;
+        let mut buffer_ms = None;
+        for node in &self.circuit.nodes {
+            if node.kind != Kind::Analog(AnalogPart::Speaker) || node.analog.extra(0) <= 0.0 {
+                continue;
+            }
+            let Some(pin) = node.pins().first().map(|pin| node.transform(pin.offset)) else {
+                continue;
+            };
+            let Some(index) = solver.voltage_index(pin) else {
+                continue;
+            };
+            let gain = node.analog.extra(0) / 100.0 / node.analog.value();
+            self.analog_speakers.push((index, gain as f32));
+            buffer_ms = buffer_ms.max(Some(node.analog.extra(1) as u16));
+        }
+        buffer_ms
+    }
+
     fn configure_audio(&mut self, now: f64) {
-        if let Some(audio) = &mut self.audio {
+        if self.analog.is_some() {
+            let buffer_ms = self.resolve_analog_speakers();
+            if let Some(audio) = &mut self.audio {
+                audio.configure_analog(buffer_ms, now, self.running);
+            }
+        } else if let Some(audio) = &mut self.audio {
+            self.analog_speakers.clear();
             audio.configure(&self.sim, now, self.running, |index| {
                 self.clocks.deadline_for(index)
             });
@@ -814,7 +847,9 @@ impl Engine {
     }
 
     fn restart_audio(&mut self, now: f64) {
-        if let Some(audio) = &mut self.audio {
+        if self.analog.is_some() {
+            self.configure_audio(now);
+        } else if let Some(audio) = &mut self.audio {
             audio.restart(&self.sim, now, self.running, |index| {
                 self.clocks.deadline_for(index)
             });
@@ -894,6 +929,22 @@ impl Engine {
                         return None;
                     }
                     completed += 1;
+                    if let Some(audio) = &mut self.audio
+                        && !self.analog_speakers.is_empty()
+                    {
+                        // Simulated time advances with the wall clock, so each
+                        // step extends the sound by its own duration.
+                        let level: f32 = self
+                            .analog_speakers
+                            .iter()
+                            .map(|&(index, gain)| solver.voltage_at(index) as f32 * gain)
+                            .sum();
+                        let level = level / self.analog_speakers.len() as f32;
+                        audio.render_level(
+                            level.clamp(-1.0, 1.0),
+                            self.analog_wall_time + completed as f64 * step,
+                        );
+                    }
                     if let Some(spec) = self.trigger.spec()
                         && let Some(row) = solver.latest_trace()
                         && self.analog_trace_time != Some(row.time)
@@ -999,7 +1050,8 @@ impl Engine {
             && self.running
             && audio.producing()
         {
-            if next_edge != Some(0.0) {
+            // An analog circuit renders its own time span after every step.
+            if next_edge != Some(0.0) && !audio.is_analog() {
                 audio.render_to(time);
             }
             audio.flush();
@@ -1311,6 +1363,36 @@ mod tests {
         let later = run(&mut runtime, 0.2);
         let kept = later.analog.as_ref().unwrap().triggered.clone().unwrap();
         assert!(Arc::ptr_eq(&kept.frame, &record.frame));
+    }
+
+    #[test]
+    fn analog_speakers_resolve_their_nets_gain_and_buffer() {
+        let rail = Point(0, 0);
+        let mut source = Node::new(Kind::Analog(AnalogPart::AcRail), rail, "");
+        source.analog.set_frequency(440.0);
+        let mut speaker = Node::new(Kind::Analog(AnalogPart::Speaker), rail, "");
+        speaker.analog.set_value(AnalogPart::Speaker, 10.0);
+        speaker.analog.set_extra(AnalogPart::Speaker, 0, 80.0);
+        speaker.analog.set_extra(AnalogPart::Speaker, 1, 120.0);
+        let mut muted = Node::new(Kind::Analog(AnalogPart::Speaker), rail, "");
+        muted.analog.set_extra(AnalogPart::Speaker, 0, 0.0);
+        let mut circuit = Circuit::analog_circuit();
+        circuit.nodes.extend([source, speaker, muted]);
+        let mut engine = Engine::new(circuit, false);
+        assert_eq!(engine.resolve_analog_speakers(), Some(120));
+        let [(index, gain)] = engine.analog_speakers[..] else {
+            panic!("{} speakers", engine.analog_speakers.len());
+        };
+        assert!((gain - 0.08).abs() < 1e-6);
+        // The speaker reads the rail it is attached to.
+        engine.advance(0.02, None);
+        let solver = engine.analog.as_ref().unwrap();
+        let sample = solver.sample();
+        assert_eq!(solver.voltage_at(index), sample.voltage(rail).unwrap());
+        assert!(sample.voltage(rail).unwrap().abs() > 0.1);
+        // A digital circuit has no analog speakers.
+        let mut digital = Engine::new(Circuit::default(), false);
+        assert_eq!(digital.resolve_analog_speakers(), None);
     }
 
     #[test]
