@@ -64,7 +64,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Clicking inputs, buttons, DIP switches, keypads, clocks and analog switches | `set_inputs`, `press` |
 | Keyboard capture | `type_text` |
 | Signals tab, wire and pin tooltips, analog readings | `read_signals` |
-| Terminal and matrix displays | `read_display`, `screenshot` |
+| Terminal, matrix, and analog CRT displays | `read_display`, `screenshot` |
 | Conflict navigation and warnings | `list_issues` |
 | Truth table (**F9**) and its CSV export | `truth_table` |
 | Scope (**F6**): traces, depth, measurements, decoding, CSV and VCD export | `scope_configure`, `scope_read` |

@@ -453,7 +453,14 @@ impl Workbench {
         }
         for (index, field) in part.extras().iter().copied().enumerate() {
             let mut value = draft.analog.extra(index);
-            let changed = if let Some(choices) = field.choices() {
+            let changed = if part == AnalogPart::CrtDisplay && index != 2 {
+                let mut count = value.round() as u16;
+                let changed = Property::inspector(field.label)
+                    .count(ui, &mut count, field.min as u16..=field.max as u16, "")
+                    .changed();
+                value = f64::from(count);
+                changed
+            } else if let Some(choices) = field.choices() {
                 let mut selected = (value.max(0.0).round() as usize).min(choices.len() - 1);
                 let changed = Property::inspector(field.label).choice(
                     ui,
@@ -488,7 +495,19 @@ impl Workbench {
             }
         }
 
-        if part == AnalogPart::PhysicalWire {
+        if part == AnalogPart::CrtDisplay {
+            let pixel_ns = 1000.0 / draft.analog.extra(2);
+            if self
+                .circuit
+                .analog
+                .is_some_and(|settings| f64::from(settings.step_ns) > pixel_ns)
+            {
+                warning(
+                    ui,
+                    "Use a solver time step at or below the CRT pixel period.",
+                );
+            }
+        } else if part == AnalogPart::PhysicalWire {
             Property::inspector("Total DC resistance").value(
                 ui,
                 &format_quantity(draft.analog.value() * draft.analog.extra(0), "Ω"),

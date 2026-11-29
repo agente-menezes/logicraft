@@ -202,6 +202,17 @@ pub(super) fn expand(
             expansion.nets[id] = Some(pin);
         }
         match kind {
+            Part::CrtDisplay => {
+                if node.analog.value() > 0.0 {
+                    for channel in 1..=3 {
+                        expansion.value(
+                            Part::Resistor,
+                            &[channel, 6],
+                            node.analog.value().max(1e-6),
+                        );
+                    }
+                }
+            }
             Part::Cable => {
                 let length = node.analog.value();
                 let conductor = length * node.analog.extra(0);

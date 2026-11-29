@@ -177,6 +177,12 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
         stroke: Stroke::new(1.15, color),
     };
     match part {
+        CrtDisplay => {
+            g.path(&[(-9., -7.), (9., -7.), (10., 5.), (-10., 5.), (-9., -7.)]);
+            g.line((-6., -2.), (6., -2.));
+            g.line((-6., 1.), (6., 1.));
+            g.line((-4., 8.), (4., 8.));
+        }
         Resistor | Potentiometer | Photoresistor | Thermistor => {
             g.resistor();
             match part {

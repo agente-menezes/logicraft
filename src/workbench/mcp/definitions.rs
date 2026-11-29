@@ -453,7 +453,8 @@ pub fn definitions() -> Vec<Value> {
             object(
                 json!({
                     "component": integer("Component index"),
-                    "colors": boolean("Include every pixel's RGB colour"),
+                    "colors": boolean("Include pixel RGB colours. For a large CRT frame, give a row."),
+                    "row": integer("CRT row to read, zero based"),
                 }),
                 &["component"],
             ),

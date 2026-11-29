@@ -137,6 +137,7 @@ catalog! {
     JkFlipFlop => ("jkFlipFlop", "JK flip-flop", "JK FF"),
     Timer555 => ("timer555", "555 timer", "555"),
     Speaker => ("speaker", "Speaker", "SPK"),
+    CrtDisplay => ("crtDisplay", "CRT display", "CRT"),
     Counter => ("counter", "Counter", "CTR"),
     Adc => ("adc", "Analog-to-digital converter", "ADC"),
     Dac => ("dac", "Digital-to-analog converter", "DAC"),
@@ -524,6 +525,7 @@ impl Part {
             Self::Scr => "scr triac silicon controlled rectifier latch gate dimmer",
             Self::Timer555 => "ne555 lm555 astable monostable oscillator",
             Self::Speaker => "audio output sound loudspeaker",
+            Self::CrtDisplay => "VGA RGB video monitor raster display CRT",
             _ => "",
         }
     }
@@ -692,6 +694,7 @@ impl Part {
                 Self::Ohmmeter,
                 Self::AnalogOutput,
                 Self::Speaker,
+                Self::CrtDisplay,
             ],
         ),
     ];
@@ -710,6 +713,14 @@ impl Part {
         match self {
             Self::Ground | Self::Probe => &[(START, "A")],
             Self::AnalogOutput | Self::Speaker => &[(START, "In")],
+            Self::CrtDisplay => &[
+                (Point(0, 20), "Red"),
+                (Point(0, 60), "Green"),
+                (Point(0, 100), "Blue"),
+                (Point(0, 140), "HSync"),
+                (Point(0, 180), "VSync"),
+                (Point(180, 240), "Return"),
+            ],
             Self::DcRail
             | Self::AcRail
             | Self::SquareRail
@@ -951,6 +962,7 @@ impl Part {
             Self::LogicInput => ("High voltage (V)", 5.0, -1e4..=1e4),
             Self::Scr => ("Gate trigger current (mA)", 10.0, 1e-6..=1e6),
             Self::Speaker => ("Full-scale voltage (V)", 5.0, 1e-3..=1e4),
+            Self::CrtDisplay => ("RGB termination (Ω, 0 for open)", 75.0, 0.0..=1e9),
             _ => return None,
         })
     }
@@ -1304,6 +1316,17 @@ impl Part {
                     ]
                 }
             }
+            Self::CrtDisplay => {
+                const {
+                    &[
+                        field("Width (px)", 640.0, 1.0, 1024.0),
+                        field("Height (lines)", 480.0, 1.0, 768.0),
+                        field("Pixel clock (MHz)", 25.175, 0.001, 250.0),
+                        field("Horizontal back porch (px)", 48.0, 0.0, 2048.0),
+                        field("HSync edges to skip after VSync", 32.0, 0.0, 2048.0),
+                    ]
+                }
+            }
             Self::Comparator => const { &[field("Off resistance (Ω)", 1e10, 1e-6, 1e12)] },
             Self::TransmissionLine => {
                 const { &[field("Propagation delay (µs)", 5000.0, 0.001, 1e9)] }
@@ -1569,7 +1592,7 @@ impl Part {
 
     pub fn compound_current_pin(self) -> Option<usize> {
         match self {
-            Self::Cable => Some(0),
+            Self::Cable | Self::CrtDisplay => Some(0),
             Self::Ndarlington | Self::Pdarlington => Some(1),
             Self::Scr | Self::Ujt => Some(0),
             Self::Vco => Some(1),
@@ -1661,6 +1684,7 @@ impl Part {
             Self::MakeBeforeBreak => Some("into common"),
             Self::TransmissionLine | Self::DistributedCable => Some("Left + to left return"),
             Self::Cable => Some("Into left signal pin"),
+            Self::CrtDisplay => Some("Into red input"),
             Self::Potentiometer => Some("A to wiper"),
             Self::Spdt => Some("Common to selected throw"),
             _ if self.is_voltage_source() => Some(if self.terminals() == 1 {

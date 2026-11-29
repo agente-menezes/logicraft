@@ -1,7 +1,7 @@
 //! Component bounds in local coordinates and the screen rectangles derived
 //! from them.
 use super::View;
-use super::analog::{AmplifierSymbol, Span, switch_contacts};
+use super::analog::{AmplifierSymbol, Span, line_body, switch_contacts};
 use crate::analog::Part as AnalogPart;
 use crate::circuit::{ButtonMode, GRID, Kind, Node, NumberFormat, Point};
 use crate::keypad::{KEYS, key_cell};
@@ -300,6 +300,9 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
 }
 
 fn analog_body_bounds(node: &Node, part: AnalogPart) -> (Point, Point) {
+    if part == AnalogPart::CrtDisplay {
+        return (Point(28, 0), Point(340, 220));
+    }
     if part.terminals() == 1 {
         return (Point(-17, 0), Point(17, 30));
     }
@@ -308,6 +311,18 @@ fn analog_body_bounds(node: &Node, part: AnalogPart) -> (Point, Point) {
         .iter()
         .map(|pin| vec2(pin.offset.0 as f32, pin.offset.1 as f32))
         .collect::<Vec<_>>();
+    if matches!(
+        part,
+        AnalogPart::TransmissionLine | AnalogPart::Cable | AnalogPart::DistributedCable
+    )
+        && let [a, b, c, d] = pins.as_slice()
+        && let Some(bounds) = line_body(&[a.to_pos2(), b.to_pos2(), c.to_pos2(), d.to_pos2()])
+    {
+        return (
+            Point(bounds.min.x.floor() as i32, bounds.min.y.floor() as i32),
+            Point(bounds.max.x.ceil() as i32, bounds.max.y.ceil() as i32),
+        );
+    }
     let [a, b] = [pins[0], pins[1]];
     let midpoint = (a + b) * 0.5;
     if matches!(

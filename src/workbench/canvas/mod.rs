@@ -1318,6 +1318,12 @@ impl Workbench {
                         (wire_color(point, Signal::Z), phase)
                     },
                 );
+                if node.kind == Kind::Analog(crate::analog::Part::CrtDisplay)
+                    && let Some(frame) = sample.and_then(|sample| sample.raster(index))
+                {
+                    let texture = self.pixel_texture(painter, (0, index), frame.size, &frame.pixels);
+                    paint::crt_screen(painter, &shifted, node, texture, frame.size);
+                }
             } else if delta != Point::default() {
                 let mut moved = node.clone();
                 moved.pos = moved.pos + delta;
@@ -1382,6 +1388,17 @@ impl Workbench {
         if pixels.len() != size[0] * size[1] {
             return;
         }
+        let texture = self.pixel_texture(painter, (scope, index), size, pixels);
+        paint::matrix_screen(painter, view, node, texture);
+    }
+
+    fn pixel_texture(
+        &self,
+        painter: &Painter,
+        key: (usize, usize),
+        size: [usize; 2],
+        pixels: &Arc<Vec<u32>>,
+    ) -> egui::TextureId {
         let image = || {
             egui::ColorImage::new(
                 size,
@@ -1396,11 +1413,11 @@ impl Workbench {
         };
         let mut textures = self.matrix_textures.borrow_mut();
         let texture = textures
-            .entry((scope, index))
+            .entry(key)
             .or_insert_with(|| MatrixTexture {
                 pixels: Arc::downgrade(pixels),
                 handle: painter.ctx().load_texture(
-                    "LCD pixels",
+                    "Display pixels",
                     image(),
                     egui::TextureOptions::NEAREST,
                 ),
@@ -1409,7 +1426,7 @@ impl Workbench {
             texture.handle.set(image(), egui::TextureOptions::NEAREST);
             texture.pixels = Arc::downgrade(pixels);
         }
-        paint::matrix_screen(painter, view, node, texture.handle.id());
+        texture.handle.id()
     }
 
     fn navigation_map(&mut self, ui: &mut Ui, painter: &Painter, canvas: Rect, map: Rect) {

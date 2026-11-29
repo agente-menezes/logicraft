@@ -4551,3 +4551,71 @@ fn vga_bright_pulse_leaves_a_delayed_ghost_with_the_wrong_cable() {
         }
     }
 }
+
+#[test]
+fn crt_raster_shows_the_vga_ghost_from_the_solved_circuit() {
+    let circuit = Circuit::from_json(include_str!(
+        "../../../../examples/vga-crt-ghosting.logicraft"
+    ))
+    .unwrap();
+    assert_eq!(Circuit::from_json(&circuit.to_json()).unwrap(), circuit);
+    let mut solver = solve(&circuit);
+    let screens: Vec<_> = circuit
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| (node.kind == Kind::Analog(Part::CrtDisplay)).then_some(index))
+        .collect();
+    assert_eq!(screens.len(), 2);
+    let startup = solver.sample();
+    assert!(screens.iter().all(|&index| startup.raster(index).is_none()));
+    for _ in 0..37_000 {
+        assert!(solver.advance(), "{:?}", solver.sample().error);
+    }
+    let sample = solver.sample();
+    for (component, (video, ghost)) in
+        screens.into_iter().zip([(0xffffff, 0), (0xf7f7f7, 0x080808)])
+    {
+        let frame = sample.raster(component).expect("complete frame");
+        assert_eq!(frame.size, [24, 12]);
+        for row in frame.pixels.chunks_exact(24) {
+            let mut expected = [0; 24];
+            expected[7] = video;
+            expected[10] = ghost;
+            assert_eq!(row, expected, "component {component}");
+        }
+    }
+}
+
+#[test]
+fn crt_loads_rgb_independently_against_its_own_return() {
+    let inputs = [Point(100, 0), Point(100, 20), Point(100, 40)];
+    let sources = [Point(0, 0), Point(0, 20), Point(0, 40)];
+    let reference = Point(100, 100);
+    let mut monitor = component(
+        Part::CrtDisplay,
+        &[
+            inputs[0], inputs[1], inputs[2], reference, reference, reference,
+        ],
+    );
+    for termination in [75.0, 0.0] {
+        monitor.analog.set_value(Part::CrtDisplay, termination);
+        let mut parts = vec![rail(reference, 2.0), monitor.clone()];
+        for ((source, input), level) in sources.into_iter().zip(inputs).zip([1.4, 0.7, 0.35]) {
+            parts.push(rail(source, 2.0 + level));
+            parts.push(valued(Part::Resistor, &[source, input], 75.0));
+        }
+        let mut circuit = circuit(parts);
+        circuit.analog.as_mut().unwrap().step_ns = 10;
+        let sample = step(&mut solve(&circuit));
+        for (input, level) in inputs.into_iter().zip([1.4, 0.7, 0.35]) {
+            let expected = if termination == 0.0 {
+                level
+            } else {
+                level / 2.0
+            };
+            near(sample.voltage(input).unwrap() - 2.0, expected, 1e-12);
+        }
+        near(sample.pin_currents[1].iter().sum(), 0.0, 1e-12);
+    }
+}

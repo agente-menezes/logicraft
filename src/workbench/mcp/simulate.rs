@@ -476,6 +476,43 @@ impl Workbench {
             circuit.nodes.len(),
         )?;
         let node = &circuit.nodes[index];
+        if node.kind == Kind::Analog(crate::analog::Part::CrtDisplay) {
+            let [width, height] = node.analog.crt_size();
+            let mut reply = json!({
+                "component": index, "kind": "crt", "width": width, "height": height,
+            });
+            let row = a.get("row").filter(|value| !value.is_null());
+            let row = row.map(|value| node_index(value, height)).transpose()?;
+            let Some(frame) = self
+                .sample
+                .analog
+                .as_ref()
+                .and_then(|sample| sample.raster(index))
+                .filter(|frame| frame.size == [width, height])
+            else {
+                reply["ready"] = json!(false);
+                return Ok(reply);
+            };
+            reply["ready"] = json!(true);
+            if let Some(row) = row {
+                reply["row"] = json!(row);
+            }
+            let pixels = row.map_or(&frame.pixels[..], |row| {
+                &frame.pixels[row * width..(row + 1) * width]
+            });
+            reply["lit_pixels"] = json!(pixels.iter().filter(|&&pixel| pixel != 0).count());
+            if flag(a, "colors") && pixels.len() <= 16_384 {
+                reply["rgb"] = json!(
+                    pixels
+                        .iter()
+                        .map(|pixel| format!("{pixel:06x}"))
+                        .collect::<Vec<_>>()
+                );
+            } else if flag(a, "colors") {
+                reply["note"] = json!("Specify a row to read RGB values from this frame.");
+            }
+            return Ok(reply);
+        }
         let scope = self
             .view_scope()
             .ok_or("this subcircuit is not simulated")?;

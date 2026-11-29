@@ -31,6 +31,8 @@ mod models;
 mod newton_devices;
 mod newton_reduction;
 pub mod op_amp;
+mod raster;
+pub use raster::RasterFrame;
 pub mod semiconductor;
 mod semiconductor_solver;
 mod topology;
@@ -175,9 +177,18 @@ pub struct Sample {
     pub pin_currents: Vec<[f64; PORTS]>,
     pub trace_channels: TraceChannels,
     pub trace: VecDeque<TraceRow>,
+    rasters: Vec<(usize, RasterFrame)>,
 }
 
 impl Sample {
+    pub fn raster(&self, component: usize) -> Option<&RasterFrame> {
+        let index = self
+            .rasters
+            .binary_search_by_key(&component, |(index, _)| *index)
+            .ok()?;
+        Some(&self.rasters[index].1)
+    }
+
     pub fn voltage_nodes(&self) -> &Arc<VoltageNodes> {
         &self.voltage_nodes
     }
@@ -818,6 +829,7 @@ pub struct Solver {
     compounds: Vec<Option<compounds::Compound>>,
     logic: Vec<logic::Device>,
     lines: Vec<Option<models::Line>>,
+    rasters: Vec<raster::Raster>,
     points: Arc<VoltageNodes>,
     base: Matrix,
     factor: Option<Lu>,
@@ -859,6 +871,7 @@ impl Solver {
             compounds: Vec::new(),
             logic: Vec::new(),
             lines: Vec::new(),
+            rasters: Vec::new(),
             points: Arc::default(),
             base: Matrix::zero(0),
             factor: None,
@@ -905,6 +918,18 @@ impl Solver {
         self.flow_topology = flow;
         self.points = Arc::new(points);
         let mut next_index = flow_vertices.len();
+        let mut remaining_pixels = 2_000_000;
+        for (index, (node, pins)) in circuit.nodes.iter().zip(&pins).enumerate() {
+            if node.kind == Kind::Analog(Part::CrtDisplay) {
+                self.rasters.push(raster::Raster::new(
+                    index,
+                    pins[..6].try_into().unwrap(),
+                    node.analog,
+                    self.settings.step(),
+                    &mut remaining_pixels,
+                )?);
+            }
+        }
         let logic_pins = pins.clone();
         let (components, compounds) = compounds::expand(circuit, pins, &mut next_index);
         self.logic = circuit
@@ -1111,6 +1136,9 @@ impl Solver {
                 new.preserve(old);
             }
         }
+        for (old, new) in self.rasters.iter().zip(&mut next.rasters) {
+            new.preserve(old);
+        }
         for (old, new) in self.logic.iter().zip(&mut next.logic) {
             if old.outputs == new.outputs && old.kind == new.kind {
                 new.levels = old.levels;
@@ -1306,6 +1334,9 @@ impl Solver {
             branch.last_voltage = branch.voltage(&self.solution);
         }
         self.time = exact.unwrap_or(self.time + time_step);
+        for raster in &mut self.rasters {
+            raster.observe(self.time, &self.solution);
+        }
         if self.trace_history.ready(self.time_dependent) {
             self.record();
         }
@@ -1649,6 +1680,11 @@ impl Solver {
             floating: self.floating,
             trace_channels: self.trace_history.channels.clone(),
             trace: self.trace_history.rows.clone(),
+            rasters: self
+                .rasters
+                .iter()
+                .filter_map(|raster| Some((raster.component, raster.frame.clone()?)))
+                .collect(),
         }
     }
 }

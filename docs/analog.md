@@ -1113,6 +1113,18 @@ Open [VGA termination](../examples/vga-termination.logicraft) and add the four r
 
 The load reflection coefficient is \(\Gamma_L=(Z_L-Z_0)/(Z_L+Z_0)\). The first arrival is the launched voltage multiplied by \(1+\Gamma_L\). A round trip scales that arrival by \(\Gamma_L\Gamma_S\). The 75 Ω source absorbs return waves on the 75 Ω cable, while both ends reflect on the 52 Ω cable. Regression tests check arrivals, levels, port current conservation, and the delayed bright-pulse echo. [Analytical regression tests](../crates/logicraft-analog/src/analog/model_tests.rs)
 
+### CRT display
+
+The **CRT display** takes analog red, green and blue, separate active-low HSync and VSync, and a return. Each color input has its own editable termination to the return. The default is 75 Ω, and 0 selects an open input. A color voltage of 0.7 V relative to the return maps to channel value 255. HSync and VSync are sensed at 1.4 V relative to the same return. [VGA signal levels and termination](https://www.analog.com/en/resources/app-notes/an-2543.html) · [VGA RGB and sync connections](https://www.analog.com/media/en/technical-documentation/data-sheets/AD724.pdf)
+
+The width, height, pixel rate, and offsets are editable. Each rising HSync edge ends the negative pulse. The first pixel center is sampled half a pixel after the horizontal offset. After rising VSync, the display skips the configured number of HSync edges before scanning row zero. The defaults are 640 × 480 at 25.175 MHz, with a horizontal offset of 48 pixels and 32 skipped HSync edges for a source that changes VSync at the start of its scan line. The analog step must be at or below the pixel period. A smaller step resolves the shape of a color transition more accurately. The display publishes complete frames at VSync and holds the last complete frame through incomplete scans. [VGA timing table](https://www.ibm.com/docs/en/power10/0000-REF?topic=POWER10_REF%2Fp10egb%2Fp10egb_supportedresolution.html)
+
+Open [VGA CRT ghosting](../examples/vga-crt-ghosting.logicraft) and run the simulation. It uses two 24 × 12 displays at a 25 MHz pixel rate so the result is quick to see. Each RGB input has its own 75 Ω termination, source resistor, and cable path. A white pulse produces one bright column with the matched cables. The 52 Ω cables produce an additional faint gray column three sampled pixels to its right. The display renders the solver’s sampled RGB values directly. The [VGA scope capture](figures/vga-termination.png) shows the underlying echo in volts.
+
+![Logicraft displaying one white line with matched VGA cables and a faint gray second line with the 52 Ω cables](screenshots/vga-crt-ghosting.png)
+
+At 37 µs, the matched display reads RGB `ffffff` at column 7. The mismatched display reads `f7f7f7` at column 7 and `080808` at column 10. Use MCP `read_display` with `colors: true` to inspect the small demo frames, or also supply a zero-based `row` for larger screens.
+
 For the full part list and Inspector parameters, see the [analog part
 definitions](../crates/logicraft-circuit/src/analog/parts.rs). See the
 [CircuitJS1 import reference](file-format.md#circuitjs1-text-export) for

@@ -100,6 +100,13 @@ impl Parameters {
         f64::from_bits(self.extra[index])
     }
 
+    pub fn crt_size(self) -> [usize; 2] {
+        [
+            self.extra(0).round() as usize,
+            self.extra(1).round() as usize,
+        ]
+    }
+
     pub fn set_extra(&mut self, part: Part, index: usize, value: f64) {
         if let Some(field) = part.extras().get(index)
             && (field.min..=field.max).contains(&value)

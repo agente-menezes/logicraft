@@ -6,7 +6,7 @@ mod bounds;
 mod digital;
 mod icons;
 
-pub(crate) use analog::{ELECTRON_SPACING, analog_node, captions_value, electron_dots};
+pub(crate) use analog::{ELECTRON_SPACING, analog_node, captions_value, crt_screen, electron_dots};
 pub(crate) use bounds::{button_face, dip_bit_at, keypad_digit_at, node_rect};
 pub(crate) use digital::{matrix_screen, node, register_badge, terminal_content};
 pub(crate) use icons::{Icon, component_icon, icon};
