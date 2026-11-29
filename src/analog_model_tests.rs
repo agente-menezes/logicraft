@@ -3941,8 +3941,10 @@ fn every_pole_of_a_relay_follows_the_coil() {
         let initial = step(&mut solver);
         assert_eq!(initial.switches[2], Some(0));
         assert_eq!(levels(&initial), [true, false, true, false, true, false]);
+        // The poles change in the same step.
         for _ in 0..8 {
-            step(&mut solver);
+            let moving = levels(&step(&mut solver));
+            assert!(moving[2..].chunks(2).all(|pole| pole == &moving[..2]), "{moving:?}");
         }
         let pulled = solver.sample();
         assert_eq!(pulled.switches[2], Some(1));

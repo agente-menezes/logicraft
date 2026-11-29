@@ -133,7 +133,8 @@ pub(super) struct Device {
     /// A counter raises the one output that matches its value, a D
     /// flip-flop toggles and a thyristor conducts both ways.
     variant: bool,
-    /// A counter's optional direction and inhibit pins.
+    /// A counter's optional direction and inhibit pins, or a register's
+    /// optional reset and set pins.
     direction_pin: Option<usize>,
     inhibit_pin: Option<usize>,
     /// A counter's value.
@@ -200,6 +201,18 @@ impl Device {
         } else {
             0
         };
+        // A register's reset and set pins follow its data pins and clock.
+        let register = kind == Part::Register;
+        let (reset, set) = if register {
+            (analog.structure(kind, 1) != 0, analog.structure(kind, 2) != 0)
+        } else {
+            (false, false)
+        };
+        let controls = if register {
+            2 * usize::from(analog.structure(kind, 0)) + 1
+        } else {
+            0
+        };
         let thyristor = kind == Part::Scr;
         let (rising, falling) = if thyristor {
             (analog.value() * 1e-3, analog.extra(0) * 1e-3)
@@ -214,7 +227,7 @@ impl Device {
             rising,
             falling,
             resistance: if thyristor { analog.extra(1) } else { 0.0 },
-            active_low: (kind.is_flip_flop() || kind == Part::Counter)
+            active_low: (kind.is_flip_flop() || matches!(kind, Part::Counter | Part::Register))
                 && analog.extra(3) != 0.0,
             falling_edge: matches!(kind, Part::JkFlipFlop | Part::Counter)
                 && analog.extra(4) != 0.0,
@@ -231,11 +244,21 @@ impl Device {
                 Part::Counter => analog.counter_decoded(),
                 Part::DFlipFlop => analog.extra(4) != 0.0,
                 Part::Scr => analog.structure(kind, 0) != 0,
+                Part::Register => analog.extra(2) != 0.0,
+                Part::Multiplexer => analog.structure(kind, 1) != 0,
                 _ => false,
             },
-            direction_pin: (counter && analog.counter_direction()).then_some(optional),
-            inhibit_pin: (counter && analog.counter_inhibit())
-                .then_some(optional + usize::from(analog.counter_direction())),
+            direction_pin: if register {
+                reset.then_some(controls)
+            } else {
+                (counter && analog.counter_direction()).then_some(optional)
+            },
+            inhibit_pin: if register {
+                set.then_some(controls + usize::from(reset))
+            } else {
+                (counter && analog.counter_inhibit())
+                    .then_some(optional + usize::from(analog.counter_direction()))
+            },
             count: 0,
             levels: 0,
             state: if kind.is_gate() || kind == Part::Counter {
@@ -250,11 +273,17 @@ impl Device {
     pub fn step(&mut self, solution: &[f64], branches: &mut [Option<super::Branch>], dt: f64) {
         let voltage = |pin: usize| self.pins[pin].map_or(0.0, |node| solution[node]);
         if self.kind == Part::Relay {
-            // The further poles follow the first one a step later.
-            let position = branches[self.outputs[0]].and_then(|relay| relay.position);
-            for (index, &contact) in self.outputs[1..2 * self.bits - 1].iter().enumerate() {
-                if let Some(contact) = &mut branches[contact] {
-                    contact.closed = position == Some(index as u64 % 2);
+            // Each further pole takes the coil state, from which it works
+            // out the same contact position on the next step.
+            let Some(coil) = branches[self.outputs[0]] else {
+                return;
+            };
+            for &pole in &self.outputs[1..self.bits] {
+                if let Some(pole) = &mut branches[pole] {
+                    pole.last_current = coil.last_current;
+                    pole.state = coil.state;
+                    pole.closed = coil.closed;
+                    pole.position = coil.position;
                 }
             }
             return;
@@ -317,6 +346,41 @@ impl Device {
             }
         };
         match self.kind {
+            Part::Register => {
+                // Pins: inputs, outputs, the clock, then the optional
+                // reset and set. Set wins over reset.
+                let clock = level(2 * bits);
+                if clock && (self.variant || self.state & CLOCK == 0) {
+                    self.count = levels & mask;
+                }
+                if self.direction_pin.is_some_and(asserted) {
+                    self.count = 0;
+                }
+                if self.inhibit_pin.is_some_and(asserted) {
+                    self.count = mask;
+                }
+                self.state = if clock { CLOCK } else { 0 };
+                for bit in 0..bits {
+                    drive(branches, bit, self.count >> bit & 1 != 0);
+                }
+                return;
+            }
+            Part::Multiplexer if !self.variant => {
+                // Pins: inputs, select lines, the output.
+                let selected = usize::from(levels >> (1 << bits) & mask);
+                drive(branches, 0, level(selected));
+                return;
+            }
+            Part::Multiplexer => {
+                // Pins: outputs, select lines, the input.
+                let outputs = 1 << bits;
+                let selected = usize::from(levels >> outputs & mask);
+                let input = level(outputs + bits);
+                for output in 0..outputs {
+                    drive(branches, output, input && output == selected);
+                }
+                return;
+            }
             Part::Adc => {
                 // Pins: data bits, the analog input, the reference. The
                 // code is the input as a fraction of the reference,

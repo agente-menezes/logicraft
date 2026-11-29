@@ -1373,51 +1373,42 @@ impl Reader {
                 node.analog.set_extra(part, 1, high);
             }
             "168" => {
-                // A register is one D flip-flop per bit. Flag 4 makes it a
-                // transparent latch, and flags 16, 32 and 64 add set and
-                // enable pins.
+                // Tokens: the bit count, then an optional high voltage.
+                // Flag 4 makes the register a transparent latch, flags 8
+                // and 16 add reset and set pins and flag 128 inverts the
+                // reset pin. Flags 32 and 64 add enable pins.
                 let bits = p.or(0, 4.0) as i32;
-                if !(1..=16).contains(&bits) || flags & (4 | 16 | 32 | 64 | 7 << 10) != 0 {
-                    self.report.unsupported(
-                        "CircuitJS1 register that is transparent or has set or enable pins",
-                    );
+                if !(2..=8).contains(&bits) || flags & (32 | 64 | 7 << 10) != 0 {
+                    self.report
+                        .unsupported("CircuitJS1 register with enable pins or over 8 bits");
                     return Ok(());
                 }
                 let high = if flags & (1 << 13) != 0 { p.or(1, 5.0) } else { 5.0 };
-                let reset = flags & 8 != 0;
+                let (reset, set) = (flags & 8 != 0, flags & 16 != 0);
+                if set && flags & 128 != 0 {
+                    self.report
+                        .note("A register's set pin became active low like its reset pin.");
+                }
                 let chip = Chip::new(a, flags, 2, 0);
-                let (pitch, half) = (chip.pitch, chip.pitch / 2);
-                // The clock and the reset run down inside the outline, half
-                // a row below each flip-flop's data pins.
-                let bus = |column: i32, row: i32| Point(a.0 + column * pitch, a.1 + row * pitch + half);
-                for (column, pin, used) in [(1, bits, true), (2, bits + 1, reset)] {
-                    if used {
-                        let corner = Point(a.0 + column * pitch, chip.west(pin).1);
-                        self.circuit.wires.push(Wire(bus(column, 0), corner));
-                        self.circuit.wires.push(Wire(corner, chip.west(pin)));
-                    }
-                }
-                for bit in 0..bits {
-                    let row = bits - 1 - bit;
-                    let unused = Point(a.0 + 2 * pitch + half, a.1 + row * pitch + half);
-                    let mut pins = vec![chip.west(row), chip.east(row), unused, bus(1, row)];
-                    if reset {
-                        pins.push(bus(2, row));
-                    }
-                    let part = Part::DFlipFlop;
-                    let node = self.configured(part, &pins, |node| {
-                        node.analog.set_control_pins(part, u8::from(reset));
-                    });
-                    Self::ideal_gate(node, part, high, false);
-                    // Flag 128 inverts the reset pin.
-                    node.analog.set_extra(part, 3, f64::from(flags & 128 != 0));
-                }
+                let mut pins: Vec<Point> = (0..bits).map(|bit| chip.west(bits - 1 - bit)).collect();
+                pins.extend((0..bits).map(|bit| chip.east(bits - 1 - bit)));
+                let controls = 1 + i32::from(reset) + i32::from(set);
+                pins.extend((0..controls).map(|row| chip.west(bits + row)));
+                let part = Part::Register;
+                let node = self.configured(part, &pins, |node| {
+                    node.analog.set_structure(part, 0, bits as u8);
+                    node.analog.set_structure(part, 1, u8::from(reset));
+                    node.analog.set_structure(part, 2, u8::from(set));
+                });
+                node.analog.set_extra(part, 0, Family::Ideal.field());
+                node.analog.set_extra(part, 1, high);
+                node.analog.set_extra(part, 2, f64::from(flags & 4 != 0));
+                node.analog.set_extra(part, 3, f64::from(flags & 128 != 0));
             }
             "184" | "185" => {
-                // A multiplexer is an AND gate per input into one OR gate.
-                // A demultiplexer is an AND gate per output. Each gate pin
-                // sits on the point it connects to. Flags 2, 4, 8 and 16
-                // add an inverted output, a strobe and buses.
+                // Tokens: an optional high voltage, then the select line
+                // count. Flags 2, 4, 8 and 16 add an inverted output, a
+                // strobe and buses.
                 let custom = flags & (1 << 13) != 0;
                 let high = if custom { p.or(0, 5.0) } else { 5.0 };
                 let select = p.or(usize::from(custom), 2.0) as i32;
@@ -1430,50 +1421,20 @@ impl Reader {
                 }
                 let lines = 1 << select;
                 let chip = Chip::new(a, flags, select + 1, lines + 1);
-                let (pitch, half) = (chip.pitch, chip.pitch / 2);
-                let mux = kind == "184";
-                // The select pins, and their complements inside the outline.
-                let selects: Vec<Point> = (0..select)
-                    .map(|bit| chip.south(bit + i32::from(mux)))
+                let demux = kind == "185";
+                // The data lines, the select lines, then the single pin.
+                let mut pins: Vec<Point> = (0..lines)
+                    .map(|row| if demux { chip.east(row) } else { chip.west(row) })
                     .collect();
-                let inverted: Vec<Point> = selects
-                    .iter()
-                    .map(|pin| Point(pin.0 + half, pin.1 - pitch - half))
-                    .collect();
-                for (pin, complement) in selects.iter().zip(&inverted) {
-                    let node = self.part(Part::NotGate, &[*pin, *complement]);
-                    Self::ideal_gate(node, Part::NotGate, high, false);
-                }
-                let gate = |reader: &mut Self, part: Part, pins: &[Point]| {
-                    let node = reader.configured(part, pins, |node| {
-                        node.analog.set_gate_inputs(pins.len() as u8 - 1);
-                    });
-                    Self::ideal_gate(node, part, high, false);
-                };
-                let mut products = Vec::new();
-                for line in 0..lines {
-                    // The data pin, then each select line or its complement.
-                    let mut pins = vec![if mux { chip.west(line) } else { chip.west(0) }];
-                    pins.extend((0..select as usize).map(|bit| {
-                        if line >> bit & 1 != 0 {
-                            selects[bit]
-                        } else {
-                            inverted[bit]
-                        }
-                    }));
-                    let output = if mux {
-                        Point(a.0 + (select + 1) * pitch, a.1 + line * pitch + half)
-                    } else {
-                        chip.east(line)
-                    };
-                    pins.push(output);
-                    products.push(output);
-                    gate(self, Part::AndGate, &pins);
-                }
-                if mux {
-                    products.push(chip.east(0));
-                    gate(self, Part::OrGate, &products);
-                }
+                pins.extend((0..select).map(|bit| chip.south(bit + i32::from(!demux))));
+                pins.push(if demux { chip.west(0) } else { chip.east(0) });
+                let part = Part::Multiplexer;
+                let node = self.configured(part, &pins, |node| {
+                    node.analog.set_structure(part, 0, select as u8);
+                    node.analog.set_structure(part, 1, u8::from(demux));
+                });
+                node.analog.set_extra(part, 0, Family::Ideal.field());
+                node.analog.set_extra(part, 1, high);
             }
             "419" | "157" => {
                 // A display with logic inputs becomes one probe per pin.
@@ -2746,7 +2707,7 @@ mod tests {
     }
 
     #[test]
-    fn multiplexers_and_demultiplexers_become_gates_that_route_the_selected_line() {
+    fn multiplexers_and_demultiplexers_route_the_selected_line() {
         // A four-input multiplexer at (160, 160): inputs on the west side,
         // select lines below and the output on the east side.
         let inputs = [(160, 160), (160, 192), (160, 224), (160, 256), (224, 320), (256, 320)];
@@ -2764,21 +2725,39 @@ mod tests {
             truth_table("185 160 160 192 160 0 3", &inputs, &outputs, &[0b0101, 0b1101, 0b1110]),
             [0, 1 << 5, 1 << 6]
         );
+        let (circuit, _) = parse("$ 1 5.0E-6 10 50 5.0\n185 160 160 192 160 0 3").unwrap();
+        assert_eq!(circuit.nodes[0].kind, Kind::Analog(Part::Multiplexer));
+        assert_eq!(circuit.nodes[0].pins().len(), 12);
     }
 
     #[test]
-    fn registers_become_flip_flops_that_share_the_clock_and_reset() {
-        // Four bits with a reset pin: data west, outputs east, then the
-        // clock and the reset below the data. Bit 0 is the bottom row.
-        let inputs = [(160, 256), (160, 224), (160, 192), (160, 160), (160, 288), (160, 320)];
+    fn registers_load_on_the_clock_edge_or_while_transparent() {
+        // Four bits: data west, outputs east, then the clock, the reset
+        // and the set below the data. Bit 0 is the bottom row.
+        let inputs =
+            [(160, 256), (160, 224), (160, 192), (160, 160), (160, 288), (160, 320), (160, 352)];
         let outputs = [(256, 256), (256, 224), (256, 192), (256, 160)];
-        let (clock, reset) = (1 << 4, 1 << 5);
-        let codes = [0b1010, 0b1010 | clock, 0b0110 | clock, 0b0110, 0b0110 | clock, 0b0110 | reset];
+        let (clock, reset, set) = (1 << 4, 1 << 5, 1 << 6);
+        let codes = [
+            0b1010,
+            0b1010 | clock,
+            0b0110 | clock,
+            0b0110,
+            0b0110 | reset,
+            0b0110 | set,
+            0b0110 | set | reset,
+        ];
+        // Edge-triggered: new data waits for the next rising edge.
         assert_eq!(
-            truth_table("168 160 160 192 160 8 4", &inputs, &outputs, &codes),
-            [0, 0b1010, 0b1010, 0b1010, 0b0110, 0]
+            truth_table("168 160 160 192 160 24 4", &inputs, &outputs, &codes),
+            [0, 0b1010, 0b1010, 0b1010, 0, 0b1111, 0b1111]
         );
-        let (_, report) = parse("$ 1 5.0E-6 10 50 5.0\n168 160 160 192 160 4 4").unwrap();
+        // Transparent: data passes while the clock is high.
+        assert_eq!(
+            truth_table("168 160 160 192 160 28 4", &inputs, &outputs, &codes),
+            [0, 0b1010, 0b0110, 0b0110, 0, 0b1111, 0b1111]
+        );
+        let (_, report) = parse("$ 1 5.0E-6 10 50 5.0\n168 160 160 192 160 32 4").unwrap();
         assert_eq!(report.lines().len(), 1);
     }
 

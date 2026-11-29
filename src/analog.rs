@@ -1332,12 +1332,9 @@ impl Solver {
                         }
                     }
                     Some(compound) if kind == Part::Relay => {
-                        // The relay primitive, then the two contacts of
-                        // each further pole.
-                        outputs[0] = compound.child(0);
-                        for pole in 1..usize::from(node.analog.relay_poles()) {
-                            outputs[2 * pole - 1] = compound.child(4 * pole - 3);
-                            outputs[2 * pole] = compound.child(4 * pole - 1);
+                        // One relay primitive per pole. The first has the coil.
+                        for pole in 0..usize::from(node.analog.relay_poles()) {
+                            outputs[pole] = compound.child(pole);
                         }
                     }
                     // The switch in the main path.
