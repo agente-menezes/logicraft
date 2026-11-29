@@ -149,19 +149,27 @@ pub(super) fn show<T: Capture>(
                             ui.label("Waiting for samples…");
                             return;
                         };
+                        // Two name and value pairs per row. Names share a
+                        // column and values end on a common right edge.
+                        let value_width = ((ui.available_width() - 132.0) / 2.0).clamp(64.0, 110.0);
                         egui::Grid::new("analog statistics")
-                            .spacing(vec2(8.0, 3.0))
+                            .spacing(vec2(10.0, 5.0))
                             .show(ui, |ui| {
                                 for pair in [
                                     [("Min", format_quantity(stats.min, unit)), ("Max", format_quantity(stats.max, unit))],
                                     [("Mean", format_quantity(stats.mean, unit)), ("RMS", format_quantity(stats.rms, unit))],
-                                    [("P–P", format_quantity(stats.max - stats.min, unit)), ("Freq.", frequency(Some(&stats)))],
+                                    [("Pk–pk", format_quantity(stats.max - stats.min, unit)), ("Freq", frequency(Some(&stats)))],
                                 ] {
                                     for (name, value) in pair {
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new(name).small().color(MUTED));
-                                            ui.label(value);
-                                        });
+                                        ui.label(RichText::new(name).size(12.0).color(MUTED));
+                                        ui.allocate_ui_with_layout(
+                                            vec2(value_width, 18.0),
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.set_min_width(value_width);
+                                                ui.label(RichText::new(value).size(12.0).monospace());
+                                            },
+                                        );
                                     }
                                     ui.end_row();
                                 }

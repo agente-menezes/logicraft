@@ -330,14 +330,18 @@ impl<T: Capture> ScopeView<T> {
         self.inspection_panel(ui, |scope, ui| {
             ui.horizontal(|ui| {
                 ui.strong("Measurements");
-                ui.add_space(4.0);
-                if ui
-                    .toggle_value(&mut scope.select_range, "Select range")
-                    .on_hover_text("Drag across the waveform to place both cursors")
-                    .changed()
-                {
-                    ui.ctx().request_repaint();
-                }
+                // A framed button at the right edge, apart from the title.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let button = egui::Button::new("Select range").selected(scope.select_range);
+                    if ui
+                        .add(button)
+                        .on_hover_text("Drag across the waveform to place both cursors")
+                        .clicked()
+                    {
+                        scope.select_range = !scope.select_range;
+                        ui.ctx().request_repaint();
+                    }
+                });
             });
             let caption = if scope.select_range {
                 "Drag across the waveform".to_owned()
