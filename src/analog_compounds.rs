@@ -19,6 +19,11 @@ pub(super) struct Compound {
 }
 
 impl Compound {
+    /// Branch index of the child added at the given position.
+    pub(super) fn child(&self, position: usize) -> usize {
+        self.children[position].0
+    }
+
     pub(super) fn pin_currents(
         &self,
         branches: &[Option<Branch>],
@@ -126,6 +131,7 @@ pub(super) fn expand(
             Part::Dpdt => &[1, 2, 3, 4, 5, 6],
             Part::CrossSwitch => &[1, 2, 3, 4],
             Part::MakeBeforeBreak => &[1, 2, 3],
+            Part::DFlipFlop | Part::JkFlipFlop | Part::Timer555 => &[1, 2, 3, 4, 5, 6, 7, 8],
             _ => unreachable!(),
         };
         let mut expansion = Expansion {
@@ -203,6 +209,42 @@ pub(super) fn expand(
                 ] {
                     expansion.add(Part::Pnp, &pins, |_| {});
                 }
+            }
+            Part::DFlipFlop | Part::JkFlipFlop => {
+                // Q and its complement are gate outputs that the solver's
+                // logic device drives. Net 0 is ground.
+                let outputs = if kind == Part::DFlipFlop { [2, 3] } else { [4, 5] };
+                for (net, inverted) in outputs.into_iter().zip([false, true]) {
+                    let source = node.analog;
+                    expansion.add(Part::NotGate, &[0, net], |parameters| {
+                        parameters.set_extra(Part::NotGate, 0, source.extra(0));
+                        parameters.set_extra(Part::NotGate, 1, source.extra(1));
+                        let high = (source.extra(2) != 0.0) != inverted;
+                        parameters.set_extra(Part::NotGate, 2, f64::from(high));
+                    });
+                }
+            }
+            Part::Timer555 => {
+                // Pins: 1 discharge, 2 trigger, 3 threshold, 4 Vcc, 5 control,
+                // 6 output, 7 reset, 8 ground. Net 9 is the output stage and
+                // net 10 closes the discharge switch.
+                let high = node.analog.extra(0) != 0.0;
+                let ideal = super::logic::Family::Ideal.field();
+                expansion.value(Part::Resistor, &[4, 5], 5000.0);
+                expansion.value(Part::Resistor, &[5, 8], 10000.0);
+                expansion.add(Part::NotGate, &[0, 9], |parameters| {
+                    parameters.set_extra(Part::NotGate, 0, ideal);
+                    parameters.set_extra(Part::NotGate, 2, f64::from(high));
+                });
+                expansion.value(Part::Resistor, &[9, 6], 1.0);
+                expansion.add(Part::NotGate, &[0, 10], |parameters| {
+                    parameters.set_extra(Part::NotGate, 0, ideal);
+                    parameters.set_extra(Part::NotGate, 2, f64::from(!high));
+                });
+                expansion.add(Part::AnalogSwitch, &[1, 8, 10], |parameters| {
+                    parameters.set_value(Part::AnalogSwitch, 10.0);
+                    parameters.set_extra(Part::AnalogSwitch, 3, 0.0);
+                });
             }
             Part::OpAmp741 => op_amp_741(&mut expansion, node.analog),
             Part::Dpdt | Part::CrossSwitch | Part::MakeBeforeBreak => {

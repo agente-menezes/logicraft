@@ -976,6 +976,11 @@ impl Branch {
         self.state[3]
     }
 
+    /// Sets the next step's output voltage directly.
+    pub(super) fn hold_gate_voltage(&mut self, voltage: f64) {
+        self.state[3] = voltage;
+    }
+
     /// Sets the next step's output from the level the gate's inputs select.
     /// `extra` holds the family profile: high, low, delay, slew.
     pub(super) fn drive_gate(&mut self, level: bool, dt: f64) {

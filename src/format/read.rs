@@ -490,6 +490,11 @@ impl Scope<'_> {
             {
                 node.analog.set_throw_count(throws as u8);
             }
+            if part.is_flip_flop()
+                && let Some(controls) = members.clamped("controls", 0, 2)?
+            {
+                node.analog.set_control_pins(part, controls as u8);
+            }
             if part.is_gate()
                 && part != AnalogPart::NotGate
                 && let Some(inputs) = members.clamped("inputs", 2, 255)?

@@ -185,7 +185,7 @@ impl Reader {
         const SUPPORTED: &[&str] = &[
             "w", "g", "r", "c", "l", "v", "R", "172", "170", "s", "S", "d", "z", "162", "t", "f",
             "i", "a", "174", "O", "p", "x", "L", "M", "I", "150", "151", "152", "153", "154",
-            "n", "m", "187", "181", "175", "j", "159",
+            "n", "m", "187", "181", "175", "j", "159", "155", "156", "165",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -605,6 +605,82 @@ impl Reader {
                 node.analog.set_extra(part, 3, f64::from(flags & 2 != 0));
                 self.circuit.nodes.push(node);
             }
+            "155" | "156" | "165" => {
+                // A chip is placed by its first point. Pins sit one pitch
+                // outside a body of `columns` by `rows` cells.
+                if flags & (7 << 10) != 0 {
+                    self.report
+                        .unsupported(&format!("flipped {}", element_name(kind)));
+                    return Ok(());
+                }
+                let pitch = if flags & 1 != 0 { GRID } else { 2 * GRID };
+                let (columns, rows) = if kind == "165" { (3, 5) } else { (2, 3) };
+                let west = |row: i32| Point(a.0, a.1 + pitch * row);
+                let east = |row: i32| Point(a.0 + pitch * (columns + 1), a.1 + pitch * row);
+                let north = |column: i32| Point(a.0 + pitch * (column + 1), a.1 - pitch);
+                let south = |column: i32| Point(a.0 + pitch * (column + 1), a.1 + pitch * rows);
+                // A custom high voltage precedes the stored output voltage.
+                let custom = flags & (1 << 13) != 0;
+                let high = if custom { p.or(0, 5.0) } else { 5.0 };
+                let start_high = p.or(usize::from(custom), 0.0) > high * 0.5;
+                let (part, pins, controls) = match kind {
+                    "155" => {
+                        let (reset, set) = (flags & 6 != 0, flags & 4 != 0);
+                        let mut pins =
+                            vec![west(0), east(0), east(if set { 1 } else { 2 }), west(1)];
+                        if set {
+                            pins.extend([east(2), west(2)]);
+                        } else if reset {
+                            pins.push(west(2));
+                        }
+                        (Part::DFlipFlop, pins, u8::from(reset) + u8::from(set))
+                    }
+                    "156" => {
+                        let reset = flags & 2 != 0;
+                        let mut pins = vec![west(0), west(1), west(2), east(0), east(2)];
+                        if reset {
+                            pins.push(east(1));
+                        }
+                        (Part::JkFlipFlop, pins, u8::from(reset))
+                    }
+                    _ => {
+                        let ground = flags & 4 != 0;
+                        // A timer without a reset pin holds reset at Vcc.
+                        let reset = if flags & 6 != 0 { east(1) } else { north(1) };
+                        if !ground {
+                            self.facing = 0;
+                            self.part(Part::Ground, &[south(2)]);
+                        }
+                        let pins = vec![
+                            west(1),
+                            west(3),
+                            west(4),
+                            north(1),
+                            south(1),
+                            east(2),
+                            reset,
+                            south(2),
+                        ];
+                        (Part::Timer555, pins, 0)
+                    }
+                };
+                let mut node = Node::new(Kind::Analog(part), pins[0], "");
+                node.analog.set_control_pins(part, controls);
+                let relative: Vec<Point> = pins.iter().map(|pin| *pin - pins[0]).collect();
+                node.analog.set_geometry(part, &relative);
+                if part == Part::Timer555 {
+                    node.analog.set_extra(part, 0, f64::from(start_high));
+                } else {
+                    Self::ideal_gate(&mut node, part, high, start_high);
+                    // Flag 8 inverts the asynchronous inputs. A JK flip-flop
+                    // clocks on the falling edge unless flag 4 is set.
+                    node.analog.set_extra(part, 3, f64::from(flags & 8 != 0));
+                    if part == Part::JkFlipFlop {
+                        node.analog.set_extra(part, 4, f64::from(flags & 4 == 0));
+                    }
+                }
+                self.circuit.nodes.push(node);
+            }
             "x" => {
                 // Text follows the font size. Newer exports escape spaces.
                 let text = rest
@@ -820,6 +896,60 @@ mod tests {
         assert_eq!(input.analog.extra(1), 1.0);
         assert_eq!(input.initial, 2);
         assert_eq!(input.analog.toggle_positions(Part::LogicInput), 3);
+    }
+
+    #[test]
+    fn flip_flops_and_timers_keep_the_chip_pin_layout() {
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\n155 0 0 64 0 14 5\n156 320 0 384 0 3 0\n\
+             156 640 0 704 0 4 0\n165 0 320 96 320 0 5",
+        )
+        .unwrap();
+        assert!(report.is_empty(), "{:?}", report.lines());
+        let [d, jk, plain_jk, ground, timer] = &circuit.nodes[..] else {
+            panic!("{} components", circuit.nodes.len());
+        };
+        // Flags 2, 4 and 8 add reset and set pins and make them active-low.
+        assert_eq!(d.kind, Kind::Analog(Part::DFlipFlop));
+        assert_eq!(d.pins().len(), 6);
+        assert_eq!(
+            [2, 3].map(|index| d.analog.extra(index)),
+            [1.0, 1.0],
+            "starts high with active-low set and reset"
+        );
+        // A JK flip-flop clocks on the falling edge unless flag 4 is set.
+        assert_eq!(jk.kind, Kind::Analog(Part::JkFlipFlop));
+        assert_eq!(jk.pins().len(), 6);
+        assert_eq!(
+            [2, 3, 4].map(|index| jk.analog.extra(index)),
+            [0.0, 0.0, 1.0]
+        );
+        assert_eq!(plain_jk.pins().len(), 5);
+        assert_eq!(plain_jk.analog.extra(4), 0.0);
+        // A timer without reset and ground pins has reset wired to Vcc and
+        // its ground pin on a ground symbol.
+        assert_eq!(ground.kind, Kind::Analog(Part::Ground));
+        assert_eq!(timer.kind, Kind::Analog(Part::Timer555));
+        assert_eq!(timer.analog.extra(0), 1.0);
+        let mut powered = circuit.clone();
+        let mut supply = Node::new(Kind::Analog(Part::DcRail), Point(80, 360), "");
+        supply.analog.set_value(Part::DcRail, 9.0);
+        powered.nodes.push(supply);
+        let mut solver = crate::analog::Solver::new(&powered, powered.analog.unwrap());
+        for _ in 0..4 {
+            assert!(solver.advance());
+        }
+        let sample = solver.sample();
+        // Vcc and reset share the supply, the control pin divides it, and
+        // the grounded trigger holds the output at the supply.
+        assert_eq!(sample.voltage(Point(80, 360)), Some(9.0));
+        let pin = |index: usize| {
+            let at = timer.transform(timer.pins()[index].offset);
+            sample.voltage(at).unwrap()
+        };
+        assert!((pin(4) - 6.0).abs() < 1e-9, "control at {}", pin(4));
+        assert!((pin(5) - 9.0).abs() < 1e-6, "output at {}", pin(5));
+        assert_eq!(pin(6), 9.0, "reset follows Vcc");
     }
 
     #[test]

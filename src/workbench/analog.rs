@@ -530,6 +530,23 @@ impl Workbench {
             });
             draft.analog.set_gate_inputs(inputs);
         }
+        if part.is_flip_flop() {
+            let mut shown = draft.analog.control_pins(part);
+            let mut reset = shown >= 1;
+            let mut set = shown >= 2;
+            boolean_property(ui, "Reset pin", &mut reset);
+            if part.max_control_pins() > 1 {
+                boolean_property(ui, "Set pin", &mut set);
+                // The set pin comes after the reset pin.
+                if set && shown < 2 {
+                    reset = true;
+                } else if !reset {
+                    set = false;
+                }
+            }
+            shown = u8::from(reset) + u8::from(reset && set);
+            draft.analog.set_control_pins(part, shown);
+        }
         if part == AnalogPart::LogicInput {
             // Leaving three-level mode can strand the middle or high position.
             draft.initial = draft.initial.min(draft.analog.max_switch_position(part));

@@ -587,6 +587,18 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
                 g.line((6., 0.), (10., 0.));
             }
         }
+        DFlipFlop | JkFlipFlop | Timer555 => {
+            g.path(&[(-7., -7.5), (7., -7.5), (7., 7.5), (-7., 7.5), (-7., -7.5)]);
+            g.line((-10., -3.5), (-7., -3.5));
+            g.line((7., -3.5), (10., -3.5));
+            if part == Timer555 {
+                g.text(0., 0., "555", 6.5);
+            } else {
+                g.path(&[(-7., 1.5), (-4.5, 3.5), (-7., 5.5)]);
+                g.line((-10., 3.5), (-7., 3.5));
+                g.text(1., -1., if part == DFlipFlop { "D" } else { "JK" }, 7.);
+            }
+        }
         DifferentialProbe => g.meter("V"),
         Ammeter => g.meter("A"),
         Ohmmeter => g.meter("Ω"),

@@ -167,9 +167,28 @@ impl Parameters {
         }
     }
 
+    /// Number of asynchronous control pins a flip-flop shows.
+    pub fn control_pins(self, part: Part) -> u8 {
+        (self.throws - 2).min(part.max_control_pins())
+    }
+
+    /// Shows or hides a flip-flop's control pins and returns it to the
+    /// standard layout.
+    pub fn set_control_pins(&mut self, part: Part, count: u8) {
+        let throws = 2 + count.min(part.max_control_pins());
+        if part.is_flip_flop() && throws != self.throws {
+            self.throws = throws;
+            self.geometry = None;
+        }
+    }
+
     pub fn pins(self, part: Part) -> &'static [(Point, &'static str)] {
         if part == Part::Spdt {
             &parts::SPDT_PINS[..=usize::from(self.throws)]
+        } else if part == Part::DFlipFlop {
+            &parts::D_FLIP_FLOP_PINS[..4 + usize::from(self.control_pins(part))]
+        } else if part == Part::JkFlipFlop {
+            &parts::JK_FLIP_FLOP_PINS[..5 + usize::from(self.control_pins(part))]
         } else if part.is_gate() && part != Part::NotGate {
             parts::gate_pins(self.gate_inputs())
         } else {
@@ -1195,36 +1214,28 @@ impl Solver {
         self.flow_topology = flow;
         self.points = Arc::new(points);
         let mut next_index = flow_vertices.len();
+        let logic_pins = pins.clone();
+        let (components, compounds) = compounds::expand(circuit, pins, &mut next_index);
         self.logic = circuit
             .nodes
             .iter()
-            .zip(&pins)
+            .zip(&logic_pins)
             .enumerate()
             .filter_map(|(index, (node, pins))| {
                 let Kind::Analog(kind) = node.kind else {
                     return None;
                 };
-                if !kind.is_gate() {
-                    return None;
-                }
-                let analog = node.analog;
-                let profile = logic::Family::from_field(analog.extra(0))
-                    .profile(analog.extra(1), analog.extra(3) != 0.0);
-                let count = analog.pins(kind).len() - 1;
-                let mut inputs = [None; logic::MAX_INPUTS];
-                inputs[..count].copy_from_slice(&pins[..count]);
-                Some(logic::Device {
-                    kind,
-                    inputs,
-                    count,
-                    output: index,
-                    rising: profile.rising,
-                    falling: profile.falling,
-                    levels: 0,
-                })
+                let outputs = match &compounds[index] {
+                    Some(compound) if kind.is_flip_flop() => [compound.child(0), compound.child(1)],
+                    Some(compound) if kind == Part::Timer555 => {
+                        [compound.child(2), compound.child(4)]
+                    }
+                    None if kind.is_gate() => [index; 2],
+                    _ => return None,
+                };
+                Some(logic::Device::new(kind, node.analog, pins, outputs))
             })
             .collect();
-        let (components, compounds) = compounds::expand(circuit, pins, &mut next_index);
         self.compounds = compounds;
         let physical_count = next_index;
         let mut branches = Vec::with_capacity(components.len());
@@ -1369,8 +1380,9 @@ impl Solver {
             }
         }
         for (old, new) in self.logic.iter().zip(&mut next.logic) {
-            if old.output == new.output && old.kind == new.kind {
+            if old.outputs == new.outputs && old.kind == new.kind {
                 new.levels = old.levels;
+                new.state = old.state;
             }
         }
         for device in &mut next.semiconductor_devices {
@@ -1552,10 +1564,7 @@ impl Solver {
             }
         }
         for device in &mut self.logic {
-            let level = device.read(&self.solution);
-            if let Some(branch) = &mut self.branches[device.output] {
-                branch.drive_gate(level, time_step);
-            }
+            device.step(&self.solution, &mut self.branches, time_step);
         }
         for device in &mut self.semiconductor_devices {
             let sample = diode_sample

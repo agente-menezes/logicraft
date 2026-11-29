@@ -130,6 +130,9 @@ catalog! {
     OrGate => ("orGate", "OR gate", "OR"),
     NorGate => ("norGate", "NOR gate", "NOR"),
     XorGate => ("xorGate", "XOR gate", "XOR"),
+    DFlipFlop => ("dFlipFlop", "D flip-flop", "D FF"),
+    JkFlipFlop => ("jkFlipFlop", "JK flip-flop", "JK FF"),
+    Timer555 => ("timer555", "555 timer", "555"),
 }
 
 #[derive(Clone, Copy)]
@@ -205,6 +208,35 @@ static GATE_PINS_6: [(Point, &str); 7] = gate_pin_table();
 static GATE_PINS_7: [(Point, &str); 8] = gate_pin_table();
 static GATE_PINS_8: [(Point, &str); 9] = gate_pin_table();
 
+/// Flip-flop and timer pins follow the CircuitJS1 chip layout at one grid
+/// interval per row. Optional control pins come last.
+pub static D_FLIP_FLOP_PINS: [(Point, &str); 6] = [
+    (Point(0, 0), "D"),
+    (Point(3 * GRID, 0), "Q"),
+    (Point(3 * GRID, 2 * GRID), "Not Q"),
+    (Point(0, GRID), "Clock"),
+    (Point(0, 2 * GRID), "Reset"),
+    (Point(GRID, -GRID), "Set"),
+];
+pub static JK_FLIP_FLOP_PINS: [(Point, &str); 6] = [
+    (Point(0, 0), "J"),
+    (Point(0, GRID), "Clock"),
+    (Point(0, 2 * GRID), "K"),
+    (Point(3 * GRID, 0), "Q"),
+    (Point(3 * GRID, 2 * GRID), "Not Q"),
+    (Point(3 * GRID, GRID), "Reset"),
+];
+static TIMER_PINS: [(Point, &str); 8] = [
+    (Point(0, GRID), "Discharge"),
+    (Point(0, 3 * GRID), "Trigger"),
+    (Point(0, 4 * GRID), "Threshold"),
+    (Point(2 * GRID, -GRID), "Vcc"),
+    (Point(2 * GRID, 5 * GRID), "Control"),
+    (Point(4 * GRID, 2 * GRID), "Out"),
+    (Point(4 * GRID, GRID), "Reset"),
+    (Point(3 * GRID, 5 * GRID), "Ground"),
+];
+
 /// Pins of a gate with the given number of inputs. The output comes last.
 pub fn gate_pins(inputs: u8) -> &'static [(Point, &'static str)] {
     match inputs {
@@ -228,6 +260,8 @@ impl Part {
             Self::Dpdt => "dpdt switch double pole double throw",
             Self::LogicInput => "digital input logic level high low toggle",
             part if part.is_gate() => "digital logic gate 74 hc hct ls ac act cmos ttl",
+            Self::DFlipFlop | Self::JkFlipFlop => "digital logic latch register edge triggered 74",
+            Self::Timer555 => "ne555 lm555 astable monostable oscillator",
             _ => "",
         }
     }
@@ -360,6 +394,9 @@ impl Part {
                 Self::OrGate,
                 Self::NorGate,
                 Self::XorGate,
+                Self::DFlipFlop,
+                Self::JkFlipFlop,
+                Self::Timer555,
             ],
         ),
         (
@@ -452,6 +489,9 @@ impl Part {
             Self::AndGate | Self::NandGate | Self::OrGate | Self::NorGate | Self::XorGate => {
                 gate_pins(2)
             }
+            Self::DFlipFlop => &D_FLIP_FLOP_PINS[..4],
+            Self::JkFlipFlop => &JK_FLIP_FLOP_PINS[..5],
+            Self::Timer555 => &TIMER_PINS,
             Self::TriStateBuffer => &[
                 (START, "In"),
                 (END, "Out"),
@@ -873,6 +913,28 @@ impl Part {
                     ]
                 }
             }
+            Self::DFlipFlop => {
+                const {
+                    &[
+                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field("Supply voltage (V)", 5.0, 0.5, 100.0),
+                        field("Start high", 0.0, 0.0, 1.0),
+                        field("Active-low set and reset", 0.0, 0.0, 1.0),
+                    ]
+                }
+            }
+            Self::JkFlipFlop => {
+                const {
+                    &[
+                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field("Supply voltage (V)", 5.0, 0.5, 100.0),
+                        field("Start high", 0.0, 0.0, 1.0),
+                        field("Active-low reset", 0.0, 0.0, 1.0),
+                        field("Falling-edge clock", 0.0, 0.0, 1.0),
+                    ]
+                }
+            }
+            Self::Timer555 => const { &[field("Start high", 0.0, 0.0, 1.0)] },
             Self::Comparator => const { &[field("Off resistance (Ω)", 1e10, 1e-6, 1e12)] },
             Self::TransmissionLine => {
                 const { &[field("Propagation delay (µs)", 5000.0, 0.001, 1e9)] }
@@ -925,6 +987,31 @@ impl Part {
                 | Self::NorGate
                 | Self::XorGate
         )
+    }
+
+    /// Short pin names drawn inside a chip body. `>` marks a clock.
+    pub fn chip_pin_label(self, index: usize) -> Option<&'static str> {
+        let labels: &[&str] = match self {
+            Self::DFlipFlop => &["D", "Q", "/Q", ">", "R", "S"],
+            Self::JkFlipFlop => &["J", ">", "K", "Q", "/Q", "R"],
+            Self::Timer555 => &["dis", "tr", "th", "Vcc", "ctl", "out", "rst", "gnd"],
+            _ => &[],
+        };
+        labels.get(index).copied()
+    }
+
+    /// A flip-flop with optional asynchronous control pins.
+    pub fn is_flip_flop(self) -> bool {
+        matches!(self, Self::DFlipFlop | Self::JkFlipFlop)
+    }
+
+    /// The most asynchronous control pins the flip-flop can show.
+    pub fn max_control_pins(self) -> u8 {
+        match self {
+            Self::DFlipFlop => 2,
+            Self::JkFlipFlop => 1,
+            _ => 0,
+        }
     }
 
     pub fn is_voltage_source(self) -> bool {
@@ -988,6 +1075,9 @@ impl Part {
             Self::Optocoupler | Self::Norton | Self::OpAmp741 => Some(2),
             Self::Ota => Some(4),
             Self::Dpdt | Self::CrossSwitch | Self::MakeBeforeBreak => Some(0),
+            Self::DFlipFlop => Some(1),
+            Self::JkFlipFlop => Some(3),
+            Self::Timer555 => Some(5),
             _ => None,
         }
     }
@@ -1044,6 +1134,8 @@ impl Part {
             | Self::Ota => Some("Out to ground"),
             Self::DelayBuffer | Self::TriStateBuffer => Some("Out to ground"),
             part if part.is_gate() => Some("Out to ground"),
+            Self::DFlipFlop | Self::JkFlipFlop => Some("Q to ground"),
+            Self::Timer555 => Some("Out to load"),
             Self::Npn | Self::Pnp | Self::Ndarlington | Self::Pdarlington | Self::Optocoupler => {
                 Some("into collector")
             }
@@ -1083,6 +1175,9 @@ impl Field {
         matches!(
             self.label,
             "Start high"
+                | "Active-low set and reset"
+                | "Active-low reset"
+                | "Falling-edge clock"
                 | "Schmitt inputs"
                 | "Three levels"
                 | "Logarithmic"

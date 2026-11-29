@@ -2926,11 +2926,11 @@ mod tests {
                     true,
                     component.initial,
                     None,
-                    |index, _| (colors[index], None),
+                    |index, _| (colors[index % colors.len()], None),
                 );
             });
             frame.textures_delta.clear();
-            for (&point, &color) in points.iter().zip(&colors) {
+            for (&point, &color) in points.iter().zip(colors.iter().cycle()) {
                 let pin = view.at(point);
                 assert!(
                     frame.shapes.iter().any(|shape| matches!(
@@ -3991,6 +3991,10 @@ fn analog_multiport(
         analog_gate_symbol(painter, pins, zoom, stroke, leads, part);
         return;
     }
+    if part.chip_pin_label(0).is_some() {
+        analog_chip_symbol(painter, pins, zoom, stroke, leads, part);
+        return;
+    }
     if part == AnalogPart::Potentiometer {
         analog_between(
             painter,
@@ -4172,6 +4176,94 @@ fn analog_gate_symbol(
         tip += axis * (2.0 * radius);
     }
     leads[pins.len() - 1].draw(painter, [output, tip]);
+}
+
+/// Draws a rectangular chip body inside its pins, with each pin named at the
+/// edge it enters.
+fn analog_chip_symbol(
+    painter: &Painter,
+    pins: &[Pos2],
+    zoom: f32,
+    outline: Stroke,
+    leads: &[AnalogLead],
+    part: AnalogPart,
+) {
+    let bounds = Rect::from_points(pins);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+    let on_sides = pins
+        .iter()
+        .filter(|pin| near(pin.x, bounds.left()) || near(pin.x, bounds.right()))
+        .count();
+    let on_ends = pins
+        .iter()
+        .filter(|pin| near(pin.y, bounds.top()) || near(pin.y, bounds.bottom()))
+        .count();
+    let (inset, margin) = (10.0 * zoom, 8.0 * zoom);
+    // An edge moves inward when a pin enters through it and outward otherwise.
+    let edge = |entered: bool, toward_centre: f32| {
+        if entered {
+            inset * toward_centre
+        } else {
+            -margin * toward_centre
+        }
+    };
+    let body = if on_sides >= on_ends {
+        let inner = |y: f32| {
+            pins.iter().any(|pin| {
+                near(pin.y, y)
+                    && !near(pin.x, bounds.left())
+                    && !near(pin.x, bounds.right())
+            })
+        };
+        Rect::from_min_max(
+            pos2(
+                bounds.left() + inset,
+                bounds.top() + edge(inner(bounds.top()), 1.0),
+            ),
+            pos2(
+                bounds.right() - inset,
+                bounds.bottom() + edge(inner(bounds.bottom()), -1.0),
+            ),
+        )
+    } else {
+        let inner = |x: f32| {
+            pins.iter().any(|pin| {
+                near(pin.x, x)
+                    && !near(pin.y, bounds.top())
+                    && !near(pin.y, bounds.bottom())
+            })
+        };
+        Rect::from_min_max(
+            pos2(
+                bounds.left() + edge(inner(bounds.left()), 1.0),
+                bounds.top() + inset,
+            ),
+            pos2(
+                bounds.right() + edge(inner(bounds.right()), -1.0),
+                bounds.bottom() - inset,
+            ),
+        )
+    };
+    painter.rect(body, 3.0, SURFACE, outline, StrokeKind::Inside);
+    let size = (zoom * 8.5).clamp(6.0, 15.0);
+    for (index, (pin, lead)) in pins.iter().zip(leads).enumerate() {
+        let entry = body.clamp(*pin);
+        lead.draw(painter, [*pin, entry]);
+        let Some(name) = part.chip_pin_label(index).filter(|_| zoom >= 0.55) else {
+            continue;
+        };
+        let gap = 3.0 * zoom;
+        let (offset, align) = if near(entry.x, body.left()) && pin.x < body.left() {
+            (vec2(gap, 0.0), Align2::LEFT_CENTER)
+        } else if near(entry.x, body.right()) && pin.x > body.right() {
+            (vec2(-gap, 0.0), Align2::RIGHT_CENTER)
+        } else if pin.y < body.top() {
+            (vec2(0.0, gap), Align2::CENTER_TOP)
+        } else {
+            (vec2(0.0, -gap), Align2::CENTER_BOTTOM)
+        };
+        label(painter, entry + offset, align, name, size, outline.color);
+    }
 }
 
 fn analog_transistor_symbol(

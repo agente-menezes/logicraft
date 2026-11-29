@@ -3641,3 +3641,173 @@ fn three_level_logic_input_adds_a_middle_position() {
         near(step(&mut solver).voltage(INPUT).unwrap(), expected, 1e-12);
     }
 }
+
+/// Runs a few steps after changing logic input positions, keeping history.
+fn settle_inputs(solver: &mut Solver, circuit: &mut Circuit, inputs: &[(usize, u64)]) -> super::Sample {
+    for &(index, level) in inputs {
+        circuit.nodes[index].initial = level;
+    }
+    *solver = solver.after_switch(circuit);
+    for _ in 0..3 {
+        step(solver);
+    }
+    step(solver)
+}
+
+#[test]
+fn d_flip_flop_latches_on_the_rising_edge_and_obeys_set_and_reset() {
+    use super::logic::Family::Ideal;
+    let [d, q, q_bar, clock, reset, set] = [
+        Point(0, 0),
+        Point(200, 0),
+        Point(200, 80),
+        Point(0, 40),
+        Point(0, 80),
+        Point(0, 160),
+    ];
+    for active_low in [false, true] {
+        let idle = u64::from(active_low);
+        let mut flip_flop = Node::new(Kind::Analog(Part::DFlipFlop), INPUT, "");
+        flip_flop.analog.set_control_pins(Part::DFlipFlop, 2);
+        flip_flop
+            .analog
+            .set_geometry(Part::DFlipFlop, &[d, q, q_bar, clock, reset, set]);
+        flip_flop.analog.set_extra(Part::DFlipFlop, 0, Ideal.field());
+        flip_flop.analog.set_extra(Part::DFlipFlop, 3, f64::from(active_low));
+        let mut circuit = circuit(vec![
+            logic_input(d, true),
+            logic_input(clock, false),
+            logic_input(reset, active_low),
+            logic_input(set, active_low),
+            flip_flop,
+        ]);
+        let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(reopened, circuit);
+        let mut solver = solve(&circuit);
+        let outputs = |solver: &mut Solver, circuit: &mut Circuit, inputs: &[(usize, u64)]| {
+            let sample = settle_inputs(solver, circuit, inputs);
+            (sample.voltage(q).unwrap(), sample.voltage(q_bar).unwrap())
+        };
+        assert_eq!(outputs(&mut solver, &mut circuit, &[]), (0.0, 5.0));
+        // A rising clock stores D. Changing D afterwards has no effect.
+        assert_eq!(outputs(&mut solver, &mut circuit, &[(1, 1)]), (5.0, 0.0));
+        assert_eq!(outputs(&mut solver, &mut circuit, &[(0, 0)]), (5.0, 0.0));
+        assert_eq!(outputs(&mut solver, &mut circuit, &[(1, 0)]), (5.0, 0.0));
+        assert_eq!(outputs(&mut solver, &mut circuit, &[(1, 1)]), (0.0, 5.0));
+        // Set and reset act without a clock, and both together raise both outputs.
+        assert_eq!(outputs(&mut solver, &mut circuit, &[(3, 1 - idle)]), (5.0, 0.0));
+        assert_eq!(outputs(&mut solver, &mut circuit, &[(2, 1 - idle)]), (5.0, 5.0));
+        assert_eq!(outputs(&mut solver, &mut circuit, &[(3, idle)]), (0.0, 5.0));
+        assert_eq!(outputs(&mut solver, &mut circuit, &[(2, idle)]), (0.0, 5.0));
+    }
+    // Without control pins the part has four terminals.
+    let plain = Node::new(Kind::Analog(Part::DFlipFlop), INPUT, "");
+    assert_eq!(plain.pins().len(), 4);
+}
+
+#[test]
+fn jk_flip_flop_toggles_on_its_selected_clock_edge() {
+    use super::logic::Family::Ideal;
+    let [j, clock, k, q, q_bar, reset] = [
+        Point(0, 0),
+        Point(0, 40),
+        Point(0, 80),
+        Point(200, 0),
+        Point(200, 80),
+        Point(200, 40),
+    ];
+    for falling in [false, true] {
+        let mut flip_flop = Node::new(Kind::Analog(Part::JkFlipFlop), INPUT, "");
+        flip_flop.analog.set_control_pins(Part::JkFlipFlop, 1);
+        flip_flop
+            .analog
+            .set_geometry(Part::JkFlipFlop, &[j, clock, k, q, q_bar, reset]);
+        flip_flop.analog.set_extra(Part::JkFlipFlop, 0, Ideal.field());
+        flip_flop.analog.set_extra(Part::JkFlipFlop, 4, f64::from(falling));
+        let mut circuit = circuit(vec![
+            logic_input(j, true),
+            logic_input(clock, false),
+            logic_input(k, true),
+            logic_input(reset, false),
+            flip_flop,
+        ]);
+        let mut solver = solve(&circuit);
+        let q_after = |solver: &mut Solver, circuit: &mut Circuit, inputs: &[(usize, u64)]| {
+            let sample = settle_inputs(solver, circuit, inputs);
+            let (q, q_bar) = (sample.voltage(q).unwrap(), sample.voltage(q_bar).unwrap());
+            assert_eq!(q + q_bar, 5.0);
+            q > 2.5
+        };
+        assert!(!q_after(&mut solver, &mut circuit, &[]));
+        // With J and K high, only the selected edge toggles Q.
+        assert_eq!(q_after(&mut solver, &mut circuit, &[(1, 1)]), !falling);
+        assert!(q_after(&mut solver, &mut circuit, &[(1, 0)]));
+        assert_eq!(q_after(&mut solver, &mut circuit, &[(1, 1)]), falling);
+        // K alone clears, J alone sets, and neither holds.
+        q_after(&mut solver, &mut circuit, &[(1, 0), (0, 0)]);
+        assert!(!q_after(&mut solver, &mut circuit, &[(1, 1)]) || falling);
+        q_after(&mut solver, &mut circuit, &[(1, 0)]);
+        assert!(!q_after(&mut solver, &mut circuit, &[(0, 1), (2, 0)]));
+        q_after(&mut solver, &mut circuit, &[(1, 1)]);
+        assert!(q_after(&mut solver, &mut circuit, &[(1, 0)]));
+        assert!(q_after(&mut solver, &mut circuit, &[(0, 0), (1, 1)]));
+        assert!(q_after(&mut solver, &mut circuit, &[(1, 0)]));
+        // Reset clears Q without a clock.
+        assert!(!q_after(&mut solver, &mut circuit, &[(3, 1)]));
+    }
+}
+
+#[test]
+fn timer_555_runs_as_an_astable_oscillator_between_one_and_two_thirds_of_the_supply() {
+    let [discharge, sense, supply, control, output] = [
+        Point(200, 0),
+        Point(200, 80),
+        Point(200, -80),
+        Point(400, 200),
+        Point(400, 0),
+    ];
+    let build = |integration| {
+        let timer = component(
+            Part::Timer555,
+            &[discharge, sense, sense, supply, control, output, supply, GND],
+        );
+        let mut circuit = circuit(vec![
+            rail(supply, 5.0),
+            valued(Part::Resistor, &[supply, discharge], 1000.0),
+            valued(Part::Resistor, &[discharge, sense], 4700.0),
+            valued(Part::Capacitor, &[sense, GND], 0.1),
+            timer,
+        ]);
+        circuit.analog.as_mut().unwrap().integration = integration;
+        circuit
+    };
+    for integration in [Integration::Trapezoidal, Integration::ExactRcRl] {
+        let mut solver = solve(&build(integration));
+        // Skip the first charge from 0 V.
+        for _ in 0..1000 {
+            step(&mut solver);
+        }
+        let (mut low, mut high, mut rises, mut was_high) = (f64::MAX, f64::MIN, 0, false);
+        let mut high_steps = 0;
+        let steps = 4000;
+        for _ in 0..steps {
+            let sample = step(&mut solver);
+            let capacitor = sample.voltage(sense).unwrap();
+            (low, high) = (low.min(capacitor), high.max(capacitor));
+            let out = sample.voltage(output).unwrap();
+            assert!(out.abs() < 1e-6 || (out - 5.0).abs() < 1e-6, "{out}");
+            let is_high = out > 2.5;
+            rises += u32::from(is_high && !was_high);
+            high_steps += u32::from(is_high);
+            was_high = is_high;
+        }
+        // f = 1.44 / ((R1 + 2 R2) C) = 1385 Hz, so 20 ms holds 27.7 periods.
+        assert!((26..=29).contains(&rises), "{integration:?}: {rises} periods");
+        near(low, 5.0 / 3.0, 0.12);
+        near(high, 10.0 / 3.0, 0.12);
+        // Duty = (R1 + R2) / (R1 + 2 R2) = 0.548.
+        near(f64::from(high_steps) / f64::from(steps), 0.548, 0.03);
+        // The control pin sits at two thirds of the supply.
+        near(solver.sample().voltage(control).unwrap(), 10.0 / 3.0, 1e-6);
+    }
+}

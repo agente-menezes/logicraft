@@ -229,7 +229,11 @@ impl Writer<'_> {
                 model["negative"] = encoding.negative.into();
                 object.push(("semiconductor", model));
             }
-            if part.is_gate() {
+            if part.is_flip_flop() {
+                if analog.control_pins(part) != 0 {
+                    object.push(("controls", analog.control_pins(part).into()));
+                }
+            } else if part.is_gate() {
                 if analog.gate_inputs() != fresh.gate_inputs() {
                     object.push(("inputs", analog.gate_inputs().into()));
                 }
