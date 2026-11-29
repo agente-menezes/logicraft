@@ -1340,6 +1340,7 @@ dependencies = [
  "logicraft-digital",
  "logicraft-formats",
  "logicraft-runtime",
+ "logicraft-trace",
  "rfd",
  "serde_json",
  "tempfile",
@@ -1387,7 +1388,15 @@ dependencies = [
  "logicraft-circuit",
  "logicraft-digital",
  "logicraft-formats",
+ "logicraft-trace",
  "tempfile",
+]
+
+[[package]]
+name = "logicraft-trace"
+version = "0.1.0"
+dependencies = [
+ "logicraft-circuit",
 ]
 
 [[package]]

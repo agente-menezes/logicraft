@@ -1,9 +1,10 @@
-use crate::circuit::Signal;
+use logicraft_circuit::Signal;
 use std::collections::VecDeque;
 use std::ops::{Index, Range};
 
+/// A bounded rolling history that publishes samples in chronological order.
 #[derive(Default)]
-pub(super) struct TraceHistory {
+pub struct TraceHistory {
     times: VecDeque<f64>,
     values: Vec<Signal>,
     width: usize,
@@ -11,7 +12,10 @@ pub(super) struct TraceHistory {
 }
 
 impl TraceHistory {
-    pub(super) fn push(
+    /// Appends one row of the same width as the current capture. Call
+    /// `trim` before reducing the positive capacity.
+    #[inline]
+    pub fn push(
         &mut self,
         time: f64,
         capacity: usize,
@@ -50,7 +54,7 @@ impl TraceHistory {
         self.times.push_back(time);
     }
 
-    pub(super) fn trim(&mut self, capacity: usize) {
+    pub fn trim(&mut self, capacity: usize) {
         let excess = self.times.len().saturating_sub(capacity);
         self.values.rotate_left(self.first * self.width);
         self.first = 0;
@@ -60,7 +64,7 @@ impl TraceHistory {
         self.times.shrink_to(capacity);
     }
 
-    pub(super) fn snapshot(&self) -> (Vec<f64>, TraceRows) {
+    pub fn snapshot(&self) -> (Vec<f64>, TraceRows) {
         let (newest, oldest) = self.values.split_at(self.first * self.width);
         let mut values = Vec::with_capacity(self.values.len());
         values.extend_from_slice(oldest);
@@ -85,7 +89,6 @@ pub struct TraceRows {
 }
 
 impl TraceRows {
-    #[cfg(any(test, feature = "manual"))]
     pub fn push(&mut self, values: &[Signal]) {
         if self.len == 0 {
             self.width = values.len();
@@ -103,6 +106,7 @@ impl TraceRows {
         self.len == 0
     }
 
+    #[inline]
     pub fn get(&self, row: usize) -> Option<&[Signal]> {
         if row >= self.len {
             return None;
@@ -111,6 +115,7 @@ impl TraceRows {
         Some(&self.values[start..start + self.width])
     }
 
+    #[inline]
     pub fn range(&self, range: Range<usize>) -> impl Iterator<Item = &[Signal]> {
         assert!(range.start <= range.end && range.end <= self.len);
         range.map(|row| &self[row])
@@ -124,7 +129,7 @@ impl TraceRows {
         self.get(self.len.checked_sub(1)?)
     }
 
-    pub(super) fn remove_column(&mut self, column: usize) {
+    pub fn remove_column(&mut self, column: usize) {
         if column >= self.width {
             return;
         }

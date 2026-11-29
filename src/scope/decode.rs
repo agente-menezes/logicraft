@@ -1,32 +1,42 @@
 use super::{Capture, DigitalAxis, waveform_rect};
 use crate::{
     analog::format_quantity,
-    circuit::Signal,
     render::paint,
     runtime::SimulationFrame,
     widgets::{Property, segments},
 };
 use eframe::egui::{self, Align2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use logicraft_trace::decode::{self as protocols, Event, Spi};
 use std::sync::{Arc, Weak};
 
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Protocol {
-    #[default]
-    Off,
-    Uart,
-    I2c,
-    Spi,
+const DEFAULT_UART_BAUD: u32 = 9_600;
+const UART_BAUD_RANGE: std::ops::RangeInclusive<u32> = 1..=10_000_000;
+
+macro_rules! scope_protocols {
+    ($( $(#[$attribute:meta])* $name:ident => $label:literal ),+ $(,)?) => {
+        #[derive(Clone, Copy, Default, PartialEq)]
+        enum Protocol {
+            $( $(#[$attribute])* $name, )+
+        }
+
+        impl Protocol {
+            const OPTIONS: &[(Self, &str, &str)] = &[$((Self::$name, $label, "")),+];
+
+            fn label(self) -> &'static str {
+                match self {
+                    $( Self::$name => $label, )+
+                }
+            }
+        }
+    };
 }
 
-impl Protocol {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Uart => "UART",
-            Self::I2c => "I²C",
-            Self::Spi => "SPI",
-        }
-    }
+scope_protocols! {
+    #[default]
+    Off => "Off",
+    Uart => "UART",
+    I2c => "I²C",
+    Spi => "SPI",
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -47,7 +57,7 @@ impl Default for Decoder {
             data: 0,
             clock: 1,
             select: None,
-            baud: 9600,
+            baud: DEFAULT_UART_BAUD,
             falling: false,
             lsb_first: false,
         }
@@ -78,9 +88,7 @@ impl Decoder {
 }
 
 pub(super) fn protocol_picker(ui: &mut Ui, config: &mut Decoder) {
-    let options = [Protocol::Off, Protocol::Uart, Protocol::I2c, Protocol::Spi]
-        .map(|protocol| (protocol, protocol.label(), ""));
-    segments(ui, &mut config.protocol, &options);
+    segments(ui, &mut config.protocol, Protocol::OPTIONS);
 }
 
 pub(super) fn settings<'a>(
@@ -117,7 +125,7 @@ pub(super) fn settings<'a>(
     match config.protocol {
         Protocol::Off => {}
         Protocol::Uart => {
-            Property::settings("Baud rate").count(ui, &mut config.baud, 1..=10_000_000, " baud");
+            Property::settings("Baud rate").count(ui, &mut config.baud, UART_BAUD_RANGE, " baud");
             ui.label("8 data bits, no parity, one stop bit");
         }
         Protocol::I2c => {
@@ -141,13 +149,6 @@ pub(super) fn settings<'a>(
     }
 }
 
-struct Event {
-    first: usize,
-    last: usize,
-    label: String,
-    error: bool,
-}
-
 #[derive(Default)]
 pub(super) struct Cache {
     frame: Weak<SimulationFrame>,
@@ -160,183 +161,26 @@ impl Cache {
         if self.frame.as_ptr() != Arc::as_ptr(frame) || self.config != config {
             self.events = match config.protocol {
                 Protocol::Off => Vec::new(),
-                Protocol::Uart => uart(frame, config),
-                Protocol::I2c => i2c(frame, config),
-                Protocol::Spi => spi(frame, config),
+                Protocol::Uart => {
+                    protocols::uart(&frame.trace, &frame.trace_times, config.data, config.baud)
+                }
+                Protocol::I2c => protocols::i2c(&frame.trace, config.data, config.clock),
+                Protocol::Spi => protocols::spi(
+                    &frame.trace,
+                    Spi {
+                        data: config.data,
+                        clock: config.clock,
+                        select: config.select,
+                        falling: config.falling,
+                        lsb_first: config.lsb_first,
+                    },
+                ),
             };
             self.frame = Arc::downgrade(frame);
             self.config = config;
         }
         &self.events
     }
-}
-
-fn bit(frame: &SimulationFrame, index: usize, column: usize) -> Option<bool> {
-    level(frame.trace.get(index)?, column)
-}
-
-fn level(row: &[Signal], column: usize) -> Option<bool> {
-    row.get(column)?.logic_level()
-}
-
-fn uart(frame: &SimulationFrame, config: Decoder) -> Vec<Event> {
-    let times = &frame.trace_times;
-    if times.len() != frame.trace.len() {
-        return Vec::new();
-    }
-    let period = 1.0 / f64::from(config.baud);
-    let mut events = Vec::new();
-    let mut available_at = f64::NEG_INFINITY;
-    for index in 1..times.len() {
-        let start = times[index];
-        if start < available_at
-            || bit(frame, index - 1, config.data) != Some(true)
-            || bit(frame, index, config.data) != Some(false)
-        {
-            continue;
-        }
-        let bit_index = |offset: f64| {
-            times
-                .partition_point(|time| *time <= start + offset * period)
-                .saturating_sub(1)
-        };
-        if start + 9.5 * period > *times.last().unwrap() {
-            break;
-        }
-        let mut byte = 0u8;
-        let mut valid = bit(frame, bit_index(0.5), config.data) == Some(false);
-        for offset in 0..8 {
-            match bit(frame, bit_index(1.5 + f64::from(offset)), config.data) {
-                Some(high) => byte |= u8::from(high) << offset,
-                None => valid = false,
-            }
-        }
-        let last = bit_index(9.5);
-        valid &= bit(frame, last, config.data) == Some(true);
-        events.push(Event {
-            first: index,
-            last,
-            label: if valid {
-                format!("0x{byte:02X}")
-            } else {
-                "Framing error".into()
-            },
-            error: !valid,
-        });
-        available_at = start + 9.5 * period;
-    }
-    events
-}
-
-fn i2c(frame: &SimulationFrame, config: Decoder) -> Vec<Event> {
-    let mut events = Vec::new();
-    let mut word = 0u8;
-    let mut bits = 0;
-    let mut first = 0;
-    let mut address = true;
-    let mut active = false;
-    let mut previous = (None, None);
-    for (index, row) in frame.trace.range(0..frame.trace.len()).enumerate() {
-        let current = (level(row, config.clock), level(row, config.data));
-        let before = std::mem::replace(&mut previous, current);
-        let ((Some(clock_before), Some(data_before)), (Some(clock), Some(data))) = (before, current)
-        else {
-            active = false;
-            continue;
-        };
-        if clock_before && clock && data_before != data {
-            let label = if data {
-                "STOP"
-            } else if active {
-                "RESTART"
-            } else {
-                "START"
-            };
-            events.push(Event {
-                first: index,
-                last: index,
-                label: label.into(),
-                error: false,
-            });
-            active = !data;
-            address = true;
-            bits = 0;
-            word = 0;
-        } else if active && !clock_before && clock {
-            if bits == 0 {
-                first = index;
-            }
-            if bits == 8 {
-                let value = if address {
-                    format!(
-                        "0x{:02X} {}",
-                        word >> 1,
-                        if word & 1 == 0 { "W" } else { "R" }
-                    )
-                } else {
-                    format!("0x{word:02X}")
-                };
-                let ack = if data { "NACK" } else { "ACK" };
-                events.push(Event {
-                    first,
-                    last: index,
-                    label: format!("{value} {ack}"),
-                    error: false,
-                });
-                address = false;
-                bits = 0;
-                word = 0;
-            } else {
-                word = word << 1 | u8::from(data);
-                bits += 1;
-            }
-        }
-    }
-    events
-}
-
-fn spi(frame: &SimulationFrame, config: Decoder) -> Vec<Event> {
-    let mut events = Vec::new();
-    let mut bits = 0;
-    let mut first = 0;
-    let mut word = 0u8;
-    let mut previous = (None, false);
-    for (index, row) in frame.trace.range(0..frame.trace.len()).enumerate() {
-        let clock = level(row, config.clock);
-        let selected = config
-            .select
-            .is_none_or(|select| level(row, select) == Some(false));
-        let (clock_before, selected_before) = std::mem::replace(&mut previous, (clock, selected));
-        if clock.is_none() || clock_before.is_none() || !selected || !selected_before {
-            bits = 0;
-            word = 0;
-            continue;
-        }
-        if clock_before == Some(config.falling) && clock == Some(!config.falling) {
-            let Some(data) = level(row, config.data) else {
-                bits = 0;
-                word = 0;
-                continue;
-            };
-            if bits == 0 {
-                first = index;
-            }
-            let shift = if config.lsb_first { bits } else { 7 - bits };
-            word |= u8::from(data) << shift;
-            bits += 1;
-            if bits == 8 {
-                events.push(Event {
-                    first,
-                    last: index,
-                    label: format!("0x{word:02X}"),
-                    error: false,
-                });
-                word = 0;
-                bits = 0;
-            }
-        }
-    }
-    events
 }
 
 pub(super) fn events_panel(
@@ -357,26 +201,36 @@ pub(super) fn events_panel(
     }
     let events = cache.events(frame, config);
     let start = events.partition_point(|event| event.last < range.start);
-    let end = events.partition_point(|event| event.first < range.end).max(start);
+    let end = events
+        .partition_point(|event| event.first < range.end)
+        .max(start);
     let events = &events[start..end];
     if events.is_empty() {
         ui.label("No complete events in this window.");
         return None;
     }
     let mut selected = None;
-    egui::ScrollArea::vertical().id_salt("protocol events").show_rows(
-        ui, 21.0, events.len(), |ui, rows| {
+    egui::ScrollArea::vertical()
+        .id_salt("protocol events")
+        .show_rows(ui, 21.0, events.len(), |ui, rows| {
             for row in rows {
                 let event = &events[row];
                 let at = format_quantity(frame.event_time(event.first) - origin, "s");
                 let text = egui::RichText::new(format!("{at}   {}", event.label)).monospace();
-                let text = if event.error { text.color(paint::ORANGE) } else { text };
-                if ui.add(egui::Button::new(text).frame(false).truncate()).on_hover_text("Place cursor A at this event").clicked() {
+                let text = if event.error {
+                    text.color(paint::ORANGE)
+                } else {
+                    text
+                };
+                if ui
+                    .add(egui::Button::new(text).frame(false).truncate())
+                    .on_hover_text("Place cursor A at this event")
+                    .clicked()
+                {
                     selected = Some(event.first.max(range.start));
                 }
             }
-        },
-    );
+        });
     selected
 }
 
@@ -488,6 +342,7 @@ pub(super) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::circuit::Signal;
 
     fn push(frame: &mut SimulationFrame, time: f64, bits: &[bool]) {
         frame.trace_times.push(time);
@@ -496,65 +351,6 @@ mod tests {
             .map(|&high| Signal::Bits(u64::from(high), 1))
             .collect();
         frame.trace.push(&row);
-    }
-
-    #[test]
-    fn uart_uses_timestamps_and_reports_a_bad_stop_bit() {
-        for stop in [true, false] {
-            let mut frame = SimulationFrame::default();
-            let baud = 9600;
-            let period = 1.0 / f64::from(baud);
-            push(&mut frame, 0.0, &[true]);
-            push(&mut frame, period, &[false]);
-            for bit in 0..8 {
-                let time = f64::from(bit + 2) * period;
-                push(&mut frame, time, &[0xA5 & (1 << bit) != 0]);
-                push(&mut frame, time + period * 0.1, &[0xA5 & (1 << bit) != 0]);
-            }
-            push(&mut frame, 10.0 * period, &[stop]);
-            push(&mut frame, 11.0 * period, &[true]);
-            let events = uart(
-                &frame,
-                Decoder {
-                    baud,
-                    ..Decoder::default()
-                },
-            );
-            assert_eq!(events.len(), 1);
-            assert_eq!(events[0].label, if stop { "0xA5" } else { "Framing error" });
-            assert_eq!(events[0].error, !stop);
-        }
-    }
-
-    #[test]
-    fn i2c_decodes_start_address_direction_ack_data_nack_and_stop() {
-        let mut frame = SimulationFrame::default();
-        let mut emit = |data, clock| {
-            let time = frame.trace.len() as f64 / 400_000.0;
-            push(&mut frame, time, &[data, clock]);
-        };
-        emit(true, true);
-        emit(false, true);
-        for (byte, nack) in [(0xA1, false), (0x52, true)] {
-            for shift in (0..8).rev() {
-                let data = byte & (1 << shift) != 0;
-                emit(data, false);
-                emit(data, true);
-            }
-            emit(nack, false);
-            emit(nack, true);
-        }
-        emit(false, false);
-        emit(false, true);
-        emit(true, true);
-        let events = i2c(&frame, Decoder::default());
-        assert_eq!(
-            events
-                .iter()
-                .map(|event| event.label.as_str())
-                .collect::<Vec<_>>(),
-            ["START", "0x50 R ACK", "0x52 NACK", "STOP"]
-        );
     }
 
     #[test]

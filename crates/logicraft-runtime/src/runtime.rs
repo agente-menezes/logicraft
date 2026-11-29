@@ -55,10 +55,9 @@ impl TraceChannel {
     }
 }
 
-mod trace_rows;
 mod trigger;
-use trace_rows::TraceHistory;
-pub use trace_rows::TraceRows;
+use logicraft_trace::TraceHistory;
+pub use logicraft_trace::TraceRows;
 use trigger::Detector;
 pub use trigger::{TriggerSpec, Triggered};
 

@@ -13,12 +13,14 @@ share a release cadence while their dependencies and public APIs stay explicit.
 | `logicraft-formats` | Native JSON, bounded reads and atomic writes, file references, Digital, Logisim-evolution, and CircuitJS1 import. | Circuit |
 | `logicraft-digital` | FullScan, Dirty, and Planned execution, digital device state, RAM, CPU integration, and digital signal snapshots. | Circuit |
 | `logicraft-analog` | Device equations, analog topology and stamping, matrix kernels, integration, and numerical samples. | Circuit |
-| `logicraft-runtime` | Real-time scheduling, commands and frames, trigger retention, audio output, and live peripheral I/O. | Circuit, Digital, Analog |
+| `logicraft-trace` | Packed trace rows, bounded history, UART/I²C/SPI decoding, and timestamped measurements. | Circuit |
+| `logicraft-runtime` | Real-time scheduling, commands and frames, trigger retention, audio output, and live peripheral I/O. | Circuit, Digital, Analog, Trace |
 | `logic-workbench` | Desktop startup, editing, rendering, inspectors, scope controls, example browsing, and screenshots. | The libraries it uses |
 
 Importers return an in-memory circuit and import diagnostics. Either engine can
 run a circuit built in Rust without loading a file or starting a worker. The
-runtime adapts engine inputs and results to a live session. The desktop app owns
+runtime adapts engine inputs and results to a live session. Trace analysis
+works on captured samples and timestamps. The desktop app owns
 egui, file dialogs, and rendering dependencies.
 
 ## Boundaries and compatibility
@@ -42,6 +44,19 @@ egui, file dialogs, and rendering dependencies.
 - Keep matrix algorithms, individual importers, and peripheral protocols as
   modules within their owning packages. Keep the existing desktop executable
   and root benchmark targets usable while their dependencies move.
+
+## Desktop source layout
+
+- `src/workbench/` owns the desktop window, editing state, canvas, inspectors,
+  and screenshot orchestration. `app.rs` contains egui frame layout and
+  `tests.rs` contains editor integration tests.
+- `src/render/` owns schematic geometry, component painting, and screenshot
+  output. `src/widgets.rs` contains shared controls.
+- `src/scope/` owns the scope UI, acquisition state, and presentation of
+  decoded events and measurements. `logicraft-trace` owns the data processing
+  used by the scope and the runtime history.
+- `src/storage/` owns desktop file adapters. `tests/formats/` exercises
+  imported circuits through the public crate interfaces.
 
 ## Macros and constants
 
@@ -95,8 +110,8 @@ slower across the two rounds.
 
 ## Full workspace verification
 
-The normal dependency graph matches the table above. Each library builds
-headlessly, and both engine benchmark targets run without the desktop package.
+At `65075c9`, the simulation, formats, and runtime libraries built headlessly.
+Both engine benchmark targets ran without the desktop package.
 On macOS, all 481 workspace tests passed with the installed Digital and
 CircuitJS1 corpora enabled. The desktop keyboard tests and the loopback Telnet
 smoke test passed. The release executable opened the bundled bridge rectifier,

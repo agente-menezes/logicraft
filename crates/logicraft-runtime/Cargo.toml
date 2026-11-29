@@ -10,6 +10,7 @@ description = "Real-time circuit execution and host peripherals for Logicraft"
 manual = []
 
 [dependencies]
+logicraft-trace = { path = "../logicraft-trace" }
 logicraft-analog = { path = "../logicraft-analog" }
 logicraft-circuit = { path = "../logicraft-circuit" }
 logicraft-digital = { path = "../logicraft-digital" }

@@ -1,0 +1,10 @@
+[package]
+name = "logicraft-trace"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Captured signal storage, protocol decoding, and measurements for Logicraft"
+
+[dependencies]
+logicraft-circuit = { path = "../logicraft-circuit" }

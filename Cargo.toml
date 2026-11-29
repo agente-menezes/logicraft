@@ -13,6 +13,7 @@ members = [
     "crates/logicraft-digital",
     "crates/logicraft-formats",
     "crates/logicraft-runtime",
+    "crates/logicraft-trace",
 ]
 resolver = "3"
 
@@ -25,6 +26,7 @@ name = "release_application"
 harness = false
 
 [dependencies]
+logicraft-trace = { path = "crates/logicraft-trace" }
 logicraft-runtime = { path = "crates/logicraft-runtime" }
 logicraft-analog = { path = "crates/logicraft-analog" }
 logicraft-digital = { path = "crates/logicraft-digital" }
