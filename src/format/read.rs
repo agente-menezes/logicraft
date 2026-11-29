@@ -469,6 +469,10 @@ impl Scope<'_> {
         }
         flag!("mirrored", node.mirrored);
         if let Kind::Analog(part) = kind {
+            if let Some(side) = members.choice("caption", &CaptionSide::ALL, CaptionSide::id)? {
+                node.caption = side;
+            }
+            flag!("captionValue", node.caption_value);
             if let Some(family) = part.semiconductor_family()
                 && let Some(model) = members.object("semiconductor")?
             {

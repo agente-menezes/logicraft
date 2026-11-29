@@ -124,6 +124,8 @@ fn exercised(kind: Kind) -> Node {
     node.rotation = 3;
     node.mirrored = true;
     if let Kind::Analog(part) = kind {
+        node.caption = crate::circuit::CaptionSide::Left;
+        node.caption_value = false;
         if let Some((_, value, range)) = part.parameter() {
             node.analog
                 .set_value(part, (value * 1.37).clamp(*range.start(), *range.end()));

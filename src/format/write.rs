@@ -82,6 +82,8 @@ impl Writer<'_> {
             label,
             pos,
             rotation,
+            caption,
+            caption_value,
             bits,
             inputs,
             bus_spacing,
@@ -177,6 +179,10 @@ impl Writer<'_> {
         put!("rotation", *rotation, default.rotation);
         put!("mirrored", *mirrored, default.mirrored);
         if let Kind::Analog(part) = *kind {
+            put!("caption", *caption, default.caption, |side: CaptionSide| {
+                Value::from(side.id())
+            });
+            put!("captionValue", *caption_value, default.caption_value);
             let fresh = default.analog;
             // Bit patterns are compared so that a negative zero is stored.
             let differs = |a: f64, b: f64| explicit || a.to_bits() != b.to_bits();

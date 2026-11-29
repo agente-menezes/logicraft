@@ -60,6 +60,7 @@ A component stores `kind`, `at`, and the properties that differ from the default
 - An analog counter stores its output count as `bits` when it is not 4, `directionPin` and `inhibitPin` when it shows those pins, and `decoded` when it raises one output per count.
 - An analog relay stores `poles` when it has more than one and `operation` (`onDelay`, `offDelay` or `latching`) when it is not standard. A converter or register stores `bits` when it is not 4, a register `resetPin` and `setPin`, and a multiplexer `selectBits` when it is not 2 and `demultiplexer`. A MOSFET stores `bodyPin` and a thyristor `bidirectional` when set.
 - Tunnels are valid in analog circuits.
+- An analog part stores where its caption is drawn as `caption` (`above`, `below`, `left`, `right` or `hidden`) when it is not `automatic`, and `captionValue: false` when the caption omits the value or reading.
 - An analog flip-flop stores the number of asynchronous control pins it shows as `controls` when it is not 0.
 - A configurable op-amp with settings beyond the Ideal default stores its
   effective settings in `opAmp`. Model encoding

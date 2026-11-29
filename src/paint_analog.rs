@@ -2,7 +2,7 @@
 use super::bounds::node_rect;
 use super::{BG, BLUE, DIM, MINT, RED, SURFACE, TEXT, View, label};
 use crate::analog::{Part as AnalogPart, format_quantity};
-use crate::circuit::{Kind, Node, Point};
+use crate::circuit::{CaptionSide, Kind, Node, Point};
 use eframe::egui::{
     self, Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
@@ -501,7 +501,10 @@ pub fn analog_node(
     }
     // A gate's shape and a chip's pin names already show the function.
     let captioned_body = part == AnalogPart::Ground || part.is_gate() || part.is_chip();
-    if view.zoom < 0.55 || captioned_body && node.label.is_empty() {
+    if view.zoom < 0.55
+        || node.caption == CaptionSide::Hidden
+        || captioned_body && node.label.is_empty()
+    {
         return;
     }
     let throws = node.analog.throw_count();
@@ -514,14 +517,23 @@ pub fn analog_node(
     } else {
         std::borrow::Cow::Borrowed(part.symbol())
     };
-    let caption = match caption_value(node, part, position, measurement) {
+    let value = caption_value(node, part, position, measurement).filter(|_| node.caption_value);
+    let caption = match value {
         Some(value) => format!("{name}  {value}"),
         None => name.into_owned(),
     };
     let label_at_side = part == AnalogPart::Ground
         || part.terminals() == 2 && (pins[0].y - pins[1].y).abs() > (pins[0].x - pins[1].x).abs();
-    let (position, align) =
-        if part.terminals() == 1 && part.is_voltage_source() && !node.rotation.is_multiple_of(2) {
+    let (position, align) = if node.caption == CaptionSide::Above {
+        (bounds.center_top() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM)
+    } else if node.caption == CaptionSide::Below {
+        (bounds.center_bottom() + vec2(0.0, 3.0), Align2::CENTER_TOP)
+    } else if node.caption == CaptionSide::Left {
+        (bounds.left_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER)
+    } else if node.caption == CaptionSide::Right {
+        (bounds.right_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER)
+    } else if part.terminals() == 1 && part.is_voltage_source() && !node.rotation.is_multiple_of(2)
+    {
             let tip = at(0.0, 28.0);
             if tip.x < pins[0].x {
                 (tip - vec2(5.0, 0.0), Align2::RIGHT_CENTER)
@@ -541,6 +553,14 @@ pub fn analog_node(
         (10.5 * view.zoom).clamp(8.0, 18.0),
         DIM,
     );
+}
+
+/// Whether the caption of this part can include a value or reading.
+pub fn captions_value(node: &Node) -> bool {
+    let Kind::Analog(part) = node.kind else {
+        return false;
+    };
+    caption_value(node, part, 0, Some(0.0)).is_some()
 }
 
 /// The quantity shown after a part's name: a meter's reading, a logic
@@ -1214,6 +1234,45 @@ impl Terminals<'_> {
 mod tests {
     use super::super::ORANGE;
     use super::*;
+
+    #[test]
+    fn caption_follows_the_chosen_side_and_can_omit_the_value() {
+        let ctx = egui::Context::default();
+        let caption = |node: &Node| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                analog_node(ui.painter(), &View::WORLD, node, false, 0, None, |_, _| {
+                    (TEXT, None)
+                });
+            });
+            output.textures_delta.clear();
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(text) => Some((
+                    text.galley.text().to_owned(),
+                    Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                _ => None,
+            })
+        };
+        let mut node = Node::new(Kind::Analog(AnalogPart::Resistor), Point(100, 100), "");
+        node.rotation = 1;
+        let bounds = node_rect(&View::WORLD, &node);
+        let (text, rect) = caption(&node).unwrap();
+        assert_eq!(text, "R  1.00 kΩ");
+        assert!(rect.left() >= bounds.right());
+
+        node.caption = CaptionSide::Left;
+        node.caption_value = false;
+        let (text, rect) = caption(&node).unwrap();
+        assert_eq!(text, "R");
+        assert!(rect.right() <= bounds.left());
+
+        node.caption = CaptionSide::Below;
+        assert!(caption(&node).unwrap().1.top() >= bounds.bottom());
+        node.caption = CaptionSide::Above;
+        assert!(caption(&node).unwrap().1.bottom() <= bounds.top());
+        node.caption = CaptionSide::Hidden;
+        assert!(caption(&node).is_none());
+    }
 
     #[test]
     fn short_current_carrying_leads_keep_a_visible_dot_throughout_the_cycle() {

@@ -382,6 +382,21 @@ impl Workbench {
             )
             .on_hover_text("Component label");
         });
+        inspector_row(ui, "Caption", |ui| {
+            egui::ComboBox::from_id_salt("analog caption side")
+                .width(ui.spacing().interact_size.x)
+                .selected_text(draft.caption.name())
+                .show_ui(ui, |ui| {
+                    for side in crate::circuit::CaptionSide::ALL {
+                        ui.selectable_value(&mut draft.caption, side, side.name());
+                    }
+                })
+                .response
+                .on_hover_text("Where the name and value are drawn on the canvas");
+        });
+        if draft.caption != crate::circuit::CaptionSide::Hidden && paint::captions_value(draft) {
+            boolean_property(ui, "Value in caption", &mut draft.caption_value);
+        }
     }
 
     fn configurable_model(&mut self, ui: &mut Ui, draft: &mut Node, original: Model) {

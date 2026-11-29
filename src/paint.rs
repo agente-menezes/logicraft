@@ -10,7 +10,7 @@ mod digital;
 #[path = "paint_icons.rs"]
 mod icons;
 
-pub use analog::{ELECTRON_SPACING, analog_node, electron_dots};
+pub use analog::{ELECTRON_SPACING, analog_node, captions_value, electron_dots};
 pub use bounds::{button_face, dip_bit_at, keypad_digit_at, node_rect};
 pub use digital::{matrix_screen, node, register_badge, terminal_content};
 pub use icons::{Icon, component_icon, icon};

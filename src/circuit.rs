@@ -1026,6 +1026,52 @@ impl PinLayout {
     }
 }
 
+/// Where the caption of an analog part is drawn relative to its symbol.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptionSide {
+    /// Above a horizontal part and to the right of a vertical one.
+    #[default]
+    Automatic,
+    Above,
+    Below,
+    Left,
+    Right,
+    Hidden,
+}
+
+impl CaptionSide {
+    pub const ALL: [Self; 6] = [
+        Self::Automatic,
+        Self::Above,
+        Self::Below,
+        Self::Left,
+        Self::Right,
+        Self::Hidden,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Automatic => "Automatic",
+            Self::Above => "Above",
+            Self::Below => "Below",
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Hidden => "Hidden",
+        }
+    }
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::Above => "above",
+            Self::Below => "below",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Hidden => "hidden",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
     pub analog: AnalogParameters,
@@ -1037,6 +1083,10 @@ pub struct Node {
     pub label: String,
     pub pos: Point,
     pub rotation: u8,
+    /// Placement of an analog part's caption.
+    pub caption: CaptionSide,
+    /// Whether an analog part's caption includes its value or reading.
+    pub caption_value: bool,
     pub bits: u8,
     pub inputs: u8,
     pub bus_spacing: u8,
@@ -1232,6 +1282,8 @@ impl Node {
             realtime: false,
             wide: false,
             mirrored: false,
+            caption: CaptionSide::Automatic,
+            caption_value: true,
             dimensions: Point(3, 3),
             rectangle: RectangleStyle::default(),
             keypad_mode: KeypadMode::Bus,

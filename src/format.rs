@@ -5,7 +5,7 @@ use crate::atomic_file::{self, Publish};
 use crate::bounded_file;
 use crate::bus::Splitter;
 use crate::circuit::{
-    BUTTON_CYCLES, ButtonMode, Circuit, Kind, MAX_DELAY_CYCLES, MAX_RECTANGLE_STROKE,
+    BUTTON_CYCLES, ButtonMode, CaptionSide, Circuit, Kind, MAX_DELAY_CYCLES, MAX_RECTANGLE_STROKE,
     MAX_SELECTOR_BITS, Node, NumberFormat, PinLayout, Point, RECTANGLE_SIZE, SPEAKER_BUFFER_MS,
     ShiftMode, Symbol, SymbolLayout, Wire,
 };
