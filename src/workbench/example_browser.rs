@@ -1,7 +1,7 @@
 use crate::{
     digital_examples::{Catalog, Library, category_name},
-    paint::{self, BG, BORDER, Icon, MINT, MINT_BG, MUTED, PANEL, SURFACE, TEXT, icon},
-    ui::{section, text},
+    render::paint::{self, BG, BORDER, Icon, MINT, MINT_BG, MUTED, PANEL, SURFACE, TEXT, icon},
+    widgets::{section, text},
 };
 use eframe::egui::{
     self, Align2, Color32, Context, FontId, Frame, Margin, Pos2, Sense, Stroke, StrokeKind, Ui,

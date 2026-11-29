@@ -1,6 +1,6 @@
 //! Shared layout and controls for configurable component models.
 use super::*;
-use crate::ui::{Property, inspector_card};
+use crate::widgets::{Property, inspector_card};
 
 pub(super) fn effects(ui: &mut Ui, any_enabled: bool, contents: impl FnOnce(&mut Ui, bool)) {
     ui.add_space(6.0);

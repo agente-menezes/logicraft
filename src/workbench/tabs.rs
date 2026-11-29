@@ -1,7 +1,7 @@
 //! View lifecycles, module navigation, and the tab strip.
 use super::*;
 use crate::circuit::EditPositions;
-use crate::ui::TabStrip;
+use crate::widgets::TabStrip;
 use std::rc::Rc;
 
 pub(super) struct Tabs {

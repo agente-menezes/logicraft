@@ -31,7 +31,7 @@ impl Workbench {
                 }
                 self.command(Command::ShowTrace(trace));
             } else if !trace {
-                self.analog_timing_view = timing::ScopeView::default();
+                self.analog_timing_view = scope::ScopeView::default();
                 self.command(Command::ClearAnalogTraces);
             }
         }
@@ -69,7 +69,7 @@ impl Workbench {
                     ),
                 )?;
                 let range = self.timing_view.export_range(frame.trace.len());
-                let first_update = timing::first_update(frame) + range.start as u64;
+                let first_update = scope::first_update(frame) + range.start as u64;
                 for (row, sample) in frame.trace.range(range).enumerate() {
                     csv_row(
                         csv,
@@ -107,7 +107,7 @@ impl Workbench {
             && !frame.trace_channels.is_empty()
         {
             self.save_analysis_file("timing", "VCD waveform", "vcd", |editor, output| {
-                timing::write_vcd(output, editor.timing_view.frame(&editor.sample), range)
+                scope::write_vcd(output, editor.timing_view.frame(&editor.sample), range)
             });
         }
     }
@@ -209,7 +209,7 @@ impl Workbench {
     }
 
     pub(super) fn scope_toolbar(&mut self, ui: &mut Ui) {
-        use timing::ScopeAction;
+        use scope::ScopeAction;
 
         let analog = self.circuit.analog.is_some();
         let action = if analog {

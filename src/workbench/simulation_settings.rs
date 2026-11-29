@@ -1,6 +1,6 @@
 use super::*;
 use crate::analog::{Integration, Settings};
-use crate::ui::{Form, Property, settings_group};
+use crate::widgets::{Form, Property, settings_group};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Page {

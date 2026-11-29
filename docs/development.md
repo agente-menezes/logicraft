@@ -83,16 +83,16 @@ The [workspace architecture spec](workspace-architecture.md) describes the crate
 | --- | --- |
 | `src/main.rs` | Argument parsing and window setup. |
 | `src/lib.rs` | Declares desktop modules and preserves imports used by the root benchmark harnesses. |
-| `src/workbench.rs`, `src/workbench/` | Editor application: menus, canvas interaction, example browser, memory editor. |
+| `src/workbench/` | Window layout, document state, canvas interaction, and digital and analog inspectors. |
 | `crates/logicraft-circuit/` | Schematic model, component settings and presets, hierarchy expansion, and pin and net connectivity. |
 | `crates/logicraft-formats/` | Native documents, file references, format detection, and Digital, Logisim-evolution and CircuitJS1 importers. |
 | `crates/logicraft-digital/` | Digital simulator, three execution kernels, 6502 integration, and digital devices. |
 | `crates/logicraft-runtime/` | Clock worker, pacing, frame publication, audio, and Telnet. |
 | `crates/logicraft-analog/` | Analog solver, device equations, numerical kernels, and preview calculations. |
-| `src/timing.rs`, `src/timing/` | Scope acquisition, triggers, measurements and protocol decoding. |
-| `src/sdcard.rs` | Desktop file-backed SD storage adapter. |
-| `src/paint.rs`, `src/scene.rs`, `src/ui.rs` | Rendering and shared widgets. |
-| `tests/core.rs` | Integration tests. |
+| `src/scope/` | Scope acquisition, triggers, measurements and protocol decoding. |
+| `src/storage/` | Desktop storage for model libraries and file-backed SD images. |
+| `src/render/`, `src/widgets.rs` | Schematic rendering, screenshot output, and shared controls. |
+| `tests/core.rs`, `tests/formats/` | Cross-crate circuit and import-to-engine integration tests. |
 | `benches/execution.rs` | Benchmark harness. |
 
 ## Binary distribution
