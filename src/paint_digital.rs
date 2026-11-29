@@ -372,6 +372,12 @@ impl Component<'_> {
         self.view.at(self.node.transform(Point(x, y)))
     }
 
+    /// The screen position of a fractional point in local coordinates.
+    fn at_exact(&self, x: f32, y: f32) -> Pos2 {
+        let origin = self.at(0, 0);
+        origin + (self.at(1, 0) - origin) * x + (self.at(0, 1) - origin) * y
+    }
+
     /// A font size that follows the zoom within readable limits.
     fn font(&self, size: f32) -> f32 {
         (size * self.view.zoom).clamp(8.0, 30.0)
@@ -412,9 +418,9 @@ impl Component<'_> {
     }
 
     /// An inversion bubble with a radius given at zoom 1.
-    fn bubble(&self, x: i32, y: i32, radius: f32) {
+    fn bubble(&self, x: f32, y: f32, radius: f32) {
         self.painter.circle(
-            self.at(x, y),
+            self.at_exact(x, y),
             radius * self.view.zoom,
             self.fill,
             self.outline,
@@ -543,7 +549,7 @@ impl Component<'_> {
                 ));
                 continue;
             }
-            let (radius, stroke_width) = if pin.output && kind.inverted() {
+            let (radius, stroke_width) = if pin.inverted || pin.output && kind.inverted() {
                 // Keep the connection marker clear of the inversion bubble when zoomed out.
                 ((3.0 * z).min(6.0), (1.45 * z).min(1.45))
             } else {
@@ -553,6 +559,10 @@ impl Component<'_> {
         }
     }
 }
+
+/// Radius at zoom 1 of the bubble on an inverted input. The bubble spans most
+/// of the 8 units between a pin column and the body edge.
+const INPUT_BUBBLE: f32 = 2.5;
 
 /// Component bodies, one method per family.
 impl Component<'_> {
@@ -1265,20 +1275,21 @@ impl Component<'_> {
                 painter.line_segment([start, terminal], outline);
                 continue;
             }
-            let end = if and_shape || kind == Kind::Not {
-                x1
+            // The back of the body on this pin's row.
+            let back = if and_shape || kind == Kind::Not {
+                x1 as f32
             } else {
                 let normalized = (y as f32 - center_y) / half;
-                x1 + ((1.0 - normalized * normalized) * w * 0.23) as i32
+                x1 as f32 + (1.0 - normalized * normalized) * w * 0.23
             };
-            if x < 0 {
-                let center = -6;
-                self.line((x, y), (center - 4, y), outline);
-                self.bubble(center, y, 4.0);
-                self.line((center + 4, y), (end, y), outline);
+            let row = y as f32;
+            let end = if pin.inverted {
+                self.bubble(back - INPUT_BUBBLE, row, INPUT_BUBBLE);
+                back - 2.0 * INPUT_BUBBLE
             } else {
-                self.line((x, y), (end, y), outline);
-            }
+                back
+            };
+            painter.line_segment([self.at(x, y), self.at_exact(end, row)], outline);
         }
         let mut mesh = egui::Mesh::default();
         mesh.colored_vertex(coords(0.43, 0.0), fill);
@@ -1350,16 +1361,36 @@ impl Component<'_> {
         let outline = self.outline;
         let pins = node.pins();
         let select_y = pins[1].offset.1;
+        let side = select_y.signum() as f32;
+        let output = self.at(pins[2].offset.0, 0);
         self.line((-GRID, 0), (-12, 0), outline);
-        self.line((12, 0), (pins[2].offset.0, 0), outline);
-        let stem_end = select_y.signum() * 6;
-        self.line((0, select_y), (0, stem_end), outline);
+        // The stem and the output lead stop at the outer edge of a bubble.
+        let (select_bubble, output_bubble) = (2.6, 3.2);
+        // The slanted edge crosses the stem 5 from the axis. A circle on the
+        // stem touches that edge when its centre is 26/24 radii further out.
+        let select_center = 5.0 + select_bubble * 26.0 / 24.0;
+        let stem_end = if node.active_low_driver() {
+            select_center + select_bubble
+        } else {
+            6.0
+        };
+        let lead_start = if node.invert_output {
+            12.0 + 2.0 * output_bubble
+        } else {
+            12.0
+        };
+        self.painter.line_segment(
+            [self.at(0, select_y), self.at_exact(0.0, side * stem_end)],
+            outline,
+        );
+        self.painter
+            .line_segment([self.at_exact(lead_start, 0.0), output], outline);
         self.polygon(&[(-12, -10), (12, 0), (-12, 10)], self.fill, outline);
         if node.active_low_driver() {
-            self.bubble(0, stem_end, 2.6);
+            self.bubble(0.0, side * select_center, select_bubble);
         }
         if node.invert_output {
-            self.bubble(17, 0, 3.2);
+            self.bubble(12.0 + output_bubble, 0.0, output_bubble);
         }
         self.label_above(5.0, 11.0);
     }
@@ -1421,12 +1452,7 @@ impl Component<'_> {
             self.font(11.0),
             TEXT,
         );
-        let inverted_inputs = if kind.inverted_pin_names().is_empty() {
-            Vec::new()
-        } else {
-            node.schematic_pins()
-        };
-        for (index, pin) in node.pins().into_iter().enumerate() {
+        for pin in node.pins() {
             let Point(x, y) = pin.offset;
             if !configured && kind.has_selector() && pin.name == "Select" {
                 continue;
@@ -1436,13 +1462,19 @@ impl Component<'_> {
                 continue;
             }
             let inner_x = x.clamp(left, right);
-            self.line((x, y), (inner_x, y), outline);
-            if inverted_inputs
-                .get(index)
-                .is_some_and(|pin| pin.offset.0 < 0)
-            {
-                let bubble = if configured { (x + inner_x) / 2 } else { -4 };
-                self.bubble(bubble, y, 3.3);
+            if pin.inverted {
+                let outward = (x - inner_x).signum() as f32;
+                let edge = inner_x as f32;
+                self.bubble(edge + outward * INPUT_BUBBLE, y as f32, INPUT_BUBBLE);
+                self.painter.line_segment(
+                    [
+                        self.at(x, y),
+                        self.at_exact(edge + outward * 2.0 * INPUT_BUBBLE, y as f32),
+                    ],
+                    outline,
+                );
+            } else {
+                self.line((x, y), (inner_x, y), outline);
             }
             if z >= 0.7 && (configured || !kind.has_selector() || pin.channel.is_some()) {
                 let caption = pin.channel.map_or_else(
@@ -1881,6 +1913,182 @@ mod tests {
                     "{kind:?} at {zoom}×",
                 );
             }
+        }
+    }
+
+    /// The shapes of one component drawn alone.
+    fn drawn(ctx: &egui::Context, view: &View, component: &Node) -> Vec<Shape> {
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            node(
+                ui.painter(),
+                view,
+                component,
+                Signal::Z,
+                false,
+                false,
+                |_| Signal::Z,
+            );
+        });
+        frame.textures_delta.clear();
+        frame.shapes.into_iter().map(|shape| shape.shape).collect()
+    }
+
+    /// Centre and radius of each inversion bubble on an input. Bubbles take
+    /// the body fill; connection markers and output bubbles do not.
+    fn input_bubbles(shapes: &[Shape]) -> Vec<(Pos2, f32)> {
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Circle(circle) if circle.fill == SURFACE => {
+                    Some((circle.center, circle.radius))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether a lead runs between the two points.
+    fn has_lead(shapes: &[Shape], from: Pos2, to: Pos2) -> bool {
+        shapes.iter().any(|shape| match shape {
+            Shape::LineSegment { points, .. } => {
+                points[0].distance(from) < 0.01 && points[1].distance(to) < 0.01
+            }
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn input_bubbles_touch_the_back_of_each_gate_shape() {
+        let ctx = egui::Context::default();
+        for kind in [Kind::And, Kind::Nand, Kind::Or, Kind::Xor] {
+            for (inputs, zoom) in [(2, 1.0), (3, 2.0), (5, 0.6)] {
+                let view = View {
+                    origin: pos2(250.0, 250.0),
+                    zoom,
+                };
+                let mut gate = Node::new(kind, Point(0, 0), "");
+                gate.inputs = inputs;
+                gate.async_invert = (1 << inputs) - 1;
+                let shapes = drawn(&ctx, &view, &gate);
+                let outline = shapes
+                    .iter()
+                    .filter_map(|shape| match shape {
+                        Shape::Path(path) => Some(&path.points),
+                        _ => None,
+                    })
+                    .max_by_key(|points| points.len())
+                    .unwrap();
+                let bubbles = input_bubbles(&shapes);
+                assert_eq!(bubbles.len(), usize::from(inputs), "{kind:?}");
+                let pins = gate.pins();
+                for (&(centre, radius), pin) in bubbles.iter().zip(&pins) {
+                    assert!((radius - INPUT_BUBBLE * zoom).abs() < 1e-3);
+                    let terminal = view.at(gate.transform(pin.offset));
+                    assert!((centre.y - terminal.y).abs() < 1e-3);
+                    // The first crossing of the pin's row is the back of the body.
+                    let back = outline
+                        .windows(2)
+                        .filter(|edge| (edge[0].y - centre.y) * (edge[1].y - centre.y) <= 0.0)
+                        .filter(|edge| edge[0].y != edge[1].y)
+                        .map(|edge| {
+                            let t = (centre.y - edge[0].y) / (edge[1].y - edge[0].y);
+                            edge[0].x + (edge[1].x - edge[0].x) * t
+                        })
+                        .fold(f32::INFINITY, f32::min);
+                    // The outline approximates the curved back with chords.
+                    assert!(
+                        (back - centre.x - radius).abs() < 0.1 * zoom,
+                        "{kind:?} with {inputs} inputs: body at {back}, bubble at {centre:?}"
+                    );
+                    assert!(has_lead(
+                        &shapes,
+                        terminal,
+                        pos2(centre.x - radius, centre.y)
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn input_bubbles_touch_the_edge_of_a_box_body() {
+        use crate::circuit::PinLayout;
+        let ctx = egui::Context::default();
+        let view = View {
+            origin: pos2(250.0, 250.0),
+            zoom: 1.5,
+        };
+        for (kind, layout) in [
+            (Kind::Dff, PinLayout::Default),
+            (Kind::DffAsync, PinLayout::Default),
+            (Kind::JkFlipFlop, PinLayout::Default),
+            (Kind::Eeprom, PinLayout::Default),
+            (Kind::CounterPreset, PinLayout::AllRight),
+        ] {
+            let mut part = Node::new(kind, Point(0, 0), "");
+            part.async_invert = 0b10;
+            part.pin_layout = layout;
+            for rotation in 0..4 {
+                part.rotation = rotation;
+                let shapes = drawn(&ctx, &view, &part);
+                let body = node_rect(&view, &part);
+                let pin = part.pins().into_iter().find(|pin| pin.inverted).unwrap();
+                let terminal = view.at(part.transform(pin.offset));
+                let bubbles = input_bubbles(&shapes);
+                assert_eq!(bubbles.len(), 1, "{kind:?}");
+                let (centre, radius) = bubbles[0];
+                assert!((radius - INPUT_BUBBLE * view.zoom).abs() < 1e-3);
+                // The centre lies one radius outside the body on the pin's row.
+                let nearest = body.clamp(centre);
+                assert!(
+                    (nearest.distance(centre) - radius).abs() < 1e-3,
+                    "{kind:?} rotation {rotation}"
+                );
+                let outward = (terminal - nearest).normalized();
+                assert!((nearest + outward * radius).distance(centre) < 1e-3);
+                assert!(has_lead(&shapes, terminal, centre + outward * radius));
+            }
+        }
+    }
+
+    #[test]
+    fn driver_bubbles_touch_the_triangle() {
+        let ctx = egui::Context::default();
+        let view = View {
+            origin: pos2(250.0, 250.0),
+            zoom: 2.0,
+        };
+        for flip in [false, true] {
+            let mut driver = Node::new(Kind::Driver, Point(0, 0), "");
+            driver.select_active_low = true;
+            driver.invert_output = true;
+            driver.flip_selector = flip;
+            let shapes = drawn(&ctx, &view, &driver);
+            let bubbles = input_bubbles(&shapes);
+            let [(select, select_radius), (output, output_radius)] = bubbles[..] else {
+                panic!("a driver draws two bubbles");
+            };
+            let tip = view.at(Point(12, 0));
+            assert!((output.x - tip.x - output_radius).abs() < 1e-3);
+            assert_eq!(output.y, tip.y);
+            // Distance from the select bubble to the slanted edge it sits on.
+            let side = if flip { 1.0 } else { -1.0 };
+            let corner = view.at(Point(-12, 0)) + vec2(0.0, side * 10.0 * view.zoom);
+            let edge = (tip - corner).normalized();
+            let offset = select - corner;
+            let distance = (offset.x * edge.y - offset.y * edge.x).abs();
+            assert!((distance - select_radius).abs() < 1e-3, "{distance}");
+            let pins = driver.pins();
+            assert!(has_lead(
+                &shapes,
+                view.at(pins[1].offset),
+                pos2(select.x, select.y + side * select_radius)
+            ));
+            assert!(has_lead(
+                &shapes,
+                pos2(output.x + output_radius, output.y),
+                view.at(pins[2].offset)
+            ));
         }
     }
 

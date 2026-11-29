@@ -102,15 +102,18 @@ impl RamLayout {
         }
     }
 
-    pub(super) fn schematic_pins(&self, node: &Node) -> Vec<Pin> {
+    /// `legacy` puts each inverted input one grid interval further out.
+    pub(super) fn schematic_pins(&self, node: &Node, legacy: bool) -> Vec<Pin> {
         self.pins
             .iter()
             .enumerate()
             .map(|(index, pin)| {
                 let output = pin.role.output();
+                let inverted =
+                    !output && self.invert_inputs && node.async_invert & (1 << index) != 0;
                 let x = if output {
                     3 * GRID
-                } else if self.invert_inputs && node.async_invert & (1 << index) != 0 {
+                } else if inverted && legacy {
                     -GRID
                 } else {
                     0
@@ -118,6 +121,7 @@ impl RamLayout {
                 Pin {
                     offset: Point(x, pin.row * GRID),
                     output,
+                    inverted,
                     name: pin.name,
                     channel: None,
                     range: None,

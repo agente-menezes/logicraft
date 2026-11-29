@@ -305,6 +305,7 @@ struct Scope<'a> {
     files: &'a mut Files,
     directory: Option<PathBuf>,
     definitions: HashMap<String, Definition>,
+    version: u64,
 }
 
 impl Scope<'_> {
@@ -869,6 +870,9 @@ impl Scope<'_> {
             Some(_) => return members.fail("wires", "a list"),
         }
         members.finish()?;
+        if self.version <= LAST_OFFSET_INVERTED_PINS {
+            circuit.connect_moved_pins();
+        }
         for node in &circuit.nodes {
             let analog_part = matches!(node.kind, Kind::Analog(_));
             let shared = matches!(node.kind, Kind::Note | Kind::Rectangle | Kind::Tunnel);
@@ -894,13 +898,13 @@ pub(super) fn read_document(
     if map.remove("format").as_ref().and_then(Value::as_str) != Some(FORMAT) {
         return Err("This file is not a Logicraft circuit.".into());
     }
-    match map.remove("version").as_ref().and_then(Value::as_u64) {
-        Some(1..=VERSION) => {}
+    let version = match map.remove("version").as_ref().and_then(Value::as_u64) {
+        Some(version @ 1..=VERSION) => version,
         Some(version) if version > VERSION => {
             return Err("This circuit uses a newer file format.".into());
         }
         _ => return Err("The document has no valid format version.".into()),
-    }
+    };
     let definitions = match map.remove("definitions") {
         None => HashMap::new(),
         Some(Value::Object(definitions)) => definitions
@@ -913,6 +917,7 @@ pub(super) fn read_document(
         files,
         directory: directory.map(Path::to_owned),
         definitions,
+        version,
     };
     let circuit = scope.circuit(Value::Object(map), "document", true, references)?;
     Ok(circuit)

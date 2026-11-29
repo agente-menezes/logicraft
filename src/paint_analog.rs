@@ -364,7 +364,8 @@ fn analog_symbol(
                 line(&[(34., -4.), (40., -4.), (34., 4.), (40., 4.)]);
             }
             if part == AnalogPart::InvertingSchmitt {
-                circle(56.5, 0., 2.);
+                // Between the tip at 55 and the output lead at 58.
+                circle(56.5, 0., 1.5);
             }
         }
         AnalogPart::NotGate => {

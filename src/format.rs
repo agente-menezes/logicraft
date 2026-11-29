@@ -26,7 +26,10 @@ use std::{
 };
 
 pub const FORMAT: &str = "logicraft";
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
+/// The last version whose inverted inputs sit one grid interval further out
+/// than the other inputs.
+const LAST_OFFSET_INVERTED_PINS: u64 = 1;
 pub const EXTENSION: &str = "logicraft";
 /// Largest document, in bytes, that a reader accepts.
 pub const MAX_FILE_BYTES: u64 = 64 << 20;

@@ -10,7 +10,7 @@ Logicraft saves digital and analog circuits as `.logicraft` JSON. Use **File →
 ```json
 {
   "format": "logicraft",
-  "version": 1,
+  "version": 2,
   "domain": "digital",
   "components": [
     { "kind": "input", "at": [0, 0], "label": "A", "initial": 1 },
@@ -40,7 +40,7 @@ Logicraft saves digital and analog circuits as `.logicraft` JSON. Use **File →
 | Member | Meaning |
 | --- | --- |
 | `format` | Always `"logicraft"`. |
-| `version` | Schema version, currently `1`. A higher version is rejected. |
+| `version` | Schema version, currently `2`. Version `1` is still read. A higher version is rejected. |
 | `domain` | `"digital"` or `"analog"`. Each circuit uses one simulation domain. Mixed-signal circuits are not supported. |
 | `simulation` | Analog only. Stores `stepNs` (1 to 10,000,000 ns, default 5,000 ns) and `integration` (`"trapezoidal"`, `"backwardEuler"`, or `"exactRcRl"` for **Hybrid**). Digital execution kernel selection is a session setting. |
 | `symbol` | How the circuit is drawn as a subcircuit: `generic`, `layout` (`default`, `simple`, `dil`, `custom`), `width`, `pinCount`, `pinSpacing`, and `pins` (label → offset) for the custom layout. |
@@ -109,6 +109,8 @@ Saving writes a temporary file in the target folder, syncs it, and renames it ov
 
 - A changed default, a renamed or removed kind, or a renamed or removed property fails. Omitted properties mean "default", so each of these changes the meaning of existing files and needs a `version` bump with a migration.
 - A new kind or property asks for the fixture to be extended: run the tests once with `LOGICRAFT_UPDATE_FIXTURES=1`.
+
+Version 2 places an inverted input in the same column as the other inputs of its component; version 1 placed it one grid interval (20 units) further out. When a version 1 document is read, each such input that had a wire or another pin at its old position gets a wire from there to its new position. Imports from Digital get the same wire.
 
 Spellings written by earlier builds of version 1 are still read: `"element": "DriverInvSel"` on a driver (now `selectActiveLow`) and upper-case layout names in a subcircuit's `symbol`.
 

@@ -1135,6 +1135,8 @@ pub(crate) fn parse_rgba(text: &str) -> Option<[u8; 4]> {
 pub struct Pin {
     pub offset: Point,
     pub output: bool,
+    /// The pin carries an inversion bubble.
+    pub inverted: bool,
     pub name: &'static str,
     pub channel: Option<u16>,
     pub range: Option<BitRange>,
@@ -1441,7 +1443,24 @@ impl Node {
     }
 
     pub fn pins(&self) -> Vec<Pin> {
-        let mut pins = self.schematic_pins();
+        self.pins_in(false)
+    }
+
+    /// Where each pin that left its version 1 position was, and where it is.
+    fn moved_pins(&self) -> Vec<(Point, Point)> {
+        if self.async_invert == 0 {
+            return Vec::new();
+        }
+        self.pins_in(true)
+            .into_iter()
+            .zip(self.pins())
+            .map(|(old, new)| (self.transform(old.offset), self.transform(new.offset)))
+            .filter(|(old, new)| old != new)
+            .collect()
+    }
+
+    fn pins_in(&self, legacy: bool) -> Vec<Pin> {
+        let mut pins = self.schematic_pins_in(legacy);
         if self.primitive_chip() {
             let package = self.primitive_package(&pins);
             let mut first = 1;
@@ -1552,9 +1571,17 @@ impl Node {
     }
 
     pub fn schematic_pins(&self) -> Vec<Pin> {
+        self.schematic_pins_in(false)
+    }
+
+    /// The schematic pins. `legacy` gives the layout of format version 1 and
+    /// of Digital files, where an inverted input sits one grid interval
+    /// further out than its neighbours.
+    fn schematic_pins_in(&self, legacy: bool) -> Vec<Pin> {
         let input = |x, y, name, bits| Pin {
             offset: Point(x, y),
             output: false,
+            inverted: false,
             name,
             channel: None,
             range: None,
@@ -1563,6 +1590,7 @@ impl Node {
         let output = |x, y, name| Pin {
             offset: Point(x, y),
             output: true,
+            inverted: false,
             name,
             channel: None,
             range: None,
@@ -1581,6 +1609,7 @@ impl Node {
                         |package| package.offset(port.number),
                     ),
                     output: port.output,
+                    inverted: false,
                     name: if port.bidirectional {
                         "InOut"
                     } else if port.output {
@@ -1722,6 +1751,7 @@ impl Node {
                             i as i32 * i32::from(splitter.spacing) * GRID,
                         ),
                         output: right,
+                        inverted: false,
                         name: if right { "Out" } else { "In" },
                         channel: Some(i as u16),
                         range: Some(range),
@@ -1779,11 +1809,12 @@ impl Node {
         let flag = Some(1);
         let data = Some(self.bits);
         let right = 3 * GRID;
-        let inverted_x = |bit: u8| {
-            if self.async_invert & (1 << bit) != 0 {
-                -GRID
-            } else {
-                0
+        // An input that carries a bubble when its `async_invert` bit is set.
+        let invertible = |bit: u8, y, name, bits| {
+            let inverted = self.async_invert & (1 << bit) != 0;
+            Pin {
+                inverted,
+                ..input(if inverted && legacy { -GRID } else { 0 }, y, name, bits)
             }
         };
         match self.kind {
@@ -1816,8 +1847,8 @@ impl Node {
             }
             Kind::SrLatch => {
                 return vec![
-                    input(inverted_x(0), 0, "S", flag),
-                    input(inverted_x(1), GRID, "R", flag),
+                    invertible(0, 0, "S", flag),
+                    invertible(1, GRID, "R", flag),
                     output(right, 0, "Q"),
                     output(right, GRID, "¬Q"),
                 ];
@@ -1828,16 +1859,16 @@ impl Node {
                     .inverted_pin_names()
                     .iter()
                     .enumerate()
-                    .map(|(row, &name)| input(inverted_x(row as u8), row as i32 * GRID, name, flag))
+                    .map(|(row, &name)| invertible(row as u8, row as i32 * GRID, name, flag))
                     .collect();
                 pins.extend([output(right, 0, "Q"), output(right, GRID, "¬Q")]);
                 return pins;
             }
             Kind::JkFlipFlop => {
                 return vec![
-                    input(inverted_x(0), 0, "J", flag),
-                    input(inverted_x(1), GRID, "Clock", flag),
-                    input(inverted_x(2), 2 * GRID, "K", flag),
+                    invertible(0, 0, "J", flag),
+                    invertible(1, GRID, "Clock", flag),
+                    invertible(2, 2 * GRID, "K", flag),
                     output(right, 0, "Q"),
                     output(right, GRID, "¬Q"),
                 ];
@@ -1845,10 +1876,10 @@ impl Node {
             Kind::TFlipFlop => {
                 let mut pins = Vec::with_capacity(4);
                 if self.with_enable {
-                    pins.push(input(inverted_x(0), 0, "T", flag));
+                    pins.push(invertible(0, 0, "T", flag));
                 }
-                pins.push(input(
-                    inverted_x(1),
+                pins.push(invertible(
+                    1,
                     if self.with_enable { GRID } else { 0 },
                     "Clock",
                     flag,
@@ -1883,24 +1914,17 @@ impl Node {
         if self.kind == Kind::Dff {
             return vec![
                 input(0, 0, "D", Some(self.bits)),
-                input(inverted_x(1), GRID, "Clock", Some(1)),
+                invertible(1, GRID, "Clock", Some(1)),
                 output(3 * GRID, 0, "Q"),
                 output(3 * GRID, 2 * GRID, "¬Q"),
             ];
         }
         if self.kind == Kind::DffAsync {
-            let x = |i: u8| {
-                if self.async_invert & (1 << i) == 0 {
-                    0
-                } else {
-                    -GRID
-                }
-            };
             return vec![
-                input(x(0), 0, "Set", Some(1)),
-                input(x(1), GRID, "D", Some(self.bits)),
-                input(x(2), 2 * GRID, "Clock", Some(1)),
-                input(x(3), 3 * GRID, "Clear", Some(1)),
+                invertible(0, 0, "Set", Some(1)),
+                invertible(1, GRID, "D", Some(self.bits)),
+                invertible(2, 2 * GRID, "Clock", Some(1)),
+                invertible(3, 3 * GRID, "Clear", Some(1)),
                 output(3 * GRID, 0, "Q"),
                 output(3 * GRID, GRID, "¬Q"),
             ];
@@ -1908,7 +1932,7 @@ impl Node {
         if self.kind == Kind::Register {
             return vec![
                 input(0, 0, "D", data),
-                input(inverted_x(1), GRID, "Clock", Some(1)),
+                invertible(1, GRID, "Clock", Some(1)),
                 input(0, 2 * GRID, "Enable", Some(1)),
                 output(3 * GRID, GRID, "Q"),
             ];
@@ -1958,7 +1982,7 @@ impl Node {
             Kind::Counter | Kind::CounterPreset => {
                 let mut pins = vec![
                     input(0, 0, "Enable", flag),
-                    input(inverted_x(1), GRID, "Clock", flag),
+                    invertible(1, GRID, "Clock", flag),
                 ];
                 if self.kind == Kind::CounterPreset {
                     pins.extend([
@@ -2138,7 +2162,7 @@ impl Node {
                 return pins;
             }
             kind if let Some(layout) = ram::layout(kind) => {
-                return layout.schematic_pins(self);
+                return layout.schematic_pins(self, legacy);
             }
             Kind::Rom => {
                 return vec![
@@ -2214,7 +2238,7 @@ impl Node {
             let n = i32::from(self.inputs);
             let pins = (0..n).map(|i| {
                 let gap = i32::from(n % 2 == 0 && i >= n / 2);
-                input(inverted_x(i as u8), (i + gap) * GRID, "In", Some(self.bits))
+                invertible(i as u8, (i + gap) * GRID, "In", Some(self.bits))
             });
             let width = 3 + i32::from(self.wide) + i32::from(self.kind.inverted());
             return pins
@@ -2546,6 +2570,29 @@ impl Circuit {
         }
     }
 
+    /// Wires each pin that left its version 1 position to that position when
+    /// a wire or another pin was attached there. Subcircuit definitions are
+    /// left as they are.
+    pub(crate) fn connect_moved_pins(&mut self) {
+        let moved: Vec<_> = self.nodes.iter().flat_map(Node::moved_pins).collect();
+        if moved.is_empty() {
+            return;
+        }
+        let mut pins = HashMap::<Point, usize>::new();
+        for node in &self.nodes {
+            for pin in node.pins_in(true) {
+                *pins.entry(node.transform(pin.offset)).or_default() += 1;
+            }
+        }
+        let attached: Vec<_> = moved
+            .into_iter()
+            .filter(|(old, _)| pins[old] > 1 || self.wires.iter().any(|wire| wire.contains(*old)))
+            .collect();
+        for (old, new) in attached {
+            self.wire_path(&[old, new]);
+        }
+    }
+
     fn node_wire_remap(&self, index: usize, replacement: &Node) -> HashMap<Point, Point> {
         let old = &self.nodes[index];
         let new_pins = replacement.pins();
@@ -2712,5 +2759,86 @@ mod edit_position_tests {
         assert!(!positions.changes_count());
         assert_eq!(positions.after_index(1), Some(1));
         assert_eq!(positions.before_index(1), Some(1));
+    }
+}
+
+#[cfg(test)]
+mod inverted_pin_tests {
+    use super::*;
+
+    #[test]
+    fn inverted_and_plain_inputs_share_one_column() {
+        let mut parts = Vec::new();
+        for kind in [Kind::And, Kind::Or, Kind::Xor, Kind::Nand] {
+            let mut gate = Node::new(kind, Point(0, 0), "");
+            gate.inputs = 3;
+            gate.async_invert = 0b010;
+            parts.push(gate);
+        }
+        for kind in [
+            Kind::Dff,
+            Kind::DffAsync,
+            Kind::JkFlipFlop,
+            Kind::JkAsync,
+            Kind::SrFlipFlop,
+            Kind::TFlipFlop,
+            Kind::SrLatch,
+            Kind::Register,
+            Kind::Counter,
+            Kind::CounterPreset,
+            Kind::RamSelected,
+            Kind::Eeprom,
+        ] {
+            let mut part = Node::new(kind, Point(0, 0), "");
+            part.async_invert = 0b10;
+            parts.push(part);
+        }
+        for part in parts {
+            let pins = part.pins();
+            let inputs = || pins.iter().filter(|pin| !pin.output);
+            assert_eq!(inputs().filter(|pin| pin.inverted).count(), 1, "{:?}", part.kind);
+            assert!(inputs().all(|pin| pin.offset.0 == 0), "{:?}", part.kind);
+            // The version 1 layout moved the inverted input alone.
+            let old: Vec<_> = part.pins_in(true).iter().map(|pin| pin.offset).collect();
+            let moved: Vec<_> = pins
+                .iter()
+                .zip(&old)
+                .filter(|(pin, old)| pin.offset != **old)
+                .map(|(pin, old)| (pin.inverted, *old - pin.offset))
+                .collect();
+            assert_eq!(moved, [(true, Point(-GRID, 0))], "{:?}", part.kind);
+        }
+    }
+
+    #[test]
+    fn moved_pins_are_wired_to_what_was_attached_in_any_orientation() {
+        for (rotation, mirrored) in [(0, false), (1, false), (2, true), (3, true)] {
+            let mut gate = Node::new(Kind::And, Point(100, 100), "");
+            gate.async_invert = 0b11;
+            gate.rotation = rotation;
+            gate.mirrored = mirrored;
+            let old: Vec<_> = gate
+                .pins_in(true)
+                .iter()
+                .map(|pin| gate.transform(pin.offset))
+                .collect();
+            let new: Vec<_> = gate.positioned_pins().map(|(_, point)| point).collect();
+            // A wire passes through the old position of input 0. Input 1 is free.
+            let step = old[0] - new[0];
+            let through = Wire(old[0] + Point(step.1, step.0), old[0] - Point(step.1, step.0));
+            let mut circuit = Circuit {
+                nodes: vec![gate],
+                wires: vec![through],
+                ..Circuit::default()
+            };
+            circuit.connect_moved_pins();
+            assert_eq!(circuit.wires.len(), 3, "the crossed wire is split");
+            assert!(circuit.wires.contains(&Wire(old[0], new[0])));
+            assert!(circuit.wires.iter().all(|wire| !wire.contains(new[1])));
+            let wires = circuit.wires.clone();
+            circuit.nodes[0].async_invert = 0;
+            circuit.connect_moved_pins();
+            assert_eq!(circuit.wires, wires);
+        }
     }
 }
