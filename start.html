@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Learn digital logic and analog circuits with Logicraft, an open-source desktop circuit workbench.">
+  <title>Run Logicraft · Logicraft</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="bar">
+      <a class="brand" href="index.html"><img src="icon.svg" width="32" height="32" alt="">Logicraft</a>
+      <nav aria-label="Main"><a href="index.html">Overview</a><a href="learn.html">Circuit labs</a><a href="investigate.html">5.61 V mystery</a><a href="start.html" aria-current="page">Run Logicraft</a><a href="reference.html">Reference</a></nav>
+      <a class="repo" href="https://github.com/hugoferreira/logicraft">GitHub</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="wrap doc">
+  <aside class="contents"><nav aria-label="Setup contents">
+    <strong>On this page</strong><a href="#install">Build the app</a><a href="#first-run">Open a circuit</a><a href="#controls">Inspect a signal</a>
+  </nav></aside>
+  <div class="doc-body">
+    <h1>Run Logicraft</h1>
+    <p class="intro">Logicraft is a desktop app in public alpha. The browser lessons use small teaching models and recorded data. Use the desktop workbench to edit and simulate the actual circuits.</p>
+    <section class="lab" id="install">
+      <h2>Build the app</h2>
+      <p>Install stable Rust and Git. On Debian or Ubuntu install <code>libasound2-dev</code>. On Fedora install <code>alsa-lib-devel</code>.</p>
+      <pre><code>git clone https://github.com/hugoferreira/logicraft.git
+cd logicraft
+cargo run --release --locked</code></pre>
+      <p>Desktop validation focuses on Apple silicon macOS. <a href="https://github.com/hugoferreira/logicraft/blob/release/docs/development.md">Platform setup and build guide</a></p>
+    </section>
+    <section class="lab" id="first-run">
+      <h2>Open a circuit</h2>
+      <p>The app starts with a half-adder. Use <strong>File → Browse examples</strong> for the RC filter and MOS 6502. To open a downloaded <code>.logicraft</code> file, use <strong>File → Open…</strong> or pass its path after <code>--</code> at launch. Use <strong>File → Import…</strong> for the investigation’s CircuitJS1 text fixture.</p>
+      <p>To build your own circuit, choose <strong>File → New digital circuit</strong> or <strong>New analog circuit</strong>. Pick a component in the library, place it on the canvas, then press <kbd>W</kbd> to wire its pins.</p>
+    </section>
+    <section class="lab" id="controls">
+      <h2>Inspect a signal</h2>
+      <ul>
+        <li>Select a component to read its settings and live values in the Inspector.</li>
+        <li>Press <kbd>Space</kbd> to pause or resume. Press <kbd>.</kbd> to advance an analog step or a digital clock edge.</li>
+        <li>Press <kbd>F9</kbd> for the digital truth table or <kbd>F6</kbd> for the scope. Right-click a wire to add its digital signal or analog voltage.</li>
+      </ul>
+      <p><a href="learn.html">Continue to the circuit labs</a></p>
+    </section>
+  </div>
+</div>
+
+  </main>
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <span>Logicraft · Public alpha</span>
+      <a href="https://github.com/hugoferreira/logicraft/blob/release/README.md#license-and-attribution">License and attribution</a>
+    </div>
+  </footer>
+  <script src="labs.js" defer></script>
+</body>
+</html>
