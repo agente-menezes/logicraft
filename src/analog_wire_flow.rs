@@ -195,9 +195,12 @@ impl Branch {
             }
             Part::OpAmp | Part::Comparator => [0.0, 0.0, i, 0.0],
             Part::ConfigurableOpAmp => [0.0, 0.0, -i, 0.0],
-            Part::Schmitt | Part::InvertingSchmitt | Part::DelayBuffer | Part::TriStateBuffer => {
-                [0.0, i, 0.0, 0.0]
-            }
+            Part::Schmitt
+            | Part::InvertingSchmitt
+            | Part::DelayBuffer
+            | Part::TriStateBuffer
+            | Part::NotGate => [0.0, i, 0.0, 0.0],
+            part if part.is_gate() => [0.0, 0.0, i, 0.0],
             Part::Vcvs | Part::Vccs => [0.0, 0.0, i, -i],
             Part::Ccvs | Part::Cccs => {
                 let sense = self.sense_source.map_or(0.0, |index| solution[index]);

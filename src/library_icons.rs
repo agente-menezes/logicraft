@@ -532,6 +532,31 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
             ]);
             g.dot(-8., 6.);
         }
+        LogicInput => {
+            g.circle(0., -1.5, 6.1);
+            g.line((0., 4.6), (0., 8.8));
+            g.text(0., -1.5, "H", 8.);
+        }
+        NotGate => {
+            g.path(&[(-7., -7.), (5.5, 0.), (-7., 7.), (-7., -7.)]);
+            g.circle(7.2, 0., 1.7);
+            g.line((-10., 0.), (-7., 0.));
+        }
+        AndGate | NandGate | OrGate | NorGate | XorGate => {
+            g.path(&[(-7., -7.), (7., -7.), (7., 7.), (-7., 7.), (-7., -7.)]);
+            g.line((-10., -3.5), (-7., -3.5));
+            g.line((-10., 3.5), (-7., 3.5));
+            g.line((7., 0.), (10., 0.));
+            let caption = match part {
+                AndGate | NandGate => "&",
+                OrGate | NorGate => "≥1",
+                _ => "=1",
+            };
+            g.text(0., 0., caption, 7.);
+            if matches!(part, NandGate | NorGate) {
+                g.circle(8.5, 0., 1.5);
+            }
+        }
         DifferentialProbe => g.meter("V"),
         Ammeter => g.meter("A"),
         Ohmmeter => g.meter("Ω"),

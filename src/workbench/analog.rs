@@ -460,7 +460,22 @@ impl Workbench {
         }
         for (index, field) in part.extras().iter().copied().enumerate() {
             let mut value = draft.analog.extra(index);
-            let changed = if field.is_boolean() {
+            let changed = if let Some(choices) = field.choices() {
+                let mut selected = (value.max(0.0).round() as usize).min(choices.len() - 1);
+                let before = selected;
+                inspector_row(ui, field.label, |ui| {
+                    egui::ComboBox::from_id_salt(("analog field choice", index))
+                        .width(ui.spacing().interact_size.x)
+                        .selected_text(choices[selected])
+                        .show_ui(ui, |ui| {
+                            for (option, &name) in choices.iter().enumerate() {
+                                ui.selectable_value(&mut selected, option, name);
+                            }
+                        });
+                });
+                value = selected as f64;
+                selected != before
+            } else if field.is_boolean() {
                 let mut enabled = value != 0.0;
                 let changed = boolean_property(ui, field.label, &mut enabled);
                 value = f64::from(enabled);
@@ -508,6 +523,7 @@ impl Workbench {
             AnalogPart::Spdt => &THROW_NAMES[..usize::from(draft.analog.throw_count())],
             AnalogPart::Dpdt => &["Throw 1", "Throw 2"],
             AnalogPart::CrossSwitch => &["Straight", "Crossed"],
+            AnalogPart::LogicInput => &["Low", "High"],
             AnalogPart::MakeBeforeBreak => &["Throw 1", "Both → 2", "Throw 2", "Both → 1"],
             _ => &[],
         };

@@ -3575,7 +3575,8 @@ fn analog_symbol(
         | AnalogPart::Antenna
         | AnalogPart::Am
         | AnalogPart::Fm
-        | AnalogPart::Noise => {
+        | AnalogPart::Noise
+        | AnalogPart::LogicInput => {
             lead(0, (0., 0.), (0., 24.));
             line(&[(-7., 20.), (0., 28.), (7., 20.)]);
         }
@@ -3646,6 +3647,10 @@ fn analog_symbol(
             if part == AnalogPart::InvertingSchmitt {
                 circle(56.5, 0., 2.);
             }
+        }
+        AnalogPart::NotGate => {
+            line(&[(24., -11.), (52., 0.), (24., 11.), (24., -11.)]);
+            circle(55., 0., 3.);
         }
         _ => line(&[(24., -11.), (56., 0.), (24., 11.), (24., -11.)]),
     };
@@ -3750,7 +3755,9 @@ pub fn analog_node(
     for (&pin, lead) in pins.iter().zip(&leads) {
         painter.circle_filled(pin, (2.3 * view.zoom).clamp(1.5, 4.0), lead.stroke.color);
     }
-    if view.zoom < 0.55 || part == AnalogPart::Ground && node.label.is_empty() {
+    // A boxed gate already shows its function.
+    let captioned_body = part == AnalogPart::Ground || part.is_gate() && part.terminals() > 2;
+    if view.zoom < 0.55 || captioned_body && node.label.is_empty() {
         return;
     }
     let units = match part {
@@ -3783,6 +3790,8 @@ pub fn analog_node(
                 },
             )
         })
+    } else if part == AnalogPart::LogicInput {
+        Some(if position == 1 { "H" } else { "L" }.to_owned())
     } else if units.1 > 0.0 {
         Some(format_quantity(node.analog.value() * units.1, units.0))
     } else {

@@ -24,6 +24,8 @@ mod exact;
 pub mod examples;
 #[path = "analog_geometry.rs"]
 pub(crate) mod geometry;
+#[path = "analog_logic.rs"]
+pub mod logic;
 #[path = "analog_matrix.rs"]
 mod matrix;
 use matrix::{Lu, Matrix, SparseRows, Stamp, refine_residual, stamp_current};
@@ -570,7 +572,8 @@ impl Branch {
             *next_index += 1;
             index
         };
-        let extra = std::array::from_fn(|i| analog.extra(i));
+        let mut extra = std::array::from_fn(|i| analog.extra(i));
+        let mut gate_state = [0.0; 4];
         let value = analog.value();
         let dt = settings.step();
         let integration = if settings.trapezoidal() { 2.0 } else { 1.0 };
@@ -639,6 +642,29 @@ impl Branch {
                 controls = [pins[0], pins[2]];
                 0.0
             }
+            part if part.is_gate() => {
+                let profile = logic::Family::from_field(extra[0]).profile(extra[1]);
+                let start_high = extra[2] != 0.0;
+                let output = pins[kind.terminals() - 1];
+                controls = [pins[0], (kind != Part::NotGate).then_some(pins[1]).flatten()];
+                terminals = [output, None];
+                if profile.resistance > 0.0 {
+                    let pin = Some(allocate());
+                    internal = Some(([pin, output], profile.resistance.recip()));
+                    terminals = [pin, None];
+                }
+                extra = [
+                    profile.threshold,
+                    profile.high,
+                    profile.low,
+                    profile.delay,
+                    profile.slew,
+                ];
+                let level = f64::from(start_high);
+                let voltage = if start_high { profile.high } else { profile.low };
+                gate_state = [level, level, 0.0, voltage];
+                0.0
+            }
             Part::CciiPlus | Part::CciiMinus => {
                 terminals = [pins[0], None];
                 controls = [pins[1], pins[2]];
@@ -699,6 +725,7 @@ impl Branch {
                     | Part::InvertingSchmitt
                     | Part::DelayBuffer
             )
+            || kind.is_gate()
             || (closed && value == 0.0 || kind == Part::Ammeter) && terminals[0] != terminals[1])
             .then(&mut allocate);
         let dynamic_resistance = if kind.capacitive() || kind == Part::Inductor {
@@ -734,6 +761,7 @@ impl Branch {
                 Part::Battery => [extra[3] / 100.0, 0.0, 0.0, 0.0],
                 Part::Lamp => [300.0, 0.0, 0.0, 0.0],
                 Part::Noise => [branch_index as f64 + 1.0, 0.0, 0.0, 0.0],
+                part if part.is_gate() => gate_state,
                 _ => [0.0; 4],
             },
             last_current: if kind == Part::Inductor {
@@ -887,8 +915,18 @@ impl Branch {
 
     fn source_voltage(&self, time: f64) -> f64 {
         use std::f64::consts::TAU;
+        if self.kind.is_gate() {
+            return self.gate_voltage();
+        }
         if !self.kind.is_voltage_source() {
             return 0.0;
+        }
+        if self.kind == Part::LogicInput {
+            return if self.position == Some(1) {
+                self.value
+            } else {
+                self.extra[0]
+            };
         }
         if self.step_model
             && let Some(voltage) = self.extended_source(time)

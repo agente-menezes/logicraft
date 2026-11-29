@@ -123,6 +123,13 @@ catalog! {
     Relay => ("relay", "SPDT relay", "RELAY"),
     DelayBuffer => ("delayBuffer", "Analog delay buffer", "DELAY"),
     TriStateBuffer => ("triStateBuffer", "Analog tri-state buffer", "3-STATE"),
+    LogicInput => ("logicInput", "Logic input", "IN"),
+    NotGate => ("notGate", "Inverter", "NOT"),
+    AndGate => ("andGate", "AND gate", "AND"),
+    NandGate => ("nandGate", "NAND gate", "NAND"),
+    OrGate => ("orGate", "OR gate", "OR"),
+    NorGate => ("norGate", "NOR gate", "NOR"),
+    XorGate => ("xorGate", "XOR gate", "XOR"),
 }
 
 #[derive(Clone, Copy)]
@@ -179,6 +186,8 @@ impl Part {
                 "spdt switch single pole double throw rotary switch multi throw switches multi-throw switches"
             }
             Self::Dpdt => "dpdt switch double pole double throw",
+            Self::LogicInput => "digital input logic level high low toggle",
+            part if part.is_gate() => "digital logic gate 74 hc hct ls ac act cmos ttl",
             _ => "",
         }
     }
@@ -302,6 +311,18 @@ impl Part {
             ],
         ),
         (
+            "Logic",
+            &[
+                Self::LogicInput,
+                Self::NotGate,
+                Self::AndGate,
+                Self::NandGate,
+                Self::OrGate,
+                Self::NorGate,
+                Self::XorGate,
+            ],
+        ),
+        (
             "Controlled sources",
             &[
                 Self::Vcvs,
@@ -339,7 +360,8 @@ impl Part {
             | Self::Am
             | Self::Fm
             | Self::Noise
-            | Self::Antenna => &[(START, "Out")],
+            | Self::Antenna
+            | Self::LogicInput => &[(START, "Out")],
             Self::Npn
             | Self::Pnp
             | Self::Ndarlington
@@ -384,8 +406,11 @@ impl Part {
             Self::OpAmp | Self::Comparator => {
                 &[(Point(0, -GRID), "−"), (Point(0, GRID), "+"), (END, "Out")]
             }
-            Self::Schmitt | Self::InvertingSchmitt | Self::DelayBuffer => {
+            Self::Schmitt | Self::InvertingSchmitt | Self::DelayBuffer | Self::NotGate => {
                 &[(START, "In"), (END, "Out")]
+            }
+            Self::AndGate | Self::NandGate | Self::OrGate | Self::NorGate | Self::XorGate => {
+                &[(Point(0, -GRID), "A"), (Point(0, GRID), "B"), (END, "Out")]
             }
             Self::TriStateBuffer => &[
                 (START, "In"),
@@ -552,6 +577,7 @@ impl Part {
             Self::Cccs => ("Current gain", 2.0, -1e6..=1e6),
             Self::Ccvs => ("Transresistance (Ω)", 2.0, -1e9..=1e9),
             Self::Schmitt | Self::InvertingSchmitt => ("Slew rate (V/ns)", 0.5, 1e-9..=1e6),
+            Self::LogicInput => ("High voltage (V)", 5.0, -1e4..=1e4),
             _ => return None,
         })
     }
@@ -784,6 +810,21 @@ impl Part {
                     ]
                 }
             }
+            Self::LogicInput => const { &[field("Low voltage (V)", 0.0, -1e4, 1e4)] },
+            part if part.is_gate() => {
+                const {
+                    &[
+                        field(
+                            LOGIC_FAMILY,
+                            1.0,
+                            0.0,
+                            (super::logic::Family::ALL.len() - 1) as f64,
+                        ),
+                        field("Supply voltage (V)", 5.0, 0.5, 100.0),
+                        field("Start high", 0.0, 0.0, 1.0),
+                    ]
+                }
+            }
             Self::Comparator => const { &[field("Off resistance (Ω)", 1e10, 1e-6, 1e12)] },
             Self::TransmissionLine => {
                 const { &[field("Propagation delay (µs)", 5000.0, 0.001, 1e9)] }
@@ -821,7 +862,21 @@ impl Part {
                     | Self::Noise
                     | Self::Antenna
                     | Self::Battery
+                    | Self::LogicInput
             )
+    }
+
+    /// A threshold-input logic gate with one driven output.
+    pub fn is_gate(self) -> bool {
+        matches!(
+            self,
+            Self::NotGate
+                | Self::AndGate
+                | Self::NandGate
+                | Self::OrGate
+                | Self::NorGate
+                | Self::XorGate
+        )
     }
 
     pub fn is_voltage_source(self) -> bool {
@@ -834,7 +889,7 @@ impl Part {
 
     pub(super) fn toggle_positions(self) -> u64 {
         match self {
-            Self::Switch | Self::Spdt | Self::Dpdt | Self::CrossSwitch => 2,
+            Self::Switch | Self::Spdt | Self::Dpdt | Self::CrossSwitch | Self::LogicInput => 2,
             Self::MakeBeforeBreak => 4,
             _ => 0,
         }
@@ -922,7 +977,7 @@ impl Part {
                 | Self::Relay
                 | Self::DelayBuffer
                 | Self::TriStateBuffer
-        )
+        ) || self.is_gate()
     }
 
     pub fn current_direction(self) -> Option<&'static str> {
@@ -940,6 +995,7 @@ impl Part {
             | Self::OpAmp741
             | Self::Ota => Some("Out to ground"),
             Self::DelayBuffer | Self::TriStateBuffer => Some("Out to ground"),
+            part if part.is_gate() => Some("Out to ground"),
             Self::Npn | Self::Pnp | Self::Ndarlington | Self::Pdarlington | Self::Optocoupler => {
                 Some("into collector")
             }
@@ -967,11 +1023,19 @@ impl Part {
     }
 }
 
+pub const LOGIC_FAMILY: &str = "Logic family";
+
 impl Field {
+    /// Names of the options when the field selects one of a fixed set.
+    pub fn choices(self) -> Option<&'static [&'static str]> {
+        (self.label == LOGIC_FAMILY).then_some(super::logic::Family::NAMES)
+    }
+
     pub fn is_boolean(self) -> bool {
         matches!(
             self.label,
-            "Logarithmic"
+            "Start high"
+                | "Logarithmic"
                 | "Bidirectional"
                 | "Normally closed"
                 | "Pull outputs down when open"

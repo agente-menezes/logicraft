@@ -45,6 +45,7 @@ pub(super) fn held_voltage(branch: &Branch) -> bool {
         branch.kind,
         Part::Noise | Part::Sweep | Part::Fm | Part::Antenna
     ) || sampled_output(branch.kind)
+        || branch.kind.is_gate()
         || (branch.kind == Part::Battery && branch.value > 0.0)
 }
 
@@ -291,7 +292,9 @@ impl ControlSource {
     }
 
     fn boundary(index: usize, source: &Branch) -> Option<(usize, Self)> {
-        if (!source.kind.is_voltage_source() && !sampled_output(source.kind))
+        if (!source.kind.is_voltage_source()
+            && !sampled_output(source.kind)
+            && !source.kind.is_gate())
             || source.kind == Part::Battery
         {
             return None;
@@ -343,6 +346,7 @@ impl Divider {
                 | Part::InvertingSchmitt
                 | Part::TriStateBuffer
                 | Part::DelayBuffer => [None, None],
+                part if part.is_gate() => [None, None],
                 Part::AnalogSwitchSpdt => [branch.controls[0], None],
                 _ => branch.controls,
             };

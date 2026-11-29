@@ -4,7 +4,7 @@
 //! a 16-unit grid and are scaled to the 20-unit grid. Terminal offsets and
 //! parameter conventions follow CircuitJS1 revision 602b43a.
 use super::Report;
-use crate::analog::{MAX_SWITCH_THROWS, Part, Settings};
+use crate::analog::{MAX_SWITCH_THROWS, Part, Settings, logic::Family};
 use crate::circuit::{Circuit, GRID, Kind, Node, Point, Wire};
 
 const MAX_COORDINATE: i64 = 1_000_000;
@@ -161,6 +161,14 @@ fn element_name(kind: &str) -> String {
 }
 
 impl Reader {
+    /// CircuitJS1 gates switch between ground and the high voltage with no
+    /// output resistance or delay beyond one time step.
+    fn ideal_gate(node: &mut Node, part: Part, high: f64, start_high: bool) {
+        node.analog.set_extra(part, 0, Family::Ideal.field());
+        node.analog.set_extra(part, 1, high);
+        node.analog.set_extra(part, 2, f64::from(start_high));
+    }
+
     fn part(&mut self, part: Part, pins: &[Point]) -> &mut Node {
         let mut node = Node::new(Kind::Analog(part), pins[0], "");
         if pins.len() > 1 {
@@ -176,7 +184,7 @@ impl Reader {
     fn element(&mut self, kind: &str, tokens: &[&str]) -> Result<(), String> {
         const SUPPORTED: &[&str] = &[
             "w", "g", "r", "c", "l", "v", "R", "172", "170", "s", "S", "d", "z", "162", "t", "f",
-            "i", "a", "174", "O", "p", "x",
+            "i", "a", "174", "O", "p", "x", "L", "M", "I", "150", "151", "152", "153", "154",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -444,6 +452,60 @@ impl Reader {
             "p" => {
                 self.part(Part::DifferentialProbe, &[a, b]);
             }
+            "L" => {
+                // Flag 1 adds a third level halfway between low and high.
+                let position = rest.first().and_then(|token| token.parse::<u64>().ok());
+                if flags & 1 != 0 || position.is_some_and(|position| position > 1) {
+                    self.report
+                        .unsupported("CircuitJS1 logic input with three levels");
+                    return Ok(());
+                }
+                let node = self.part(Part::LogicInput, &[a]);
+                node.analog.set_value(Part::LogicInput, p.or(2, 5.0));
+                node.analog.set_extra(Part::LogicInput, 0, p.or(3, 0.0));
+                node.initial = position.unwrap_or(0);
+            }
+            "M" => {
+                // A logic output reads its node without loading it. Flag 4
+                // adds a 1 MΩ pull-down.
+                if flags & 4 != 0 {
+                    self.report
+                        .note("A logic output's 1 MΩ pull-down was omitted.".to_owned());
+                }
+                self.outputs += 1;
+                let label = format!("V{}", self.outputs);
+                self.part(Part::Probe, &[a]).label = label;
+            }
+            "I" => {
+                let high = p.or(1, 5.0);
+                let node = self.part(Part::NotGate, &[a, b]);
+                Self::ideal_gate(node, Part::NotGate, high, false);
+            }
+            "150" | "151" | "152" | "153" | "154" => {
+                let part = match kind {
+                    "150" => Part::AndGate,
+                    "151" => Part::NandGate,
+                    "152" => Part::OrGate,
+                    "153" => Part::NorGate,
+                    _ => Part::XorGate,
+                };
+                let inputs = p.or(0, 2.0) as i64;
+                if inputs != 2 || flags & 2 != 0 {
+                    self.report.unsupported(&if inputs != 2 {
+                        format!("{} with {inputs} inputs", element_name(kind))
+                    } else {
+                        format!("{} with Schmitt inputs", element_name(kind))
+                    });
+                    return Ok(());
+                }
+                // Flag 1 draws the small symbol with inputs 16 units apart.
+                let offset = if flags & 1 != 0 { side / 2 } else { side };
+                let pins = [beside(a, b, a, -offset), beside(a, b, a, offset), b];
+                let high = p.or(2, 5.0);
+                let start_high = p.or(1, 0.0) > high * 0.5;
+                let node = self.part(part, &pins);
+                Self::ideal_gate(node, part, high, start_high);
+            }
             "x" => {
                 // Text follows the font size. Newer exports escape spaces.
                 let text = rest
@@ -563,9 +625,61 @@ mod tests {
     }
 
     #[test]
+    fn logic_elements_become_ideal_gates_inputs_and_probes() {
+        // A NOR gate that starts high, a small NAND gate, an inverter, two
+        // logic inputs and a logic output.
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\n153 96 272 208 272 0 2 5 5\n151 96 400 208 400 1 2 0 10\n\
+             I 208 272 272 272 0 0.5 5\nL 96 256 96 208 0 1 false 5 0\n\
+             L 96 288 96 336 2 0 false 3.3 0.2\nM 272 272 320 272 0 2.5",
+        )
+        .unwrap();
+        assert!(report.is_empty(), "{:?}", report.lines());
+        let terminals = |node: &Node| -> Vec<Point> {
+            node.pins()
+                .iter()
+                .map(|pin| node.transform(pin.offset))
+                .collect()
+        };
+        let [nor, nand, inverter, high, low, output] = &circuit.nodes[..] else {
+            panic!("{} components", circuit.nodes.len());
+        };
+        assert_eq!(nor.kind, Kind::Analog(Part::NorGate));
+        assert_eq!(
+            [0, 1, 2].map(|index| nor.analog.extra(index)),
+            [Family::Ideal.field(), 5.0, 1.0]
+        );
+        assert_eq!(nand.kind, Kind::Analog(Part::NandGate));
+        assert_eq!(
+            [1, 2].map(|index| nand.analog.extra(index)),
+            [10.0, 0.0]
+        );
+        assert_eq!(inverter.kind, Kind::Analog(Part::NotGate));
+        assert_eq!(high.kind, Kind::Analog(Part::LogicInput));
+        assert_eq!((terminals(high), high.initial), (vec![Point(120, 320)], 1));
+        assert_eq!(terminals(low), [Point(120, 360)]);
+        assert_eq!(
+            (low.initial, low.analog.value(), low.analog.extra(0)),
+            (0, 3.3, 0.2)
+        );
+        assert_eq!(output.kind, Kind::Analog(Part::Probe));
+
+        // Long symbols are shortened and wired back to their original
+        // terminals. The NOR gate reads one high input, so its output falls
+        // and the inverter raises the probed node.
+        let mut solver = crate::analog::Solver::new(&circuit, circuit.analog.unwrap());
+        for _ in 0..4 {
+            assert!(solver.advance());
+        }
+        let sample = solver.sample();
+        assert_eq!(sample.voltage(Point(260, 340)), Some(0.0));
+        assert_eq!(sample.voltage(Point(340, 340)), Some(5.0));
+    }
+
+    #[test]
     fn unsupported_and_malformed_input_is_reported() {
         let (circuit, report) = parse(
-            "$ 1 5.0E-6 10 50 5.0\n150 0 0 64 0 0 2 5.0\nv 0 0 0 64 0 6 40 5 0\n\
+            "$ 1 5.0E-6 10 50 5.0\n150 0 0 64 0 0 3 5.0\nv 0 0 0 64 0 6 40 5 0\n\
              d 0 0 64 0 2 1N4148\nS 0 0 64 0 0 0 false 0 11\nx 10 10 20 20 0 24 hello\\sworld\n\
              o 0 64 0 2 5.0 0.025\nr 0 0 64 0 0 470",
         )
@@ -574,7 +688,7 @@ mod tests {
             report.lines(),
             [
                 "Diode model 1N4148 was replaced by the default diode.",
-                "Unsupported component CircuitJS1 AND gate.",
+                "Unsupported component CircuitJS1 AND gate with 3 inputs.",
                 "Unsupported component CircuitJS1 switch with 11 throws.",
                 "Unsupported component CircuitJS1 voltage source with waveform 6.",
             ]

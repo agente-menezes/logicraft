@@ -3370,3 +3370,187 @@ fn hybrid_saturating_transformer_falls_back_from_last_accepted_currents() {
         1e-13,
     );
 }
+
+const INPUT_B: Point = Point(0, 40);
+
+fn logic_input(point: Point, high: bool) -> Node {
+    let mut node = component(Part::LogicInput, &[point]);
+    node.initial = u64::from(high);
+    node
+}
+
+fn gate(part: Part, pins: &[Point], family: super::logic::Family, start_high: bool) -> Node {
+    let mut node = component(part, pins);
+    node.analog.set_extra(part, 0, family.field());
+    node.analog.set_extra(part, 2, f64::from(start_high));
+    node
+}
+
+#[test]
+fn ideal_gates_follow_their_truth_tables_one_step_after_the_inputs() {
+    use super::logic::Family::Ideal;
+    for (part, table) in [
+        (Part::AndGate, [false, false, false, true]),
+        (Part::NandGate, [true, true, true, false]),
+        (Part::OrGate, [false, true, true, true]),
+        (Part::NorGate, [true, false, false, false]),
+        (Part::XorGate, [false, true, true, false]),
+    ] {
+        for (inputs, expected) in table.into_iter().enumerate() {
+            let (a, b) = (inputs & 1 != 0, inputs & 2 != 0);
+            let mut solver = solve(&circuit(vec![
+                logic_input(INPUT, a),
+                logic_input(INPUT_B, b),
+                gate(part, &[INPUT, INPUT_B, OUTPUT], Ideal, false),
+            ]));
+            // The first step holds the starting level.
+            near(step(&mut solver).voltage(OUTPUT).unwrap(), 0.0, 1e-12);
+            let settled = step(&mut solver).voltage(OUTPUT).unwrap();
+            near(settled, if expected { 5.0 } else { 0.0 }, 1e-12);
+        }
+    }
+    for high in [false, true] {
+        let mut solver = solve(&circuit(vec![
+            logic_input(INPUT, high),
+            gate(Part::NotGate, &[INPUT, OUTPUT], Ideal, false),
+        ]));
+        step(&mut solver);
+        let settled = step(&mut solver).voltage(OUTPUT).unwrap();
+        near(settled, if high { 0.0 } else { 5.0 }, 1e-12);
+    }
+}
+
+#[test]
+fn logic_families_set_thresholds_levels_and_output_resistance() {
+    use super::logic::Family::{Ac, Hc, Hct, Ls};
+    // A 2 V input is high for TTL-compatible inputs and low at half supply.
+    for (family, reads_high) in [(Hc, false), (Hct, true), (Ls, true), (Ac, false)] {
+        let mut solver = solve(&circuit(vec![
+            rail(INPUT, 2.0),
+            gate(Part::NotGate, &[INPUT, OUTPUT], family, false),
+        ]));
+        step(&mut solver);
+        let output = step(&mut solver).voltage(OUTPUT).unwrap();
+        assert_eq!(output < 1.0, reads_high, "{family:?} gave {output} V");
+    }
+    // A 1 kΩ load divides the high level against the output resistance.
+    for (family, level, resistance) in [(Hc, 5.0, 50.0), (Ls, 3.4, 30.0), (Ac, 5.0, 15.0)] {
+        let mut solver = solve(&circuit(vec![
+            rail(INPUT, 0.0),
+            gate(Part::NotGate, &[INPUT, OUTPUT], family, true),
+            valued(Part::Resistor, &[OUTPUT, GND], 1000.0),
+        ]));
+        let sample = step(&mut solver);
+        let expected = level * 1000.0 / (1000.0 + resistance);
+        near(sample.voltage(OUTPUT).unwrap(), expected, 1e-9);
+        near(sample.currents[1].unwrap().abs(), expected / 1000.0, 1e-9);
+    }
+    // The LS low level sits above ground.
+    let mut solver = solve(&circuit(vec![
+        rail(INPUT, 5.0),
+        gate(Part::NotGate, &[INPUT, OUTPUT], Ls, false),
+    ]));
+    step(&mut solver);
+    near(step(&mut solver).voltage(OUTPUT).unwrap(), 0.25, 1e-9);
+}
+
+#[test]
+fn hc_inverter_shows_its_propagation_delay_and_edge_at_a_nanosecond_step() {
+    let mut circuit = circuit(vec![
+        logic_input(INPUT, false),
+        gate(Part::NotGate, &[INPUT, OUTPUT], super::logic::Family::Hc, true),
+    ]);
+    circuit.analog.as_mut().unwrap().step_ns = 1;
+    let mut solver = solve(&circuit);
+    for _ in 0..5 {
+        near(step(&mut solver).voltage(OUTPUT).unwrap(), 5.0, 1e-9);
+    }
+    circuit.nodes[0].initial = 1;
+    solver = solver.after_switch(&circuit);
+    let mut started = None;
+    let mut finished = None;
+    for tick in 1..=40 {
+        let output = step(&mut solver).voltage(OUTPUT).unwrap();
+        if output < 4.999 {
+            started.get_or_insert(tick);
+        }
+        if output < 0.001 {
+            finished.get_or_insert(tick);
+        }
+    }
+    // 9 ns of delay, then 5 V at 0.8 × 5 V / 7 ns.
+    let (started, finished) = (started.unwrap(), finished.unwrap());
+    assert!((9..=11).contains(&started), "edge began at {started} ns");
+    assert!((8..=10).contains(&(finished - started)), "edge took {} ns", finished - started);
+}
+
+#[test]
+fn cross_coupled_nor_gates_latch_and_three_inverters_oscillate() {
+    use super::logic::Family::Ideal;
+    let (q, q_bar) = (OUTPUT, Point(120, 80));
+    let (set, reset) = (Point(0, 80), Point(0, 160));
+    let mut circuit = circuit(vec![
+        logic_input(set, false),
+        logic_input(reset, false),
+        gate(Part::NorGate, &[reset, q_bar, q], Ideal, false),
+        gate(Part::NorGate, &[set, q, q_bar], Ideal, true),
+    ]);
+    let mut solver = solve(&circuit);
+    let settle = |solver: &mut Solver| {
+        let mut sample = step(solver);
+        for _ in 0..5 {
+            sample = step(solver);
+        }
+        (sample.voltage(q).unwrap(), sample.voltage(q_bar).unwrap())
+    };
+    assert_eq!(settle(&mut solver), (0.0, 5.0));
+    for (input, level, expected) in [
+        (0, 1, (5.0, 0.0)),
+        (0, 0, (5.0, 0.0)),
+        (1, 1, (0.0, 5.0)),
+        (1, 0, (0.0, 5.0)),
+    ] {
+        circuit.nodes[input].initial = level;
+        solver = solver.after_switch(&circuit);
+        assert_eq!(settle(&mut solver), expected);
+    }
+
+    let ring = [OUTPUT, Point(120, 80), Point(120, 160)];
+    let mut solver = solve(&super::model_tests::circuit(vec![
+        gate(Part::NotGate, &[ring[2], ring[0]], Ideal, false),
+        gate(Part::NotGate, &[ring[0], ring[1]], Ideal, true),
+        gate(Part::NotGate, &[ring[1], ring[2]], Ideal, false),
+    ]));
+    let levels: Vec<bool> = (0..12)
+        .map(|_| step(&mut solver).voltage(ring[0]).unwrap() > 2.5)
+        .collect();
+    // Each inverter adds one step, so the ring repeats every six steps.
+    assert_eq!(levels[..6], levels[6..]);
+    assert_eq!(levels.iter().filter(|&&high| high).count(), 6);
+}
+
+#[test]
+fn hybrid_charges_an_rc_load_from_a_gate_along_the_analytical_curve() {
+    let load = Point(240, 0);
+    let build = |integration| {
+        let mut circuit = circuit(vec![
+            logic_input(INPUT, false),
+            gate(Part::NotGate, &[INPUT, OUTPUT], super::logic::Family::Hc, false),
+            valued(Part::Resistor, &[OUTPUT, load], 1000.0),
+            valued(Part::Capacitor, &[load, GND], 0.1),
+        ]);
+        circuit.analog.as_mut().unwrap().integration = integration;
+        circuit
+    };
+    let mut hybrid = solve(&build(Integration::ExactRcRl));
+    let mut reference = solve(&build(Integration::Trapezoidal));
+    assert!(hybrid.exact.is_some(), "the gate keeps the Hybrid plan");
+    // The output rises to 5 V behind 50 Ω at the start of the second step.
+    let (dt, tau) = (5e-6, 1050.0 * 0.1e-6);
+    for tick in 1..=200 {
+        let expected = 5.0 * (1.0 - (-f64::from(tick - 1) * dt / tau).exp());
+        near(step(&mut hybrid).voltage(load).unwrap(), expected, 1e-9);
+        // Trapezoidal integration treats the edge as a ramp across one step.
+        near(step(&mut reference).voltage(load).unwrap(), expected, 0.13);
+    }
+}
