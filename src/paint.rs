@@ -3755,8 +3755,8 @@ pub fn analog_node(
     for (&pin, lead) in pins.iter().zip(&leads) {
         painter.circle_filled(pin, (2.3 * view.zoom).clamp(1.5, 4.0), lead.stroke.color);
     }
-    // A boxed gate already shows its function.
-    let captioned_body = part == AnalogPart::Ground || part.is_gate() && part.terminals() > 2;
+    // A gate's shape already shows its function.
+    let captioned_body = part == AnalogPart::Ground || part.is_gate();
     if view.zoom < 0.55 || captioned_body && node.label.is_empty() {
         return;
     }
@@ -3791,7 +3791,15 @@ pub fn analog_node(
             )
         })
     } else if part == AnalogPart::LogicInput {
-        Some(if position == 1 { "H" } else { "L" }.to_owned())
+        let top = if node.analog.extra(1) != 0.0 { 2 } else { 1 };
+        Some(
+            match position {
+                0 => "L",
+                position if position >= top => "H",
+                _ => "M",
+            }
+            .to_owned(),
+        )
     } else if units.1 > 0.0 {
         Some(format_quantity(node.analog.value() * units.1, units.0))
     } else {
@@ -3979,6 +3987,10 @@ fn analog_multiport(
         analog_transistor_symbol(painter, pins, zoom, stroke, leads, part);
         return;
     }
+    if part.is_gate() {
+        analog_gate_symbol(painter, pins, zoom, stroke, leads, part);
+        return;
+    }
     if part == AnalogPart::Potentiometer {
         analog_between(
             painter,
@@ -4076,6 +4088,90 @@ fn analog_multiport(
             stroke.color,
         );
     }
+}
+
+/// Draws an AND, OR or XOR body between the input pins and the output pin,
+/// with a bubble on an inverting output.
+fn analog_gate_symbol(
+    painter: &Painter,
+    pins: &[Pos2],
+    zoom: f32,
+    outline: Stroke,
+    leads: &[AnalogLead],
+    part: AnalogPart,
+) {
+    let (inputs, output) = (&pins[..pins.len() - 1], pins[pins.len() - 1]);
+    let entry = Pos2::ZERO
+        + inputs
+            .iter()
+            .fold(Vec2::ZERO, |sum, pin| sum + pin.to_vec2())
+            / inputs.len() as f32;
+    let span = output - entry;
+    let length = span.length();
+    if length < 1.0 {
+        return;
+    }
+    let axis = span / length;
+    let across = axis.rot90();
+    let reach = inputs
+        .iter()
+        .map(|pin| (*pin - entry).dot(across).abs())
+        .fold(0.0, f32::max);
+    let half = reach + 7.0 * zoom;
+    let width = (length * 0.5).min(half * 1.6);
+    let centre = entry + span * 0.5;
+    // `x` runs from 0 at the back of the body to 1 at its tip, `y` from −1 to 1.
+    let point = |x: f32, y: f32| centre + axis * ((x - 0.5) * width) + across * (y * half);
+    let and_shape = matches!(part, AnalogPart::AndGate | AnalogPart::NandGate);
+    let exclusive = part == AnalogPart::XorGate;
+    let back = |y: f32| if and_shape { 0.0 } else { 0.2 * (1.0 - y * y) };
+    const STEPS: usize = 20;
+    let mut body = Vec::with_capacity(3 * STEPS + 4);
+    if and_shape {
+        let radius = (half / width).min(0.6);
+        body.push(point(0.0, -1.0));
+        for step in 0..=STEPS {
+            let angle = std::f32::consts::PI * (step as f32 / STEPS as f32 - 0.5);
+            body.push(point(1.0 - radius + radius * angle.cos(), angle.sin()));
+        }
+        body.push(point(0.0, 1.0));
+    } else {
+        for step in 0..=STEPS {
+            let t = step as f32 / STEPS as f32;
+            body.push(point(t, -1.0 + t.powf(2.25)));
+        }
+        for step in (0..STEPS).rev() {
+            let t = step as f32 / STEPS as f32;
+            body.push(point(t, 1.0 - t.powf(2.25)));
+        }
+        for step in 1..STEPS {
+            let y = 1.0 - 2.0 * step as f32 / STEPS as f32;
+            body.push(point(back(y), y));
+        }
+    }
+    painter.add(Shape::closed_line(body, outline));
+    let wing_gap = 0.16;
+    if exclusive {
+        let wing = (0..=STEPS)
+            .map(|step| {
+                let y = 1.0 - 2.0 * step as f32 / STEPS as f32;
+                point(back(y) - wing_gap, y)
+            })
+            .collect();
+        painter.add(Shape::line(wing, outline));
+    }
+    for (pin, lead) in inputs.iter().zip(leads) {
+        let y = ((*pin - centre).dot(across) / half).clamp(-0.92, 0.92);
+        let x = back(y) - if exclusive { wing_gap } else { 0.0 };
+        lead.draw(painter, [*pin, point(x, y)]);
+    }
+    let mut tip = point(1.0, 0.0);
+    if matches!(part, AnalogPart::NandGate | AnalogPart::NorGate) {
+        let radius = (3.2 * zoom).clamp(1.5, 7.0);
+        painter.circle_stroke(tip + axis * radius, radius, outline);
+        tip += axis * (2.0 * radius);
+    }
+    leads[pins.len() - 1].draw(painter, [output, tip]);
 }
 
 fn analog_transistor_symbol(

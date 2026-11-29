@@ -3554,3 +3554,90 @@ fn hybrid_charges_an_rc_load_from_a_gate_along_the_analytical_curve() {
         near(step(&mut reference).voltage(load).unwrap(), expected, 0.13);
     }
 }
+
+#[test]
+fn gates_take_up_to_eight_inputs_and_keep_the_count_when_saved() {
+    use super::logic::Family::Ideal;
+    let inputs: Vec<Point> = (0..8).map(|index| Point(-200, 40 * index)).collect();
+    let output = Point(200, 0);
+    for (part, count, highs, expected) in [
+        (Part::AndGate, 3, 0b111, true),
+        (Part::AndGate, 3, 0b101, false),
+        (Part::XorGate, 5, 0b10110, true),
+        (Part::XorGate, 5, 0b10010, false),
+        (Part::NorGate, 8, 0, true),
+        (Part::NorGate, 8, 0b1000_0000, false),
+        (Part::NandGate, 8, 0b1111_1111, false),
+        (Part::OrGate, 4, 0b0100, true),
+    ] {
+        let mut gate = Node::new(Kind::Analog(part), INPUT, "");
+        gate.analog.set_gate_inputs(count);
+        let mut pins = inputs[..usize::from(count)].to_vec();
+        pins.push(output);
+        gate.analog.set_geometry(part, &pins);
+        gate.analog.set_extra(part, 0, Ideal.field());
+        let mut parts: Vec<Node> = (0..usize::from(count))
+            .map(|index| logic_input(inputs[index], highs >> index & 1 != 0))
+            .collect();
+        parts.push(gate);
+        let circuit = circuit(parts);
+        let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(reopened, circuit, "{part:?} with {count} inputs");
+        let mut solver = solve(&reopened);
+        step(&mut solver);
+        let sample = step(&mut solver);
+        let level = sample.voltage(output).unwrap();
+        near(level, if expected { 5.0 } else { 0.0 }, 1e-12);
+    }
+    // The standard layout keeps every pin on the grid and the output centred.
+    let mut gate = Node::new(Kind::Analog(Part::OrGate), INPUT, "");
+    gate.analog.set_gate_inputs(4);
+    let rows: Vec<i32> = gate.pins().iter().map(|pin| pin.offset.1).collect();
+    assert_eq!(rows, [-40, -20, 20, 40, 0]);
+}
+
+#[test]
+fn schmitt_inputs_switch_at_separate_rising_and_falling_thresholds() {
+    use super::logic::Family::{Ideal, Ls};
+    for (family, rising, falling) in [(Ideal, 2.75, 1.75), (Ls, 1.6, 0.8)] {
+        let mut inverter = gate(Part::NotGate, &[INPUT, OUTPUT], family, true);
+        inverter.analog.set_extra(Part::NotGate, 3, 1.0);
+        let mut circuit = circuit(vec![rail(INPUT, 0.0), inverter]);
+        let mut solver = solve(&circuit);
+        let output_is_high = |solver: &mut Solver, circuit: &mut Circuit, input: f64| {
+            circuit.nodes[0].analog.set_value(Part::DcRail, input);
+            let mut next = solve(circuit);
+            for (old, new) in solver.branches.iter().zip(&mut next.branches) {
+                if let (Some(old), Some(new)) = (old, new) {
+                    new.inherit_history(old);
+                }
+            }
+            for (old, new) in solver.logic.iter().zip(&mut next.logic) {
+                new.levels = old.levels;
+            }
+            *solver = next;
+            step(solver);
+            step(solver).voltage(OUTPUT).unwrap() > 2.0
+        };
+        assert!(output_is_high(&mut solver, &mut circuit, rising - 0.05));
+        assert!(!output_is_high(&mut solver, &mut circuit, rising + 0.05));
+        assert!(!output_is_high(&mut solver, &mut circuit, falling + 0.05));
+        assert!(output_is_high(&mut solver, &mut circuit, falling - 0.05));
+        assert!(output_is_high(&mut solver, &mut circuit, rising - 0.05));
+    }
+}
+
+#[test]
+fn three_level_logic_input_adds_a_middle_position() {
+    let mut input = component(Part::LogicInput, &[INPUT]);
+    input.analog.set_value(Part::LogicInput, 4.0);
+    input.analog.set_extra(Part::LogicInput, 0, 1.0);
+    assert_eq!(input.analog.toggle_positions(Part::LogicInput), 2);
+    input.analog.set_extra(Part::LogicInput, 1, 1.0);
+    assert_eq!(input.analog.toggle_positions(Part::LogicInput), 3);
+    for (position, expected) in [(0, 1.0), (1, 2.5), (2, 4.0)] {
+        input.initial = position;
+        let mut solver = solve(&circuit(vec![input.clone()]));
+        near(step(&mut solver).voltage(INPUT).unwrap(), expected, 1e-12);
+    }
+}

@@ -543,18 +543,48 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
             g.line((-10., 0.), (-7., 0.));
         }
         AndGate | NandGate | OrGate | NorGate | XorGate => {
-            g.path(&[(-7., -7.), (7., -7.), (7., 7.), (-7., 7.), (-7., -7.)]);
-            g.line((-10., -3.5), (-7., -3.5));
-            g.line((-10., 3.5), (-7., 3.5));
-            g.line((7., 0.), (10., 0.));
-            let caption = match part {
-                AndGate | NandGate => "&",
-                OrGate | NorGate => "≥1",
-                _ => "=1",
+            let and_shape = matches!(part, AndGate | NandGate);
+            if and_shape {
+                g.path(&[
+                    (-6., -6.),
+                    (0., -6.),
+                    (3., -5.),
+                    (5.4, -2.6),
+                    (6., 0.),
+                    (5.4, 2.6),
+                    (3., 5.),
+                    (0., 6.),
+                    (-6., 6.),
+                    (-6., -6.),
+                ]);
+            } else {
+                g.path(&[
+                    (-6., -6.),
+                    (-1., -6.),
+                    (3., -4.),
+                    (6., 0.),
+                    (3., 4.),
+                    (-1., 6.),
+                    (-6., 6.),
+                    (-4.4, 2.),
+                    (-4.4, -2.),
+                    (-6., -6.),
+                ]);
+            }
+            let back = if and_shape { -6. } else { -4.8 };
+            let back = if part == XorGate {
+                g.path(&[(-8., -6.), (-6.4, -2.), (-6.4, 2.), (-8., 6.)]);
+                -6.8
+            } else {
+                back
             };
-            g.text(0., 0., caption, 7.);
+            g.line((-10., -3.), (back, -3.));
+            g.line((-10., 3.), (back, 3.));
             if matches!(part, NandGate | NorGate) {
-                g.circle(8.5, 0., 1.5);
+                g.circle(7.6, 0., 1.6);
+                g.line((9.2, 0.), (10.5, 0.));
+            } else {
+                g.line((6., 0.), (10., 0.));
             }
         }
         DifferentialProbe => g.meter("V"),

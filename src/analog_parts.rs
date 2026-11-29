@@ -178,6 +178,46 @@ pub const SPDT_PINS: [(Point, &str); PORTS] = [
 ];
 pub const EXTRA_FIELDS: usize = 5;
 
+pub const MAX_GATE_INPUTS: u8 = 8;
+
+/// Input rows straddle the output. An even count leaves the centre row free.
+const fn gate_pin_table<const N: usize>() -> [(Point, &'static str); N] {
+    const NAMES: [&str; MAX_GATE_INPUTS as usize] = ["A", "B", "C", "D", "E", "F", "G", "H"];
+    let inputs = N - 1;
+    let mut pins = [(Point(4 * GRID, 0), "Out"); N];
+    let mut index = 0;
+    while index < inputs {
+        let mut row = index as i32 - (inputs / 2) as i32;
+        if inputs.is_multiple_of(2) && row >= 0 {
+            row += 1;
+        }
+        pins[index] = (Point(0, row * GRID), NAMES[index]);
+        index += 1;
+    }
+    pins
+}
+
+static GATE_PINS_2: [(Point, &str); 3] = gate_pin_table();
+static GATE_PINS_3: [(Point, &str); 4] = gate_pin_table();
+static GATE_PINS_4: [(Point, &str); 5] = gate_pin_table();
+static GATE_PINS_5: [(Point, &str); 6] = gate_pin_table();
+static GATE_PINS_6: [(Point, &str); 7] = gate_pin_table();
+static GATE_PINS_7: [(Point, &str); 8] = gate_pin_table();
+static GATE_PINS_8: [(Point, &str); 9] = gate_pin_table();
+
+/// Pins of a gate with the given number of inputs. The output comes last.
+pub fn gate_pins(inputs: u8) -> &'static [(Point, &'static str)] {
+    match inputs {
+        3 => &GATE_PINS_3,
+        4 => &GATE_PINS_4,
+        5 => &GATE_PINS_5,
+        6 => &GATE_PINS_6,
+        7 => &GATE_PINS_7,
+        8 => &GATE_PINS_8,
+        _ => &GATE_PINS_2,
+    }
+}
+
 impl Part {
     pub fn search_aliases(self) -> &'static str {
         match self {
@@ -410,7 +450,7 @@ impl Part {
                 &[(START, "In"), (END, "Out")]
             }
             Self::AndGate | Self::NandGate | Self::OrGate | Self::NorGate | Self::XorGate => {
-                &[(Point(0, -GRID), "A"), (Point(0, GRID), "B"), (END, "Out")]
+                gate_pins(2)
             }
             Self::TriStateBuffer => &[
                 (START, "In"),
@@ -810,7 +850,14 @@ impl Part {
                     ]
                 }
             }
-            Self::LogicInput => const { &[field("Low voltage (V)", 0.0, -1e4, 1e4)] },
+            Self::LogicInput => {
+                const {
+                    &[
+                        field("Low voltage (V)", 0.0, -1e4, 1e4),
+                        field("Three levels", 0.0, 0.0, 1.0),
+                    ]
+                }
+            }
             part if part.is_gate() => {
                 const {
                     &[
@@ -822,6 +869,7 @@ impl Part {
                         ),
                         field("Supply voltage (V)", 5.0, 0.5, 100.0),
                         field("Start high", 0.0, 0.0, 1.0),
+                        field("Schmitt inputs", 0.0, 0.0, 1.0),
                     ]
                 }
             }
@@ -1035,6 +1083,8 @@ impl Field {
         matches!(
             self.label,
             "Start high"
+                | "Schmitt inputs"
+                | "Three levels"
                 | "Logarithmic"
                 | "Bidirectional"
                 | "Normally closed"

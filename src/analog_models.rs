@@ -709,10 +709,7 @@ impl Branch {
                 );
                 solution[self.source.unwrap()]
             }
-            part if part.is_gate() => {
-                self.advance_gate(solution, dt);
-                solution[self.source.unwrap()]
-            }
+            part if part.is_gate() => solution[self.source.unwrap()],
             Part::AnalogSwitchSpdt => {
                 let conductances = sampled_region.map_or_else(
                     || self.spdt_conductances(solution),
@@ -979,20 +976,17 @@ impl Branch {
         self.state[3]
     }
 
-    /// Reads the inputs of an accepted step and sets the next step's output.
-    /// `extra` holds the family profile: threshold, high, low, delay, slew.
-    fn advance_gate(&mut self, solution: &[f64], dt: f64) {
-        let [threshold, high, low, delay, slew] = self.extra;
-        let [a, b] = self
-            .controls
-            .map(|pin| pin.map_or(0.0, |index| solution[index]) > threshold);
+    /// Sets the next step's output from the level the gate's inputs select.
+    /// `extra` holds the family profile: high, low, delay, slew.
+    pub(super) fn drive_gate(&mut self, level: bool, dt: f64) {
+        let [high, low, delay, slew, _] = self.extra;
         let state = DelayState {
             level: self.state[0] != 0.0,
             input: self.state[1] != 0.0,
             elapsed: self.state[2],
         }
         // Holding the output for one step already delays it by `dt`.
-        .next(super::logic::evaluate(self.kind, a, b), dt, (delay - dt).max(0.0));
+        .next(level, dt, (delay - dt).max(0.0));
         let target = if state.level { high } else { low };
         let step = slew * dt;
         let voltage = target.clamp(self.state[3] - step, self.state[3] + step);

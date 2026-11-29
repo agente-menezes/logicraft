@@ -1073,13 +1073,14 @@ Remaining CircuitJS1 coverage includes custom transformers, linked relay coils a
 
 ## Logic gates
 
-The **Logic** group adds a logic input, an inverter, and two-input AND, NAND, OR, NOR and XOR gates to analog circuits. The analog solver simulates them as behavioural devices. A circuit remains analog, and the digital simulator takes no part.
+The **Logic** group adds a logic input, an inverter, and AND, NAND, OR, NOR and XOR gates with 2 to 8 inputs to analog circuits. An XOR gate is high for an odd number of high inputs. The analog solver simulates them as behavioural devices. A circuit remains analog, and the digital simulator takes no part.
 
 - Each input compares its voltage with the family threshold and draws no current.
 - The output is a voltage source behind the family's output resistance.
 - A gate reads its inputs at the end of each accepted time step and applies the result on the next step. Cross-coupled gates latch and an odd ring of inverters oscillates without an algebraic loop.
 - The Hybrid method treats a gate output as a source held for the step. A gate that drives an RC load follows the analytical curve between output changes.
-- A logic input is a rail that toggles between its low and high voltage when clicked.
+- A logic input is a rail that toggles between its low and high voltage when clicked. **Three levels** adds a middle position halfway between them.
+- **Schmitt inputs** gives every input of a gate a rising and a falling threshold.
 
 **Logic family** selects the electrical profile, and **Supply voltage** scales it. **Start high** sets the output level before the first step, which decides the starting state of a latch.
 
@@ -1092,6 +1093,13 @@ The **Logic** group adds a logic input, an inverter, and two-input AND, NAND, OR
 | 74AC | Half supply | Supply | 0 V | 15 Ω | 5 ns | 2.5 ns |
 | 74ACT | 1.5 V | Supply | 0 V | 15 Ω | 6 ns | 2.5 ns |
 
+| Family | Schmitt rising threshold | Schmitt falling threshold |
+| --- | --- | --- |
+| Ideal | 0.55 × supply | 0.35 × supply |
+| 74HC, 74AC | 0.53 × supply | 0.31 × supply |
+| 74HCT, 74ACT | 1.5 V | 0.9 V |
+| 74LS | 1.6 V | 0.8 V |
+
 The family values are approximate typical figures for a two-input gate at 5 V and 25 °C. They are not fitted to a datasheet and have no overlay or fit-error check.
 
 Limits of the model:
@@ -1099,7 +1107,7 @@ Limits of the model:
 - A level change takes at least one time step. Propagation delay and edge time are visible only when the time step is shorter than they are.
 - One output resistance serves both levels. The weaker high-side drive of 74LS is not modelled.
 - Inputs have no capacitance, leakage or clamp diodes. A floating 74LS input reads low, where the real part reads high.
-- Thresholds have no hysteresis, and supply current is not modelled.
+- Supply current is not modelled.
 - Two gates that start in the same state and drive each other alternate every step. Set **Start high** on one of them.
 
 ## Solver throughput and runtime pacing

@@ -4,7 +4,7 @@
 //! a 16-unit grid and are scaled to the 20-unit grid. Terminal offsets and
 //! parameter conventions follow CircuitJS1 revision 602b43a.
 use super::Report;
-use crate::analog::{MAX_SWITCH_THROWS, Part, Settings, logic::Family};
+use crate::analog::{MAX_GATE_INPUTS, MAX_SWITCH_THROWS, Part, Settings, logic::Family};
 use crate::circuit::{Circuit, GRID, Kind, Node, Point, Wire};
 
 const MAX_COORDINATE: i64 = 1_000_000;
@@ -544,16 +544,13 @@ impl Reader {
             }
             "L" => {
                 // Flag 1 adds a third level halfway between low and high.
+                let three = flags & 1 != 0;
                 let position = rest.first().and_then(|token| token.parse::<u64>().ok());
-                if flags & 1 != 0 || position.is_some_and(|position| position > 1) {
-                    self.report
-                        .unsupported("CircuitJS1 logic input with three levels");
-                    return Ok(());
-                }
                 let node = self.part(Part::LogicInput, &[a]);
                 node.analog.set_value(Part::LogicInput, p.or(2, 5.0));
                 node.analog.set_extra(Part::LogicInput, 0, p.or(3, 0.0));
-                node.initial = position.unwrap_or(0);
+                node.analog.set_extra(Part::LogicInput, 1, f64::from(three));
+                node.initial = position.unwrap_or(0).min(if three { 2 } else { 1 });
             }
             "M" => {
                 // A logic output reads its node without loading it. Flag 4
@@ -580,21 +577,33 @@ impl Reader {
                     _ => Part::XorGate,
                 };
                 let inputs = p.or(0, 2.0) as i64;
-                if inputs != 2 || flags & 2 != 0 {
-                    self.report.unsupported(&if inputs != 2 {
-                        format!("{} with {inputs} inputs", element_name(kind))
-                    } else {
-                        format!("{} with Schmitt inputs", element_name(kind))
-                    });
+                if !(2..=i64::from(MAX_GATE_INPUTS)).contains(&inputs) {
+                    self.report
+                        .unsupported(&format!("{} with {inputs} inputs", element_name(kind)));
                     return Ok(());
                 }
-                // Flag 1 draws the small symbol with inputs 16 units apart.
-                let offset = if flags & 1 != 0 { side / 2 } else { side };
-                let pins = [beside(a, b, a, -offset), beside(a, b, a, offset), b];
+                // Inputs sit beside the first point, 16 units apart, or 8
+                // with flag 1. An even count skips the centre row.
+                let pitch = if flags & 1 != 0 { side / 2 } else { side };
+                let mut pins = Vec::with_capacity(inputs as usize + 1);
+                for index in 0..inputs {
+                    let mut row = index - inputs / 2;
+                    if inputs % 2 == 0 && row >= 0 {
+                        row += 1;
+                    }
+                    pins.push(beside(a, b, a, row as i32 * pitch));
+                }
+                pins.push(b);
                 let high = p.or(2, 5.0);
                 let start_high = p.or(1, 0.0) > high * 0.5;
-                let node = self.part(part, &pins);
-                Self::ideal_gate(node, part, high, start_high);
+                let mut node = Node::new(Kind::Analog(part), pins[0], "");
+                node.analog.set_gate_inputs(inputs as u8);
+                let relative: Vec<Point> = pins.iter().map(|pin| *pin - pins[0]).collect();
+                node.analog.set_geometry(part, &relative);
+                Self::ideal_gate(&mut node, part, high, start_high);
+                // Flag 2 gives every input a Schmitt threshold pair.
+                node.analog.set_extra(part, 3, f64::from(flags & 2 != 0));
+                self.circuit.nodes.push(node);
             }
             "x" => {
                 // Text follows the font size. Newer exports escape spaces.
@@ -767,6 +776,53 @@ mod tests {
     }
 
     #[test]
+    fn wide_schmitt_gates_and_three_level_inputs_are_imported() {
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\n151 0 0 64 0 2 3 5 5\n150 0 160 64 160 1 4 0 5\n\
+             L 0 320 0 368 1 2 false 5 0",
+        )
+        .unwrap();
+        assert!(report.is_empty(), "{:?}", report.lines());
+        let terminals = |node: &Node| -> Vec<Point> {
+            node.pins()
+                .iter()
+                .map(|pin| node.transform(pin.offset))
+                .collect()
+        };
+        let [nand, and, input] = &circuit.nodes[..] else {
+            panic!("{} components", circuit.nodes.len());
+        };
+        assert_eq!(nand.kind, Kind::Analog(Part::NandGate));
+        assert_eq!(nand.analog.gate_inputs(), 3);
+        assert_eq!(
+            terminals(nand),
+            [Point(0, 20), Point(0, 0), Point(0, -20), Point(80, 0)]
+        );
+        assert_eq!(
+            [2, 3].map(|index| nand.analog.extra(index)),
+            [1.0, 1.0],
+            "starts high with Schmitt inputs"
+        );
+        // The first input is on the right of input → output travel. The
+        // small symbol halves the pitch and skips the centre row.
+        assert_eq!(and.analog.gate_inputs(), 4);
+        assert_eq!(
+            terminals(and),
+            [
+                Point(0, 220),
+                Point(0, 210),
+                Point(0, 190),
+                Point(0, 180),
+                Point(80, 200)
+            ]
+        );
+        assert_eq!(and.analog.extra(3), 0.0);
+        assert_eq!(input.analog.extra(1), 1.0);
+        assert_eq!(input.initial, 2);
+        assert_eq!(input.analog.toggle_positions(Part::LogicInput), 3);
+    }
+
+    #[test]
     fn additional_elements_keep_their_terminals_and_parameters() {
         let import = |body: &str| {
             let (circuit, report) = parse(&format!("$ 1 5.0E-6 10 50 5.0\n{body}")).unwrap();
@@ -883,7 +939,7 @@ mod tests {
     #[test]
     fn unsupported_and_malformed_input_is_reported() {
         let (circuit, report) = parse(
-            "$ 1 5.0E-6 10 50 5.0\n150 0 0 64 0 0 3 5.0\nv 0 0 0 64 0 6 40 5 0\n\
+            "$ 1 5.0E-6 10 50 5.0\n150 0 0 64 0 0 9 5.0\nv 0 0 0 64 0 6 40 5 0\n\
              d 0 0 64 0 2 1N4148\nS 0 0 64 0 0 0 false 0 11\nx 10 10 20 20 0 24 hello\\sworld\n\
              o 0 64 0 2 5.0 0.025\nr 0 0 64 0 0 470",
         )
@@ -892,7 +948,7 @@ mod tests {
             report.lines(),
             [
                 "Diode model 1N4148 was replaced by the default diode.",
-                "Unsupported component CircuitJS1 AND gate with 3 inputs.",
+                "Unsupported component CircuitJS1 AND gate with 9 inputs.",
                 "Unsupported component CircuitJS1 switch with 11 throws.",
                 "Unsupported component CircuitJS1 voltage source with waveform 6.",
             ]

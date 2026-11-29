@@ -179,6 +179,11 @@ impl Branch {
                 return_current(1) - second,
             ]);
         }
+        if self.kind.is_gate() {
+            let mut currents = [0.0; PORTS];
+            currents[usize::from(self.output_pin)] = i;
+            return currents;
+        }
         if self.kind == Part::Spdt {
             let mut currents = [0.0; PORTS];
             if self.closed {
@@ -198,9 +203,7 @@ impl Branch {
             Part::Schmitt
             | Part::InvertingSchmitt
             | Part::DelayBuffer
-            | Part::TriStateBuffer
-            | Part::NotGate => [0.0, i, 0.0, 0.0],
-            part if part.is_gate() => [0.0, 0.0, i, 0.0],
+            | Part::TriStateBuffer => [0.0, i, 0.0, 0.0],
             Part::Vcvs | Part::Vccs => [0.0, 0.0, i, -i],
             Part::Ccvs | Part::Cccs => {
                 let sense = self.sense_source.map_or(0.0, |index| solution[index]);

@@ -490,6 +490,12 @@ impl Scope<'_> {
             {
                 node.analog.set_throw_count(throws as u8);
             }
+            if part.is_gate()
+                && part != AnalogPart::NotGate
+                && let Some(inputs) = members.clamped("inputs", 2, 255)?
+            {
+                node.analog.set_gate_inputs(inputs.min(255) as u8);
+            }
             if let Some(extra) = members.take("extra") {
                 let values = extra
                     .as_array()

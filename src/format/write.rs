@@ -229,7 +229,13 @@ impl Writer<'_> {
                 model["negative"] = encoding.negative.into();
                 object.push(("semiconductor", model));
             }
-            if explicit && part == AnalogPart::Spdt || analog.throw_count() != fresh.throw_count() {
+            if part.is_gate() {
+                if analog.gate_inputs() != fresh.gate_inputs() {
+                    object.push(("inputs", analog.gate_inputs().into()));
+                }
+            } else if explicit && part == AnalogPart::Spdt
+                || analog.throw_count() != fresh.throw_count()
+            {
                 object.push(("throws", analog.throw_count().into()));
             }
             if let Some(pins) = analog.geometry() {

@@ -54,7 +54,7 @@ mod transistors;
 mod waveform;
 #[path = "analog_wire_flow.rs"]
 pub mod wire_flow;
-pub use parts::{MAX_SWITCH_THROWS, PORTS, Part};
+pub use parts::{MAX_GATE_INPUTS, MAX_SWITCH_THROWS, PORTS, Part};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Parameters {
@@ -153,9 +153,25 @@ impl Parameters {
         }
     }
 
+    /// Number of inputs of a multi-input gate.
+    pub fn gate_inputs(self) -> u8 {
+        self.throws.clamp(2, parts::MAX_GATE_INPUTS)
+    }
+
+    /// Changes a gate's input count and returns it to the standard layout.
+    pub fn set_gate_inputs(&mut self, count: u8) {
+        let count = count.clamp(2, parts::MAX_GATE_INPUTS);
+        if count != self.throws {
+            self.throws = count;
+            self.geometry = None;
+        }
+    }
+
     pub fn pins(self, part: Part) -> &'static [(Point, &'static str)] {
         if part == Part::Spdt {
             &parts::SPDT_PINS[..=usize::from(self.throws)]
+        } else if part.is_gate() && part != Part::NotGate {
+            parts::gate_pins(self.gate_inputs())
         } else {
             part.pins()
         }
@@ -190,6 +206,8 @@ impl Parameters {
     pub fn toggle_positions(self, part: Part) -> u64 {
         if part == Part::Spdt {
             self.throws.into()
+        } else if part == Part::LogicInput && self.extra(1) != 0.0 {
+            3
         } else {
             part.toggle_positions()
         }
@@ -544,6 +562,8 @@ struct Branch {
     history_scale: f64,
     position: Option<u64>,
     closed: bool,
+    /// Pin that carries a gate's output current.
+    output_pin: u8,
     value: f64,
     frequency: f64,
     extra: [f64; parts::EXTRA_FIELDS],
@@ -574,6 +594,7 @@ impl Branch {
         };
         let mut extra = std::array::from_fn(|i| analog.extra(i));
         let mut gate_state = [0.0; 4];
+        let mut output_pin = 0;
         let value = analog.value();
         let dt = settings.step();
         let integration = if settings.trapezoidal() { 2.0 } else { 1.0 };
@@ -643,23 +664,19 @@ impl Branch {
                 0.0
             }
             part if part.is_gate() => {
-                let profile = logic::Family::from_field(extra[0]).profile(extra[1]);
+                // The solver's logic devices read the inputs.
+                let profile =
+                    logic::Family::from_field(extra[0]).profile(extra[1], extra[3] != 0.0);
                 let start_high = extra[2] != 0.0;
-                let output = pins[kind.terminals() - 1];
-                controls = [pins[0], (kind != Part::NotGate).then_some(pins[1]).flatten()];
+                output_pin = analog.pins(kind).len() - 1;
+                let output = pins[output_pin];
                 terminals = [output, None];
                 if profile.resistance > 0.0 {
                     let pin = Some(allocate());
                     internal = Some(([pin, output], profile.resistance.recip()));
                     terminals = [pin, None];
                 }
-                extra = [
-                    profile.threshold,
-                    profile.high,
-                    profile.low,
-                    profile.delay,
-                    profile.slew,
-                ];
+                extra = [profile.high, profile.low, profile.delay, profile.slew, 0.0];
                 let level = f64::from(start_high);
                 let voltage = if start_high { profile.high } else { profile.low };
                 gate_state = [level, level, 0.0, voltage];
@@ -752,6 +769,7 @@ impl Branch {
             history_scale,
             position,
             closed,
+            output_pin: output_pin as u8,
             value,
             extra,
             frequency: analog.frequency(),
@@ -922,11 +940,10 @@ impl Branch {
             return 0.0;
         }
         if self.kind == Part::LogicInput {
-            return if self.position == Some(1) {
-                self.value
-            } else {
-                self.extra[0]
-            };
+            // A three-level input has a middle position between low and high.
+            let top = if self.extra[1] != 0.0 { 2.0 } else { 1.0 };
+            let fraction = (self.position.unwrap_or(0) as f64 / top).min(1.0);
+            return self.extra[0] + fraction * (self.value - self.extra[0]);
         }
         if self.step_model
             && let Some(voltage) = self.extended_source(time)
@@ -1088,6 +1105,7 @@ pub struct Solver {
     branches: Vec<Option<Branch>>,
     semiconductor_devices: Vec<semiconductor_solver::Device>,
     compounds: Vec<Option<compounds::Compound>>,
+    logic: Vec<logic::Device>,
     lines: Vec<Option<models::Line>>,
     points: Arc<VoltageNodes>,
     base: Matrix,
@@ -1129,6 +1147,7 @@ impl Solver {
             branches: Vec::new(),
             semiconductor_devices: Vec::new(),
             compounds: Vec::new(),
+            logic: Vec::new(),
             lines: Vec::new(),
             points: Arc::default(),
             base: Matrix::zero(0),
@@ -1176,6 +1195,35 @@ impl Solver {
         self.flow_topology = flow;
         self.points = Arc::new(points);
         let mut next_index = flow_vertices.len();
+        self.logic = circuit
+            .nodes
+            .iter()
+            .zip(&pins)
+            .enumerate()
+            .filter_map(|(index, (node, pins))| {
+                let Kind::Analog(kind) = node.kind else {
+                    return None;
+                };
+                if !kind.is_gate() {
+                    return None;
+                }
+                let analog = node.analog;
+                let profile = logic::Family::from_field(analog.extra(0))
+                    .profile(analog.extra(1), analog.extra(3) != 0.0);
+                let count = analog.pins(kind).len() - 1;
+                let mut inputs = [None; logic::MAX_INPUTS];
+                inputs[..count].copy_from_slice(&pins[..count]);
+                Some(logic::Device {
+                    kind,
+                    inputs,
+                    count,
+                    output: index,
+                    rising: profile.rising,
+                    falling: profile.falling,
+                    levels: 0,
+                })
+            })
+            .collect();
         let (components, compounds) = compounds::expand(circuit, pins, &mut next_index);
         self.compounds = compounds;
         let physical_count = next_index;
@@ -1318,6 +1366,11 @@ impl Solver {
         for (old, new) in self.lines.iter().zip(&mut next.lines) {
             if let (Some(old), Some(new)) = (old, new) {
                 new.preserve(old);
+            }
+        }
+        for (old, new) in self.logic.iter().zip(&mut next.logic) {
+            if old.output == new.output && old.kind == new.kind {
+                new.levels = old.levels;
             }
         }
         for device in &mut next.semiconductor_devices {
@@ -1496,6 +1549,12 @@ impl Solver {
             }
             if branch.kind == Part::Sweep {
                 branch.sweep.advance(branch.extra, self.settings.step());
+            }
+        }
+        for device in &mut self.logic {
+            let level = device.read(&self.solution);
+            if let Some(branch) = &mut self.branches[device.output] {
+                branch.drive_gate(level, time_step);
             }
         }
         for device in &mut self.semiconductor_devices {

@@ -516,6 +516,24 @@ impl Workbench {
                 .response
                 .on_hover_text("Number of contacts that the common pin can select");
         }
+        if part.is_gate() && part != AnalogPart::NotGate {
+            let mut inputs = draft.analog.gate_inputs();
+            inspector_row(ui, "Inputs", |ui| {
+                egui::ComboBox::from_id_salt("analog gate inputs")
+                    .width(ui.spacing().interact_size.x)
+                    .selected_text(inputs.to_string())
+                    .show_ui(ui, |ui| {
+                        for count in 2..=crate::analog::MAX_GATE_INPUTS {
+                            ui.selectable_value(&mut inputs, count, count.to_string());
+                        }
+                    });
+            });
+            draft.analog.set_gate_inputs(inputs);
+        }
+        if part == AnalogPart::LogicInput {
+            // Leaving three-level mode can strand the middle or high position.
+            draft.initial = draft.initial.min(draft.analog.max_switch_position(part));
+        }
         let positions: &[&str] = match part {
             AnalogPart::Spdt if draft.analog.throw_count() == 2 => {
                 &["Throw 1", "Throw 2", "Disconnected"]
@@ -523,6 +541,7 @@ impl Workbench {
             AnalogPart::Spdt => &THROW_NAMES[..usize::from(draft.analog.throw_count())],
             AnalogPart::Dpdt => &["Throw 1", "Throw 2"],
             AnalogPart::CrossSwitch => &["Straight", "Crossed"],
+            AnalogPart::LogicInput if draft.analog.extra(1) != 0.0 => &["Low", "Middle", "High"],
             AnalogPart::LogicInput => &["Low", "High"],
             AnalogPart::MakeBeforeBreak => &["Throw 1", "Both → 2", "Throw 2", "Both → 1"],
             _ => &[],

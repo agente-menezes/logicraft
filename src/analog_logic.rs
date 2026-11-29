@@ -21,8 +21,10 @@ pub enum Family {
 /// Levels and timing of a gate at one supply voltage.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Profile {
-    /// Input voltage above which an input reads high.
-    pub threshold: f64,
+    /// Voltage a low input must exceed to read high.
+    pub rising: f64,
+    /// Voltage a high input must stay above to keep reading high.
+    pub falling: f64,
     /// Unloaded output levels in volts.
     pub high: f64,
     pub low: f64,
@@ -57,8 +59,9 @@ impl Family {
         Self::ALL.iter().position(|&family| family == self).unwrap() as f64
     }
 
-    /// Approximate typical values for a two-input gate at 25 °C.
-    pub fn profile(self, supply: f64) -> Profile {
+    /// Approximate typical values for a two-input gate at 25 °C. Schmitt
+    /// inputs replace the single threshold with a rising and a falling one.
+    pub fn profile(self, supply: f64, schmitt: bool) -> Profile {
         // (threshold, high, low, ohms, delay ns, 10–90 % edge ns)
         let (threshold, high, low, resistance, delay, edge) = match self {
             Self::Ideal => (0.5 * supply, supply, 0.0, 0.0, 0.0, 0.0),
@@ -68,8 +71,16 @@ impl Family {
             Self::Ac => (0.5 * supply, supply, 0.0, 15.0, 5.0, 2.5),
             Self::Act => (1.5, supply, 0.0, 15.0, 6.0, 2.5),
         };
+        let (rising, falling) = match (schmitt, self) {
+            (false, _) => (threshold, threshold),
+            (true, Self::Ideal) => (0.55 * supply, 0.35 * supply),
+            (true, Self::Hc | Self::Ac) => (0.53 * supply, 0.31 * supply),
+            (true, Self::Hct | Self::Act) => (1.5, 0.9),
+            (true, Self::Ls) => (1.6, 0.8),
+        };
         Profile {
-            threshold,
+            rising,
+            falling,
             high: high.max(low),
             low,
             resistance,
@@ -83,15 +94,47 @@ impl Family {
     }
 }
 
-/// The gate's logic function. An inverter reads only `a`.
-pub fn evaluate(part: Part, a: bool, b: bool) -> bool {
+pub(super) const MAX_INPUTS: usize = super::parts::MAX_GATE_INPUTS as usize;
+
+/// The gate's logic function over the low `count` bits of `levels`.
+pub fn evaluate(part: Part, levels: u8, count: usize) -> bool {
+    let all = levels == (1u16 << count).wrapping_sub(1) as u8;
+    let any = levels != 0;
     match part {
-        Part::NotGate => !a,
-        Part::AndGate => a && b,
-        Part::NandGate => !(a && b),
-        Part::OrGate => a || b,
-        Part::NorGate => !(a || b),
-        Part::XorGate => a != b,
+        Part::NotGate | Part::NorGate => !any,
+        Part::AndGate => all,
+        Part::NandGate => !all,
+        Part::OrGate => any,
+        Part::XorGate => levels.count_ones() % 2 == 1,
         _ => false,
+    }
+}
+
+/// One logic part: the nets it reads and the branch that drives its output.
+#[derive(Clone)]
+pub(super) struct Device {
+    pub kind: Part,
+    pub inputs: [Option<usize>; MAX_INPUTS],
+    pub count: usize,
+    /// Index of the branch that holds the output voltage.
+    pub output: usize,
+    pub rising: f64,
+    pub falling: f64,
+    /// Levels read on the previous step, for input hysteresis.
+    pub levels: u8,
+}
+
+impl Device {
+    /// Reads the inputs of an accepted step and returns the output level.
+    pub fn read(&mut self, solution: &[f64]) -> bool {
+        let mut levels = 0;
+        for (index, pin) in self.inputs[..self.count].iter().enumerate() {
+            let voltage = pin.map_or(0.0, |node| solution[node]);
+            let was_high = self.levels >> index & 1 != 0;
+            let threshold = if was_high { self.falling } else { self.rising };
+            levels |= u8::from(voltage > threshold) << index;
+        }
+        self.levels = levels;
+        evaluate(self.kind, levels, self.count)
     }
 }
