@@ -28,6 +28,26 @@ A run starts one `claude -p` session per trial. The session has the Logicraft MC
 
 Results go to `evals/results/<time>-<model>/`, which Git ignores. Each trial folder holds the transcript, the saved circuit, and `result.json`. `summary.md` holds the table.
 
+## Replay a trial and make a GIF
+
+Build the app with `cargo build --release`, then start the companion. Use Python 3.10 or newer. Install Pillow in your Python environment to export GIFs.
+
+```sh
+python3 evals/replay serve
+python3 evals/replay serve evals/results/RUN/TASK/1 --clean-canvas
+python3 evals/replay gif evals/results/RUN/TASK/1 -o replay.gif --clean-canvas
+```
+
+The companion opens in your browser and drives a separate native Logicraft window over its local MCP endpoint. Choose any recorded build, analysis, or repair trial. Use **Play**, **Pause**, or **Step**, and select a call to inspect its arguments and replies. A pause stops playback after the current call and leaves the Logicraft window available for normal interaction. Changes you make there can affect later calls. **Restart** opens a fresh replay window.
+
+Leave **Capture GIF frames** enabled to capture the starting workbench and each completed call. Use **Capture frame** to include a manual interaction, then **Download GIF** to export through the current frame. Both export modes use Logicraft's renderer with the circuit fitted in the capture. The activity panel in the GIF is composed from the replay log. Batch edits appear together, so an undo follows the recorded edit boundary. Screenshot capture requires a graphics adapter.
+
+Replay resolves each trial's recorded file paths against its folder and uses temporary copies for edits, saves, and exports. Keep fixture files alongside the transcript when moving a trial. Use **Save as…** outside the replay folder if you want to keep a circuit edited in the replay window. Ctrl-C closes the companion and its managed Logicraft window.
+
+The panel shows the original grade and flags calls whose success or error status changes during replay. Live simulation and replies can vary with playback speed, manual interactions, or the Logicraft version. Use the [grader](#grading) to check circuit behavior. The batch `gif` command accepts a trial folder or a `transcript.jsonl`; it preserves existing output files and exits with status 1 if export fails or a call changes outcome. For a completed export, `--json` reports the output path, frame count, replayed call count, and changed-outcome count.
+
+Run the replay tests with `python3 -m unittest discover -s evals/replay`.
+
 ## Grading
 
 [`logicraft-probe`](probe/src/main.rs) loads the saved file with the format and simulation crates and prints facts as JSON. It does not use the editor or the MCP tools, so a defect in a tool cannot also hide in the grader.
