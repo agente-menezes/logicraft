@@ -290,7 +290,15 @@ fn analog_symbol(
         AnalogPart::Probe | AnalogPart::AnalogOutput => {
             lead(0, (0., 0.), (0., 5.));
             circle(0., 17., 12.);
-            line(&[(-5., 13.), (0., 22.), (5., 13.)]);
+            // The V keeps its screen orientation when the probe is rotated.
+            let centre = at(0., 17.);
+            painter.add(Shape::line(
+                [(-5., -4.5), (0., 4.5), (5., -4.5)]
+                    .into_iter()
+                    .map(|(x, y)| centre + vec2(x, y) * zoom)
+                    .collect(),
+                stroke,
+            ));
         }
         AnalogPart::Speaker => {
             lead(0, (0., 0.), (0., 8.));
