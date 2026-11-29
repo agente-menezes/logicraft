@@ -565,8 +565,11 @@ mod tests {
                     assert!(live < at("SIGNAL").unwrap(), "{kind:?}");
                     continue;
                 }
+                // The live section is the last one: a row per pin, and one
+                // more for a stored value.
+                let rows = node.pins().len() as f32 + 1.0;
                 let last = texts.last().unwrap().1.y;
-                assert!(last - live < 40.0, "{kind:?} draws below its live value");
+                assert!(last - live < 13.0 + 27.0 * rows, "{kind:?} draws below its live values");
             }
         }
     }

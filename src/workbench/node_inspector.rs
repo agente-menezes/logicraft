@@ -528,8 +528,30 @@ impl Workbench {
             }
         } else if let Some(title) = live_value_title(node) {
             inspector_section(ui, LIVE_SIGNALS);
+            let pins = node.pins();
             signal_list(ui, |ui| {
-                self.level_row(ui, title, None, signal, node.number_format);
+                // A part with one pin, and a stored value, has a row of
+                // its own. Every other part lists its pins.
+                if pins.len() < 2 || title == STORED_VALUE {
+                    self.level_row(ui, title, None, signal, node.number_format);
+                }
+                if pins.len() >= 2 {
+                    // Pins that share a name are numbered in pin order.
+                    let names: Vec<String> = pins.iter().map(|pin| node.pin_name(pin)).collect();
+                    for (index, pin) in pins.iter().enumerate() {
+                        let point = node.transform(pin.offset);
+                        let level = self.visible_signal(point);
+                        let name = &names[index];
+                        let repeated = names.iter().filter(|other| *other == name).count() > 1;
+                        let name = if repeated {
+                            let number = names[..=index].iter().filter(|other| *other == name).count();
+                            format!("{name} {number}")
+                        } else {
+                            name.clone()
+                        };
+                        self.level_row(ui, &name, Some(point), level, node.number_format);
+                    }
+                }
             });
         }
         false
