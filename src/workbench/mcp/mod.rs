@@ -716,6 +716,8 @@ fn component_error(error: String) -> String {
     let error = error.replace(" on component 1 (", " on this component (");
     if error.starts_with("Unknown property") {
         format!("{error} describe_component lists the properties of a kind.")
+    } else if error.starts_with("Unknown component kind") {
+        format!("{error} list_components gives the kinds.")
     } else {
         error
     }

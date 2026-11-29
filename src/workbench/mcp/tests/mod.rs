@@ -226,6 +226,11 @@ fn properties_use_the_native_names_and_report_the_codecs_errors(mut session: Ses
             )
             .contains("flux")
     );
+    assert!(
+        session
+            .error("describe_component", json!({"kind": "dFlipFlop"}))
+            .contains("list_components")
+    );
     let described = session.call("describe_component", json!({"kind": "clock"}));
     assert_eq!(described["frequency"], 1);
     assert_eq!(described["pins"][0]["direction"], "output");

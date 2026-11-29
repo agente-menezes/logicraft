@@ -25,7 +25,8 @@
         "input",
         "output",
         "xor",
-        "and"
+        "and",
+        "tunnel"
       ]
     }
   ]

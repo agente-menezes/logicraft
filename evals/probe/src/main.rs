@@ -57,15 +57,24 @@ fn signal(signal: Signal) -> Value {
     }
 }
 
+/// The component a label names. A tunnel shares its label with the net it
+/// joins, so an input, output or clock of that name is preferred over one.
 fn labelled(circuit: &Circuit, label: &str) -> Result<usize, String> {
-    let mut matches = circuit
+    let named: Vec<usize> = circuit
         .nodes
         .iter()
         .enumerate()
-        .filter(|(_, node)| node.label.trim().eq_ignore_ascii_case(label));
-    match (matches.next(), matches.next()) {
-        (Some((index, _)), None) => Ok(index),
-        (None, _) => Err(format!("no component is labelled `{label}`")),
+        .filter(|(_, node)| node.label.trim().eq_ignore_ascii_case(label))
+        .map(|(index, _)| index)
+        .collect();
+    let ports: Vec<usize> = named
+        .iter()
+        .copied()
+        .filter(|&index| circuit.nodes[index].kind != Kind::Tunnel)
+        .collect();
+    match (ports.as_slice(), named.as_slice()) {
+        ([index], _) | ([], [index]) => Ok(*index),
+        ([], []) => Err(format!("no component is labelled `{label}`")),
         _ => Err(format!("several components are labelled `{label}`")),
     }
 }

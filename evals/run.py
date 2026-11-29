@@ -272,6 +272,24 @@ def run_trial(task, folder, options):
     return record
 
 
+def regrade(folder, tasks):
+    """Grades the saved results of an earlier run again, without an agent."""
+    by_id = {task["id"]: task for task in tasks}
+    records = []
+    for path in sorted(folder.glob("*/*/result.json")):
+        record = json.loads(path.read_text())
+        task = by_id.get(record["task"])
+        if task is None:
+            continue
+        record["failures"] = grade(task, path.parent / OUTPUT_NAME, record["reply"])
+        if record.get("timed_out"):
+            record["failures"].append("no result within the time limit")
+        record["passed"] = not record["failures"]
+        path.write_text(json.dumps(record, indent=2) + "\n")
+        records.append(record)
+    return records
+
+
 def read_transcript(path):
     """Tool use and the final result of a stream-json transcript."""
     names = {}
@@ -359,6 +377,7 @@ def main():
     parser.add_argument("--budget", type=float, default=2.0, help="limit per trial in estimated US dollars (default 2)")
     parser.add_argument("--timeout", type=int, default=900, help="seconds per trial (default 900)")
     parser.add_argument("--self-check", action="store_true", help="grade the references and fixtures without an agent")
+    parser.add_argument("--regrade", metavar="FOLDER", help="grade the saved results of an earlier run again")
     parser.add_argument("--list", action="store_true", help="list the tasks and exit")
     parser.add_argument("--no-build", action="store_true", help="use the binaries already in target/debug")
     options = parser.parse_args()
@@ -372,6 +391,11 @@ def main():
         subprocess.run(["cargo", "build", "--locked", "-p", "logic-workbench", "-p", "logicraft-probe"], cwd=ROOT, check=True)
     if options.self_check:
         return 1 if self_check(tasks) else 0
+    if options.regrade:
+        folder = pathlib.Path(options.regrade).resolve()
+        records = regrade(folder, tasks)
+        report(records, folder)
+        return 0 if all(record["passed"] for record in records) else 1
     if shutil.which("claude") is None:
         sys.exit("the `claude` command line is not installed")
 

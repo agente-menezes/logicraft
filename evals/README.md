@@ -20,6 +20,7 @@ python3 evals/run.py --domain analog --activity analyse
 | `--budget USD` | Limit per trial, in the command line's estimated cost. The default is 2. |
 | `--timeout SECONDS` | Limit per trial. The default is 900. |
 | `--self-check` | Grades each reference, which has to pass, and each unsolved input, which has to fail. Starts no agent. |
+| `--regrade FOLDER` | Grades the saved results of an earlier run again. Use it after changing a check. Starts no agent. |
 | `--list` | Prints the tasks. |
 | `--no-build` | Uses the binaries already in `target/debug`. |
 

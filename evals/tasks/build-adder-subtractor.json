@@ -39,7 +39,8 @@
         "xnor",
         "not",
         "nand",
-        "nor"
+        "nor",
+        "tunnel"
       ]
     }
   ]

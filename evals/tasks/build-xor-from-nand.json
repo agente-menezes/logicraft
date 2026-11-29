@@ -22,7 +22,8 @@
       "allowed": [
         "input",
         "output",
-        "nand"
+        "nand",
+        "tunnel"
       ]
     }
   ]
