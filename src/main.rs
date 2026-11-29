@@ -5,6 +5,7 @@ use std::path::PathBuf;
 fn main() -> eframe::Result {
     let mut screenshot = None;
     let mut file = None;
+    let mut view = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--screenshot" {
@@ -13,6 +14,8 @@ fn main() -> eframe::Result {
                 std::process::exit(2);
             };
             screenshot = Some(PathBuf::from(path));
+        } else if arg == "--screenshot-view" {
+            view = args.next().and_then(|view| view.into_string().ok());
         } else if file.is_none() {
             file = Some(PathBuf::from(arg));
         }
@@ -53,11 +56,11 @@ fn main() -> eframe::Result {
         "Logic Workbench",
         options,
         Box::new(move |cc| {
-            Ok(Box::new(workbench::Workbench::new(
-                &cc.egui_ctx,
-                screenshot,
-                file,
-            )))
+            let mut editor = workbench::Workbench::new(&cc.egui_ctx, screenshot, file);
+            if let Some(view) = &view {
+                editor.screenshot_view(view);
+            }
+            Ok(Box::new(editor))
         }),
     )
 }

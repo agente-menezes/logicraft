@@ -215,36 +215,39 @@ impl Workbench {
             .id_salt("analog signals")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for (id, title, group) in [
-                    ("analog voltages", "VOLTAGES", &rows[..voltages]),
-                    ("analog currents", "CURRENTS", &rows[voltages..]),
-                ] {
-                    if group.is_empty() {
-                        continue;
-                    }
-                    section(ui, title);
-                    panel_rows(ui, id, group.len(), 25.0, |ui, row| {
-                        let entry = &entries[group[row]];
-                        let response = self.measurement_row(
-                            ui,
-                            &entry.label,
-                            live.as_ref()
-                                .and_then(|sample| sample.measurement(entry.target)),
-                            entry.target.unit(),
-                            Some((entry.target, &entry.label)),
-                        );
-                        if response.hovered() || ui.rect_contains_pointer(response.rect) {
-                            self.inspector_pin = match entry.target {
-                                TraceTarget::Voltage(point)
-                                | TraceTarget::VoltageBetween(point, _) => Some(point),
-                                TraceTarget::Current(index) => {
-                                    self.circuit.nodes.get(index).map(|node| node.pos)
-                                }
-                            };
+                signal_list(ui, |ui| {
+                    for (id, title, group) in [
+                        ("analog voltages", "VOLTAGES", &rows[..voltages]),
+                        ("analog currents", "CURRENTS", &rows[voltages..]),
+                    ] {
+                        if group.is_empty() {
+                            continue;
                         }
-                        response.on_hover_text(&entry.label);
-                    });
-                }
+                        section(ui, title);
+                        panel_rows(ui, id, group.len(), SIGNAL_ROW_HEIGHT, |ui, row| {
+                            let entry = &entries[group[row]];
+                            let response = self.measurement_row(
+                                ui,
+                                &entry.label,
+                                live.as_ref()
+                                    .and_then(|sample| sample.measurement(entry.target)),
+                                entry.target.unit(),
+                                Some((entry.target, &entry.label)),
+                            );
+                            if response.hovered() || ui.rect_contains_pointer(response.rect) {
+                                self.inspector_pin = match entry.target {
+                                    TraceTarget::Voltage(point)
+                                    | TraceTarget::VoltageBetween(point, _) => Some(point),
+                                    TraceTarget::Current(index) => {
+                                        self.circuit.nodes.get(index).map(|node| node.pos)
+                                    }
+                                };
+                            }
+                            response.on_hover_text(&entry.label);
+                        });
+                        ui.add_space(SIGNAL_SECTION_GAP);
+                    }
+                });
             });
     }
 }

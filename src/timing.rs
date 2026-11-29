@@ -322,6 +322,11 @@ impl<T: Capture> ScopeView<T> {
         }
     }
 
+    /// Open the measurement panel.
+    pub(crate) fn show_measurements(&mut self) {
+        self.tool = ScopeTool::Measure;
+    }
+
     pub(crate) fn measurement_panel(&mut self, ui: &mut Ui, live: &Arc<T>) {
         if self.tool != ScopeTool::Measure || ui.available_width() < 320.0 {
             return;
@@ -329,7 +334,7 @@ impl<T: Capture> ScopeView<T> {
         let frame = Arc::clone(self.frame(live));
         self.inspection_panel(ui, |scope, ui| {
             ui.horizontal(|ui| {
-                ui.strong("Measurements");
+                crate::ui::section(ui, "MEASUREMENTS");
                 // A framed button at the right edge, apart from the title.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let button = egui::Button::new("Select range").selected(scope.select_range);
@@ -354,11 +359,7 @@ impl<T: Capture> ScopeView<T> {
             let range = scope.measurement_range(frame.sample_count());
             let count = range.len();
             let unit = if count == 1 { "sample" } else { "samples" };
-            ui.label(
-                egui::RichText::new(format!("{caption} · {count} {unit}"))
-                    .small()
-                    .color(MUTED),
-            );
+            crate::ui::text(ui, format!("{caption} · {count} {unit}"), 11.5, MUTED);
             if scope.waiting_for_trigger() {
                 ui.label("Waiting for a complete sweep.");
             } else {

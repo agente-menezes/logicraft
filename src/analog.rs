@@ -2077,12 +2077,18 @@ pub(crate) const SI_PREFIXES: [(f64, &str); 21] = [
 ];
 
 pub fn format_quantity(value: f64, unit: &str) -> String {
+    quantity_parts(value, unit).map_or_else(|| "—".into(), |(number, unit)| format!("{number} {unit}"))
+}
+
+/// The number and the prefixed unit of a quantity, or `None` when the value
+/// is not finite.
+pub fn quantity_parts(value: f64, unit: &str) -> Option<(String, String)> {
     let magnitude = value.abs();
     if !value.is_finite() {
-        return "—".into();
+        return None;
     }
     if magnitude == 0.0 {
-        return format!("0.00 {unit}");
+        return Some(("0.00".into(), unit.into()));
     }
 
     for (scale, prefix) in SI_PREFIXES {
@@ -2091,12 +2097,12 @@ pub fn format_quantity(value: f64, unit: &str) -> String {
         let absolute = scaled.abs();
         if absolute >= 0.999_995 {
             if absolute < 999.995 {
-                return format!("{scaled:.2} {prefix}{unit}");
+                return Some((format!("{scaled:.2}"), format!("{prefix}{unit}")));
             }
             break;
         }
     }
-    format!("{value:.2e} {unit}")
+    Some((format!("{value:.2e}"), unit.into()))
 }
 
 #[cfg(test)]

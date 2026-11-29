@@ -1176,6 +1176,49 @@ impl Workbench {
         }
     }
 
+    /// Preselect what a `--screenshot` run shows. `view` is a comma separated
+    /// list of `signals`, `node=<index>`, `wire=<index>` and `measure`.
+    /// `measure` opens the scope with its measurement panel and, in an analog
+    /// circuit, plots the terminals of the selected node.
+    pub fn screenshot_view(&mut self, view: &str) {
+        for item in view.split(',') {
+            let index = |text: &str| text.parse::<usize>().ok();
+            match item.split_once('=') {
+                Some(("node", text)) => {
+                    if let Some(index) =
+                        index(text).filter(|&index| index < self.circuit.nodes.len())
+                    {
+                        self.select(Some(Selected::Node(index)));
+                    }
+                }
+                Some(("wire", text)) => {
+                    if let Some(index) =
+                        index(text).filter(|&index| index < self.circuit.wires.len())
+                    {
+                        self.select(Some(Selected::Wire(index)));
+                    }
+                }
+                _ if item == "signals" => self.signals_tab = true,
+                _ if item == "measure" => {
+                    self.set_analysis_mode(Some(Analysis::Timing));
+                    if self.circuit.analog.is_some() {
+                        self.analog_timing_view.show_measurements();
+                        if let Some(Selected::Node(index)) = self.selected {
+                            let node = self.circuit.nodes[index].clone();
+                            for (pin, point) in node.positioned_pins() {
+                                let name = format!("{} {}", node.display_label(), pin.name);
+                                self.trace_analog(AnalogTraceTarget::Voltage(point), name);
+                            }
+                        }
+                    } else {
+                        self.timing_view.show_measurements();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn finish_snapshot(&mut self, ctx: &Context, result: Result<(), String>) {
         if let Err(error) = result {
             eprintln!("Could not save screenshot: {error}");
@@ -1541,14 +1584,6 @@ fn run_button(ui: &mut Ui, running: bool) -> Response {
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     response.on_hover_text(action)
-}
-
-fn chip(p: &Painter, center: Pos2, value: &str, color: Color32) {
-    let w = (value.len() as f32 * 7.0 + 14.0).clamp(21.0, 155.0);
-    let rect = Rect::from_center_size(center, vec2(w, 22.0));
-    p.rect_filled(rect, 4.0, color.gamma_multiply(0.16));
-    let caption = paint::one_line(p, value, FontId::monospace(11.5), color, w - 10.0);
-    p.galley(center - caption.size() / 2.0, caption, color);
 }
 
 impl Workbench {

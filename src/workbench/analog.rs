@@ -1,7 +1,10 @@
 use super::*;
 use crate::analog::{MAX_SWITCH_THROWS, Sample, TRACE_CHANNELS, TraceChannel, TraceTarget};
 use crate::model_library::Model;
-use crate::ui::{inspector_card, inspector_row, quantity_drag};
+use crate::ui::{
+    SIGNAL_ROW_HEIGHT, SIGNAL_SECTION_GAP, SignalMarker, SignalRow, SignalValue, inspector_card,
+    inspector_row, quantity_drag, signal_list,
+};
 use std::io::{self, Write};
 #[path = "analog_signals.rs"]
 mod analog_signals;
@@ -63,12 +66,6 @@ fn boolean_property(ui: &mut Ui, caption: &str, enabled: &mut bool) -> bool {
             false
         }
     })
-}
-
-fn measurement_rule(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
-    ui.painter()
-        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, BORDER));
 }
 
 pub(super) struct ElectronDisplay {
@@ -202,6 +199,7 @@ impl Workbench {
         })
     }
 
+    /// One analog reading. `trace` adds the scope toggle to the action slot.
     fn measurement_row(
         &mut self,
         ui: &mut Ui,
@@ -210,41 +208,22 @@ impl Workbench {
         unit: &str,
         trace: Option<(TraceTarget, &str)>,
     ) -> Response {
-        const ACTION_WIDTH: f32 = 24.0;
-        let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
-        let action = Rect::from_center_size(
-            rect.right_center() - vec2(ACTION_WIDTH / 2.0, 0.0),
-            vec2(ACTION_WIDTH, 23.0),
-        );
-        let value_right = action.left() - 7.0;
-        let value_width = (rect.width() * 0.48).clamp(55.0, 110.0);
-        let title_width = (value_right - value_width - rect.left()).max(1.0);
-        let painter = ui.painter().with_clip_rect(rect);
-        let title_galley = paint::one_line(
-            &painter,
-            title,
-            FontId::proportional(12.5),
-            MUTED,
-            title_width,
-        );
-        painter.galley(
-            pos2(rect.left(), rect.center().y - title_galley.size().y / 2.0),
-            title_galley,
-            MUTED,
-        );
-        let reading = value.map_or_else(|| "—".into(), |value| format_quantity(value, unit));
-        mono(
-            &painter,
-            pos2(value_right, rect.center().y),
-            Align2::RIGHT_CENTER,
-            &reading,
-            12.5,
-            if value.is_some() { TEXT } else { DIM },
-        );
-        if let Some((target, name)) = trace {
-            self.plot_button(ui, action, row.id.with("scope"), target, name);
+        let marker = trace
+            .and_then(|(target, _)| self.analog_trace_slot(target))
+            .map_or(SignalMarker::None, |slot| {
+                SignalMarker::Trace(CHANNEL_COLORS[slot])
+            });
+        let row = SignalRow {
+            name: title,
+            marker,
+            value: SignalValue::Quantity(value, unit),
+            sense: Sense::hover(),
         }
-        row
+        .show(ui);
+        if let Some((target, name)) = trace {
+            self.plot_button(ui, row.action, row.response.id.with("scope"), target, name);
+        }
+        row.response
     }
 
     fn plot_button(
@@ -351,7 +330,7 @@ impl Workbench {
                         });
                         ui.add_space(5.0);
                         section(ui, "LIVE MEASUREMENTS");
-                        inspector_card(ui, |ui| self.node_measurements(ui, index, &draft, part));
+                        signal_list(ui, |ui| self.node_measurements(ui, index, &draft, part));
                         if draft != self.circuit.nodes[index] {
                             self.edit_node(index, draft);
                         }
@@ -359,7 +338,7 @@ impl Workbench {
                     Some(Selected::Wire(index)) => {
                         section(ui, "SELECTED WIRE");
                         let point = self.circuit.wires[index].0;
-                        inspector_card(ui, |ui| {
+                        signal_list(ui, |ui| {
                             self.voltage_row(
                                 ui,
                                 "Voltage",
@@ -666,7 +645,6 @@ impl Workbench {
         };
         if let Some(direction) = part.current_direction() {
             let target = TraceTarget::Current(index);
-            measurement_rule(ui);
             self.measurement_row(
                 ui,
                 "Current",
@@ -721,6 +699,7 @@ impl Workbench {
         if row.hovered() || ui.rect_contains_pointer(row.rect) {
             self.inspector_pin = Some(point);
         }
+        row.on_hover_text(name);
     }
 
     fn remove_analog_trace(&mut self, slot: usize) {
@@ -1831,18 +1810,21 @@ mod tests {
         };
         let anode = locate("Anode");
         let cathode = locate("Cathode");
-        let volts = locate("0.00 V");
-        let amps = locate("0.00 A");
+        let volts = locate("0.00");
+        let volt_unit = locate("V");
+        let amp_unit = locate("A");
         let current = locate("Current");
         assert!((anode.left() - cathode.left()).abs() < 0.5);
-        assert!((volts.right() - amps.right()).abs() < 0.5);
-        assert!((current.center().y - amps.center().y).abs() < 1.0);
+        assert!((volt_unit.left() - amp_unit.left()).abs() < 0.5);
+        assert!(volts.right() < volt_unit.left());
+        assert!((current.center().y - amp_unit.center().y).abs() < 1.0);
+        assert!((anode.center().y - volts.center().y).abs() < 1.0);
         assert!(cathode.center().y - anode.center().y < 30.0);
         assert_eq!(format_quantity(-0.0, "V"), "0.00 V");
         frame(&mut editor, vec![egui::Event::PointerMoved(anode.center())]);
         assert_eq!(editor.inspector_pin, Some(pin));
 
-        let plot = volts.right_center() + vec2(19., 0.);
+        let plot = volt_unit.right_center() + vec2(19., 0.);
         let click = |pressed| egui::Event::PointerButton {
             pos: plot,
             button: PointerButton::Primary,
@@ -1866,6 +1848,135 @@ mod tests {
                     .iter()
                     .flatten()
                     .any(|channel| channel.target == target),
+                plotted,
+            );
+        }
+    }
+
+    #[test]
+    fn signal_lists_share_columns_between_analog_and_digital_panels() {
+        const SIZE: Vec2 = vec2(244., 620.);
+        let texts = |output: &egui::FullOutput, matches: &dyn Fn(&str) -> bool| -> Vec<Rect> {
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if matches(text.galley.text()) => {
+                        Some(Rect::from_min_size(text.pos, text.galley.size()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let render = |ctx: &Context, editor: &mut Workbench, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| editor.inspector(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        // Name left edge, number right edge and unit left edge of one list.
+        let columns = |output: &egui::FullOutput, name: &str| {
+            let name = texts(output, &|text| text.ends_with(name))[0];
+            let number = texts(output, &|text| text == "0.00")[0];
+            let unit = texts(output, &|text| text == "V")[0];
+            assert!((name.center().y - number.center().y).abs() < 1.0);
+            (name, number.right(), unit.left())
+        };
+
+        let ctx = Context::default();
+        let mut analog = Workbench::new(&ctx, None, None);
+        let mut circuit = Circuit::analog_circuit();
+        circuit.nodes.push(Node::new(
+            Kind::Analog(AnalogPart::Optocoupler),
+            Point(0, 0),
+            "",
+        ));
+        let pin = circuit.nodes[0].positioned_pins().next().unwrap().1;
+        analog.load(circuit, "Optocoupler test".into(), None);
+        analog.select(Some(Selected::Node(0)));
+        let mut lists = Vec::new();
+        for signals in [false, true] {
+            analog.signals_tab = signals;
+            render(&ctx, &mut analog, Vec::new());
+            let output = render(&ctx, &mut analog, Vec::new());
+            lists.push(columns(&output, "Anode"));
+        }
+        let (name, number_right, unit_left) = lists[0];
+        assert!((name.left() - lists[1].0.left()).abs() < 0.5);
+        assert!((number_right - lists[1].1).abs() < 0.5);
+        assert!((unit_left - lists[1].2).abs() < 0.5);
+
+        // A digital row has its name at the analog name edge and its badge
+        // ends where the analog unit column ends.
+        let ctx = Context::default();
+        let mut digital = Workbench::new(&ctx, None, None);
+        digital.signals_tab = true;
+        render(&ctx, &mut digital, Vec::new());
+        let output = render(&ctx, &mut digital, Vec::new());
+        let first = digital.circuit.nodes[digital.scene.signals[0]].display_label();
+        let digital_name = texts(&output, &|text| text == first)[0];
+        assert!((digital_name.left() - name.left()).abs() < 0.5);
+        let dot = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle) if circle.radius == 3.0 => Some(circle.center),
+                _ => None,
+            })
+            .expect("level dot");
+        assert!(dot.x < digital_name.left());
+        let row = Rect::from_min_max(
+            pos2(dot.x - 6.0, dot.y - SIGNAL_ROW_HEIGHT / 2.0),
+            pos2(SIZE.x, dot.y + SIGNAL_ROW_HEIGHT / 2.0),
+        );
+        let badge = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if (rect.rect.center().y - dot.y).abs() < 0.5 => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .next_back()
+            .expect("value badge");
+        let layout = crate::ui::SignalColumns::of(row.with_max_x(badge.right() + 30.0));
+        assert!((layout.name_left - name.left()).abs() < 0.5);
+        assert!((layout.unit_left - unit_left).abs() < 0.5);
+        assert!(number_right < layout.unit_left);
+
+        // The action slot found from the digital badge toggles the scope in
+        // both analog lists.
+        let plot = pos2(layout.action.center().x, name.center().y);
+        let target = TraceTarget::Voltage(pin);
+        for (signals, plotted) in [(false, true), (true, false)] {
+            analog.signals_tab = signals;
+            let y = lists[usize::from(signals)].0.center().y;
+            let pos = pos2(plot.x, y);
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            render(&ctx, &mut analog, Vec::new());
+            render(
+                &ctx,
+                &mut analog,
+                vec![egui::Event::PointerMoved(pos), click(true)],
+            );
+            render(&ctx, &mut analog, vec![click(false)]);
+            let live = analog.sample.analog.as_ref().unwrap();
+            assert_eq!(
+                live.trace_channels.iter().flatten().any(|channel| channel
+                    .target
+                    .same_signal(target, Some(live.voltage_nodes.as_ref()))),
                 plotted,
             );
         }

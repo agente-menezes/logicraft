@@ -7,7 +7,10 @@ use crate::matrix::{MAX_MATRIX_SIZE, MatrixProtocol, MatrixSettings};
 use crate::package::{MAX_PACKAGE_PINS, MAX_PIN_SPACING};
 use crate::rom::MAX_ADDRESS_BITS;
 use crate::terminal::TelnetStatus;
-use crate::ui::{property_row, settings_row};
+use crate::ui::{
+    SIGNAL_ROW_HEIGHT, SignalMarker, SignalRow, SignalValue, property_row, settings_row,
+    signal_list,
+};
 
 impl Workbench {
     pub(super) fn inspector_tabs(&mut self, ui: &mut Ui) {
@@ -144,14 +147,16 @@ impl Workbench {
                     Some(Selected::Node(index)) => {
                         let node = &view.module.circuit.nodes[index];
                         ui.label(RichText::new(node.display_label()).strong());
-                        for pin in node.pins() {
-                            self.module_signal_row(
-                                ui,
-                                &node.pin_name(&pin),
-                                node.transform(pin.offset),
-                                node.number_format,
-                            );
-                        }
+                        signal_list(ui, |ui| {
+                            for pin in node.pins() {
+                                self.module_signal_row(
+                                    ui,
+                                    &node.pin_name(&pin),
+                                    node.transform(pin.offset),
+                                    node.number_format,
+                                );
+                            }
+                        });
                         if node.kind == Kind::Mos6502 {
                             self.instruction_button(ui, node, index);
                         }
@@ -202,35 +207,31 @@ impl Workbench {
                     None => {}
                 }
                 section(ui, "PUBLIC PINS");
-                for port in &view.module.ports {
-                    let node = &view.module.circuit.nodes[port.node];
-                    self.module_signal_row(ui, &port.name, node.pos, node.number_format);
-                }
+                signal_list(ui, |ui| {
+                    for port in &view.module.ports {
+                        let node = &view.module.circuit.nodes[port.node];
+                        self.module_signal_row(ui, &port.name, node.pos, node.number_format);
+                    }
+                });
             });
     }
 
     fn module_signal_row(&mut self, ui: &mut Ui, name: &str, point: Point, format: NumberFormat) {
         let signal = self.visible_signal(point);
         let value = signal.display_as(format);
-        let row = ui.horizontal(|ui| {
-            let width = ui.available_width();
-            ui.add_sized(
-                [(width - 72.0).max(36.0), 23.0],
-                egui::Label::new(name).truncate(),
-            );
-            ui.add(
-                egui::Label::new(
-                    RichText::new(&value)
-                        .monospace()
-                        .color(signal_color(signal)),
-                )
-                .truncate(),
-            );
-        });
-        if row.response.hovered() {
+        let tint = signal_color(signal);
+        let row = SignalRow {
+            name,
+            marker: SignalMarker::Level(tint),
+            value: SignalValue::Level(&value, tint),
+            sense: Sense::hover(),
+        }
+        .show(ui)
+        .response;
+        if row.hovered() {
             self.inspector_pin = Some(point);
         }
-        row.response.on_hover_text(format!("{name} · {value}"));
+        row.on_hover_text(format!("{name} · {value}"));
     }
 
     pub(super) fn node_inspector(&mut self, ui: &mut Ui, index: usize) {
@@ -1592,76 +1593,73 @@ impl Workbench {
             text(ui, "Add inputs or outputs to monitor signals.", 13.0, MUTED);
             return;
         }
-        panel_rows(ui, "live signal rows", count, 28.0, |ui, row| {
-            let index = self.scene.signals[row];
-            let node = &self.circuit.nodes[index];
-            let signal = self.signal(index);
-            let toggling = fast_clock(node, self.running);
-            let tint = if toggling { MINT } else { signal_color(signal) };
-            let clickable = matches!(node.kind, Kind::Input | Kind::DipSwitch)
-                || node.kind == Kind::Clock && !node.realtime;
-            let (rect, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
-            let p = ui.painter();
-            let fill = if response.hovered() { SURFACE } else { PANEL };
-            p.rect_filled(rect, 5.0, fill);
-            p.circle_filled(pos2(rect.left() + 8.0, rect.center().y), 3.0, tint);
-            let name = node.display_label();
-            let signal_text = if toggling {
-                "Toggling".to_owned()
-            } else {
-                node.format_signal(signal)
-            };
-            let chip_width = (signal_text.len() as f32 * 7.0 + 14.0).clamp(21.0, 155.0);
-            let caption = paint::one_line(
-                p,
-                name,
-                FontId::proportional(13.0),
-                TEXT,
-                rect.width() - chip_width - 30.0,
-            );
-            p.galley(
-                pos2(rect.left() + 20.0, rect.center().y - caption.size().y / 2.0),
-                caption,
-                TEXT,
-            );
-            chip(
-                p,
-                rect.right_center() - vec2(4.0 + chip_width / 2.0, 0.0),
-                &signal_text,
-                tint,
-            );
-            let tip = if clickable {
-                "Change signal value"
-            } else {
-                "Select this component"
-            };
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name}: {tip}"))
-            });
-            let response = if toggling {
-                response.on_hover_text(toggling_label(node))
-            } else {
-                response.on_hover_text(format!("{tip} · {signal_text}"))
-            };
-            if response.clicked() {
-                self.select(Some(Selected::Node(index)));
-                if clickable {
-                    self.activate_source(index);
-                }
-            }
-            response.context_menu(|ui| {
-                if self.circuit.nodes[index].can_float()
-                    && ui.button("Disconnect signal (Z)").clicked()
-                {
-                    self.command(Command::SetInput(index, Signal::Z));
-                    ui.close();
-                }
-            });
-        });
+        signal_list(ui, |ui| self.signal_rows(ui, count));
         if self.sample.signals.oscillating {
             text(ui, "The circuit is oscillating.", 12.0, ORANGE);
         }
+    }
+
+    fn signal_rows(&mut self, ui: &mut Ui, count: usize) {
+        panel_rows(
+            ui,
+            "live signal rows",
+            count,
+            SIGNAL_ROW_HEIGHT,
+            |ui, row| {
+                let index = self.scene.signals[row];
+                let node = &self.circuit.nodes[index];
+                let signal = self.signal(index);
+                let toggling = fast_clock(node, self.running);
+                let tint = if toggling { MINT } else { signal_color(signal) };
+                let clickable = matches!(node.kind, Kind::Input | Kind::DipSwitch)
+                    || node.kind == Kind::Clock && !node.realtime;
+                let name = node.display_label();
+                let signal_text = if toggling {
+                    "Toggling".to_owned()
+                } else {
+                    node.format_signal(signal)
+                };
+                let response = SignalRow {
+                    name,
+                    marker: SignalMarker::Level(tint),
+                    value: SignalValue::Level(&signal_text, tint),
+                    sense: Sense::click(),
+                }
+                .show(ui)
+                .response;
+                let tip = if clickable {
+                    "Change signal value"
+                } else {
+                    "Select this component"
+                };
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        true,
+                        format!("{name}: {tip}"),
+                    )
+                });
+                let response = if toggling {
+                    response.on_hover_text(toggling_label(node))
+                } else {
+                    response.on_hover_text(format!("{tip} · {signal_text}"))
+                };
+                if response.clicked() {
+                    self.select(Some(Selected::Node(index)));
+                    if clickable {
+                        self.activate_source(index);
+                    }
+                }
+                response.context_menu(|ui| {
+                    if self.circuit.nodes[index].can_float()
+                        && ui.button("Disconnect signal (Z)").clicked()
+                    {
+                        self.command(Command::SetInput(index, Signal::Z));
+                        ui.close();
+                    }
+                });
+            },
+        );
     }
 }
 
