@@ -38,8 +38,6 @@ internal! {
     digital_examples;
     examples;
     format;
-    #[allow(dead_code)] // Reusable transport for future I²C components.
-    i2c;
     import;
     keycapture;
     keypad;
@@ -51,7 +49,6 @@ internal! {
     scene;
     sdcard;
     sim;
-    spi;
     subcircuit;
     terminal;
     timing;

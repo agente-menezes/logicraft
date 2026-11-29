@@ -1,0 +1,11 @@
+[package]
+name = "logicraft-digital"
+version = "0.1.0"
+edition = "2024"
+license = "MIT AND GPL-2.0-or-later"
+publish = false
+description = "Headless digital circuit simulation for Logicraft"
+
+[dependencies]
+logicraft-circuit = { path = "../logicraft-circuit" }
+emu198x-mos-6502 = "0.6.0"

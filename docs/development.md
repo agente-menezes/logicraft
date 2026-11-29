@@ -79,11 +79,11 @@ The [workspace architecture spec](workspace-architecture.md) describes the crate
 | `src/workbench.rs`, `src/workbench/` | Editor application: menus, canvas interaction, example browser, memory editor. |
 | `crates/logicraft-circuit/` | Schematic model, component settings and presets, hierarchy expansion, and pin and net connectivity. |
 | `crates/logicraft-formats/` | Native documents, file references, format detection, and Digital, Logisim-evolution and CircuitJS1 importers. |
-| `src/sim.rs`, `src/sim/` | Digital simulator and its three kernels, 6502 integration. |
+| `crates/logicraft-digital/` | Digital simulator, three execution kernels, 6502 integration, and digital devices. |
 | `src/runtime.rs` | Clock worker and real-time pacing. |
 | `src/analog*.rs` | Analog solver, device models, parts and examples. |
 | `src/timing.rs`, `src/timing/` | Scope acquisition, triggers, measurements and protocol decoding. |
-| `src/terminal.rs`, `src/uart.rs`, `src/spi.rs`, `src/sdcard.rs`, `src/audio.rs`, `src/displays.rs` | Peripherals. |
+| `src/terminal.rs`, `src/sdcard.rs`, `src/audio.rs` | Host Telnet, file-backed SD storage, and audio. |
 | `src/paint.rs`, `src/scene.rs`, `src/ui.rs` | Rendering and shared widgets. |
 | `tests/core.rs` | Integration tests. |
 | `benches/execution.rs` | Benchmark harness. |

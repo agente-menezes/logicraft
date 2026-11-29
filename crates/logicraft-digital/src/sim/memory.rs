@@ -170,7 +170,9 @@ mod tests {
         let patch = RomImage::from_text("aa,bb,cc").unwrap();
         bank.patch(63, &patch);
         assert_eq!(
-            (62..=66).map(|address| bank.get(address)).collect::<Vec<_>>(),
+            (62..=66)
+                .map(|address| bank.get(address))
+                .collect::<Vec<_>>(),
             [0x22, 0xaa, 0xbb, 0xcc, 0x11].map(|word| bits(word, 8)),
         );
         assert_eq!(bank.last_write, Some(62));

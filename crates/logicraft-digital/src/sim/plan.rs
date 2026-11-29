@@ -320,8 +320,8 @@ fn direct_source(kind: Kind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::gate;
     use crate::circuit::{Circuit, Node, Point, Wire};
+    use crate::sim::gate;
 
     #[test]
     fn planned_gate_matches_the_reference_for_known_and_indeterminate_inputs() {

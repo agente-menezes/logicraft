@@ -503,7 +503,7 @@ impl Engine {
                 self.settle(now);
             }
             Command::MountSdImage(image) => {
-                self.sim.mount_sd_image(image);
+                crate::sdcard::mount(&mut self.sim, image);
                 self.settle(now);
             }
             Command::Run(running) => {

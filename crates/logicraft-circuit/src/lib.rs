@@ -6,6 +6,7 @@ pub mod chips;
 pub mod circuit;
 pub mod connections;
 pub mod displays;
+pub mod examples;
 mod geometry;
 pub mod keypad;
 pub mod matrix;

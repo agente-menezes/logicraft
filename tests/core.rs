@@ -2697,7 +2697,7 @@ fn spi_sd_card_persists_sectors_and_runs_under_every_kernel() {
         master.drive(3, false);
         assert_eq!(master.sim.at(miso), Signal::Z);
         assert!(!image.exists());
-        master.sim.mount_sd_image(card.sd_card.image.clone());
+        logic_workbench::sdcard::mount(&mut master.sim, card.sd_card.image.clone());
         master.sim.settle();
         assert_eq!(master.sim.at(miso), bit(1));
         assert_eq!(master.command(0, 0, 0x01), 0x09);

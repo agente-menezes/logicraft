@@ -1334,10 +1334,10 @@ name = "logic-workbench"
 version = "0.1.0"
 dependencies = [
  "eframe",
- "emu198x-mos-6502",
  "image",
  "logic-workbench",
  "logicraft-circuit",
+ "logicraft-digital",
  "logicraft-formats",
  "rfd",
  "serde_json",
@@ -1350,6 +1350,14 @@ name = "logicraft-circuit"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "logicraft-digital"
+version = "0.1.0"
+dependencies = [
+ "emu198x-mos-6502",
+ "logicraft-circuit",
 ]
 
 [[package]]
