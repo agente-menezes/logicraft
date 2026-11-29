@@ -131,7 +131,7 @@ pub(super) struct Device {
     /// A counter's output bits or a relay's poles.
     bits: usize,
     /// A counter raises the one output that matches its value, a D
-    /// flip-flop toggles and a register is transparent.
+    /// flip-flop toggles and a thyristor conducts both ways.
     variant: bool,
     /// A counter's optional direction and inhibit pins.
     direction_pin: Option<usize>,
@@ -200,7 +200,7 @@ impl Device {
         } else {
             0
         };
-        let thyristor = matches!(kind, Part::Scr | Part::Triac);
+        let thyristor = kind == Part::Scr;
         let (rising, falling) = if thyristor {
             (analog.value() * 1e-3, analog.extra(0) * 1e-3)
         } else {
@@ -214,7 +214,7 @@ impl Device {
             rising,
             falling,
             resistance: if thyristor { analog.extra(1) } else { 0.0 },
-            active_low: (kind.is_flip_flop() || matches!(kind, Part::Counter | Part::Register))
+            active_low: (kind.is_flip_flop() || kind == Part::Counter)
                 && analog.extra(3) != 0.0,
             falling_edge: matches!(kind, Part::JkFlipFlop | Part::Counter)
                 && analog.extra(4) != 0.0,
@@ -230,7 +230,7 @@ impl Device {
             variant: match kind {
                 Part::Counter => analog.counter_decoded(),
                 Part::DFlipFlop => analog.extra(4) != 0.0,
-                Part::Register => analog.extra(2) != 0.0,
+                Part::Scr => analog.structure(kind, 0) != 0,
                 _ => false,
             },
             direction_pin: (counter && analog.counter_direction()).then_some(optional),
@@ -259,15 +259,15 @@ impl Device {
             }
             return;
         }
-        if matches!(self.kind, Part::Scr | Part::Triac) {
-            // Pins: anode or MT2, cathode or MT1, gate.
+        if self.kind == Part::Scr {
+            // Pins: anode, cathode, gate.
             let Some(switch) = &mut branches[self.outputs[0]] else {
                 return;
             };
             let gate = (voltage(2) - voltage(1)) / self.resistance;
             let main = switch.last_current;
             let (trigger, holding) = (self.rising, self.falling);
-            let conducting = if self.kind == Part::Scr {
+            let conducting = if !self.variant {
                 // Gate current and forward current both keep the device on.
                 gate / trigger + main / holding > 1.0
             } else {
@@ -317,37 +317,6 @@ impl Device {
             }
         };
         match self.kind {
-            Part::Register => {
-                // Pins: inputs, outputs, the clock and the optional reset.
-                let clock = level(2 * bits);
-                if clock && (self.variant || self.state & CLOCK == 0) {
-                    self.count = levels & mask;
-                }
-                if asserted(2 * bits + 1) {
-                    self.count = 0;
-                }
-                self.state = if clock { CLOCK } else { 0 };
-                for bit in 0..bits {
-                    drive(branches, bit, self.count >> bit & 1 != 0);
-                }
-                return;
-            }
-            Part::Multiplexer => {
-                // Pins: inputs, select lines, the output.
-                let selected = usize::from(levels >> (1 << bits) & mask);
-                drive(branches, 0, level(selected));
-                return;
-            }
-            Part::Demultiplexer => {
-                // Pins: outputs, select lines, the input.
-                let outputs = 1 << bits;
-                let selected = usize::from(levels >> outputs & mask);
-                let input = level(outputs + bits);
-                for output in 0..outputs {
-                    drive(branches, output, input && output == selected);
-                }
-                return;
-            }
             Part::Adc => {
                 // Pins: data bits, the analog input, the reference. The
                 // code is the input as a fraction of the reference,

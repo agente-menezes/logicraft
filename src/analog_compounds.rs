@@ -34,10 +34,6 @@ fn current_pin(kind: Part, analog: Parameters) -> Option<usize> {
         Part::Relay => (analog.relay_poles() > 1).then_some(0),
         // A MOSFET with a body pin adds the two body junctions.
         Part::Nmos | Part::Pmos => (analog.structure(kind, 0) != 0).then_some(1),
-        // LED segments return through the common pin, which comes last.
-        Part::SevenSegment => {
-            (analog.structure(kind, 1) != 0).then(|| analog.pins(kind).len() - 1)
-        }
         _ => analog
             .logic_outputs(kind)
             .map(|outputs| outputs.start)
@@ -284,10 +280,10 @@ pub(super) fn expand(
                     }
                 }
             }
-            Part::Scr | Part::Triac => {
-                // Pins: 1 anode or MT2, 2 cathode or MT1, 3 gate. The main
-                // path is a switch in series with one diode, or two for a
-                // triac. The solver's logic device closes the switch, which
+            Part::Scr => {
+                // Pins: 1 anode, 2 cathode, 3 gate. The main path is a
+                // switch in series with one diode, or with two opposed
+                // diodes when bidirectional. The solver's logic device closes the switch, which
                 // never fires or releases by itself.
                 let source = node.analog;
                 let switch = |expansion: &mut Expansion<'_>, pins: [usize; 2], on: f64| {
@@ -298,7 +294,7 @@ pub(super) fn expand(
                         parameters.set_extra(Part::SparkGap, 2, 0.0);
                     });
                 };
-                if kind == Part::Scr {
+                if source.structure(kind, 0) == 0 {
                     switch(&mut expansion, [1, INTERNAL], 0.0105);
                     expansion.add(Part::Diode, &[INTERNAL, 2], |_| {});
                 } else {
@@ -307,23 +303,6 @@ pub(super) fn expand(
                     switch(&mut expansion, [INTERNAL, 2], 0.01);
                 }
                 expansion.value(Part::Resistor, &[3, 2], source.extra(1));
-            }
-            Part::SevenSegment => {
-                // One LED per segment between its pin and the common pin.
-                let source = node.analog;
-                let common = source.pins(kind).len();
-                let anode_common = source.structure(kind, 1) == 2;
-                for segment in 1..common {
-                    let pins = if anode_common {
-                        [common, segment]
-                    } else {
-                        [segment, common]
-                    };
-                    expansion.add(Part::Led, &pins, |parameters| {
-                        parameters.set_extra(Part::Led, 0, source.extra(1));
-                        parameters.set_extra(Part::Led, 1, source.extra(2));
-                    });
-                }
             }
             Part::Timer555 => {
                 // Pins: 1 discharge, 2 trigger, 3 threshold, 4 Vcc, 5 control,

@@ -1209,29 +1209,6 @@ impl NonlinearReduction {
     }
 }
 
-/// The pins a display shows as a bit pattern.
-struct Readout {
-    node: usize,
-    pins: [Option<usize>; PORTS],
-    count: usize,
-    /// Net the pin voltages are measured against. Ground when absent.
-    reference: Option<Option<usize>>,
-    threshold: f64,
-    /// A pin reads as lit when it is below the threshold.
-    inverted: bool,
-}
-
-impl Readout {
-    fn bits(&self, solution: &[f64]) -> u64 {
-        let voltage = |net: Option<usize>| net.map_or(0.0, |net| solution[net]);
-        let reference = self.reference.map_or(0.0, voltage);
-        (0..self.count).fold(0, |bits, pin| {
-            let lit = (voltage(self.pins[pin]) - reference > self.threshold) != self.inverted;
-            bits | u64::from(lit) << pin
-        })
-    }
-}
-
 pub struct Solver {
     flow_topology: wire_flow::Topology,
     flow_shunts: Vec<(usize, usize)>,
@@ -1240,7 +1217,6 @@ pub struct Solver {
     semiconductor_devices: Vec<semiconductor_solver::Device>,
     compounds: Vec<Option<compounds::Compound>>,
     logic: Vec<logic::Device>,
-    readouts: Vec<Readout>,
     lines: Vec<Option<models::Line>>,
     points: Arc<VoltageNodes>,
     base: Matrix,
@@ -1283,7 +1259,6 @@ impl Solver {
             semiconductor_devices: Vec::new(),
             compounds: Vec::new(),
             logic: Vec::new(),
-            readouts: Vec::new(),
             lines: Vec::new(),
             points: Arc::default(),
             base: Matrix::zero(0),
@@ -1366,8 +1341,10 @@ impl Solver {
                         }
                     }
                     // The switch in the main path.
-                    Some(compound) if kind == Part::Scr => outputs[0] = compound.child(0),
-                    Some(compound) if kind == Part::Triac => outputs[0] = compound.child(2),
+                    Some(compound) if kind == Part::Scr => {
+                        let bidirectional = node.analog.structure(kind, 0) != 0;
+                        outputs[0] = compound.child(if bidirectional { 2 } else { 0 });
+                    }
                     None if kind.is_gate() => {}
                     _ => return None,
                 }
@@ -1375,38 +1352,6 @@ impl Solver {
             })
             .collect();
         self.compounds = compounds;
-        self.readouts = circuit
-            .nodes
-            .iter()
-            .zip(&logic_pins)
-            .enumerate()
-            .filter_map(|(index, (node, pins))| {
-                let Kind::Analog(kind @ (Part::NumericDisplay | Part::SevenSegment)) = node.kind
-                else {
-                    return None;
-                };
-                let count = node.analog.pins(kind).len();
-                // LED segments light at about 1.5 V across them. A common
-                // anode display lights the segments it pulls low.
-                let common = if kind == Part::SevenSegment {
-                    node.analog.structure(kind, 1)
-                } else {
-                    0
-                };
-                Some(Readout {
-                    node: index,
-                    pins: *pins,
-                    count: count - usize::from(common != 0),
-                    reference: (common != 0).then(|| pins[count - 1]),
-                    threshold: match common {
-                        0 => node.analog.extra(0),
-                        1 => 1.5,
-                        _ => -1.5,
-                    },
-                    inverted: common == 2,
-                })
-            })
-            .collect();
         let physical_count = next_index;
         let mut branches = Vec::with_capacity(components.len());
         for (index, component) in components.into_iter().enumerate() {
@@ -2054,7 +1999,7 @@ impl Solver {
         } else {
             (Vec::new(), Vec::new())
         };
-        let mut switches: Vec<Option<u64>> = self
+        let switches: Vec<Option<u64>> = self
                 .branches
                 .iter()
                 .zip(&self.compounds)
@@ -2069,10 +2014,6 @@ impl Solver {
                         })
                 })
                 .collect();
-        // A display reports the pins it shows as lit.
-        for readout in &self.readouts {
-            switches[readout.node] = Some(readout.bits(&self.solution));
-        }
         Sample {
             wire_flow,
             pin_currents,

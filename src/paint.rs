@@ -591,18 +591,8 @@ fn analog_body_bounds(node: &Node, part: AnalogPart) -> (Point, Point) {
         let margin = vec2(4.0, 4.0);
         (min.to_vec2() - margin, max.to_vec2() + margin)
     } else if part.is_chip() {
-        let (min, mut max) = pins
-            .iter()
-            .fold((a, a), |(min, max), pin| (min.min(*pin), max.max(*pin)));
-        // A part with one row or column of pins has a body four grid
-        // intervals deep.
-        let depth = 4.0 * GRID as f32 + 20.0;
-        if max.x - min.x < 0.5 {
-            max.x += depth;
-        } else if max.y - min.y < 0.5 {
-            max.y += depth;
-        }
-        (min, max)
+        pins.iter()
+            .fold((a, a), |(min, max), pin| (min.min(*pin), max.max(*pin)))
     } else {
         let center = if part.has_transistor_layout() {
             a + ((b + pins[2]) * 0.5 - a) * 0.52
@@ -3762,9 +3752,10 @@ pub fn analog_node(
     } else {
         if symbol.is_chip() {
             let names: Vec<&str> = node.pins().iter().map(|pin| pin.name).collect();
-            let body =
-                analog_chip_symbol(painter, &pins, view.zoom, stroke, &leads, symbol, &names);
-            analog_display(painter, body, view.zoom, node, symbol, position);
+            analog_chip_symbol(painter, &pins, view.zoom, stroke, &leads, symbol, &names);
+        } else if symbol == AnalogPart::Scr {
+            let bidirectional = node.analog.structure(symbol, 0) != 0;
+            analog_thyristor_symbol(painter, &pins, view.zoom, stroke, &leads, bidirectional);
         } else {
             analog_multiport(painter, &pins, view.zoom, stroke, &leads, symbol, position);
         }
@@ -4007,10 +3998,6 @@ fn analog_multiport(
     }
     if part == AnalogPart::Relay {
         analog_relay_symbol(painter, pins, zoom, stroke, leads, position);
-        return;
-    }
-    if matches!(part, AnalogPart::Scr | AnalogPart::Triac) {
-        analog_thyristor_symbol(painter, pins, zoom, stroke, leads, part == AnalogPart::Triac);
         return;
     }
     if part.is_gate() {
@@ -4298,16 +4285,8 @@ fn analog_chip_symbol(
     leads: &[AnalogLead],
     part: AnalogPart,
     names: &[&str],
-) -> Rect {
-    let mut bounds = Rect::from_points(pins);
-    // A part with one row or column of pins has a body four grid
-    // intervals deep.
-    let depth = 4.0 * GRID as f32 * zoom + 20.0 * zoom;
-    if bounds.width() < 0.5 {
-        bounds.max.x += depth;
-    } else if bounds.height() < 0.5 {
-        bounds.max.y += depth;
-    }
+) {
+    let bounds = Rect::from_points(pins);
     let near = |a: f32, b: f32| (a - b).abs() < 0.5;
     let on_sides = pins
         .iter()
@@ -4392,7 +4371,6 @@ fn analog_chip_symbol(
         };
         label(painter, entry + offset, align, name, size, outline.color);
     }
-    body
 }
 
 /// Segment strips of a seven-segment digit in a unit square, from a to g.
@@ -4406,56 +4384,6 @@ const SEVEN_SEGMENTS: [((f32, f32), (f32, f32)); 7] = [
     ((0.23, 0.50), (0.73, 0.50)),
 ];
 
-/// The value or the lit segments that a display reads from its pins.
-fn analog_display(
-    painter: &Painter,
-    body: Rect,
-    zoom: f32,
-    node: &Node,
-    part: AnalogPart,
-    lit: u64,
-) {
-    const UNLIT: Color32 = Color32::from_rgb(29, 35, 49);
-    if part == AnalogPart::NumericDisplay {
-        let text = match node.analog.structure(part, 1) {
-            1 => format!("{lit:X}"),
-            2 => format!("{lit:o}"),
-            _ => lit.to_string(),
-        };
-        // The pin names take the left of the body.
-        let centre = body.center() + vec2(body.width() * 0.14, 0.0);
-        let size = (zoom * 17.0).clamp(7.0, 30.0);
-        label(painter, centre, Align2::CENTER_CENTER, &text, size, RED);
-    }
-    if part != AnalogPart::SevenSegment {
-        return;
-    }
-    let height = body.height() * 0.84;
-    let digit = Rect::from_center_size(body.center(), vec2(height * 0.6, height));
-    let project = |(x, y): (f32, f32)| digit.min + vec2(x * digit.width(), y * digit.height());
-    for (segment, &(start, end)) in SEVEN_SEGMENTS.iter().enumerate() {
-        let (a, b) = (project(start), project(end));
-        let along = (b - a).normalized() * (digit.width() * 0.07).max(1.0);
-        let across = along.rot90();
-        let fill = if lit >> segment & 1 != 0 { RED } else { UNLIT };
-        painter.add(Shape::convex_polygon(
-            vec![
-                a,
-                a + along + across,
-                b - along + across,
-                b,
-                b - along - across,
-                a + along - across,
-            ],
-            fill,
-            Stroke::NONE,
-        ));
-    }
-    if node.analog.structure(part, 0) != 0 {
-        let fill = if lit >> 7 & 1 != 0 { RED } else { UNLIT };
-        painter.circle_filled(project((0.95, 0.90)), (digit.width() * 0.07).max(1.0), fill);
-    }
-}
 
 fn analog_transistor_symbol(
     painter: &Painter,

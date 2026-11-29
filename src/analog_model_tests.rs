@@ -4085,61 +4085,6 @@ fn high(sample: &super::Sample, point: Point) -> bool {
 }
 
 #[test]
-fn multiplexer_and_demultiplexer_route_the_selected_line() {
-    let mux = chip(Part::Multiplexer, Point(200, 0), |_| {});
-    let out = pin(&mux, "Out");
-    let mut circuit = driven(mux, &["I0", "I1", "I2", "I3", "S0", "S1"]);
-    assert_eq!(Circuit::from_json(&circuit.to_json()).unwrap(), circuit);
-    let mut solver = solve(&circuit);
-    // Inputs 1 and 3 are high.
-    set_bits(&mut solver, &mut circuit, 0, 4, 0b1010);
-    for (select, expected) in [(0, false), (1, true), (2, false), (3, true)] {
-        let sample = set_bits(&mut solver, &mut circuit, 4, 2, select);
-        assert_eq!(high(&sample, out), expected, "select {select}");
-    }
-
-    let demux = chip(Part::Demultiplexer, Point(200, 0), |node| {
-        node.analog.set_structure(Part::Demultiplexer, 0, 3);
-    });
-    assert_eq!(demux.pins().len(), 12);
-    let outputs: Vec<Point> = (0..8).map(|line| pin(&demux, &format!("Q{line}"))).collect();
-    let mut circuit = driven(demux, &["S0", "S1", "S2", "In"]);
-    assert_eq!(Circuit::from_json(&circuit.to_json()).unwrap(), circuit);
-    let mut solver = solve(&circuit);
-    let lines = |sample: &super::Sample| -> Vec<usize> {
-        (0..8).filter(|&line| high(sample, outputs[line])).collect()
-    };
-    assert!(lines(&set_bits(&mut solver, &mut circuit, 0, 4, 5)).is_empty());
-    assert_eq!(lines(&set_bits(&mut solver, &mut circuit, 0, 4, 0b1101)), [5]);
-    assert_eq!(lines(&set_bits(&mut solver, &mut circuit, 0, 4, 0b1110)), [6]);
-}
-
-#[test]
-fn register_loads_on_the_clock_edge_or_while_transparent() {
-    for transparent in [false, true] {
-        let register = chip(Part::Register, Point(200, 0), |node| {
-            node.analog.set_structure(Part::Register, 1, 1);
-            node.analog.set_extra(Part::Register, 2, f64::from(transparent));
-        });
-        let outputs: Vec<Point> = (0..4).map(|bit| pin(&register, &format!("Q{bit}"))).collect();
-        let mut circuit = driven(register, &["D0", "D1", "D2", "D3", "Clock", "Reset"]);
-        assert_eq!(Circuit::from_json(&circuit.to_json()).unwrap(), circuit);
-        let mut solver = solve(&circuit);
-        let value = |sample: &super::Sample| {
-            (0..4).fold(0, |value, bit| value | u64::from(high(sample, outputs[bit])) << bit)
-        };
-        assert_eq!(value(&set_bits(&mut solver, &mut circuit, 0, 4, 0b1010)), 0);
-        assert_eq!(value(&set_bits(&mut solver, &mut circuit, 4, 1, 1)), 0b1010);
-        // New data passes only while a transparent register's clock is high.
-        let later = value(&set_bits(&mut solver, &mut circuit, 0, 4, 0b0110));
-        assert_eq!(later, if transparent { 0b0110 } else { 0b1010 });
-        set_bits(&mut solver, &mut circuit, 4, 1, 0);
-        assert_eq!(value(&set_bits(&mut solver, &mut circuit, 0, 4, 0b0001)), later);
-        assert_eq!(value(&set_bits(&mut solver, &mut circuit, 5, 1, 1)), 0);
-    }
-}
-
-#[test]
 fn converters_scale_between_a_code_and_the_reference_voltage() {
     let adc = chip(Part::Adc, Point(200, 0), |_| {});
     let outputs: Vec<Point> = (0..4).map(|bit| pin(&adc, &format!("D{bit}"))).collect();
@@ -4173,53 +4118,6 @@ fn converters_scale_between_a_code_and_the_reference_voltage() {
     for code in [0u64, 1, 128, 255] {
         let sample = set_bits(&mut solver, &mut circuit, 0, 8, code);
         near(sample.voltage(out).unwrap(), code as f64 * 0.02, 1e-9);
-    }
-}
-
-#[test]
-fn displays_report_their_inputs_and_led_segments_draw_current() {
-    let display = chip(Part::NumericDisplay, Point(200, 0), |node| {
-        node.analog.set_structure(Part::NumericDisplay, 0, 8);
-        node.analog.set_structure(Part::NumericDisplay, 1, 1);
-    });
-    let names: Vec<String> = (0..8).map(|bit| format!("D{bit}")).collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let mut circuit = driven(display, &names);
-    circuit.nodes.push(component(Part::Ground, &[Point(600, 600)]));
-    assert_eq!(Circuit::from_json(&circuit.to_json()).unwrap(), circuit);
-    let mut solver = solve(&circuit);
-    let sample = set_bits(&mut solver, &mut circuit, 0, 8, 0xA7);
-    assert_eq!(sample.switches[8], Some(0xA7));
-
-    // Logic inputs, then LED segments to a grounded cathode and from a
-    // common anode at 5 V.
-    for (common, lit) in [(0, 0b100_1001), (1, 0b100_1001), (2, 0b011_0110)] {
-        let part = Part::SevenSegment;
-        let segments = chip(part, Point(200, 0), |node| {
-            node.analog.set_structure(part, 1, common);
-        });
-        let shared = (common != 0).then(|| pin(&segments, "Common"));
-        let mut circuit = driven(segments, &["a", "b", "c", "d", "e", "f", "g"]);
-        circuit.nodes.push(component(Part::Ground, &[Point(600, 600)]));
-        // Each logic input drives its segment through 330 Ω.
-        if let Some(shared) = shared {
-            for index in 0..7 {
-                let segment = pin(&circuit.nodes[7], ["a", "b", "c", "d", "e", "f", "g"][index]);
-                let source = Point(-200, 40 * index as i32);
-                circuit.nodes[index] = logic_input(source, false);
-                circuit.nodes.push(valued(Part::Resistor, &[source, segment], 330.0));
-            }
-            circuit.nodes.push(rail(shared, if common == 2 { 5.0 } else { 0.0 }));
-        }
-        assert_eq!(Circuit::from_json(&circuit.to_json()).unwrap(), circuit);
-        let mut solver = solve(&circuit);
-        let sample = set_bits(&mut solver, &mut circuit, 0, 7, 0b100_1001);
-        assert_eq!(sample.switches[7], Some(lit), "common {common}");
-        if common == 1 {
-            // Three lit segments return through the common pin.
-            let current = step(&mut solver).pin_currents[7][7];
-            assert!((0.02..0.04).contains(&current.abs()), "{current} A");
-        }
     }
 }
 

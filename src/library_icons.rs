@@ -616,55 +616,17 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
                 g.text(1., -1., caption, 7.);
             }
         }
-        Register => {
-            g.path(&[(-7., -7.5), (7., -7.5), (7., 7.5), (-7., 7.5), (-7., -7.5)]);
-            for y in [-4.5, -1.5] {
-                g.line((-10., y), (-7., y));
-                g.line((7., y), (10., y));
-            }
-            g.path(&[(-7., 2.5), (-4.5, 4.5), (-7., 6.5)]);
-            g.line((-10., 4.5), (-7., 4.5));
-        }
-        Multiplexer | Demultiplexer => {
-            // The wide side faces the many data lines.
-            let side = if part == Multiplexer { 1. } else { -1. };
-            g.path(&[
-                (-5. * side, -8.),
-                (5. * side, -4.5),
-                (5. * side, 4.5),
-                (-5. * side, 8.),
-                (-5. * side, -8.),
-            ]);
-            for y in [-5., 0., 5.] {
-                g.line((-10. * side, y), (-5. * side, y));
-            }
-            g.line((5. * side, 0.), (10. * side, 0.));
-        }
         Adc | Dac => {
             g.path(&[(-7., -6.5), (7., -6.5), (7., 6.5), (-7., 6.5), (-7., -6.5)]);
             g.line((-10., 0.), (-7., 0.));
             g.line((7., 0.), (10., 0.));
             g.text(0., 0., if part == Adc { "A/D" } else { "D/A" }, 5.5);
         }
-        NumericDisplay => {
-            g.path(&[(-8., -6.), (8., -6.), (8., 6.), (-8., 6.), (-8., -6.)]);
-            g.text(0., 0., "42", 8.);
-        }
-        SevenSegment => {
-            g.path(&[(-6., -8.), (6., -8.), (6., 8.), (-6., 8.), (-6., -8.)]);
-            g.path(&[(-2.5, 0.), (-2.5, -5.), (2.5, -5.), (2.5, 5.), (-2.5, 5.), (-2.5, 0.), (2.5, 0.)]);
-        }
-        Scr | Triac => {
+        Scr => {
             g.line((-10., 0.), (-4., 0.));
             g.line((4., 0.), (10., 0.));
             g.line((4., -6.), (4., 6.));
-            if part == Scr {
-                g.path(&[(-4., -6.), (-4., 6.), (4., 0.), (-4., -6.)]);
-            } else {
-                g.line((-4., -6.), (-4., 6.));
-                g.path(&[(-4., -6.), (-4., 0.), (4., -3.), (-4., -6.)]);
-                g.path(&[(4., 0.), (4., 6.), (-4., 3.), (4., 0.)]);
-            }
+            g.path(&[(-4., -6.), (-4., 6.), (4., 0.), (-4., -6.)]);
             g.line((4., 6.), (8., 9.));
         }
         DifferentialProbe => g.meter("V"),
