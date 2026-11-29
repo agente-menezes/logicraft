@@ -1,33 +1,6 @@
 //! Shared layout and controls for configurable component models.
 use super::*;
-use crate::ui::{inspector_card, inspector_row, quantity_drag};
-
-pub(super) fn selector(
-    ui: &mut Ui,
-    id: impl egui::AsIdSalt,
-    selected: &str,
-    options: impl FnOnce(&mut Ui),
-) {
-    egui::ComboBox::from_id_salt(id)
-        .width(ui.available_width().max(1.0))
-        .wrap_mode(egui::TextWrapMode::Truncate)
-        .selected_text(selected)
-        .show_ui(ui, options);
-}
-
-pub(super) fn selector_row(
-    ui: &mut Ui,
-    caption: &str,
-    selected: &str,
-    options: impl FnOnce(&mut Ui),
-) {
-    inspector_row(ui, caption, |ui| {
-        // Anchor the menu to the left side of the aligned value column.
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            selector(ui, caption, selected, options);
-        });
-    });
-}
+use crate::ui::{Property, inspector_card};
 
 pub(super) fn effects(ui: &mut Ui, any_enabled: bool, contents: impl FnOnce(&mut Ui, bool)) {
     ui.add_space(6.0);
@@ -122,13 +95,9 @@ pub(super) fn field(
     } else {
         value.abs() * 0.01
     };
-    inspector_row(ui, caption, |ui| {
-        ui.spacing_mut().button_padding.x = 4.0;
-        ui.style_mut()
-            .text_styles
-            .insert(egui::TextStyle::Monospace, FontId::monospace(11.0));
-        quantity_drag(ui, caption, value, unit, range, speed).changed()
-    })
+    Property::inspector(caption)
+        .quantity(ui, value, unit, range, speed)
+        .changed()
 }
 
 pub(super) fn curves(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {

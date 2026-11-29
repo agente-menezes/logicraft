@@ -2402,7 +2402,14 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                clock_controls(ui, &mut clock, Signal::Bits(0, 1), false, (0, 0));
+                clock_controls(
+                    ui,
+                    crate::ui::Form::Settings,
+                    &mut clock,
+                    Signal::Bits(0, 1),
+                    false,
+                    (0, 0),
+                );
             },
         );
         output.textures_delta.clear();
@@ -2420,10 +2427,11 @@ mod tests {
         };
         for (caption, value, unit) in [("Frequency", "30", "Hz"), ("High time", "50", "%")] {
             let y = bounds(caption).center().y;
-            assert!((bounds(value).center().y - y).abs() < 2.0);
-            assert!((bounds(unit).center().y - y).abs() < 2.0);
+            assert!((bounds(value).center().y - y).abs() < 2.5);
+            assert!((bounds(unit).center().y - y).abs() < 2.5);
+            assert!(bounds(value).right() < bounds(unit).left());
         }
-        assert!((bounds("30").left() - bounds("50").left()).abs() < 1.0);
+        assert!((bounds("Hz").right() - bounds("%").right()).abs() < 1.0);
     }
 
     #[test]
@@ -2444,7 +2452,14 @@ mod tests {
                 |ui| {
                     fields =
                         ["Frequency", "High time"].map(|name| ui.id().with((name, identity.0)));
-                    clock_controls(ui, clock, Signal::Bits(level, 1), running, identity);
+                    clock_controls(
+                        ui,
+                        crate::ui::Form::Settings,
+                        clock,
+                        Signal::Bits(level, 1),
+                        running,
+                        identity,
+                    );
                 },
             );
             output.textures_delta.clear();

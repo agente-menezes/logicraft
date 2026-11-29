@@ -8,8 +8,8 @@ use crate::package::{MAX_PACKAGE_PINS, MAX_PIN_SPACING};
 use crate::rom::MAX_ADDRESS_BITS;
 use crate::terminal::TelnetStatus;
 use crate::ui::{
-    SIGNAL_ROW_HEIGHT, SignalMarker, SignalRow, SignalValue, property_row, settings_row,
-    signal_list,
+    CONTROL_NUMBER, CONTROL_PADDING, Form, Property, SIGNAL_ROW_HEIGHT, SignalMarker, SignalRow,
+    SignalValue, control_frame_shape, inspector_card, signal_list,
 };
 
 impl Workbench {
@@ -300,791 +300,713 @@ impl Workbench {
                 && crate::sim::bidirectional_ports(&self.circuit).contains(&index),
         });
         let tunnel = draft.kind == Kind::Tunnel;
-        text(ui, if tunnel { "Net name" } else { "Label" }, 12.0, MUTED);
-        let name = ui.add(
-            egui::TextEdit::singleline(&mut fields.label)
-                .hint_text(if tunnel {
-                    "Same name on both tunnels"
-                } else {
-                    "Optional label"
-                })
-                .desired_width(f32::INFINITY),
-        );
-        let mut apply = name.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let mut apply = false;
         let mut save_speaker_audio = false;
         let mut mount_sd_image = false;
-        if let Some(splitter) = &mut fields.splitter
-            && splitter_editor(ui, splitter)
-        {
-            draft.splitter = Some(Box::new(splitter.clone()));
-        }
-        if draft.kind.display() {
-            property_row(ui, "Display size", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.display.size).range(0..=5));
-            });
-            if draft.kind == Kind::SevenSegment {
-                use crate::displays::BusSide;
-                let mut packed = draft.display.bus_side.is_some();
-                if ui.checkbox(&mut packed, "Use a segment bus").changed() {
-                    draft.display.bus_side = packed.then_some(BusSide::Left);
-                }
-                if let Some(side) = &mut draft.display.bus_side {
-                    property_row(ui, "Bus side", |ui| {
-                        egui::ComboBox::from_id_salt("segment bus side")
-                            .selected_text(side.label())
-                            .show_ui(ui, |ui| {
-                                for choice in BusSide::ALL {
-                                    ui.selectable_value(side, choice, choice.label());
-                                }
-                            });
-                    });
-                }
-                ui.checkbox(&mut draft.display.decimal_point, "Decimal point");
-                ui.checkbox(&mut draft.display.common, "Use a common pin");
-                if draft.display.common {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut draft.display.anode, false, "Cathode");
-                        ui.selectable_value(&mut draft.display.anode, true, "Anode");
-                    });
-                } else {
-                    ui.checkbox(&mut draft.display.active_low, "Active low");
-                }
-            }
-        }
-        if draft.kind == Kind::Speaker {
-            property_row(ui, "Audio buffer", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.speaker_buffer_ms)
-                    .range(crate::circuit::SPEAKER_BUFFER_MS).suffix(" ms"))
-                    .on_hover_text("A larger buffer absorbs longer scheduling gaps and adds audio delay. Speakers share the largest active buffer.");
-            });
-            property_row(ui, "Volume", |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut draft.volume)
-                        .range(0..=100)
-                        .suffix("%"),
-                );
-            });
-            let status = if draft.volume == 0 {
-                "Muted"
-            } else if self.sample.audio_status == AudioStatus::Unavailable {
-                "Host audio unavailable"
-            } else if self.sample.audio_status == AudioStatus::Playing {
-                "Default audio output"
+        let mut inspect_module = false;
+        let mut open_module = false;
+        let mut pulse_clock = false;
+        inspector_card(ui, |ui| {
+            let name = if tunnel {
+                Property::inspector("Net name")
+                    .hover("Same name on both tunnels")
+                    .text(ui, &mut fields.label, "Shared name")
             } else {
-                "Audio idle"
+                Property::inspector("Label").text(ui, &mut fields.label, "Optional")
             };
-            text(ui, status, 11.5, MUTED);
-            save_speaker_audio = ui
-                .add_enabled(
-                    self.runtime.audio_monitor().has_audio(),
-                    egui::Button::new("Save recent audio…"),
-                )
-                .on_hover_text("Save up to the last 30 seconds of the speaker mix as a WAV file.")
-                .clicked();
-        }
-        if draft.kind.button() {
-            property_row(ui, "Behavior", |ui| {
-                if ui
-                    .selectable_label(draft.button.mode != ButtonMode::Toggle, "Push")
-                    .clicked()
-                    && draft.button.mode == ButtonMode::Toggle
-                {
-                    draft.button.mode = ButtonMode::Hold;
-                }
-                ui.selectable_value(&mut draft.button.mode, ButtonMode::Toggle, "Toggle");
-            });
-            property_row(ui, "Active level", |ui| {
-                ui.selectable_value(&mut draft.button.active_low, false, "High (1)");
-                ui.selectable_value(&mut draft.button.active_low, true, "Low (0)");
-            });
-            if draft.button.mode != ButtonMode::Toggle {
-                property_row(ui, "Duration", |ui| {
-                    egui::ComboBox::from_id_salt("button duration")
-                        .selected_text(if draft.button.mode == ButtonMode::Clocked {
-                            "Clock cycles"
-                        } else {
-                            "While held"
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut draft.button.mode,
-                                ButtonMode::Hold,
-                                "While held",
-                            );
-                            ui.selectable_value(
-                                &mut draft.button.mode,
-                                ButtonMode::Clocked,
-                                "Clock cycles",
-                            );
-                        });
-                });
+            apply = name.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if let Some(splitter) = &mut fields.splitter
+                && splitter_editor(ui, splitter)
+            {
+                draft.splitter = Some(Box::new(splitter.clone()));
             }
-            if draft.button.mode == ButtonMode::Clocked {
-                property_row(ui, "Cycles", |ui| {
-                    ui.add(egui::DragValue::new(&mut draft.button.cycles).range(BUTTON_CYCLES));
-                });
-                text(
-                    ui,
-                    "Connect CLK. The pulse ends after the chosen number of rising edges.",
-                    11.5,
-                    MUTED,
-                );
-            }
-        }
-        if draft.kind == Kind::MatrixDisplay {
-            property_row(ui, "Width", |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut draft.matrix.width)
-                        .range(1..=MAX_MATRIX_SIZE)
-                        .suffix(" px"),
-                );
-            });
-            property_row(ui, "Height", |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut draft.matrix.height)
-                        .range(1..=MAX_MATRIX_SIZE)
-                        .suffix(" px"),
-                );
-            });
-            property_row(ui, "Color depth", |ui| {
-                let label = MatrixSettings::DEPTHS
-                    .iter()
-                    .find(|&&(depth, _)| depth == draft.matrix.depth)
-                    .map_or("Choose depth", |&(_, name)| name);
-                egui::ComboBox::from_id_salt("matrix depth")
-                    .selected_text(label)
-                    .show_ui(ui, |ui| {
-                        for (depth, name) in MatrixSettings::DEPTHS {
-                            ui.selectable_value(&mut draft.matrix.depth, depth, name);
-                        }
-                    });
-            });
-            property_row(ui, "Protocol", |ui| {
-                egui::ComboBox::from_id_salt("matrix protocol")
-                    .selected_text(draft.matrix.protocol.name())
-                    .show_ui(ui, |ui| {
-                        for protocol in MatrixProtocol::ALL {
-                            ui.selectable_value(
-                                &mut draft.matrix.protocol,
-                                protocol,
-                                protocol.name(),
-                            );
-                        }
-                    });
-            });
-            text(ui, draft.matrix.protocol.instructions(), 11.5, MUTED);
-        }
-        if draft.kind == Kind::ParallelTerminal {
-            property_row(ui, "Columns", |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut draft.terminal.columns)
-                        .range(crate::terminal::COLUMNS),
-                );
-            });
-            property_row(ui, "Rows", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.terminal.rows).range(crate::terminal::ROWS));
-            });
-        }
-        if draft.kind == Kind::BusTransceiver {
-            property_row(ui, "Pin spacing", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.bus_spacing).range(1..=16));
-            });
-        }
-        if draft.kind == Kind::Terminal {
-            property_row(ui, "Columns", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.terminal.columns).range(terminal::COLUMNS));
-            });
-            property_row(ui, "Rows", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.terminal.rows).range(terminal::ROWS));
-            });
-            property_row(ui, "Color depth", |ui| {
-                egui::ComboBox::from_id_salt("terminal depth")
-                    .selected_text(format!("{}-bit", draft.terminal.depth))
-                    .show_ui(ui, |ui| {
-                        for (depth, name) in
-                            [(1, "Monochrome"), (4, "16 colors"), (8, "256 colors")]
-                        {
-                            ui.selectable_value(&mut draft.terminal.depth, depth, name);
-                        }
-                    });
-            });
-            ui.checkbox(&mut draft.terminal.rx, "Receive text (RX)");
-            ui.checkbox(&mut draft.terminal.tx, "Send keys and replies (TX)")
-                .on_hover_text(
-                    "Add a TX pin for typed characters, Telnet input, and terminal replies.",
-                );
-            if draft.terminal.tx {
-                ui.checkbox(&mut draft.terminal.local_echo, "Local echo");
-            }
-            ui.checkbox(&mut draft.terminal.telnet, "Enable local Telnet");
-            if draft.terminal.telnet {
-                property_row(ui, "Telnet port", |ui| {
-                    ui.add(egui::DragValue::new(&mut draft.terminal.port).range(1..=u16::MAX));
-                });
-                let status = self
-                    .sample
-                    .signals
-                    .terminal(0, index)
-                    .map_or(TelnetStatus::Off, |terminal| terminal.telnet);
-                let caption = match status {
-                    TelnetStatus::Off => "Starting listener…",
-                    TelnetStatus::Listening => "Listening",
-                    TelnetStatus::Connected => "Client connected",
-                    TelnetStatus::Unavailable => "Port unavailable",
-                };
-                text(
-                    ui,
-                    caption,
-                    11.5,
-                    if status == TelnetStatus::Unavailable {
-                        ORANGE
+            if draft.kind.display() {
+                Property::inspector("Display size").count(ui, &mut draft.display.size, 0..=5, "");
+                if draft.kind == Kind::SevenSegment {
+                    use crate::displays::BusSide;
+                    let mut packed = draft.display.bus_side.is_some();
+                    if Property::inspector("Use a segment bus").toggle(ui, &mut packed) {
+                        draft.display.bus_side = packed.then_some(BusSide::Left);
+                    }
+                    if let Some(side) = &mut draft.display.bus_side {
+                        Property::inspector("Bus side").choice(
+                            ui,
+                            side,
+                            BusSide::ALL.map(|choice| (choice, choice.label())),
+                        );
+                    }
+                    Property::inspector("Decimal point")
+                        .toggle(ui, &mut draft.display.decimal_point);
+                    Property::inspector("Use a common pin").toggle(ui, &mut draft.display.common);
+                    if draft.display.common {
+                        Property::inspector("Common pin").segments(
+                            ui,
+                            &mut draft.display.anode,
+                            &[(false, "Cathode", ""), (true, "Anode", "")],
+                        );
                     } else {
-                        MUTED
-                    },
+                        Property::inspector("Active low").toggle(ui, &mut draft.display.active_low);
+                    }
+                }
+            }
+            if draft.kind == Kind::Speaker {
+                Property::inspector("Audio buffer")
+                .hover("A larger buffer absorbs longer scheduling gaps and adds audio delay. Speakers share the largest active buffer.")
+                .count(
+                    ui,
+                    &mut draft.speaker_buffer_ms,
+                    crate::circuit::SPEAKER_BUFFER_MS,
+                    " ms",
                 );
-                ui.monospace(format!("telnet 127.0.0.1 {}", draft.terminal.port));
-                if !draft.terminal.tx {
+                Property::inspector("Volume").count(ui, &mut draft.volume, 0..=100, "%");
+                let status = if draft.volume == 0 {
+                    "Muted"
+                } else if self.sample.audio_status == AudioStatus::Unavailable {
+                    "Host audio unavailable"
+                } else if self.sample.audio_status == AudioStatus::Playing {
+                    "Default audio output"
+                } else {
+                    "Audio idle"
+                };
+                text(ui, status, 11.5, MUTED);
+                save_speaker_audio = ui
+                    .add_enabled(
+                        self.runtime.audio_monitor().has_audio(),
+                        egui::Button::new("Save recent audio…"),
+                    )
+                    .on_hover_text(
+                        "Save up to the last 30 seconds of the speaker mix as a WAV file.",
+                    )
+                    .clicked();
+            }
+            if draft.kind.button() {
+                let mut toggles = draft.button.mode == ButtonMode::Toggle;
+                if Property::inspector("Behavior").segments(
+                    ui,
+                    &mut toggles,
+                    &[(false, "Push", ""), (true, "Toggle", "")],
+                ) {
+                    draft.button.mode = if toggles {
+                        ButtonMode::Toggle
+                    } else {
+                        ButtonMode::Hold
+                    };
+                }
+                Property::inspector("Active level").segments(
+                    ui,
+                    &mut draft.button.active_low,
+                    &[(false, "High", "High (1)"), (true, "Low", "Low (0)")],
+                );
+                if draft.button.mode != ButtonMode::Toggle {
+                    Property::inspector("Duration").choice(
+                        ui,
+                        &mut draft.button.mode,
+                        [
+                            (ButtonMode::Hold, "While held"),
+                            (ButtonMode::Clocked, "Clock cycles"),
+                        ],
+                    );
+                }
+                if draft.button.mode == ButtonMode::Clocked {
+                    Property::inspector("Cycles").count(
+                        ui,
+                        &mut draft.button.cycles,
+                        BUTTON_CYCLES,
+                        "",
+                    );
                     text(
                         ui,
-                        "Enable TX to forward what the Telnet client types.",
+                        "Connect CLK. The pulse ends after the chosen number of rising edges.",
                         11.5,
                         MUTED,
                     );
                 }
             }
-        }
-        if draft.kind == Kind::Keyboard {
-            property_row(ui, "Output mode", |ui| {
-                egui::ComboBox::from_id_salt("keyboard output")
-                    .selected_text(draft.terminal.keyboard_mode.name())
-                    .show_ui(ui, |ui| {
-                        for mode in KeyboardMode::ALL {
-                            ui.selectable_value(
-                                &mut draft.terminal.keyboard_mode,
-                                mode,
-                                mode.name(),
-                            );
-                        }
-                    });
-            });
-            match draft.terminal.keyboard_mode {
-                KeyboardMode::Ps2 => text(
+            if draft.kind == Kind::MatrixDisplay {
+                let size = 1..=MAX_MATRIX_SIZE;
+                Property::inspector("Width").count(
                     ui,
-                    "Sends PS/2 Set 2 make and break codes on Data and Clock.",
-                    11.5,
-                    MUTED,
-                ),
-                KeyboardMode::Matrix => {
+                    &mut draft.matrix.width,
+                    size.clone(),
+                    " px",
+                );
+                Property::inspector("Height").count(ui, &mut draft.matrix.height, size, " px");
+                Property::inspector("Color depth")
+                    .placeholder("Choose depth")
+                    .choice(ui, &mut draft.matrix.depth, MatrixSettings::DEPTHS);
+                Property::inspector("Protocol").choice(
+                    ui,
+                    &mut draft.matrix.protocol,
+                    MatrixProtocol::ALL.map(|protocol| (protocol, protocol.name())),
+                );
+                text(ui, draft.matrix.protocol.instructions(), 11.5, MUTED);
+            }
+            if draft.kind == Kind::ParallelTerminal {
+                Property::inspector("Columns").count(
+                    ui,
+                    &mut draft.terminal.columns,
+                    crate::terminal::COLUMNS,
+                    "",
+                );
+                Property::inspector("Rows").count(
+                    ui,
+                    &mut draft.terminal.rows,
+                    crate::terminal::ROWS,
+                    "",
+                );
+            }
+            if draft.kind == Kind::BusTransceiver {
+                Property::inspector("Pin spacing").count(ui, &mut draft.bus_spacing, 1..=16, "");
+            }
+            if draft.kind == Kind::Terminal {
+                Property::inspector("Columns").count(
+                    ui,
+                    &mut draft.terminal.columns,
+                    terminal::COLUMNS,
+                    "",
+                );
+                Property::inspector("Rows").count(ui, &mut draft.terminal.rows, terminal::ROWS, "");
+                let placeholder = format!("{}-bit", draft.terminal.depth);
+                Property::inspector("Color depth")
+                    .placeholder(&placeholder)
+                    .choice(
+                        ui,
+                        &mut draft.terminal.depth,
+                        [(1, "Monochrome"), (4, "16 colors"), (8, "256 colors")],
+                    );
+                Property::inspector("Receive text (RX)").toggle(ui, &mut draft.terminal.rx);
+                Property::inspector("Send keys and replies (TX)")
+                    .hover("Add a TX pin for typed characters, Telnet input, and terminal replies.")
+                    .toggle(ui, &mut draft.terminal.tx);
+                if draft.terminal.tx {
+                    Property::inspector("Local echo").toggle(ui, &mut draft.terminal.local_echo);
+                }
+                Property::inspector("Enable local Telnet").toggle(ui, &mut draft.terminal.telnet);
+                if draft.terminal.telnet {
+                    Property::inspector("Telnet port").count(
+                        ui,
+                        &mut draft.terminal.port,
+                        1..=u16::MAX,
+                        "",
+                    );
+                    let status = self
+                        .sample
+                        .signals
+                        .terminal(0, index)
+                        .map_or(TelnetStatus::Off, |terminal| terminal.telnet);
+                    let caption = match status {
+                        TelnetStatus::Off => "Starting listener…",
+                        TelnetStatus::Listening => "Listening",
+                        TelnetStatus::Connected => "Client connected",
+                        TelnetStatus::Unavailable => "Port unavailable",
+                    };
                     text(
                         ui,
-                        "Rows and Columns are 8-bit outputs. Each held key pulls its row and column bits low.",
+                        caption,
+                        11.5,
+                        if status == TelnetStatus::Unavailable {
+                            ORANGE
+                        } else {
+                            MUTED
+                        },
+                    );
+                    ui.monospace(format!("telnet 127.0.0.1 {}", draft.terminal.port));
+                    if !draft.terminal.tx {
+                        text(
+                            ui,
+                            "Enable TX to forward what the Telnet client types.",
+                            11.5,
+                            MUTED,
+                        );
+                    }
+                }
+            }
+            if draft.kind == Kind::Keyboard {
+                Property::inspector("Output mode").choice(
+                    ui,
+                    &mut draft.terminal.keyboard_mode,
+                    KeyboardMode::ALL.map(|mode| (mode, mode.name())),
+                );
+                match draft.terminal.keyboard_mode {
+                    KeyboardMode::Ps2 => text(
+                        ui,
+                        "Sends PS/2 Set 2 make and break codes on Data and Clock.",
                         11.5,
                         MUTED,
-                    );
-                    ui.collapsing("Key matrix", |ui| {
-                        egui::ScrollArea::horizontal().show(ui, |ui| {
-                            egui::Grid::new("keyboard matrix").show(ui, |ui| {
-                                ui.label("Row");
-                                for column in 0..8 {
-                                    ui.monospace(column.to_string());
-                                }
-                                ui.end_row();
-                                for (index, row) in keycapture::matrix_labels().enumerate() {
-                                    ui.monospace(index.to_string());
-                                    for key in row {
-                                        ui.label(key);
+                    ),
+                    KeyboardMode::Matrix => {
+                        text(
+                            ui,
+                            "Rows and Columns are 8-bit outputs. Each held key pulls its row and column bits low.",
+                            11.5,
+                            MUTED,
+                        );
+                        ui.collapsing("Key matrix", |ui| {
+                            egui::ScrollArea::horizontal().show(ui, |ui| {
+                                egui::Grid::new("keyboard matrix").show(ui, |ui| {
+                                    ui.label("Row");
+                                    for column in 0..8 {
+                                        ui.monospace(column.to_string());
                                     }
                                     ui.end_row();
-                                }
+                                    for (index, row) in keycapture::matrix_labels().enumerate() {
+                                        ui.monospace(index.to_string());
+                                        for key in row {
+                                            ui.label(key);
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
                             });
                         });
-                    });
+                    }
+                    KeyboardMode::Uart => {}
                 }
-                KeyboardMode::Uart => {}
             }
-        }
-        if draft.kind == Kind::DigitKeypad {
-            property_row(ui, "Output", |ui| {
-                egui::ComboBox::from_id_salt("keypad output")
-                    .selected_text(draft.keypad_mode.name())
-                    .show_ui(ui, |ui| {
-                        for mode in KeypadMode::ALL {
-                            ui.selectable_value(&mut draft.keypad_mode, mode, mode.name());
-                        }
-                    });
-            });
-            let hint = match draft.keypad_mode {
-                KeypadMode::Bus => {
-                    "Click to toggle each key. Bits 0–9 are digits, bit 10 is *, and bit 11 is #."
-                }
-                KeypadMode::Tone => {
-                    "Hold a key to dial. Connect PWM to a Speaker to hear the tone."
-                }
-            };
-            text(ui, hint, 11.5, MUTED);
-        }
-        if draft.kind == Kind::Terminal
-            || draft.kind == Kind::Keyboard && draft.terminal.keyboard_mode == KeyboardMode::Uart
-        {
-            property_row(ui, "Baud rate", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.terminal.baud).range(terminal::BAUD_RANGE));
-            });
-            text(
-                ui,
-                "UART uses 8 data bits, no parity, and 1 stop bit.",
-                11.5,
-                MUTED,
-            );
-        }
-        if draft.kind.light_color() {
-            property_row(
-                ui,
-                if matches!(draft.kind, Kind::Led | Kind::LedArray) {
+            if draft.kind == Kind::DigitKeypad {
+                Property::inspector("Output").choice(
+                    ui,
+                    &mut draft.keypad_mode,
+                    KeypadMode::ALL.map(|mode| (mode, mode.name())),
+                );
+                let hint = match draft.keypad_mode {
+                    KeypadMode::Bus => {
+                        "Click to toggle each key. Bits 0–9 are digits, bit 10 is *, and bit 11 is #."
+                    }
+                    KeypadMode::Tone => {
+                        "Hold a key to dial. Connect PWM to a Speaker to hear the tone."
+                    }
+                };
+                text(ui, hint, 11.5, MUTED);
+            }
+            if draft.kind == Kind::Terminal
+                || draft.kind == Kind::Keyboard
+                    && draft.terminal.keyboard_mode == KeyboardMode::Uart
+            {
+                Property::inspector("Baud rate").count(
+                    ui,
+                    &mut draft.terminal.baud,
+                    terminal::BAUD_RANGE,
+                    "",
+                );
+                text(
+                    ui,
+                    "UART uses 8 data bits, no parity, and 1 stop bit.",
+                    11.5,
+                    MUTED,
+                );
+            }
+            if draft.kind.light_color() {
+                Property::inspector(if matches!(draft.kind, Kind::Led | Kind::LedArray) {
                     "Light color"
                 } else {
                     "Segment color"
-                },
-                |ui| {
+                })
+                .show(ui, |ui| {
                     let color = paint::component_color(&draft).to_array();
                     let mut rgb = [color[0], color[1], color[2]];
                     if ui.color_edit_button_srgb(&mut rgb).changed() {
                         draft.display.color = Some(rgb);
                     }
-                },
-            );
-        }
-        if draft.supports_chip_view() {
-            ui.checkbox(&mut draft.chip_view, "Display as chip");
-        }
-        if let Some(error) = &draft.module_error {
-            text(ui, error, 12.0, ORANGE);
-        }
-        if let Some(module) = &draft.module {
-            let inherited_chip = module.chip_default;
-            let mut chip = draft.module_chip();
-            if ui.checkbox(&mut chip, "Display as chip").changed() {
-                draft.module_layout = if chip == inherited_chip {
-                    None
-                } else {
-                    Some(if chip {
-                        crate::circuit::SymbolLayout::Dil
-                    } else {
-                        crate::circuit::SymbolLayout::Simple
-                    })
-                };
+                });
             }
-        }
-        if let Some(package) = draft.package() {
-            let default = draft.default_chip_spacing();
-            let mut spacing = package.spacing;
-            property_row(ui, "Pin spacing", |ui| {
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut spacing)
-                            .range(1..=MAX_PIN_SPACING)
-                            .suffix(" grid steps"),
-                    )
+            if draft.supports_chip_view() {
+                Property::inspector("Display as chip").toggle(ui, &mut draft.chip_view);
+            }
+            if let Some(error) = &draft.module_error {
+                text(ui, error, 12.0, ORANGE);
+            }
+            if let Some(module) = &draft.module {
+                let inherited_chip = module.chip_default;
+                let mut chip = draft.module_chip();
+                if Property::inspector("Display as chip").toggle(ui, &mut chip) {
+                    draft.module_layout = if chip == inherited_chip {
+                        None
+                    } else {
+                        Some(if chip {
+                            crate::circuit::SymbolLayout::Dil
+                        } else {
+                            crate::circuit::SymbolLayout::Simple
+                        })
+                    };
+                }
+            }
+            if let Some(package) = draft.package() {
+                let default = draft.default_chip_spacing();
+                let mut spacing = package.spacing;
+                if Property::inspector("Pin spacing")
+                    .count(ui, &mut spacing, 1..=MAX_PIN_SPACING, " steps")
+                    .on_hover_text("Distance between neighboring pins in grid steps")
                     .changed()
                 {
                     draft.chip_pin_spacing = (spacing != default).then_some(spacing);
                 }
                 if draft.chip_pin_spacing.is_some()
                     && ui
-                        .small_button("Reset")
+                        .small_button("Reset pin spacing")
                         .on_hover_text(format!("Use {default} grid steps"))
                         .clicked()
                 {
                     draft.chip_pin_spacing = None;
                 }
-            });
-        }
-        let mut inspect_module = false;
-        let open_module = if let Some(module) = &draft.module {
-            if module.generic {
-                text(
-                    ui,
-                    "This definition requires Digital’s generic circuit scripts.",
-                    12.0,
-                    ORANGE,
-                );
-            } else if !draft.module_usable() {
-                text(
-                    ui,
-                    "This subcircuit uses an unsupported pin layout.",
-                    12.0,
-                    ORANGE,
-                );
-            } else if module.circuit.unsupported() > 0 {
-                text(
-                    ui,
-                    "The definition contains unsupported parts or settings.",
-                    12.0,
-                    ORANGE,
-                );
             }
-            inspect_module = ui
-                .add_enabled(
-                    draft.module_usable(),
-                    egui::Button::new("Inspect in new view"),
-                )
-                .clicked();
-            self.inspector_pin = subcircuit_pin_table(ui, &original, module, &self.sample.signals);
-            if module.built_in {
-                text(
-                    ui,
-                    "VCC and GND are shown for reference in these digital models.",
-                    11.5,
-                    MUTED,
-                );
-                false
-            } else {
-                ui.button("Open definition")
-                    .on_hover_text("Use File → Chip pin layout to edit the package.")
-                    .clicked()
-            }
-        } else {
-            false
-        };
-        if draft.kind == Kind::Rectangle {
-            property_row(ui, "Width", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.dimensions.0).range(RECTANGLE_SIZE));
-            });
-            property_row(ui, "Height", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.dimensions.1).range(RECTANGLE_SIZE));
-            });
-            property_row(ui, "Stroke color", |ui| {
-                let [r, g, b, a] = BORDER.to_srgba_unmultiplied();
-                let mut stroke = draft.rectangle.stroke.unwrap_or([r, g, b, a]);
-                if ui
-                    .color_edit_button_srgba_unmultiplied(&mut stroke)
-                    .changed()
-                {
-                    draft.rectangle.stroke = Some(stroke);
+            open_module = if let Some(module) = &draft.module {
+                if module.generic {
+                    text(
+                        ui,
+                        "This definition requires Digital’s generic circuit scripts.",
+                        12.0,
+                        ORANGE,
+                    );
+                } else if !draft.module_usable() {
+                    text(
+                        ui,
+                        "This subcircuit uses an unsupported pin layout.",
+                        12.0,
+                        ORANGE,
+                    );
+                } else if module.circuit.unsupported() > 0 {
+                    text(
+                        ui,
+                        "The definition contains unsupported parts or settings.",
+                        12.0,
+                        ORANGE,
+                    );
                 }
-            });
-            property_row(ui, "Stroke width", |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut draft.rectangle.stroke_width)
-                        .range(0..=MAX_RECTANGLE_STROKE),
-                )
-                .on_hover_text("Set to zero to hide the stroke.");
-            });
-            property_row(ui, "Fill color", |ui| {
-                ui.color_edit_button_srgba_unmultiplied(&mut draft.rectangle.fill);
-            });
-            property_row(ui, "Fill opacity", |ui| {
+                inspect_module = ui
+                    .add_enabled(
+                        draft.module_usable(),
+                        egui::Button::new("Inspect in new view"),
+                    )
+                    .clicked();
+                self.inspector_pin =
+                    subcircuit_pin_table(ui, &original, module, &self.sample.signals);
+                if module.built_in {
+                    text(
+                        ui,
+                        "VCC and GND are shown for reference in these digital models.",
+                        11.5,
+                        MUTED,
+                    );
+                    false
+                } else {
+                    ui.button("Open definition")
+                        .on_hover_text("Use File → Chip pin layout to edit the package.")
+                        .clicked()
+                }
+            } else {
+                false
+            };
+            if draft.kind == Kind::Rectangle {
+                Property::inspector("Width").count(ui, &mut draft.dimensions.0, RECTANGLE_SIZE, "");
+                Property::inspector("Height").count(
+                    ui,
+                    &mut draft.dimensions.1,
+                    RECTANGLE_SIZE,
+                    "",
+                );
+                Property::inspector("Stroke color").show(ui, |ui| {
+                    let [r, g, b, a] = BORDER.to_srgba_unmultiplied();
+                    let mut stroke = draft.rectangle.stroke.unwrap_or([r, g, b, a]);
+                    if ui
+                        .color_edit_button_srgba_unmultiplied(&mut stroke)
+                        .changed()
+                    {
+                        draft.rectangle.stroke = Some(stroke);
+                    }
+                });
+                Property::inspector("Stroke width")
+                    .hover("Set to zero to hide the stroke.")
+                    .count(
+                        ui,
+                        &mut draft.rectangle.stroke_width,
+                        0..=MAX_RECTANGLE_STROKE,
+                        "",
+                    );
+                Property::inspector("Fill color").show(ui, |ui| {
+                    ui.color_edit_button_srgba_unmultiplied(&mut draft.rectangle.fill);
+                });
                 let alpha = &mut draft.rectangle.fill[3];
                 let mut percent = f32::from(*alpha) * 100.0 / 255.0;
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut percent)
-                            .range(0.0..=100.0)
-                            .fixed_decimals(0)
-                            .suffix("%"),
-                    )
+                if Property::inspector("Fill opacity")
+                    .count(ui, &mut percent, 0.0..=100.0, "%")
                     .changed()
                 {
                     *alpha = (percent * 255.0 / 100.0).round() as u8;
                 }
-            });
-        }
-        if draft.kind.width_editable() {
-            let caption = match draft.kind {
-                Kind::DipSwitch => "Switch count",
-                Kind::LedArray => "LED count",
-                _ => "Bit width",
-            };
-            property_row(ui, caption, |ui| {
-                let max = if draft.kind == Kind::Multiply { 32 } else { 64 };
-                ui.add(
-                    egui::DragValue::new(&mut draft.bits)
-                        .range(1..=max)
-                        .clamp_existing_to_range(false),
-                );
-            });
-            if draft.kind == Kind::Multiply && draft.bits > 32 {
-                text(
-                    ui,
-                    "Multipliers support up to 32 bits per input.",
-                    11.5,
-                    ORANGE,
-                );
             }
-        }
-        if draft.kind == Kind::PropagationDelay {
-            property_row(ui, "Propagation steps", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.delay_cycles).range(1..=20));
-            });
-        }
-        if draft.kind == Kind::DelayedBuffer {
-            property_row(ui, "Delay", |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut draft.delay_cycles)
-                        .range(1..=MAX_DELAY_CYCLES)
-                        .suffix(" cycles"),
-                )
-                .on_hover_text(
-                    "A sample is output this many rising clock edges after it is taken.",
-                );
-            });
-        }
-        if draft.kind == Kind::BitExtend {
-            property_row(ui, "Output bits", |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut draft.output_bits)
-                        .range(2..=64)
-                        .clamp_existing_to_range(false),
-                );
-            });
-            if draft.output_bits <= draft.bits {
-                text(ui, "Output width must exceed input width.", 11.5, ORANGE);
-            }
-        }
-        if draft.kind == Kind::Shift {
-            property_row(ui, "Direction", |ui| {
-                ui.selectable_value(&mut draft.shift_right, false, "Left");
-                ui.selectable_value(&mut draft.shift_right, true, "Right");
-            });
-            property_row(ui, "Mode", |ui| {
-                egui::ComboBox::from_id_salt("shift mode")
-                    .selected_text(draft.shift_mode.name())
-                    .show_ui(ui, |ui| {
-                        for mode in ShiftMode::ALL {
-                            ui.selectable_value(&mut draft.shift_mode, mode, mode.name());
-                        }
-                    });
-            });
-            ui.checkbox(&mut draft.signed, "Signed shift amount");
-            text(
-                ui,
-                format!("Shift input: {} bits", draft.shift_width()),
-                11.5,
-                MUTED,
-            );
-        }
-        if draft.kind == Kind::DipSwitch && draft.bits > 1 {
-            draft.original_id = Kind::DipSwitch.id().into();
-        }
-        if draft.kind.number_format() {
-            let mut format = draft.number_format;
-            property_row(ui, "Number format", |ui| {
-                egui::ComboBox::from_id_salt("signal number format")
-                    .selected_text(format.name())
-                    .show_ui(ui, |ui| {
-                        for choice in NumberFormat::ALL {
-                            ui.selectable_value(&mut format, choice, choice.name());
-                        }
-                    });
-            });
-            if format != draft.number_format {
-                draft.set_number_format(format);
-            }
-        }
-        if draft.kind.writable_memory() {
-            property_row(ui, "Address bits", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.address_bits).range(1..=MAX_ADDRESS_BITS));
-            });
-            text(
-                ui,
-                format!("{} words", 1_usize << draft.address_bits),
-                11.5,
-                MUTED,
-            );
-        }
-        if draft.kind == Kind::TFlipFlop {
-            ui.checkbox(&mut draft.with_enable, "Use T input");
-        }
-        if draft.kind.signed_arithmetic() {
-            ui.checkbox(&mut draft.signed, "Signed (two’s complement)");
-            if draft.kind == Kind::DigitalDivide && draft.signed {
-                ui.checkbox(&mut draft.remainder_positive, "Nonnegative remainder");
-            }
-        }
-        if draft.kind == Kind::CounterPreset {
-            property_row(ui, "Maximum count", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.count_max).range(0..=i32::MAX as u32));
-            });
-            text(
-                ui,
-                format!(
-                    "Wraps at {}. Set 0 for the width’s maximum.",
-                    draft.count_limit()
-                ),
-                11.5,
-                MUTED,
-            );
-        }
-        if draft.kind == Kind::Driver {
-            let mut low = draft.active_low_driver();
-            if ui.checkbox(&mut low, "Enable when select is low").changed() {
-                draft.select_active_low = low;
-            }
-            ui.checkbox(&mut draft.invert_output, "Invert the output");
-            ui.checkbox(&mut draft.flip_selector, "Select pin below");
-        }
-        if draft.supports_pin_layout() {
-            property_row(ui, "Pin layout", |ui| {
-                egui::ComboBox::from_id_salt("component pin layout")
-                    .selected_text(draft.pin_layout.name())
-                    .show_ui(ui, |ui| {
-                        for layout in crate::circuit::PinLayout::ALL {
-                            ui.selectable_value(&mut draft.pin_layout, layout, layout.name());
-                        }
-                    });
-            });
-        }
-        if draft.kind == Kind::SdCard {
-            property_row(ui, "Capacity", |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut draft.sd_card.size_mib)
-                        .range(1..=crate::sdcard::MAX_SIZE_MIB)
-                        .suffix(" MiB"),
-                );
-            });
-            ui.horizontal(|ui| {
-                let choice = if ui.button("Choose image…").clicked() {
-                    rfd::FileDialog::new()
-                        .add_filter("Raw SD card image", &["img", "bin", "raw"])
-                        .pick_file()
-                } else if ui.button("New image…").clicked() {
-                    rfd::FileDialog::new()
-                        .add_filter("Raw SD card image", &["img"])
-                        .set_file_name("sdcard.img")
-                        .save_file()
-                } else {
-                    None
+            if draft.kind.width_editable() {
+                let caption = match draft.kind {
+                    Kind::DipSwitch => "Switch count",
+                    Kind::LedArray => "LED count",
+                    _ => "Bit width",
                 };
-                if let Some(path) = choice.and_then(|path| path.to_str().map(str::to_owned)) {
-                    draft.sd_card.image = path;
-                    mount_sd_image = true;
-                }
-            });
-            mount_sd_image |=
-                Self::sd_image_status(&self.sample.signals, ui, &draft.sd_card.image, 0, index);
-        }
-        if draft.kind.can_blow() {
-            let mut blown = draft.initial != 0;
-            if ui.checkbox(&mut blown, "Blown").changed() {
-                draft.initial = u64::from(blown);
-            }
-        }
-        if draft.kind == Kind::StartupReset {
-            ui.checkbox(&mut draft.invert_output, "Active low");
-        }
-        if draft.kind.read_only_memory() {
-            let (label, range) = if draft.kind == Kind::LookupTable {
-                ("Number of inputs", 2..=20)
-            } else {
-                ("Address width", 1..=MAX_ADDRESS_BITS)
-            };
-            property_row(ui, label, |ui| {
-                ui.add(egui::DragValue::new(&mut draft.address_bits).range(range));
-            });
-            let capacity = 1_u32 << draft.address_bits;
-            let stored = draft.rom.as_ref().map_or(0, |image| image.len());
-            text(
-                ui,
-                format!("{stored} stored words · {capacity} addresses"),
-                11.5,
-                MUTED,
-            );
-            if stored > capacity {
-                text(
+                let max = if draft.kind == Kind::Multiply { 32 } else { 64 };
+                Property::inspector(caption).keep_out_of_range().count(
                     ui,
-                    "Some stored words are outside the address range.",
-                    11.5,
-                    ORANGE,
+                    &mut draft.bits,
+                    1..=max,
+                    "",
                 );
-            }
-            if draft.unsupported_options {
-                text(
-                    ui,
-                    "This ROM uses data or options that cannot be edited here.",
-                    11.5,
-                    ORANGE,
-                );
-            } else {
-                ui.collapsing("Edit ROM contents", |ui| {
+                if draft.kind == Kind::Multiply && draft.bits > 32 {
                     text(
                         ui,
-                        "Enter hex words in address order. Use 4*00 for four zero words.",
+                        "Multipliers support up to 32 bits per input.",
                         11.5,
-                        MUTED,
+                        ORANGE,
                     );
-                    let content = fields.rom_text.get_or_insert_with(|| {
-                        draft
-                            .rom
-                            .as_ref()
-                            .map_or_else(String::new, |image| image.to_text())
-                    });
-                    ui.add(
-                        egui::TextEdit::multiline(content)
-                            .code_editor()
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(4),
-                    );
-                    if ui.button("Write ROM").clicked() {
-                        match RomImage::from_text(content) {
-                            Ok(image) => {
-                                draft.rom = (!image.is_empty()).then(|| Arc::new(image));
-                                fields.rom_error = None;
-                            }
-                            Err(error) => fields.rom_error = Some(error),
-                        }
-                    }
-                    if let Some(error) = fields.rom_error {
-                        text(ui, error, 11.5, ORANGE);
+                }
+            }
+            if draft.kind == Kind::PropagationDelay {
+                Property::inspector("Propagation steps").count(
+                    ui,
+                    &mut draft.delay_cycles,
+                    1..=20,
+                    "",
+                );
+            }
+            if draft.kind == Kind::DelayedBuffer {
+                Property::inspector("Delay")
+                    .hover("A sample is output this many rising clock edges after it is taken.")
+                    .count(ui, &mut draft.delay_cycles, 1..=MAX_DELAY_CYCLES, " cycles");
+            }
+            if draft.kind == Kind::BitExtend {
+                Property::inspector("Output bits")
+                    .keep_out_of_range()
+                    .count(ui, &mut draft.output_bits, 2..=64, "");
+                if draft.output_bits <= draft.bits {
+                    text(ui, "Output width must exceed input width.", 11.5, ORANGE);
+                }
+            }
+            if draft.kind == Kind::Shift {
+                Property::inspector("Direction").segments(
+                    ui,
+                    &mut draft.shift_right,
+                    &[(false, "Left", ""), (true, "Right", "")],
+                );
+                Property::inspector("Mode").choice(
+                    ui,
+                    &mut draft.shift_mode,
+                    ShiftMode::ALL.map(|mode| (mode, mode.name())),
+                );
+                Property::inspector("Signed shift amount").toggle(ui, &mut draft.signed);
+                text(
+                    ui,
+                    format!("Shift input: {} bits", draft.shift_width()),
+                    11.5,
+                    MUTED,
+                );
+            }
+            if draft.kind == Kind::DipSwitch && draft.bits > 1 {
+                draft.original_id = Kind::DipSwitch.id().into();
+            }
+            if draft.kind.number_format() {
+                let mut format = draft.number_format;
+                Property::inspector("Number format").choice(
+                    ui,
+                    &mut format,
+                    NumberFormat::ALL.map(|choice| (choice, choice.name())),
+                );
+                if format != draft.number_format {
+                    draft.set_number_format(format);
+                }
+            }
+            if draft.kind.writable_memory() {
+                Property::inspector("Address bits").count(
+                    ui,
+                    &mut draft.address_bits,
+                    1..=MAX_ADDRESS_BITS,
+                    "",
+                );
+                text(
+                    ui,
+                    format!("{} words", 1_usize << draft.address_bits),
+                    11.5,
+                    MUTED,
+                );
+            }
+            if draft.kind == Kind::TFlipFlop {
+                Property::inspector("Use T input").toggle(ui, &mut draft.with_enable);
+            }
+            if draft.kind.signed_arithmetic() {
+                Property::inspector("Signed (two’s complement)").toggle(ui, &mut draft.signed);
+                if draft.kind == Kind::DigitalDivide && draft.signed {
+                    Property::inspector("Nonnegative remainder")
+                        .toggle(ui, &mut draft.remainder_positive);
+                }
+            }
+            if draft.kind == Kind::CounterPreset {
+                Property::inspector("Maximum count").count(
+                    ui,
+                    &mut draft.count_max,
+                    0..=i32::MAX as u32,
+                    "",
+                );
+                text(
+                    ui,
+                    format!(
+                        "Wraps at {}. Set 0 for the width’s maximum.",
+                        draft.count_limit()
+                    ),
+                    11.5,
+                    MUTED,
+                );
+            }
+            if draft.kind == Kind::Driver {
+                let mut low = draft.active_low_driver();
+                if Property::inspector("Enable when select is low").toggle(ui, &mut low) {
+                    draft.select_active_low = low;
+                }
+                Property::inspector("Invert the output").toggle(ui, &mut draft.invert_output);
+                Property::inspector("Select pin below").toggle(ui, &mut draft.flip_selector);
+            }
+            if draft.supports_pin_layout() {
+                Property::inspector("Pin layout").choice(
+                    ui,
+                    &mut draft.pin_layout,
+                    crate::circuit::PinLayout::ALL.map(|layout| (layout, layout.name())),
+                );
+            }
+            if draft.kind == Kind::SdCard {
+                Property::inspector("Capacity").count(
+                    ui,
+                    &mut draft.sd_card.size_mib,
+                    1..=crate::sdcard::MAX_SIZE_MIB,
+                    " MiB",
+                );
+                ui.horizontal(|ui| {
+                    let choice = if ui.button("Choose image…").clicked() {
+                        rfd::FileDialog::new()
+                            .add_filter("Raw SD card image", &["img", "bin", "raw"])
+                            .pick_file()
+                    } else if ui.button("New image…").clicked() {
+                        rfd::FileDialog::new()
+                            .add_filter("Raw SD card image", &["img"])
+                            .set_file_name("sdcard.img")
+                            .save_file()
+                    } else {
+                        None
+                    };
+                    if let Some(path) = choice.and_then(|path| path.to_str().map(str::to_owned)) {
+                        draft.sd_card.image = path;
+                        mount_sd_image = true;
                     }
                 });
+                mount_sd_image |=
+                    Self::sd_image_status(&self.sample.signals, ui, &draft.sd_card.image, 0, index);
             }
-        }
-        if draft.kind.fan_in() {
-            property_row(ui, "Inputs", |ui| {
-                ui.add(egui::DragValue::new(&mut draft.inputs).range(2..=62));
-            });
-        }
-        if draft.kind.has_selector()
-            || matches!(draft.kind, Kind::BitSelect | Kind::PinPriorityEncoder)
-        {
-            let max = if draft.kind == Kind::BitSelect {
-                crate::circuit::MAX_BIT_INDEX_BITS
-            } else {
-                crate::circuit::MAX_SELECTOR_BITS
-            };
-            let label = if draft.kind == Kind::PinPriorityEncoder {
-                "Index width"
-            } else {
-                "Selector width"
-            };
-            property_row(ui, label, |ui| {
-                ui.add(egui::DragValue::new(&mut draft.selector_bits).range(1..=max));
-            });
-            if draft.kind != Kind::PinPriorityEncoder {
-                ui.checkbox(&mut draft.flip_selector, "Selector on top");
+            if draft.kind.can_blow() {
+                let mut blown = draft.initial != 0;
+                if Property::inspector("Blown").toggle(ui, &mut blown) {
+                    draft.initial = u64::from(blown);
+                }
             }
-        }
-        if matches!(
-            draft.kind,
-            Kind::Input | Kind::DipSwitch | Kind::Constant | Kind::Demux
-        ) || draft.kind.initial_storage_value()
-        {
-            let name = match draft.kind {
-                Kind::Constant => "Value",
-                Kind::Demux => "Unselected output value",
-                _ => "Initial value",
-            };
-            text(ui, name, 12.0, MUTED);
-            let response =
-                ui.add(egui::TextEdit::singleline(&mut fields.value).desired_width(f32::INFINITY));
-            apply |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if draft.kind == Kind::Input {
+            if draft.kind == Kind::StartupReset {
+                Property::inspector("Active low").toggle(ui, &mut draft.invert_output);
+            }
+            if draft.kind.read_only_memory() {
+                let (label, range) = if draft.kind == Kind::LookupTable {
+                    ("Number of inputs", 2..=20)
+                } else {
+                    ("Address width", 1..=MAX_ADDRESS_BITS)
+                };
+                Property::inspector(label).count(ui, &mut draft.address_bits, range, "");
+                let capacity = 1_u32 << draft.address_bits;
+                let stored = draft.rom.as_ref().map_or(0, |image| image.len());
+                text(
+                    ui,
+                    format!("{stored} stored words · {capacity} addresses"),
+                    11.5,
+                    MUTED,
+                );
+                if stored > capacity {
+                    text(
+                        ui,
+                        "Some stored words are outside the address range.",
+                        11.5,
+                        ORANGE,
+                    );
+                }
+                if draft.unsupported_options {
+                    text(
+                        ui,
+                        "This ROM uses data or options that cannot be edited here.",
+                        11.5,
+                        ORANGE,
+                    );
+                } else {
+                    ui.collapsing("Edit ROM contents", |ui| {
+                        text(
+                            ui,
+                            "Enter hex words in address order. Use 4*00 for four zero words.",
+                            11.5,
+                            MUTED,
+                        );
+                        let content = fields.rom_text.get_or_insert_with(|| {
+                            draft
+                                .rom
+                                .as_ref()
+                                .map_or_else(String::new, |image| image.to_text())
+                        });
+                        ui.add(
+                            egui::TextEdit::multiline(content)
+                                .code_editor()
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(4),
+                        );
+                        if ui.button("Write ROM").clicked() {
+                            match RomImage::from_text(content) {
+                                Ok(image) => {
+                                    draft.rom = (!image.is_empty()).then(|| Arc::new(image));
+                                    fields.rom_error = None;
+                                }
+                                Err(error) => fields.rom_error = Some(error),
+                            }
+                        }
+                        if let Some(error) = fields.rom_error {
+                            text(ui, error, 11.5, ORANGE);
+                        }
+                    });
+                }
+            }
+            if draft.kind.fan_in() {
+                Property::inspector("Inputs").count(ui, &mut draft.inputs, 2..=62, "");
+            }
+            if draft.kind.has_selector()
+                || matches!(draft.kind, Kind::BitSelect | Kind::PinPriorityEncoder)
+            {
+                let max = if draft.kind == Kind::BitSelect {
+                    crate::circuit::MAX_BIT_INDEX_BITS
+                } else {
+                    crate::circuit::MAX_SELECTOR_BITS
+                };
+                let label = if draft.kind == Kind::PinPriorityEncoder {
+                    "Index width"
+                } else {
+                    "Selector width"
+                };
+                Property::inspector(label).count(ui, &mut draft.selector_bits, 1..=max, "");
+                if draft.kind != Kind::PinPriorityEncoder {
+                    Property::inspector("Selector on top").toggle(ui, &mut draft.flip_selector);
+                }
+            }
+            if matches!(
+                draft.kind,
+                Kind::Input | Kind::DipSwitch | Kind::Constant | Kind::Demux
+            ) || draft.kind.initial_storage_value()
+            {
+                let name = match draft.kind {
+                    Kind::Constant => "Value",
+                    Kind::Demux => "Unselected output value",
+                    _ => "Initial value",
+                };
+                let response = Property::inspector(name).text(ui, &mut fields.value, "");
+                apply |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if draft.kind == Kind::Input {
                 let mut inout = draft.bidirectional.unwrap_or(fields.inferred_inout);
-                if ui
-                    .checkbox(&mut inout, "Use as bidirectional pin (INOUT)")
-                    .on_hover_text(
-                        "When used in a subcircuit, this pin can read and drive the same wire.",
-                    )
-                    .changed()
+                if Property::inspector("Use as bidirectional pin (INOUT)")
+                    .hover("When used in a subcircuit, this pin can read and drive the same wire.")
+                    .toggle(ui, &mut inout)
                 {
                     draft.bidirectional = Some(inout);
                     if inout {
@@ -1093,46 +1015,48 @@ impl Workbench {
                     }
                 }
                 if !inout {
-                    ui.checkbox(&mut draft.three_state, "Allow high impedance (Z)");
+                    Property::inspector("Allow high impedance (Z)")
+                        .toggle(ui, &mut draft.three_state);
                 }
-                ui.checkbox(&mut draft.high_z, "Start disconnected (Z)");
+                Property::inspector("Start disconnected (Z)").toggle(ui, &mut draft.high_z);
                 if draft.can_float() && draft.bits == 1 {
-                    ui.checkbox(&mut draft.avoid_active_low, "Skip low when cycling from Z");
+                    Property::inspector("Skip low when cycling from Z")
+                        .toggle(ui, &mut draft.avoid_active_low);
                 }
             } else if draft.kind == Kind::DipSwitch
-                && ui
-                    .checkbox(&mut draft.remember_dip, "Remember switch positions")
-                    .on_hover_text(
-                        "Use the current positions when resetting or after saving and reopening.",
-                    )
-                    .changed()
+                && Property::inspector("Remember switch positions")
+                    .hover("Use the current positions when resetting or after saving and reopening.")
+                    .toggle(ui, &mut draft.remember_dip)
                 && draft.remember_dip
                 && let Signal::Bits(value, _) = self.sample.signals.source_value(index)
             {
                 draft.initial = value;
                 fields.value = format!("0x{value:X}");
             }
-        }
-        let pulse_clock = draft.kind == Kind::Clock
-            && clock_controls(
-                ui,
-                &mut draft,
-                selected_value,
-                self.running,
-                (index, self.runtime.revision()),
-            );
+            }
+            pulse_clock = draft.kind == Kind::Clock
+                && clock_controls(
+                    ui,
+                    Form::Inspector,
+                    &mut draft,
+                    selected_value,
+                    self.running,
+                    (index, self.runtime.revision()),
+                );
 
+            let candidate = number(&fields.value);
+            if fields.label != original.label || candidate != Some(original.initial) {
+                ui.horizontal(|ui| {
+                    apply |= ui
+                        .add_enabled(candidate.is_some(), egui::Button::new("Apply"))
+                        .clicked();
+                    if candidate.is_none() {
+                        text(ui, "Enter a valid number.", 11.0, ORANGE);
+                    }
+                });
+            }
+        });
         let candidate = number(&fields.value);
-        if fields.label != original.label || candidate != Some(original.initial) {
-            ui.horizontal(|ui| {
-                apply |= ui
-                    .add_enabled(candidate.is_some(), egui::Button::new("Apply"))
-                    .clicked();
-                if candidate.is_none() {
-                    text(ui, "Enter a valid number.", 11.0, ORANGE);
-                }
-            });
-        }
         if apply && let Some(value) = candidate {
             draft.label = fields.label.clone();
             draft.initial = value;
@@ -1184,20 +1108,11 @@ impl Workbench {
         ) && original.module.is_none()
         {
             ui.separator();
-            ui.horizontal(|ui| {
-                text(ui, "Signal", 12.0, MUTED);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(original.format_signal(selected_value))
-                                .monospace()
-                                .color(signal_color(selected_value)),
-                        )
-                        .wrap()
-                        .selectable(true),
-                    );
-                });
-            });
+            Property::inspector("Signal").value(
+                ui,
+                &original.format_signal(selected_value),
+                signal_color(selected_value),
+            );
         }
     }
 
@@ -1395,32 +1310,39 @@ impl Workbench {
                 12.5,
                 MUTED,
             );
-            ui.checkbox(&mut editor.enabled, "Use a chip package for this circuit");
-            ui.add_space(5.0);
-            if editor.enabled {
-                ui.horizontal(|ui| {
-                    ui.label("Total pins");
-                    ui.add(
-                        egui::DragValue::new(&mut editor.package.count)
-                            .range(2..=MAX_PACKAGE_PINS)
-                            .speed(2),
-                    );
-                    ui.add_space(12.0);
-                    ui.label("Package width");
-                    ui.add(
-                        egui::DragValue::new(&mut editor.package.width)
-                            .range(2..=100)
-                            .suffix(" grid steps"),
-                    );
+            let form = |ui: &mut Ui, rows: &mut dyn FnMut(&mut Ui)| {
+                ui.allocate_ui(vec2(260.0, 0.0), |ui| {
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    rows(ui);
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Pin spacing");
-                    ui.add(
-                        egui::DragValue::new(&mut editor.package.spacing)
-                            .range(1..=MAX_PIN_SPACING)
-                            .suffix(" grid steps"),
-                    )
-                    .on_hover_text("Distance between neighboring pins along each row");
+            };
+            form(ui, &mut |ui| {
+                Property::settings("Chip package")
+                    .hover("Use a chip package for this circuit")
+                    .toggle(ui, &mut editor.enabled);
+            });
+            if editor.enabled {
+                form(ui, &mut |ui| {
+                    Property::settings("Total pins").step(2.0).count(
+                        ui,
+                        &mut editor.package.count,
+                        2..=MAX_PACKAGE_PINS,
+                        "",
+                    );
+                    Property::settings("Package width").count(
+                        ui,
+                        &mut editor.package.width,
+                        2..=100,
+                        " grid steps",
+                    );
+                    Property::settings("Pin spacing")
+                        .hover("Distance between neighboring pins along each row")
+                        .count(
+                            ui,
+                            &mut editor.package.spacing,
+                            1..=MAX_PIN_SPACING,
+                            " grid steps",
+                        );
                 });
                 ui.separator();
                 ui.columns(2, |columns| {
@@ -1833,6 +1755,7 @@ pub(super) fn toggling_label(clock: &Node) -> String {
 
 pub(super) fn clock_controls(
     ui: &mut Ui,
+    form: Form,
     clock: &mut Node,
     signal: Signal,
     running: bool,
@@ -1852,24 +1775,31 @@ pub(super) fn clock_controls(
     );
     if clock.realtime {
         let mut unpaced = clock.clock_unpaced();
-        if ui
-            .checkbox(&mut unpaced, "Maximum speed")
-            .on_hover_text("Advance as fast as the simulator can settle each edge")
-            .changed()
+        if Property::new(form, "Maximum speed")
+            .hover("Advance as fast as the simulator can settle each edge")
+            .toggle(ui, &mut unpaced)
         {
             clock.frequency = if unpaced { i32::MAX as u32 } else { 1_000 };
         }
         if !unpaced {
             clock.frequency = clock_number(
                 ui,
+                form,
                 identity,
                 "Frequency",
                 "Hz",
                 clock.frequency,
                 MAX_PACED_CLOCK_HZ,
             );
-            clock.duty =
-                clock_number(ui, identity, "High time", "%", u32::from(clock.duty), 99) as u8;
+            clock.duty = clock_number(
+                ui,
+                form,
+                identity,
+                "High time",
+                "%",
+                u32::from(clock.duty),
+                99,
+            ) as u8;
         }
     }
     ui.separator();
@@ -1901,41 +1831,54 @@ pub(super) fn clock_controls(
     .inner
 }
 
+/// A whole number that is applied with Return or the Set button. The Set
+/// button takes the place of the unit while the entry differs from `current`.
 fn clock_number(
     ui: &mut Ui,
+    form: Form,
     (index, revision): (usize, u64),
     caption: &'static str,
     unit: &'static str,
     mut current: u32,
     max: u32,
 ) -> u32 {
+    const SET_WIDTH: f32 = 30.0;
     let id = ui.id().with((caption, index));
     let mut entry = ui
         .data_mut(|data| data.get_temp::<(u64, String)>(id))
         .filter(|(saved_revision, _)| *saved_revision == revision)
         .map_or_else(|| current.to_string(), |(_, entry)| entry);
-    let invalid = settings_row(ui, caption, |ui| {
-        let pending = entry
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .is_some_and(|value| (1..=max).contains(&value) && value != current);
-        let (field, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let invalid = Property::new(form, caption).show(ui, |ui| {
+        let candidate = |entry: &str| {
+            entry
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|value| (1..=max).contains(value))
+        };
+        let pending = candidate(&entry).is_some_and(|value| value != current);
+        let (field, _) = ui.allocate_exact_size(ui.spacing().interact_size, Sense::hover());
         let hint = if unit == "%" {
             "Percentage of each clock cycle spent high."
         } else {
             "Complete high-low cycles per second."
         };
-        let unit_right = field.right() - 8.0;
-        let action_right = unit_right - 25.0;
-        let inner = Rect::from_min_max(
-            field.min + vec2(8.0, 0.0),
-            pos2(
-                action_right - if pending { 38.0 } else { 0.0 },
-                field.bottom(),
-            ),
-        );
-        ui.painter().rect_filled(field, 5.0, BG);
+        let frame = ui.painter().add(egui::Shape::Noop);
+        let font = FontId::monospace(CONTROL_NUMBER);
+        let content = field.shrink2(vec2(CONTROL_PADDING, 0.0));
+        let trailing = if pending {
+            SET_WIDTH
+        } else {
+            let unit = ui.painter().text(
+                content.right_center(),
+                Align2::RIGHT_CENTER,
+                unit,
+                font.clone(),
+                MUTED,
+            );
+            unit.width()
+        };
+        let inner = content.with_max_x(content.right() - trailing - 4.0);
         let response = ui.place(
             inner,
             egui::TextEdit::singleline(&mut entry)
@@ -1943,30 +1886,14 @@ fn clock_number(
                 .frame(Frame::NONE)
                 .desired_width(inner.width())
                 .min_size(inner.size())
+                .horizontal_align(Align::Max)
                 .vertical_align(Align::Center)
                 .margin(Margin::ZERO)
-                .font(FontId::monospace(12.0)),
+                .font(font),
         );
-        ui.painter().rect_stroke(
-            field,
-            5.0,
-            Stroke::new(
-                1.0,
-                if response.has_focus() {
-                    MINT.gamma_multiply(0.5)
-                } else {
-                    BORDER
-                },
-            ),
-            StrokeKind::Inside,
-        );
-        label(
-            ui.painter(),
-            pos2(unit_right, field.center().y),
-            Align2::RIGHT_CENTER,
-            unit,
-            11.5,
-            MUTED,
+        ui.painter().set(
+            frame,
+            control_frame_shape(field, response.hovered(), response.has_focus()),
         );
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
@@ -1976,24 +1903,20 @@ fn clock_number(
             )
         });
         let response = response.on_hover_text(hint);
-        let candidate = entry
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|&value| (1..=max).contains(&value));
         let enter = (response.has_focus() || response.lost_focus())
             && ui.input(|input| input.key_pressed(Key::Enter));
         let set = pending
             && ui
                 .place(
                     Rect::from_min_max(
-                        pos2(action_right - 35.0, field.top() + 2.0),
-                        pos2(action_right, field.bottom() - 2.0),
+                        pos2(content.right() - SET_WIDTH, field.top() + 4.0),
+                        pos2(content.right(), field.bottom() - 4.0),
                     ),
                     egui::Button::new(RichText::new("Set").size(11.0).color(MINT)).small(),
                 )
                 .on_hover_text("Apply the value. You can also press Return.")
                 .clicked();
+        let candidate = candidate(&entry);
         if (enter || set)
             && let Some(value) = candidate
         {
@@ -2014,18 +1937,11 @@ fn clock_number(
 }
 
 fn splitter_editor(ui: &mut Ui, splitter: &mut Splitter) -> bool {
-    text(ui, "Input groups", 12.0, MUTED);
-    let input =
-        ui.add(egui::TextEdit::singleline(&mut splitter.inputs).desired_width(f32::INFINITY));
-    text(ui, "Output groups", 12.0, MUTED);
-    let output =
-        ui.add(egui::TextEdit::singleline(&mut splitter.outputs).desired_width(f32::INFINITY));
-    let mut spacing_changed = false;
-    property_row(ui, "Pin spacing", |ui| {
-        spacing_changed = ui
-            .add(egui::DragValue::new(&mut splitter.spacing).range(1..=20))
-            .changed();
-    });
+    let input = Property::inspector("Input groups").text(ui, &mut splitter.inputs, "");
+    let output = Property::inspector("Output groups").text(ui, &mut splitter.outputs, "");
+    let spacing_changed = Property::inspector("Pin spacing")
+        .count(ui, &mut splitter.spacing, 1..=20, "")
+        .changed();
     text(
         ui,
         "Use 4,4 for two groups, 0-3 for a range, or 1*8 for eight single bits.",

@@ -2,8 +2,8 @@ use super::*;
 use crate::analog::{MAX_SWITCH_THROWS, Sample, TRACE_CHANNELS, TraceChannel, TraceTarget};
 use crate::model_library::Model;
 use crate::ui::{
-    SIGNAL_ROW_HEIGHT, SIGNAL_SECTION_GAP, SignalMarker, SignalRow, SignalValue, inspector_card,
-    inspector_row, quantity_drag, signal_list,
+    Form, Property, SIGNAL_ROW_HEIGHT, SIGNAL_SECTION_GAP, SignalMarker, SignalRow, SignalValue,
+    inspector_card, signal_list,
 };
 use std::io::{self, Write};
 #[path = "analog_signals.rs"]
@@ -23,8 +23,11 @@ const THROW_NAMES: [&str; MAX_SWITCH_THROWS as usize] = [
     "Throw 9", "Throw 10",
 ];
 
+/// A quantity row for a caption such as `Amplitude (V)`. The unit in the
+/// parentheses moves into the control.
 fn numeric_property(
     ui: &mut Ui,
+    form: Form,
     caption: &str,
     value: &mut f64,
     range: std::ops::RangeInclusive<f64>,
@@ -36,36 +39,21 @@ fn numeric_property(
         .map(|(title, unit)| (title, unit.split_once(',').map_or(unit, |(unit, _)| unit)))
         .filter(|(_, unit)| unit.chars().count() <= 5)
         .unwrap_or((caption, ""));
-    inspector_row(ui, title, |ui| {
-        quantity_drag(ui, caption, value, unit, range, speed).changed()
-    })
+    Property::new(form, title)
+        .hover(caption)
+        .quantity(ui, value, unit, range, speed)
+        .changed()
 }
 
-pub(super) fn source_frequency(ui: &mut Ui, source: &mut Node) {
+pub(super) fn source_frequency(ui: &mut Ui, form: Form, source: &mut Node) {
     let mut value = source.analog.frequency();
-    if numeric_property(ui, "Frequency (Hz)", &mut value, 0.01..=1e6, 1.0) {
+    if numeric_property(ui, form, "Frequency (Hz)", &mut value, 0.01..=1e6, 1.0) {
         source.analog.set_frequency(value);
     }
 }
 
 fn boolean_property(ui: &mut Ui, caption: &str, enabled: &mut bool) -> bool {
-    inspector_row(ui, caption, |ui| {
-        let label = if *enabled { "On" } else { "Off" };
-        let response = ui.add(
-            egui::Button::new(RichText::new(label).size(12.5))
-                .selected(*enabled)
-                .min_size(ui.spacing().interact_size),
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *enabled, caption)
-        });
-        if response.clicked() {
-            *enabled = !*enabled;
-            true
-        } else {
-            false
-        }
-    })
+    Property::inspector(caption).toggle(ui, enabled)
 }
 
 pub(super) struct ElectronDisplay {
@@ -372,28 +360,18 @@ impl Workbench {
     }
 
     fn analog_label(ui: &mut Ui, draft: &mut Node) {
-        inspector_row(ui, "Label", |ui| {
-            let width = ui.spacing().interact_size.x;
-            ui.add(
-                egui::TextEdit::singleline(&mut draft.label)
-                    .hint_text("Optional")
-                    .desired_width(width)
-                    .font(FontId::proportional(12.5)),
-            )
-            .on_hover_text("Component label");
-        });
-        inspector_row(ui, "Caption", |ui| {
-            egui::ComboBox::from_id_salt("analog caption side")
-                .width(ui.spacing().interact_size.x)
-                .selected_text(draft.caption.name())
-                .show_ui(ui, |ui| {
-                    for side in crate::circuit::CaptionSide::ALL {
-                        ui.selectable_value(&mut draft.caption, side, side.name());
-                    }
-                })
-                .response
-                .on_hover_text("Where the name and value are drawn on the canvas");
-        });
+        Property::inspector("Label").hover("Component label").text(
+            ui,
+            &mut draft.label,
+            "Optional",
+        );
+        Property::inspector("Caption")
+            .hover("Where the name and value are drawn on the canvas")
+            .choice(
+                ui,
+                &mut draft.caption,
+                crate::circuit::CaptionSide::ALL.map(|side| (side, side.name())),
+            );
         if draft.caption != crate::circuit::CaptionSide::Hidden && paint::captions_value(draft) {
             boolean_property(ui, "Value in caption", &mut draft.caption_value);
         }
@@ -439,16 +417,23 @@ impl Workbench {
         if let Some((title, _, range)) = part.parameter() {
             let mut value = draft.analog.value();
             let speed = (value.abs() * 0.01).max(0.001);
-            if numeric_property(ui, title, &mut value, range, speed) {
+            if numeric_property(ui, Form::Inspector, title, &mut value, range, speed) {
                 draft.analog.set_value(part, value);
             }
         }
         if part.periodic() {
-            source_frequency(ui, draft);
+            source_frequency(ui, Form::Inspector, draft);
         }
         if part.has_series_resistance() {
             let mut value = draft.analog.series_resistance();
-            if numeric_property(ui, "Series resistance (Ω)", &mut value, 0.0..=1e9, 0.1) {
+            if numeric_property(
+                ui,
+                Form::Inspector,
+                "Series resistance (Ω)",
+                &mut value,
+                0.0..=1e9,
+                0.1,
+            ) {
                 draft.analog.set_series_resistance(value);
             }
         }
@@ -456,19 +441,13 @@ impl Workbench {
             let mut value = draft.analog.extra(index);
             let changed = if let Some(choices) = field.choices() {
                 let mut selected = (value.max(0.0).round() as usize).min(choices.len() - 1);
-                let before = selected;
-                inspector_row(ui, field.label, |ui| {
-                    egui::ComboBox::from_id_salt(("analog field choice", index))
-                        .width(ui.spacing().interact_size.x)
-                        .selected_text(choices[selected])
-                        .show_ui(ui, |ui| {
-                            for (option, &name) in choices.iter().enumerate() {
-                                ui.selectable_value(&mut selected, option, name);
-                            }
-                        });
-                });
+                let changed = Property::inspector(field.label).choice(
+                    ui,
+                    &mut selected,
+                    choices.iter().copied().enumerate(),
+                );
                 value = selected as f64;
-                selected != before
+                changed
             } else if field.is_boolean() {
                 let mut enabled = value != 0.0;
                 let changed = boolean_property(ui, field.label, &mut enabled);
@@ -481,7 +460,14 @@ impl Workbench {
                     0.00001
                 };
                 let speed = (value.abs() * 0.01).max(minimum_speed);
-                numeric_property(ui, field.label, &mut value, field.min..=field.max, speed)
+                numeric_property(
+                    ui,
+                    Form::Inspector,
+                    field.label,
+                    &mut value,
+                    field.min..=field.max,
+                    speed,
+                )
             };
             if changed {
                 draft.analog.set_extra(part, index, value);
@@ -490,38 +476,24 @@ impl Workbench {
 
         if part == AnalogPart::Spdt {
             let mut throws = draft.analog.throw_count();
-            let response = inspector_row(ui, "Throws", |ui| {
-                egui::ComboBox::from_id_salt("analog switch throws")
-                    .width(ui.spacing().interact_size.x)
-                    .selected_text(throws.to_string())
-                    .show_ui(ui, |ui| {
-                        for count in 2..=MAX_SWITCH_THROWS {
-                            ui.selectable_value(&mut throws, count, count.to_string());
-                        }
-                    })
-            });
+            Property::inspector("Throws")
+                .hover("Number of contacts that the common pin can select")
+                .count(ui, &mut throws, 2..=MAX_SWITCH_THROWS, "");
             if throws != draft.analog.throw_count() {
                 draft.analog.set_throw_count(throws);
                 if draft.initial >= u64::from(throws) {
                     draft.initial = 0;
                 }
             }
-            response
-                .response
-                .on_hover_text("Number of contacts that the common pin can select");
         }
         if part.is_gate() && part != AnalogPart::NotGate {
             let mut inputs = draft.analog.gate_inputs();
-            inspector_row(ui, "Inputs", |ui| {
-                egui::ComboBox::from_id_salt("analog gate inputs")
-                    .width(ui.spacing().interact_size.x)
-                    .selected_text(inputs.to_string())
-                    .show_ui(ui, |ui| {
-                        for count in 2..=crate::analog::MAX_GATE_INPUTS {
-                            ui.selectable_value(&mut inputs, count, count.to_string());
-                        }
-                    });
-            });
+            Property::inspector("Inputs").count(
+                ui,
+                &mut inputs,
+                2..=crate::analog::MAX_GATE_INPUTS,
+                "",
+            );
             draft.analog.set_gate_inputs(inputs);
         }
         for (index, field) in part.structure().iter().enumerate() {
@@ -533,26 +505,19 @@ impl Workbench {
                     boolean_property(ui, field.label, &mut on);
                     value = u8::from(on);
                 }
-                Choice::Count { min, max, .. } => inspector_row(ui, field.label, |ui| {
-                    egui::ComboBox::from_id_salt(("analog structure", index))
-                        .width(ui.spacing().interact_size.x)
-                        .selected_text(value.to_string())
-                        .show_ui(ui, |ui| {
-                            for count in min..=max {
-                                ui.selectable_value(&mut value, count, count.to_string());
-                            }
-                        });
-                }),
-                Choice::Named(names, _) => inspector_row(ui, field.label, |ui| {
-                    egui::ComboBox::from_id_salt(("analog structure", index))
-                        .width(ui.spacing().interact_size.x)
-                        .selected_text(names[usize::from(value)])
-                        .show_ui(ui, |ui| {
-                            for (choice, name) in names.iter().enumerate() {
-                                ui.selectable_value(&mut value, choice as u8, *name);
-                            }
-                        });
-                }),
+                Choice::Count { min, max, .. } => {
+                    Property::inspector(field.label).count(ui, &mut value, min..=max, "");
+                }
+                Choice::Named(names, _) => {
+                    Property::inspector(field.label).choice(
+                        ui,
+                        &mut value,
+                        names
+                            .iter()
+                            .enumerate()
+                            .map(|(choice, name)| (choice as u8, *name)),
+                    );
+                }
             }
             draft.analog.set_structure(part, index, value);
         }
@@ -601,16 +566,16 @@ impl Workbench {
                 draft.initial = u64::from(closed);
             }
         } else if !positions.is_empty() {
-            inspector_row(ui, "Start position", |ui| {
-                egui::ComboBox::from_id_salt("analog switch position")
-                    .width(ui.spacing().interact_size.x)
-                    .selected_text(name(draft.initial))
-                    .show_ui(ui, |ui| {
-                        for (index, &label) in positions.iter().enumerate() {
-                            ui.selectable_value(&mut draft.initial, index as u64, label);
-                        }
-                    });
-            });
+            Property::inspector("Start position")
+                .placeholder("Unavailable")
+                .choice(
+                    ui,
+                    &mut draft.initial,
+                    positions
+                        .iter()
+                        .enumerate()
+                        .map(|(index, &label)| (index as u64, label)),
+                );
         }
         if draft.analog.toggle_positions(part) > 0 {
             let position = self
@@ -631,14 +596,11 @@ impl Workbench {
                     "Click to advance to the next switch position",
                 )
             };
-            if inspector_row(ui, caption, |ui| {
-                ui.add(
-                    egui::Button::new(RichText::new(button).size(12.5))
-                        .min_size(ui.spacing().interact_size),
-                )
-                .on_hover_text(tooltip)
+            if Property::inspector(caption)
+                .hover(tooltip)
+                .button(ui, button)
                 .clicked()
-            }) {
+            {
                 self.command(Command::ToggleAnalogSwitch(index));
             }
         } else if part == AnalogPart::PushSwitch {

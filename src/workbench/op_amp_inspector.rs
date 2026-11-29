@@ -208,7 +208,7 @@ pub(super) fn characteristics(ui: &mut Ui, settings: OpAmpSettings) {
             .as_ref()
             .map_or_else(PreviewConditions::default, |cache| cache.conditions);
         let mut plot = cached.as_ref().map_or(Plot::default(), |cache| cache.plot);
-        model_inspector::selector(ui, "characteristic plot", plot.label(), |ui| {
+        crate::ui::menu_field(ui, "characteristic plot", plot.label(), |ui| {
             for choice in Plot::ALL {
                 ui.selectable_value(&mut plot, choice, choice.label());
             }
@@ -269,14 +269,10 @@ pub(super) fn characteristics(ui: &mut Ui, settings: OpAmpSettings) {
             let matches_conditions = conditions.rails.positive_rail_v == 15.0
                 && conditions.rails.negative_rail_v == -15.0
                 && conditions.rails.temperature_c == 25.0;
-            ui.add_enabled(
-                matches_conditions,
-                egui::Checkbox::new(
-                    &mut reference_on,
-                    RichText::new("TI LM101A reference").size(12.5),
-                ),
-            )
-            .on_disabled_hover_text("TI Figure 11 uses ±15 V and 25 °C");
+            crate::ui::Property::inspector("TI LM101A reference")
+                .enabled(matches_conditions)
+                .disabled_hover("TI Figure 11 uses ±15 V and 25 °C")
+                .toggle(ui, &mut reference_on);
             if reference_on && !matches_conditions {
                 ui.label(
                     RichText::new("Reference uses ±15 V and 25 °C")

@@ -5,7 +5,7 @@ use super::{
 use crate::{
     paint::{MINT, MINT_BG, MUTED},
     runtime::MAX_HISTORY_LENGTH,
-    ui::{quantity_drag, segments, settings_group, settings_row, settings_window},
+    ui::{CONTROL_NUMBER, CONTROL_PADDING, Property, segments, settings_group, settings_window},
 };
 use eframe::egui::{self, Align, Context, Id, Layout, Rect, RichText, Stroke, Ui, pos2};
 
@@ -79,131 +79,95 @@ fn form<T: Capture>(ui: &mut Ui, trigger: &mut Trigger, live: &T, armed: bool) -
     let active = trigger.mode != Mode::Live;
     ui.add_enabled_ui(active, |ui| {
         settings_group(ui, "Edge trigger", |ui| {
-            settings_row(ui, "Source", |ui| {
-                let width = ui.available_width() - 1.0;
-                let name = sources
-                    .iter()
-                    .find(|(channel, _)| *channel == trigger.channel)
-                    .map_or("Add a signal", |(_, name)| *name);
-                ui.add_enabled_ui(!sources.is_empty(), |ui| {
-                    egui::ComboBox::from_id_salt("source")
-                        .width(width)
-                        .truncate()
-                        .selected_text(name)
-                        .show_ui(ui, |ui| {
-                            for &(channel, name) in &sources {
-                                if ui
-                                    .selectable_value(&mut trigger.channel, channel, name)
-                                    .changed()
-                                {
-                                    trigger.level = 0.0;
-                                    trigger.hysteresis = 0.0;
-                                }
-                            }
-                        });
-                });
-            });
-            settings_row(ui, "Slope", |ui| {
-                segments(
-                    ui,
-                    &mut trigger.edge,
-                    &[
-                        (Edge::Rising, "Rising", "Trigger on a rising edge"),
-                        (Edge::Falling, "Falling", "Trigger on a falling edge"),
-                        (Edge::Either, "Either", "Trigger on either edge"),
-                    ],
-                );
-            });
+            if Property::settings("Source")
+                .placeholder("Add a signal")
+                .choice(ui, &mut trigger.channel, sources.iter().copied())
+            {
+                trigger.level = 0.0;
+                trigger.hysteresis = 0.0;
+            }
+            Property::settings("Slope").segments(
+                ui,
+                &mut trigger.edge,
+                &[
+                    (Edge::Rising, "Rising", "Trigger on a rising edge"),
+                    (Edge::Falling, "Falling", "Trigger on a falling edge"),
+                    (Edge::Either, "Either", "Trigger on either edge"),
+                ],
+            );
             if let Some(unit) = live
                 .trigger_unit(trigger.channel)
                 .filter(|unit| !unit.is_empty())
             {
-                settings_row(ui, "Level", |ui| {
-                    quantity_drag(
-                        ui,
-                        "Trigger level",
-                        &mut trigger.level,
-                        unit,
-                        f64::NEG_INFINITY..=f64::INFINITY,
-                        0.01,
-                    );
-                });
-                settings_row(ui, "Hysteresis", |ui| {
-                    quantity_drag(
-                        ui,
-                        "Trigger hysteresis",
-                        &mut trigger.hysteresis,
-                        unit,
-                        0.0..=1e6,
-                        0.01,
-                    );
-                });
+                Property::settings("Level").hover("Trigger level").quantity(
+                    ui,
+                    &mut trigger.level,
+                    unit,
+                    f64::NEG_INFINITY..=f64::INFINITY,
+                    0.01,
+                );
+                Property::settings("Hysteresis")
+                    .hover("Trigger hysteresis")
+                    .quantity(ui, &mut trigger.hysteresis, unit, 0.0..=1e6, 0.01);
             }
         });
 
         settings_group(ui, "Time window", |ui| {
-            settings_row(ui, "Record length", |ui| {
-                let width = ui.available_width() - 1.0;
-                let samples = if trigger.samples == 0 {
-                    T::DEFAULT_SWEEP
-                } else {
-                    trigger.samples
-                };
-                egui::ComboBox::from_id_salt("record length")
-                    .width(width)
-                    .truncate()
-                    .selected_text(format!("{samples} samples"))
-                    .show_ui(ui, |ui| {
-                        let choices: &[usize] = if T::SUPPORTS_VCD {
-                            &[
-                                4,
-                                8,
-                                16,
-                                32,
-                                64,
-                                96,
-                                128,
-                                256,
-                                512,
-                                1024,
-                                MAX_HISTORY_LENGTH,
-                            ]
-                        } else {
-                            &[64, 128, 256, 512, 1024, 1536]
-                        };
-                        for &samples in choices
-                            .iter()
-                            .filter(|&&samples| samples <= live.capacity())
-                        {
-                            ui.selectable_value(
-                                &mut trigger.samples,
-                                samples,
-                                format!("{samples} samples"),
-                            );
-                        }
-                    });
-            });
-            settings_row(ui, "Pre-trigger", |ui| {
-                let width = ui.available_width() - 1.0;
-                ui.spacing_mut().slider_width = (width - 49.0).max(44.0);
+            let choices: &[usize] = if T::SUPPORTS_VCD {
+                &[
+                    4,
+                    8,
+                    16,
+                    32,
+                    64,
+                    96,
+                    128,
+                    256,
+                    512,
+                    1024,
+                    MAX_HISTORY_LENGTH,
+                ]
+            } else {
+                &[64, 128, 256, 512, 1024, 1536]
+            };
+            let mut samples = if trigger.samples == 0 {
+                T::DEFAULT_SWEEP
+            } else {
+                trigger.samples
+            };
+            let placeholder = format!("{samples} samples");
+            if Property::settings("Record length")
+                .placeholder(&placeholder)
+                .choice(
+                    ui,
+                    &mut samples,
+                    choices
+                        .iter()
+                        .filter(|&&samples| samples <= live.capacity())
+                        .map(|&samples| (samples, format!("{samples} samples"))),
+                )
+            {
+                trigger.samples = samples;
+            }
+            Property::settings("Pre-trigger").show(ui, |ui| {
+                const READOUT: f32 = 36.0;
+                let spacing = ui.spacing().item_spacing.x;
+                ui.spacing_mut().slider_width =
+                    (ui.available_width() - READOUT - spacing).max(44.0);
                 ui.add(egui::Slider::new(&mut trigger.pretrigger, 0..=90).show_value(false))
                     .on_hover_text("Share of the record before the trigger");
-                ui.label(
-                    RichText::new(format!("{}%", trigger.pretrigger))
-                        .monospace()
-                        .size(12.0),
-                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(CONTROL_PADDING);
+                    ui.label(
+                        RichText::new(format!("{}%", trigger.pretrigger))
+                            .monospace()
+                            .size(CONTROL_NUMBER),
+                    );
+                });
             });
-            settings_row(ui, "Holdoff", |ui| {
-                quantity_drag(
-                    ui,
-                    "Trigger holdoff",
-                    &mut trigger.holdoff_ms,
-                    "ms",
-                    0.0..=60_000.0,
-                    0.1,
-                );
-            });
+            Property::settings("Holdoff")
+                .hover("Trigger holdoff")
+                .quantity(ui, &mut trigger.holdoff_ms, "ms", 0.0..=60_000.0, 0.1);
         });
     });
 

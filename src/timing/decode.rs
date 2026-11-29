@@ -1,5 +1,11 @@
 use super::{Capture, DigitalAxis, waveform_rect};
-use crate::{analog::format_quantity, circuit::Signal, paint, runtime::SimulationFrame};
+use crate::{
+    analog::format_quantity,
+    circuit::Signal,
+    paint,
+    runtime::SimulationFrame,
+    ui::{Property, segments},
+};
 use eframe::egui::{self, Align2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::sync::{Arc, Weak};
 
@@ -72,11 +78,9 @@ impl Decoder {
 }
 
 pub(super) fn protocol_picker(ui: &mut Ui, config: &mut Decoder) {
-    ui.horizontal_wrapped(|ui| {
-        for protocol in [Protocol::Off, Protocol::Uart, Protocol::I2c, Protocol::Spi] {
-            ui.selectable_value(&mut config.protocol, protocol, protocol.label());
-        }
-    });
+    let options = [Protocol::Off, Protocol::Uart, Protocol::I2c, Protocol::Spi]
+        .map(|protocol| (protocol, protocol.label(), ""));
+    segments(ui, &mut config.protocol, &options);
 }
 
 pub(super) fn settings<'a>(
@@ -85,70 +89,56 @@ pub(super) fn settings<'a>(
     channels: impl Iterator<Item = (usize, &'a str)>,
 ) {
     let channels: Vec<_> = channels.collect();
+    let placeholder = "Choose a signal";
     if config.protocol != Protocol::Off {
         let label = match config.protocol {
             Protocol::I2c => "SDA",
             Protocol::Uart => "RX",
             _ => "Data",
         };
-        egui::ComboBox::from_label(label)
-            .selected_text(channel_name(&channels, config.data))
-            .show_ui(ui, |ui| {
-                for &(column, label) in &channels {
-                    ui.selectable_value(&mut config.data, column, label);
-                }
-            });
+        Property::settings(label).placeholder(placeholder).choice(
+            ui,
+            &mut config.data,
+            channels.iter().copied(),
+        );
     }
     if matches!(config.protocol, Protocol::I2c | Protocol::Spi) {
-        egui::ComboBox::from_label(if config.protocol == Protocol::I2c {
+        let label = if config.protocol == Protocol::I2c {
             "SCL"
         } else {
             "Clock"
-        })
-        .selected_text(channel_name(&channels, config.clock))
-        .show_ui(ui, |ui| {
-            for &(column, label) in &channels {
-                ui.selectable_value(&mut config.clock, column, label);
-            }
-        });
+        };
+        Property::settings(label).placeholder(placeholder).choice(
+            ui,
+            &mut config.clock,
+            channels.iter().copied(),
+        );
     }
     match config.protocol {
         Protocol::Off => {}
         Protocol::Uart => {
+            Property::settings("Baud rate").count(ui, &mut config.baud, 1..=10_000_000, " baud");
             ui.label("8 data bits, no parity, one stop bit");
-            ui.add(
-                egui::DragValue::new(&mut config.baud)
-                    .range(1..=10_000_000)
-                    .suffix(" baud"),
-            );
         }
         Protocol::I2c => {
             ui.label("7-bit address, read/write and ACK/NACK");
         }
         Protocol::Spi => {
-            egui::ComboBox::from_label("Select (active low)")
-                .selected_text(
-                    config
-                        .select
-                        .map_or("None", |column| channel_name(&channels, column)),
-                )
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut config.select, None, "None");
-                    for &(column, label) in &channels {
-                        ui.selectable_value(&mut config.select, Some(column), label);
-                    }
-                });
-            ui.checkbox(&mut config.falling, "Sample on falling edge");
-            ui.checkbox(&mut config.lsb_first, "Least significant bit first");
+            Property::settings("Select (active low)")
+                .placeholder(placeholder)
+                .choice(
+                    ui,
+                    &mut config.select,
+                    std::iter::once((None, "None")).chain(
+                        channels
+                            .iter()
+                            .map(|&(column, label)| (Some(column), label)),
+                    ),
+                );
+            Property::settings("Sample on falling edge").toggle(ui, &mut config.falling);
+            Property::settings("Least significant bit first").toggle(ui, &mut config.lsb_first);
         }
     }
-}
-
-fn channel_name<'a>(channels: &[(usize, &'a str)], column: usize) -> &'a str {
-    channels
-        .iter()
-        .find(|(index, _)| *index == column)
-        .map_or("Choose a signal", |(_, label)| *label)
 }
 
 struct Event {
