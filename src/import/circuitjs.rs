@@ -151,6 +151,8 @@ fn element_name(kind: &str) -> String {
         "165" => "555 timer",
         "171" => "transmission line",
         "178" => "relay",
+        "179" => "current conveyor",
+        "402" => "transconductance amplifier",
         "181" => "lamp",
         "187" => "spark gap",
         "207" => "labeled node",
@@ -185,7 +187,8 @@ impl Reader {
         const SUPPORTED: &[&str] = &[
             "w", "g", "r", "c", "l", "v", "R", "172", "170", "s", "S", "d", "z", "162", "t", "f",
             "i", "a", "174", "O", "p", "x", "L", "M", "I", "150", "151", "152", "153", "154",
-            "n", "m", "187", "181", "175", "j", "159", "155", "156", "165",
+            "n", "m", "187", "181", "175", "j", "159", "155", "156", "165", "T", "171", "178",
+            "179", "402",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -605,6 +608,156 @@ impl Reader {
                 node.analog.set_extra(part, 3, f64::from(flags & 2 != 0));
                 self.circuit.nodes.push(node);
             }
+            "T" => {
+                // The windings run along the element, a width apart. Flag 8
+                // turns the element vertical, flag 16 moves the second
+                // side across, and flag 4 reverses the second winding.
+                let vertical = flags & 8 != 0;
+                let flip = if flags & 16 != 0 { -1 } else { 1 };
+                let (far, across) = if vertical {
+                    (Point(a.0, b.1), Point(dx.abs().max(2 * GRID) * flip, 0))
+                } else {
+                    let turn = if dy == 0 { 1 } else { dy.signum() * dx.signum() };
+                    (Point(b.0, a.1), Point(0, dy.abs().max(2 * GRID) * turn * flip))
+                };
+                if far == a {
+                    self.report.unsupported("CircuitJS1 transformer with no length");
+                    return Ok(());
+                }
+                // The first winding joins the first point to the point across
+                // from it. The second winding does the same at the far end.
+                let mut secondary = [far, far + across];
+                if flags & 4 != 0 {
+                    secondary.reverse();
+                }
+                let pins = [a, a + across, secondary[0], secondary[1]];
+                let node = self.part(Part::Transformer, &pins);
+                node.analog.set_value(Part::Transformer, p.or(0, 4.0));
+                for (index, value) in [(0, p.or(1, 1.0)), (1, p.or(4, 0.999)), (3, p.or(5, 0.0))] {
+                    node.analog.set_extra(Part::Transformer, index, value);
+                }
+            }
+            "171" => {
+                // The return conductor runs a width below a horizontal line
+                // and to the right of a vertical one.
+                let width = scale(p.or(2, 32.0) as i64);
+                let across = if dy == 0 {
+                    Point(0, width)
+                } else {
+                    Point(width, 0)
+                };
+                if a == b || width == 0 || dx != 0 && dy != 0 {
+                    self.report
+                        .unsupported("CircuitJS1 transmission line with no length or width");
+                    return Ok(());
+                }
+                let node = self.part(Part::TransmissionLine, &[a, a + across, b, b + across]);
+                node.analog.set_value(Part::TransmissionLine, p.or(1, 75.0));
+                node.analog
+                    .set_extra(Part::TransmissionLine, 0, p.or(0, 5e-3) * 1e6);
+            }
+            "178" => {
+                let poles = p.or(0, 1.0) as i64;
+                if poles != 1 {
+                    self.report
+                        .unsupported(&format!("CircuitJS1 relay with {poles} poles"));
+                    return Ok(());
+                }
+                // The throws sit beside the second point and the coil on the
+                // other side of the contacts. Flag 8 mirrors the part.
+                let direction = if dy == 0 { dx.signum() } else { dy.signum() };
+                let mirror = if flags & 8 != 0 { -1 } else { 1 };
+                let step = -side * direction * mirror;
+                // Flag 1 puts both coil terminals at the second point, flag 4
+                // one at each end, and neither both at the first point.
+                let coil = if flags & 1 != 0 {
+                    [beside(a, b, b, 2 * step), beside(a, b, b, 3 * step)]
+                } else if flags & 4 != 0 {
+                    [beside(a, b, a, 2 * step), beside(a, b, b, 2 * step)]
+                } else {
+                    [beside(a, b, a, 2 * step), beside(a, b, a, 3 * step)]
+                };
+                let pins = [
+                    coil[0],
+                    coil[1],
+                    a,
+                    beside(a, b, b, -step),
+                    beside(a, b, b, step),
+                ];
+                let pull_in = p.or(5, 0.02);
+                let node = self.part(Part::Relay, &pins);
+                node.analog.set_value(Part::Relay, p.or(1, 0.2));
+                for (index, value) in [
+                    p.or(6, 20.0),
+                    pull_in,
+                    p.or(7, pull_in),
+                    p.or(8, 0.0) * 1e3,
+                    p.or(3, 0.05),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    node.analog.set_extra(Part::Relay, index, value);
+                }
+            }
+            "179" => {
+                if flags & (7 << 10) != 0 {
+                    self.report
+                        .unsupported(&format!("flipped {}", element_name(kind)));
+                    return Ok(());
+                }
+                // A custom high voltage precedes the gain.
+                let gain = p.or(usize::from(flags & (1 << 13) != 0), 1.0);
+                let part = if gain == 1.0 {
+                    Part::CciiPlus
+                } else if gain == -1.0 {
+                    Part::CciiMinus
+                } else {
+                    self.report
+                        .unsupported(&format!("CircuitJS1 current conveyor with gain {gain}"));
+                    return Ok(());
+                };
+                // X and Y on the left of a two-column chip, Z on the right.
+                let pitch = if flags & 1 != 0 { GRID } else { 2 * GRID };
+                let pins = [
+                    a,
+                    Point(a.0, a.1 + 2 * pitch),
+                    Point(a.0 + 3 * pitch, a.1 + pitch),
+                ];
+                self.part(part, &pins);
+            }
+            "402" => {
+                // The body needs 94 units. A shorter element moves the output.
+                let length = dx.abs().max(dy.abs());
+                if dx != 0 && dy != 0 || length <= 118 {
+                    self.report
+                        .unsupported("CircuitJS1 transconductance amplifier shorter than its body");
+                    return Ok(());
+                }
+                // The first two tokens are the supply rails of the internal
+                // network, each written as flags_waveform_frequency_voltage.
+                let supply = |index: usize, default: f64| {
+                    rest.get(index)
+                        .and_then(|rail| rail.split('_').nth(3))
+                        .and_then(|voltage| voltage.parse::<f64>().ok())
+                        .filter(|voltage| voltage.is_finite())
+                        .unwrap_or(default)
+                };
+                let direction = if dy == 0 { dx.signum() } else { dy.signum() };
+                let spread = 2 * side * direction;
+                let before_end = Point(b.0 - dx.signum() * side, b.1 - dy.signum() * side);
+                let pins = [
+                    beside(a, b, a, spread),
+                    beside(a, b, a, -spread),
+                    a,
+                    beside(a, b, before_end, 2 * side),
+                    b,
+                ];
+                let (negative, positive) = (supply(0, -9.0), supply(1, 9.0));
+                let node = self.part(Part::Ota, &pins);
+                node.analog.set_extra(Part::Ota, 0, negative);
+                node.analog.set_extra(Part::Ota, 1, positive);
+            }
             "155" | "156" | "165" => {
                 // A chip is placed by its first point. Pins sit one pitch
                 // outside a body of `columns` by `rows` cells.
@@ -950,6 +1103,149 @@ mod tests {
         assert!((pin(4) - 6.0).abs() < 1e-9, "control at {}", pin(4));
         assert!((pin(5) - 9.0).abs() < 1e-6, "output at {}", pin(5));
         assert_eq!(pin(6), 9.0, "reset follows Vcc");
+    }
+
+    #[test]
+    fn transformers_keep_their_winding_polarity() {
+        use crate::analog::Solver;
+        // A 1:2 transformer driven on its first winding and loaded on its
+        // second. Flag 4 reverses the second winding.
+        for (flags, ratio) in [(0, 2.0), (4, -2.0)] {
+            let (circuit, report) = parse(&format!(
+                "$ 1 5.0E-6 10 50 5.0\nT 0 0 64 0 {flags} 4 2 0 0 0.999\n\
+                 v 0 32 0 0 0 1 50 10 0 0 0.5\ng 0 32 0 48 0\n\
+                 r 64 0 64 32 0 1000\ng 64 32 64 48 0"
+            ))
+            .unwrap();
+            assert!(report.is_empty(), "{:?}", report.lines());
+            assert_eq!(circuit.nodes[0].kind, Kind::Analog(Part::Transformer));
+            assert_eq!(circuit.nodes[0].analog.value(), 4.0);
+            assert_eq!(
+                [0, 1, 3].map(|index| circuit.nodes[0].analog.extra(index)),
+                [2.0, 0.999, 0.0]
+            );
+            let mut solver = Solver::new(&circuit, circuit.analog.unwrap());
+            let mut compared = 0;
+            for _ in 0..2000 {
+                assert!(solver.advance());
+                let sample = solver.sample();
+                let primary = sample.voltage(Point(0, 0)).unwrap();
+                let secondary = sample.voltage(Point(80, 0)).unwrap();
+                if primary.abs() > 2.0 {
+                    compared += 1;
+                    assert!(
+                        (secondary / primary - ratio).abs() < 0.2,
+                        "flags {flags}: {secondary} V from {primary} V"
+                    );
+                }
+            }
+            assert!(compared > 500);
+        }
+        // A vertical transformer puts its second side to the right.
+        let (circuit, _) = parse("$ 1 5.0E-6 10 50 5.0\nT 0 0 48 64 8 4 1 0 0 0.999").unwrap();
+        let node = &circuit.nodes[0];
+        let pins: Vec<Point> = node
+            .pins()
+            .iter()
+            .map(|pin| node.transform(pin.offset))
+            .collect();
+        assert_eq!(
+            pins,
+            [Point(0, 0), Point(60, 0), Point(0, 80), Point(60, 80)]
+        );
+    }
+
+    #[test]
+    fn relays_lines_conveyors_and_transconductance_amplifiers_are_imported() {
+        use crate::analog::Solver;
+        let import = |body: &str| {
+            let (circuit, report) = parse(&format!("$ 1 5.0E-6 10 50 5.0\n{body}")).unwrap();
+            assert!(report.is_empty(), "{body}: {:?}", report.lines());
+            circuit
+        };
+        let terminals = |node: &Node| -> Vec<Point> {
+            node.pins()
+                .iter()
+                .map(|pin| node.transform(pin.offset))
+                .collect()
+        };
+        // A relay with a coil terminal at each end. The energized coil moves
+        // the common contact from the first throw to the second.
+        for (coil_volts, closed_throw) in [(0.0, Point(80, -20)), (5.0, Point(80, 20))] {
+            let circuit = import(&format!(
+                "178 0 0 64 0 22 1 0.1 0 0.05 1000000 0.02 50 0.015 0.005 0\n\
+                 R 0 32 -32 32 0 0 40 {coil_volts} 0 0 0.5\ng 64 32 64 64 0\n\
+                 R 0 0 -32 0 0 0 40 5 0 0 0.5\n\
+                 r 64 -16 128 -16 0 1000\ng 128 -16 128 0 0\n\
+                 r 64 16 128 16 0 1000\ng 128 16 144 16 0"
+            ));
+            let relay = &circuit.nodes[0];
+            assert_eq!(relay.kind, Kind::Analog(Part::Relay));
+            assert_eq!(relay.analog.value(), 0.1);
+            assert_eq!(
+                (0..5).map(|index| relay.analog.extra(index)).collect::<Vec<_>>(),
+                [50.0, 0.02, 0.015, 5.0, 0.05]
+            );
+            let mut solver = Solver::new(&circuit, circuit.analog.unwrap());
+            for _ in 0..6000 {
+                assert!(solver.advance());
+            }
+            let sample = solver.sample();
+            for throw in [Point(80, -20), Point(80, 20)] {
+                let volts = sample.voltage(throw).unwrap();
+                assert_eq!(volts > 4.9, throw == closed_throw, "{coil_volts} V coil: {volts} V at {throw:?}");
+            }
+        }
+        let (circuit, report) =
+            parse("$ 1 5.0E-6 10 50 5.0\n178 0 0 64 0 22 2 0.1 0 0.05 1000000 0.02 50").unwrap();
+        assert!(circuit.nodes.is_empty());
+        assert_eq!(
+            report.lines(),
+            ["Unsupported component CircuitJS1 relay with 2 poles."]
+        );
+
+        // Signal conductors on the element, return conductors a width away.
+        let line = &import("171 0 0 64 0 0 1.0E-8 50.0 64 0.0").nodes[0];
+        assert_eq!(line.kind, Kind::Analog(Part::TransmissionLine));
+        assert_eq!(line.analog.value(), 50.0);
+        assert!((line.analog.extra(0) - 0.01).abs() < 1e-12);
+        assert_eq!(
+            terminals(line),
+            [Point(0, 0), Point(0, 80), Point(80, 0), Point(80, 80)]
+        );
+        let upright = &import("171 0 0 0 64 0 1.0E-8 50.0 32 0.0").nodes[0];
+        assert_eq!(terminals(upright)[1], Point(40, 0));
+
+        for (gain, part) in [("1.0", Part::CciiPlus), ("-1", Part::CciiMinus)] {
+            let conveyor = &import(&format!("179 0 0 32 0 0 {gain}")).nodes[0];
+            assert_eq!(conveyor.kind, Kind::Analog(part));
+            // X above Y on the left and Z on the right. A wide chip is
+            // shortened to the standard symbol.
+            let [x, y, z] = terminals(conveyor)[..] else {
+                unreachable!()
+            };
+            assert_eq!((x.1, y.1, z.1), (0, 80, 40));
+            assert!(x.0 == y.0 && z.0 > x.0);
+        }
+
+        let amplifier = &import(
+            "402 0 0 112 0 0 0_0_40_-12_0_0_0.5 0_0_40_15_0_0_0.5 0_1_-7.6_0.5_100",
+        )
+        .nodes[0];
+        assert_eq!(amplifier.kind, Kind::Analog(Part::Ota));
+        assert_eq!(
+            [0, 1].map(|index| amplifier.analog.extra(index)),
+            [-12.0, 15.0]
+        );
+        // Inputs either side of the bias reference, the bias current pin
+        // above the body, and the output on the reference row.
+        let [first, second, reference, bias, output] = terminals(amplifier)[..] else {
+            unreachable!()
+        };
+        assert_eq!((first.1, second.1, reference.1), (-40, 40, 0));
+        assert!(first.0 == reference.0 && second.0 == reference.0);
+        assert_eq!((bias.1, output.1), (-40, 0));
+        assert!(reference.0 < bias.0 && bias.0 <= output.0);
     }
 
     #[test]

@@ -132,13 +132,14 @@ Logicraft identifies a JSON object as native and uses the XML roots `circuit`, `
 
 ### CircuitJS1 (text export)
 
-- Covered: wires, grounds, resistors, capacitors, inductors, voltage sources and rails (DC, AC, square, triangle and sawtooth; pulse for two-terminal sources), noise rails, adjustable rails, sweeps, current sources, switches, switches with 2 to 10 throws, voltage-controlled switches, diodes, Zener diodes, tunnel diodes, LEDs, bipolar transistors, MOSFETs, JFETs, memristors, spark gaps, lamps, op-amps, potentiometers, outputs, probes, text, logic inputs with two or three levels, logic outputs, inverters, AND, NAND, OR, NOR and XOR gates with 2 to 8 inputs and optional Schmitt inputs, D and JK flip-flops, and 555 timers.
+- Covered: wires, grounds, resistors, capacitors, inductors, voltage sources and rails (DC, AC, square, triangle and sawtooth; pulse for two-terminal sources), noise rails, adjustable rails, sweeps, current sources, switches, switches with 2 to 10 throws, voltage-controlled switches, diodes, Zener diodes, tunnel diodes, LEDs, bipolar transistors, MOSFETs, JFETs, memristors, spark gaps, lamps, transformers, transmission lines, single-pole relays, current conveyors with a gain of 1 or −1, transconductance amplifiers, op-amps, potentiometers, outputs, probes, text, logic inputs with two or three levels, logic outputs, inverters, AND, NAND, OR, NOR and XOR gates with 2 to 8 inputs and optional Schmitt inputs, D and JK flip-flops, and 555 timers.
 - A triangle or sawtooth rail becomes a two-terminal source with a ground at the rail's far end. A lamp starts cold and a memristor starts with no doped width.
 - Logic elements import as [analog logic parts](analog.md#logic-gates) with the Ideal family. A gate keeps its high voltage and starting output level. A logic output becomes a voltage probe.
 - Coordinates scale from the 16-unit grid by 1.25. Long component spans are shortened to native symbols and the remainder becomes wire.
 - The [bundled analog examples](../examples/analog/README.md) document their CircuitJS1 sources.
 - A 555 timer without a reset pin has its reset tied to Vcc, and one without a ground pin gets a ground symbol.
-- Logicraft reports gates with more than 8 inputs, flipped chips, and other unsupported element types. Named diode models are reported and replaced by the default diode. To measure coverage of a local CircuitJS1 example set, run the importer test with `CIRCUITJS_EXAMPLES` pointing to its folder and `LOGICRAFT_IMPORT_AUDIT=1`. [Coverage test](../src/import/circuitjs.rs)
+- A relay keeps its coil and contact values and starts released. Its off resistance has no counterpart.
+- Logicraft reports gates with more than 8 inputs, relays with more than one pole, flipped chips, and other unsupported element types. Named diode models are reported and replaced by the default diode. To measure coverage of a local CircuitJS1 example set, run the importer test with `CIRCUITJS_EXAMPLES` pointing to its folder and `LOGICRAFT_IMPORT_AUDIT=1`. [Coverage test](../src/import/circuitjs.rs)
 - XML exports (`<cir>`) are rejected.
 
 ## Editing imported circuits
