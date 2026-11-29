@@ -1,0 +1,225 @@
+use super::listen;
+use crate::workbench::Workbench;
+use eframe::egui::Context;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+const TOKEN: &str = "window-test-token-0123456789";
+
+/// A minimal MCP client over HTTP/1.1.
+struct Client {
+    authority: String,
+    session: Option<String>,
+    next_id: u64,
+}
+
+struct Response {
+    status: u16,
+    body: Value,
+}
+
+impl Client {
+    fn new(url: &str) -> Self {
+        let authority = url
+            .strip_prefix("http://")
+            .and_then(|rest| rest.strip_suffix("/mcp"))
+            .expect("a loopback endpoint")
+            .to_owned();
+        Self {
+            authority,
+            session: None,
+            next_id: 0,
+        }
+    }
+
+    fn post(&mut self, token: Option<&str>, message: &Value) -> Response {
+        let payload = message.to_string();
+        let mut request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
+             Accept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
+            self.authority,
+            payload.len()
+        );
+        if let Some(token) = token {
+            request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+        }
+        if let Some(session) = &self.session {
+            request.push_str(&format!("Mcp-Session-Id: {session}\r\n"));
+        }
+        request.push_str("\r\n");
+        request.push_str(&payload);
+
+        let mut stream = TcpStream::connect(&self.authority).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let status = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let mut length = 0;
+        loop {
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            let header = line.trim_end();
+            if header.is_empty() {
+                break;
+            }
+            let (name, value) = header.split_once(':').unwrap();
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().unwrap();
+            } else if name.eq_ignore_ascii_case("mcp-session-id") {
+                self.session = Some(value.trim().to_owned());
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        Response {
+            status,
+            body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+        }
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let message =
+            json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params});
+        let response = self.post(Some(TOKEN), &message);
+        assert_eq!(response.status, 200, "{method}: {}", response.body);
+        response.body
+    }
+
+    fn initialize(&mut self) -> Value {
+        let reply = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            }),
+        );
+        let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        self.post(Some(TOKEN), &note);
+        reply
+    }
+
+    fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        self.request("tools/call", json!({"name": tool, "arguments": arguments}))["result"].clone()
+    }
+}
+
+fn window() -> (Context, Workbench) {
+    let ctx = Context::default();
+    let editor = Workbench::new(&ctx, None, None);
+    (ctx, editor)
+}
+
+#[test]
+fn an_authorised_client_drives_the_window_between_its_frames() {
+    let (ctx, mut editor) = window();
+    let (inbox, url) = listen("127.0.0.1:0", &ctx, TOKEN, Duration::from_secs(20)).unwrap();
+    let client = std::thread::spawn(move || {
+        let mut client = Client::new(&url);
+        let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+        let refused = [
+            client.post(None, &hello).status,
+            client
+                .post(Some("window-test-token-0000000000"), &hello)
+                .status,
+        ];
+        let server = client.initialize();
+        let tools = client.request("tools/list", json!({}));
+        let emptied = client.call("new_circuit", json!({"discard_changes": true}));
+        let placed = client.call(
+            "add_components",
+            json!({"components": [{"kind": "clock", "at": [40, 40]}]}),
+        );
+        let failed = client.call("update_component", json!({"component": 9, "set": {}}));
+        let document = client.request("resources/read", json!({"uri": "logicraft://circuit"}));
+        (refused, server, tools, emptied, placed, failed, document)
+    });
+    // The interface thread answers between frames.
+    while !client.is_finished() {
+        inbox.answer(&mut editor, &ctx, None);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (refused, server, tools, emptied, placed, failed, document) = client.join().unwrap();
+
+    assert_eq!(refused, [401, 401]);
+    assert_eq!(server["result"]["serverInfo"]["name"], "logicraft");
+    assert!(
+        server["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("window is open")
+    );
+    assert_eq!(
+        tools["result"]["tools"].as_array().unwrap().len(),
+        crate::workbench::mcp::definitions().len()
+    );
+    assert_ne!(emptied["isError"], true);
+    let added: Value =
+        serde_json::from_str(placed["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(added["added"][0]["label"], "CLK1");
+    // With a window, a reply ends with what is selected in it.
+    assert!(
+        placed["content"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("components [0]")
+    );
+    assert_eq!(failed["isError"], true);
+    let text = document["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(text.contains("\"kind\": \"clock\""), "{text}");
+
+    assert_eq!(editor.mcp_document(), text);
+}
+
+#[test]
+fn a_call_fails_when_the_window_draws_no_frame() {
+    let (ctx, _editor) = window();
+    let (_inbox, url) = listen("127.0.0.1:0", &ctx, TOKEN, Duration::from_millis(150)).unwrap();
+    let mut client = Client::new(&url);
+    client.initialize();
+    let started = Instant::now();
+    let result = client.call("get_status", json!({}));
+    assert_eq!(result["isError"], true);
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("did not answer in time")
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn the_endpoint_closes_with_its_window() {
+    let (ctx, _editor) = window();
+    let (inbox, url) = listen("127.0.0.1:0", &ctx, TOKEN, Duration::from_secs(1)).unwrap();
+    let authority = Client::new(&url).authority;
+    assert!(TcpStream::connect(&authority).is_ok());
+    drop(inbox);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while TcpStream::connect(&authority).is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "the endpoint still accepts connections"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn only_loopback_addresses_are_served() {
+    let ctx = Context::default();
+    for address in ["0.0.0.0:0", "192.168.1.10:8347", "example.com:80"] {
+        let refusal = listen(address, &ctx, TOKEN, Duration::from_secs(1))
+            .err()
+            .unwrap_or_else(|| panic!("{address} was accepted"));
+        assert!(refusal.contains("loopback"), "{refusal}");
+    }
+}

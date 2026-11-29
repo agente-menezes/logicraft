@@ -1,62 +1,20 @@
-//! Logicraft: a schematic editor and simulator for digital and analog circuits.
-//!
-//! The binary needs only [`workbench`] and [`snapshot`]. Every other module
-//! is private in a normal build, so the compiler reports code that the
-//! application no longer uses. The `internals` feature makes them public for
-//! the integration tests and the benchmark; Cargo.toml enables it for those
-//! targets through a development dependency on this crate.
+//! Logicraft desktop application and entry points for workspace benchmarks.
 
-/// Declares modules that are public only with the `internals` feature.
-macro_rules! internal {
-    ($($(#[$attribute:meta])* $name:ident;)*) => {
-        $(
-            $(#[$attribute])*
-            #[cfg(feature = "internals")]
-            pub mod $name;
-            $(#[$attribute])*
-            #[cfg(not(feature = "internals"))]
-            mod $name;
-        )*
-    };
-}
-
-mod atomic_file;
-mod bounded_file;
-pub mod snapshot;
+pub mod analog;
+pub mod mcp;
+pub use render::{scene, snapshot};
+pub use storage::sdcard;
 pub mod workbench;
 
-mod numeric;
+mod render;
+mod scope;
+mod storage;
+mod widgets;
 
-internal! {
-    analog;
-    audio;
-    bus;
-    chips;
-    circuit;
-    circuitjs_examples;
-    digital_examples;
-    displays;
-    examples;
-    format;
-    #[allow(dead_code)] // Reusable transport for future I²C components.
-    i2c;
-    import;
-    keycapture;
-    keypad;
-    matrix;
-    model_library;
-    package;
-    paint;
-    peripherals;
-    rom;
-    runtime;
-    scene;
-    sdcard;
-    sim;
-    spi;
-    subcircuit;
-    terminal;
-    timing;
-    uart;
-    ui;
-}
+pub use logicraft_circuit::{bus, chips, circuit, displays, examples, package, rom, subcircuit};
+pub use logicraft_digital::{matrix, sim};
+pub use logicraft_formats::{format, import};
+pub use logicraft_runtime::{audio, keypad, peripherals, runtime, terminal};
+
+use logicraft_circuit::numeric;
+use logicraft_formats::{atomic_file, bounded_file};

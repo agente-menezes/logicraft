@@ -1,0 +1,22 @@
+{
+  "format": "logicraft",
+  "version": 2,
+  "domain": "digital",
+  "components": [
+    { "kind": "input", "at": [0, 0], "label": "A" },
+    { "kind": "input", "at": [0, 40], "label": "B" },
+    { "kind": "input", "at": [0, 120], "label": "C" },
+    { "kind": "and", "at": [100, 0] },
+    { "kind": "xor", "at": [260, 20] },
+    { "kind": "output", "at": [420, 40], "label": "Y" }
+  ],
+  "wires": [
+    [0, 0, 100, 0],
+    [0, 40, 100, 40],
+    [160, 20, 260, 20],
+    [0, 120, 200, 120],
+    [200, 120, 200, 60],
+    [200, 60, 260, 60],
+    [320, 40, 420, 40]
+  ]
+}

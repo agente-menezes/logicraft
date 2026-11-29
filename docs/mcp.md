@@ -1,0 +1,148 @@
+# MCP server
+
+Logicraft serves its editor to AI agents through the [Model Context Protocol](https://modelcontextprotocol.io). The tools call the same operations as the window. An agent's edits enter the undo history, run in the same simulation worker, and record in the same scope.
+
+## Start a session
+
+| Mode | Command | Use |
+| --- | --- | --- |
+| No window | `logic-workbench --mcp [FILE]` | JSON-RPC over stdin and stdout. The MCP client starts the process. |
+| Open window | `logic-workbench [FILE] --mcp-http[=ADDRESS]` | Streamable HTTP on a loopback address, by default `127.0.0.1:8347`. The agent acts on the window a person is using. |
+
+Register the session without a window with Claude Code:
+
+```sh
+claude mcp add logicraft -- /path/to/logic-workbench --mcp
+```
+
+The window prints its endpoint and bearer token to standard error at startup. Each request must carry the token.
+
+```sh
+claude mcp add --transport http logicraft http://127.0.0.1:8347/mcp \
+  --header "Authorization: Bearer TOKEN"
+```
+
+Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token across runs. Without it, each run generates a new token. The endpoint binds loopback addresses only and rejects requests whose `Host` or `Origin` is not local.
+
+## Conventions
+
+- A circuit is digital or analog. Components are addressed by their index in `get_circuit`. Removing a component shifts the indices above it down.
+- Coordinates are integers on a 20-unit grid, with x to the right and y down. A component's `at` is its anchor. Each pin has its own position.
+- Wires connect only at their ends: to a pin at the same point, or to another wire that ends there. Two wires that cross stay separate. Digital and analog circuits follow the same rule.
+- An edit that puts a pin or a wire end on the middle of a wire splits that wire there, so a part or a wire that touches a wire is connected to it. `connect` and `add_wires` carry `warnings` when a route joins a net other than the ones it starts and ends on, and `add_components` notes when a pin landed on a wire. A document given to `replace_circuit` has to split wires at junctions itself.
+- An endpoint is a point `[x, y]` or a pin `{"component": index, "pin": name or index}`.
+- Component properties use the names of the [native file format](file-format.md#components). `describe_component` lists every property of a kind with its default.
+- Each editing call is one step of undo.
+- Tools that replace the open circuit refuse while it has unsaved edits, unless the call passes `discard_changes: true`.
+- With a window, each reply ends with the person's current selection.
+
+## Tools
+
+| Area | Tools |
+| --- | --- |
+| Document | `get_status`, `new_circuit`, `open_circuit`, `save_circuit`, `list_examples`, `open_example` |
+| Read | `get_circuit`, `list_components`, `describe_component`, `list_issues` |
+| Edit | `add_components`, `update_component`, `move_items`, `remove_items`, `duplicate_items`, `connect`, `add_wires`, `replace_circuit`, `set_chip_layout`, `undo`, `redo` |
+| Simulate | `set_simulation`, `step`, `wait`, `set_inputs`, `press`, `type_text`, `read_signals`, `read_display` |
+| Analyse | `truth_table`, `scope_configure`, `scope_read`, `memory_read`, `memory_write`, `cpu_trace` |
+| View | `set_view`, `screenshot` |
+
+The resource `logicraft://circuit` is the open circuit as a native document.
+
+### Window actions and their tools
+
+| In the window | Tool |
+| --- | --- |
+| **File → New**, **Open…**, **Import…**, **Save**, **Save as…**, **Browse examples** | `new_circuit`, `open_circuit`, `save_circuit`, `list_examples`, `open_example` |
+| Component library and its search | `list_components`, `describe_component`, `add_components` |
+| Wire tool | `connect`, `add_wires` |
+| Drag, arrow keys, rotate, delete, duplicate, copy and paste | `move_items`, `remove_items`, `duplicate_items` |
+| Inspector properties, model presets, ROM editor | `update_component`, `memory_write` |
+| **File → Chip pin layout…** | `set_chip_layout` |
+| Undo and redo | `undo`, `redo` |
+| Run, pause, step, **Solver** settings | `set_simulation`, `step`, `wait` |
+| Clicking inputs, buttons, DIP switches, keypads, clocks and analog switches | `set_inputs`, `press` |
+| Keyboard capture | `type_text` |
+| Signals tab, wire and pin tooltips, analog readings | `read_signals` |
+| Terminal and matrix displays | `read_display`, `screenshot` |
+| Conflict navigation and warnings | `list_issues` |
+| Truth table (**F9**) and its CSV export | `truth_table` |
+| Scope (**F6**): traces, depth, measurements, decoding, CSV and VCD export | `scope_configure`, `scope_read` |
+| **Browse memory…** and **Instruction trace…** | `memory_read`, `memory_write`, `cpu_trace` |
+| Tabs, subcircuit views, zoom, panels, selection, **Find component…** | `set_view`, `get_circuit` |
+
+## Not covered
+
+The tables list what a person can do in the window that no tool does, and the limits of the tools that exist.
+
+### Window features without a tool
+
+| Feature | Status | Alternative |
+| --- | --- | --- |
+| Scope trigger: mode, channel, edge, level, hysteresis, pre-trigger, hold-off | None | `scope_read` returns the live recording. |
+| Scope persistence, cursors and markers, **Freeze**, zoom and pan, hiding a channel, the floating scope window, the digital time axis choice | None | `scope_read` with `last` selects the latest samples. |
+| Removing one digital net trace | None. The window has no control for it either. | `set_simulation {"restart": true}` clears added nets. |
+| **Model libraries…**: creating, importing, reloading and saving preset libraries | None | Set a part's model with the `opAmp` or `semiconductor` property. |
+| Characteristic curves and plot conditions in the model Inspector | None | None |
+| **Insert image** for an SD card | None. `sdImage` and `sdSizeMiB` can be set, but the image is never mounted. | None |
+| Tone-mode digit keypad keys | `press` refuses them. | Bus-mode keypads work with `press` and `bit`. |
+| Audio | A session without a window runs with audio off. No tool reads speaker output. | Record the speaker's net with `scope_configure`. |
+| Wire current in an analog circuit | `read_signals` gives the voltage at a point and the branch current of a component, not the current in a wire segment. | Read the current of the component the wire feeds. |
+| **Voltage colour** or **Moving electrons** display, canvas background, **Keyboard shortcuts** | None | None |
+| Clipboard copy and paste between circuits | None | `duplicate_items` within a circuit. Across circuits, `get_circuit {"document": true}` and `replace_circuit`. |
+| Opening an embedded subcircuit definition for editing | None. `set_view {"open_subcircuit"}` opens a read-only tab. | `open_circuit` on the file of a file-based subcircuit. |
+| **Choose folder…** for an installed Digital or CircuitJS1 library | None | Set `DIGITAL_EXAMPLES` or `CIRCUITJS_EXAMPLES` before starting. |
+| Truth table CSV and memory range export to a file | None | `truth_table` and `memory_read` return the data. |
+| Quitting the application | None | Close the window, or close stdin of a session without one. |
+
+### Limits of the tools
+
+| Tool | Limit |
+| --- | --- |
+| `add_components` | A subcircuit needs `builtin` or `file`. A `definition` name is unknown to a single component, so embedded definitions enter through `replace_circuit`. |
+| `update_component` | Refuses `file`. Remove the part and place it again to change the file it refers to. |
+| `replace_circuit` | Reads the document in memory. A `file` reference resolves only when the circuit already holds a component with the same reference. A new one is marked unusable. The domain must match the open circuit. |
+| `remove_items` | Leaves the wires that were attached to a removed component, as **Delete** does. |
+| Editing tools | Refuse while a subcircuit tab is active. A subcircuit view is read-only in the window too. |
+| `set_inputs` | Takes inputs and DIP switch banks. A constant changes with `update_component`. |
+| `type_text` | A PS/2 or matrix keyboard accepts letters, digits and the punctuation of an unshifted US layout. A UART keyboard or terminal accepts any ASCII text. |
+| `read_signals` | Component readings come from the main circuit. Inside a subcircuit tab, probe with `points`. |
+| `memory_write` | Writes the main circuit. `memory_read` and `cpu_trace` also read inside a subcircuit tab. |
+| `memory_read`, `scope_read`, `truth_table` | Return at most 4096 words, samples or rows per call. A CSV or VCD export above 256 KiB needs `path`. |
+| `scope_configure` | The analog scope holds four traces. `remove`, `clear` and `depth` apply to one domain each. |
+| `step` | At most 100,000 steps per call. |
+| `wait` | At most 30 seconds per call. |
+| `screenshot` | Draws the whole window, 480 to 4096 points on each side. A session without a window needs a graphics adapter. Floating dialogs of the real window are drawn in the copy, not captured from the screen. |
+| `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |
+| Reading tools | A tool waits up to two seconds for the simulation worker. A reply after a longer delay carries the last frame received and is not marked as stale. |
+
+### Protocol and session
+
+- A session without a window is its own editor. It does not attach to a Logicraft window that is already open. To act on an open window, start that window with `--mcp-http`.
+- The server sends no progress notifications, does not cancel a running call, and has no prompts. `logicraft://circuit` is the only resource, without subscriptions or change notifications.
+- Calls run one at a time. With a window, a call is answered between frames and fails after 120 seconds if the window draws none.
+- With a window, the selection in each reply is the current one, including a selection a tool made.
+- File tools are not confined to a folder. See [Files](#files).
+- Test-case components keep their `testData`. Neither the window nor a tool runs them.
+
+### Not yet exercised
+
+No automated test or manual run covers these paths: the installed Digital and CircuitJS1 example libraries, I²C and SPI decoding in `scope_read` beyond its argument checks, and the stdio session on Linux and Windows. The window endpoint is tested with a thread in place of the interface thread and was run once by hand against a real window. [MCP tests](testing.md#mcp-server)
+
+## Files
+
+`open_circuit`, `save_circuit`, `scope_read` with `path`, `memory_write` with `file`, and `screenshot` with `path` read or write the paths they are given, with the permissions of the Logicraft process. Paths must be absolute. MCP clients show these tools as able to change files.
+
+## Implementation
+
+| Part | Location |
+| --- | --- |
+| Protocol, argument checks, HTTP transport | [`crates/mcp-server`](../crates/mcp-server/README.md), vendored from SolidCraft |
+| Stdio and window transports | [`src/mcp/mod.rs`](../src/mcp/mod.rs) |
+| Tool definitions and instructions | [`src/workbench/mcp/definitions.rs`](../src/workbench/mcp/definitions.rs) |
+| Tools | [`src/workbench/mcp/`](../src/workbench/mcp/mod.rs) |
+| Agent evaluations | [`evals/`](../evals/README.md) |
+
+The tools are methods of `Workbench`. The session without a window owns a workbench that no window draws. The HTTP thread of a window forwards each call to the interface thread, which answers between frames. A tool waits up to two seconds for the simulation worker to apply its commands before it reads signals.
+
+`tools/call` checks arguments against the listed schema before a tool runs. A failed tool returns a result with `isError` and a message that names the argument or component at fault.

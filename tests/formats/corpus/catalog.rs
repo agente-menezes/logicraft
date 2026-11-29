@@ -1,0 +1,260 @@
+use logicraft_formats::example_catalog::{Catalog, Library};
+use std::path::Path;
+#[test]
+fn curated_examples_have_working_outputs() {
+    use logic_workbench::{
+        circuit::Signal,
+        sim::{Kernel, Simulator},
+    };
+    let Some(root) = std::env::var_os("DIGITAL_EXAMPLES") else {
+        return;
+    };
+    let catalog = Catalog::choose(Library::Digital, Path::new(&root)).unwrap();
+    let mut failed = Vec::new();
+    for (index, entry) in catalog.entries.iter().enumerate() {
+        let (circuit, _) = catalog.load(index).unwrap();
+        if circuit.unsupported() != 0 {
+            failed.push(format!(
+                "{}: {} unsupported parts",
+                entry.title,
+                circuit.unsupported()
+            ));
+            continue;
+        }
+        let signals: Vec<_> = circuit
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.kind == Kind::Output)
+            .collect();
+        let mut sim = Simulator::with_kernel(&circuit, Kernel::Dirty);
+        let inputs: Vec<_> = circuit
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| matches!(node.kind, Kind::Input | Kind::Clock))
+            .collect();
+        let mut has_value = vec![false; signals.len()];
+        for step in 0..12 {
+            for (slot, &(index, node)) in inputs.iter().enumerate() {
+                let value = if entry.title == "RS" {
+                    // Exercise hold, set and reset without asserting both controls.
+                    u64::from(step % 3 == slot as u64 + 1)
+                } else if node.kind == Kind::Clock {
+                    step & 1
+                } else if step < 4 {
+                    u64::from(step & 1 == 1) * logic_workbench::circuit::mask(node.bits)
+                } else {
+                    (step + slot as u64) & logic_workbench::circuit::mask(node.bits)
+                };
+                sim.set_source(index, Signal::Bits(value, node.bits));
+            }
+            sim.settle();
+            assert!(!sim.oscillating, "{} at step {step}", entry.display_title);
+            for ((i, node), has_value) in signals.iter().zip(&mut has_value) {
+                *has_value |= matches!(sim.read_node(*i, node), Signal::Bits(..));
+            }
+        }
+        if signals.is_empty() || has_value.iter().any(|&seen| !seen) {
+            let names: Vec<_> = signals
+                .iter()
+                .zip(has_value)
+                .filter(|(_, seen)| !seen)
+                .map(|((_, node), _)| node.label.as_str())
+                .collect();
+            failed.push(format!("{}: disconnected outputs {names:?}", entry.title));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn curated_comparator_and_subtractor_match_arithmetic_for_every_input() {
+    use logic_workbench::{circuit::Signal, sim::Simulator};
+    let Some(root) = std::env::var_os("DIGITAL_EXAMPLES") else {
+        return;
+    };
+    let catalog = Catalog::choose(Library::Digital, Path::new(&root)).unwrap();
+    let file = |name: &str| {
+        catalog
+            .entries
+            .iter()
+            .position(|entry| entry.title == name)
+            .unwrap()
+    };
+
+    let comparator = catalog.load(file("Comp7485")).unwrap().0;
+    let mut sim = Simulator::new(&comparator);
+    let pin = |name: &str| {
+        comparator
+            .nodes
+            .iter()
+            .position(|node| node.label == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let signals = ["P<Q", "P=Q", "P>Q"].map(pin);
+    sim.set_source(pin("P=Q_i"), Signal::Bits(1, 1));
+    for p in 0_u64..16 {
+        for q in 0_u64..16 {
+            for shift in 0..4 {
+                sim.set_source(
+                    pin(&format!("P_{shift}")),
+                    Signal::Bits((p >> shift) & 1, 1),
+                );
+                sim.set_source(
+                    pin(&format!("Q_{shift}")),
+                    Signal::Bits((q >> shift) & 1, 1),
+                );
+            }
+            sim.settle();
+            assert_eq!(
+                signals.map(|index| sim.read_node(index, &comparator.nodes[index])),
+                [p < q, p == q, p > q].map(|value| Signal::Bits(value.into(), 1)),
+                "compare {p} and {q}",
+            );
+        }
+    }
+
+    let subtractor = catalog.load(file("FullSubRC")).unwrap().0;
+    let mut sim = Simulator::new(&subtractor);
+    let pin = |name: &str| {
+        subtractor
+            .nodes
+            .iter()
+            .position(|node| node.label == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let outputs = ["S_0", "S_1", "S_2", "S_3", "C"].map(pin);
+    for a in 0_u64..16 {
+        for b in 0_u64..16 {
+            for borrow in [0, 1] {
+                for shift in 0..4 {
+                    sim.set_source(
+                        pin(&format!("A_{shift}")),
+                        Signal::Bits((a >> shift) & 1, 1),
+                    );
+                    sim.set_source(
+                        pin(&format!("B_{shift}")),
+                        Signal::Bits((b >> shift) & 1, 1),
+                    );
+                }
+                sim.set_source(pin("C_{-1}"), Signal::Bits(borrow, 1));
+                sim.settle();
+                let expected = a.wrapping_sub(b + borrow) & 31;
+                assert_eq!(
+                    outputs.map(|index| sim.read_node(index, &subtractor.nodes[index])),
+                    std::array::from_fn(|shift| Signal::Bits((expected >> shift) & 1, 1)),
+                    "subtract {a} - {b} - {borrow}"
+                );
+            }
+        }
+    }
+}
+
+use logic_workbench::format::CircuitDocument as _;
+use logic_workbench::{
+    circuit::{Kind, Signal},
+    runtime::Runtime,
+    sim::{Kernel, Simulator},
+};
+
+#[test]
+fn crazy_small_cpu_runs_its_fibonacci_program() {
+    let Some(root) = std::env::var_os("DIGITAL_EXAMPLES") else {
+        return;
+    };
+    let root = Path::new(&root);
+    let path = root.join("74xx/CrazySmallCPU.dig");
+    let original = logic_workbench::import::load(&path).unwrap();
+    assert_eq!(original.unsupported(), 0);
+    let catalog = Catalog::choose(Library::Digital, root).unwrap();
+    let index = catalog
+        .entries
+        .iter()
+        .position(|entry| entry.path() == path)
+        .unwrap();
+    let circuit = catalog.load(index).unwrap().0;
+    assert_eq!(circuit.unsupported(), 0);
+    let saved = tempfile::tempdir().unwrap();
+    let path = saved.path().join("Fibonacci.logicraft");
+    circuit.save(&path).unwrap();
+    let circuit = logic_workbench::import::load(&path).unwrap();
+    assert_eq!(circuit.unsupported(), 0);
+    let clock = circuit
+        .nodes
+        .iter()
+        .position(|node| node.kind == Kind::Clock)
+        .unwrap();
+    let terminal = circuit
+        .nodes
+        .iter()
+        .position(|node| node.kind == Kind::ParallelTerminal)
+        .unwrap();
+    for kernel in [Kernel::FullScan, Kernel::Dirty, Kernel::Planned] {
+        let mut sim = Simulator::with_kernel(&circuit, kernel);
+        for step in 0..729 {
+            for level in [1, 0] {
+                sim.set_source(clock, Signal::Bits(level, 1));
+                sim.settle();
+            }
+            assert!(!sim.oscillating, "{kernel:?} cycle {step}");
+        }
+        let screen = &sim.terminal(0, terminal).unwrap().screen;
+        let bytes: Vec<_> = screen.cells.iter().map(|cell| cell.byte).collect();
+        let transcript: Vec<_> = bytes
+            .chunks(screen.columns)
+            .map(|row| String::from_utf8_lossy(row).trim_end().to_owned())
+            .filter(|row| !row.is_empty())
+            .collect();
+        assert!(
+            transcript.iter().any(|line| line.contains("6765")),
+            "{kernel:?}: {transcript:?}"
+        );
+    }
+
+    assert!(original.nodes[clock].clock_unpaced());
+    let mut runtime = Runtime::manual(original);
+    for edge in 0..(2 * 729) {
+        assert_eq!(runtime.advance(f64::from(edge) / 20_000.0), Some(0.0));
+    }
+    let frame = runtime.sample().unwrap();
+    assert_eq!(frame.updates, 2 * 729);
+    assert!(!frame.clock_limited);
+    let screen = &frame.signals.terminal(0, terminal).unwrap().screen;
+    assert!(screen.cells.windows(4).any(|cells| {
+        cells
+            .iter()
+            .map(|cell| cell.byte)
+            .eq(b"6765".iter().copied())
+    }));
+}
+
+#[test]
+fn installed_state_machine_outputs_are_driven() {
+    let Some(root) = std::env::var_os("DIGITAL_EXAMPLES") else {
+        return;
+    };
+    let Ok(files) = std::fs::read_dir(Path::new(&root).join("fsm")) else {
+        return;
+    };
+    for entry in files {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "fsm") {
+            continue;
+        }
+        let circuit = logic_workbench::import::digital_fsm::load(&path).unwrap();
+        let sim = logic_workbench::sim::Simulator::new(&circuit);
+        for (index, node) in circuit
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.kind == Kind::Output)
+        {
+            assert!(
+                matches!(sim.read_node(index, node), Signal::Bits(..)),
+                "{}",
+                path.display()
+            );
+        }
+    }
+}

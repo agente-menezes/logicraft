@@ -1,0 +1,22 @@
+{
+  "id": "fix-inverting-amplifier",
+  "domain": "analog",
+  "activity": "repair",
+  "tier": 2,
+  "size": 7,
+  "fixture": "wrong-gain-amplifier.logicraft",
+  "prompt": "The circuit in {fixture} should be an inverting amplifier with a voltage gain of -4.7, so that its 1 V input gives -4.7 V at the probe OUT. Its output is wrong. Open it, find the fault, repair it with the smallest change, and save the repaired circuit to {out}.",
+  "checks": [
+    {
+      "check": "analog_reading",
+      "label": "OUT",
+      "steps": 2000,
+      "value": -4.7,
+      "tolerance": 0.03
+    },
+    {
+      "check": "size",
+      "max": 7
+    }
+  ]
+}

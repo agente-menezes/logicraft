@@ -3,14 +3,14 @@
 [Build and run Logicraft](../README.md#try-it) from the repository root. To open a specific file on launch, pass its path after `--`.
 
 ```sh
-cargo run --release --locked -- examples/analog/fullrectf.logicraft
+cargo run --release --locked -- crates/logicraft-formats/examples/analog/fullrectf.logicraft
 ```
 
 ## Edit a schematic
 
 1. Choose **File → New digital circuit** for gates, memory, and peripherals, or **File → New analog circuit** for voltage and current simulation.
 2. Pick a part from the component library on the left, then click the canvas to place it. Select a placed part to edit its properties in the Inspector.
-3. Choose **Wire** or press **W**, then connect the pins. Use **Select** (**V**) to move components. Open **View options → Keyboard shortcuts** for the rest of the controls.
+3. Choose **Wire** or press **W**, then connect the pins. A part or a wire that touches a wire is connected to it, and a dot marks each junction of three or more branches. Wires that only cross stay separate. Use **Select** (**V**) to move components. Open **View options → Keyboard shortcuts** for the rest of the controls.
 4. Press **Space** to pause or resume. Press **.** to pause and advance one analog time step or one edge on all digital clocks. In a digital circuit, **C** pulses the selected clock or the only clock in the circuit. Save with **File → Save as…**.
 
 ## Configure simulation
@@ -46,7 +46,7 @@ Open **File → Browse examples → Digital → Displays → UART keyboard and t
 
 1. Open **File → Browse examples → Analog → RC filter with live scope**. The scope opens with input voltage **Vin** and output voltage **Vout**. Observe the output's attenuation and phase lag.
 2. Use **Add signal…** in the scope toolbar to open the Inspector’s **Signals** tab. Search by label or part name, then add a voltage or branch current. You can also plot a measurement from the component Inspector or right-click a wire to plot its voltage.
-3. Pause or freeze the scope to examine a waveform. Use the scope menu to configure a trigger or display measurements. To save the recording, click the scope’s download icon and choose **Export CSV…**.
+3. Pause the simulation or use the scope’s **Freeze** control to examine a capture while simulation continues. Open **More (…) → Trigger settings…** to configure a trigger, or click **Measure** for statistics. Use **More (…) → Export CSV…** to save the recording.
 
 For solver settings, analog signal display, and model coverage, see [Analog simulation](analog.md). For configurable device presets and their measurement conditions, see [Op-amp and semiconductor models](op-amp-models.md).
 
@@ -55,15 +55,17 @@ For solver settings, analog signal display, and model coverage, see [Analog simu
 | Source | File to import |
 | --- | --- |
 | Digital | A circuit (`.dig`) or state machine (`.fsm`). Keep any referenced `.dig` files with the original project. |
-| Logisim-evolution | A project (`.circ`). Original Logisim 2.7.x and earlier files are rejected. |
+| Logisim-evolution | A project (`.circ`). Files marked as saved by Logisim versions before 2.8 need to be opened and resaved in Logisim-evolution. |
 | Falstad / CircuitJS1 | A plain-text circuit export. |
 
 Use **File → Import…** and review the import report when it appears. Check component values, connections, and the expected outputs before saving the result as a new `.logicraft` file. The conversion leaves the original file intact. Check [import coverage](file-format.md#importers) for supported parts and settings.
 
-To browse examples from an installed copy of Digital, open **File → Browse examples → Digital → Digital example library…** and choose the installation or its examples folder. On macOS, Logicraft checks `/Applications/Digital/examples`. Set `DIGITAL_EXAMPLES` when launching to specify a different folder.
+To browse examples from an installed copy of Digital, open **File → Browse examples → Digital → Digital example library…** and choose the installation or its original examples folder. The browser lists a curated set of examples that import successfully. On macOS, Logicraft checks `/Applications/Digital/examples`. Set `DIGITAL_EXAMPLES` when launching to specify a different folder.
 
-To browse the examples installed with CircuitJS1, open **File → Browse examples → Analog → CircuitJS1 example library…**. The library uses the titles and categories of CircuitJS1's own menu and lists the circuits whose components are all supported. An example opens as an untitled analog circuit, with an import report when the conversion changed something. On macOS, Logicraft checks `/Applications/CircuitJS1.app`. Set `CIRCUITJS_EXAMPLES` to the `circuits` folder to specify a different copy, or use **Choose folder…** with the application, the folder that holds `circuits`, or `circuits` itself.
+To browse the examples installed with CircuitJS1, open **File → Browse examples → Analog → CircuitJS1 example library…**. The library uses the titles and categories from CircuitJS1's menu file when available and uses filenames otherwise. It lists circuits whose components are all supported. An example opens as an untitled analog circuit, with an import report when the conversion changed something. On macOS, Logicraft checks `/Applications/CircuitJS1.app`. Set `CIRCUITJS_EXAMPLES` to the `circuits` folder to specify a different copy, or use **Choose folder…** with the application, the folder that holds `circuits`, or `circuits` itself.
 
 ## Report an alpha issue
 
 Include your operating system and architecture, the build version or commit, and the steps that reproduce the behavior. If you can share the design, attach a small circuit that shows the issue. For import problems, include the source simulator version and the omission report. For simulation problems, include the expected result and relevant scope or Inspector readings.
+
+[Workbench menu and example browser](../src/workbench/document.rs) · [Built-in digital examples](../crates/logicraft-circuit/src/examples.rs) · [Installed example discovery](../crates/logicraft-formats/src/example_catalog/mod.rs)

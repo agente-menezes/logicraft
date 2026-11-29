@@ -1,0 +1,29 @@
+{
+  "format": "logicraft",
+  "version": 3,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.acVoltage", "at": [120, 200], "rotation": 3 },
+    { "kind": "analog.ground", "at": [120, 320] },
+    { "kind": "analog.opAmp", "at": [300, 240], "mirrored": true },
+    { "kind": "analog.resistor", "at": [300, 320], "value": 2000.0 },
+    { "kind": "analog.resistor", "at": [140, 320] },
+    { "kind": "analog.probe", "at": [420, 240], "label": "V1", "rotation": 1 }
+  ],
+  "wires": [
+    [240, 260, 240, 320],
+    [420, 240, 420, 320],
+    [120, 140, 240, 140],
+    [240, 140, 240, 220],
+    [120, 140, 120, 200],
+    [120, 320, 120, 280],
+    [240, 260, 300, 260],
+    [240, 220, 300, 220],
+    [420, 240, 380, 240],
+    [240, 320, 300, 320],
+    [420, 320, 380, 320],
+    [120, 320, 140, 320],
+    [240, 320, 220, 320]
+  ]
+}

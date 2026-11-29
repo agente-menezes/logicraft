@@ -1,0 +1,157 @@
+use crate::circuit::{Circuit, GRID, Kind, Node, Point, Symbol, SymbolLayout};
+use crate::package::Package;
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+const MAX_PUBLIC_PORTS: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Port {
+    pub node: usize,
+    pub name: String,
+    pub output: bool,
+    pub bidirectional: bool,
+    pub bits: u8,
+    pub number: u16,
+    default_offset: Point,
+    custom_offset: Option<Point>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Module {
+    pub path: PathBuf,
+    pub circuit: Circuit,
+    pub ports: Vec<Port>,
+    pub supported_layout: bool,
+    pub generic: bool,
+    pub chip_default: bool,
+    pub package: Package,
+    pub built_in: bool,
+    /// The definition is stored inside the circuit that uses it.
+    pub embedded: bool,
+}
+
+impl Module {
+    pub fn offset(&self, port: &Port, simple: bool) -> Point {
+        if simple {
+            port.default_offset
+        } else {
+            port.custom_offset.unwrap_or(port.default_offset)
+        }
+    }
+
+    pub fn depends_on(&self, path: &Path) -> bool {
+        fn contains(module: &Module, path: &Path, seen: &mut HashSet<*const Module>) -> bool {
+            seen.insert(module)
+                && (module.path == path
+                    || module
+                        .circuit
+                        .nodes
+                        .iter()
+                        .filter_map(|node| node.module.as_deref())
+                        .any(|child| contains(child, path, seen)))
+        }
+        contains(self, path, &mut HashSet::new())
+    }
+
+    pub fn from_circuit(path: PathBuf, circuit: Circuit) -> Result<Self, String> {
+        if circuit.analog.is_some() {
+            return Err("Analog circuits cannot be inserted as digital subcircuits.".into());
+        }
+        let symbol = &circuit.symbol;
+        let generic = symbol.generic;
+        let width = i32::from(
+            symbol
+                .width
+                .clamp(*Symbol::WIDTH.start(), *Symbol::WIDTH.end()),
+        );
+        let custom = if symbol.layout == SymbolLayout::Custom {
+            symbol.custom_pins.clone()
+        } else {
+            Default::default()
+        };
+        let bidirectional = crate::circuit::topology::bidirectional_ports(&circuit);
+        let mut ports = Vec::new();
+        let mut names = HashSet::new();
+        for output in [false, true] {
+            for (index, (node_index, node)) in circuit
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| {
+                    if output {
+                        n.kind == Kind::Output
+                    } else {
+                        matches!(n.kind, Kind::Input | Kind::Clock)
+                    }
+                })
+                .enumerate()
+            {
+                let name = node.label.trim();
+                if name.is_empty() || !names.insert(name) {
+                    return Err(
+                        "Subcircuit inputs, outputs, and clocks need distinct labels.".into(),
+                    );
+                }
+                ports.push(Port {
+                    node: node_index,
+                    name: name.into(),
+                    output,
+                    bidirectional: bidirectional.contains(&node_index),
+                    bits: node.bits,
+                    number: 0,
+                    default_offset: Point(
+                        if output { width * GRID } else { 0 },
+                        index as i32 * GRID,
+                    ),
+                    custom_offset: custom.get(name).copied(),
+                });
+            }
+        }
+        if ports.len() > MAX_PUBLIC_PORTS {
+            return Err("The subcircuit has too many public pins.".into());
+        }
+        if ports.is_empty() && !generic {
+            return Err("The subcircuit needs at least one labeled pin.".into());
+        }
+        let (package, numbers) = Package::from_symbol(symbol)
+            .assign(ports.iter().map(|port| circuit.nodes[port.node].pin_number));
+        for (port, number) in ports.iter_mut().zip(numbers) {
+            port.number = number;
+        }
+        let supported_layout = match symbol.layout {
+            SymbolLayout::Default | SymbolLayout::Simple | SymbolLayout::Dil => true,
+            SymbolLayout::Custom => ports.iter().all(|port| port.custom_offset.is_some()),
+            SymbolLayout::Unsupported(_) => false,
+        };
+        let chip_default = symbol.layout == SymbolLayout::Dil;
+        Ok(Self {
+            path,
+            circuit,
+            ports,
+            supported_layout,
+            generic,
+            chip_default,
+            package,
+            built_in: false,
+            embedded: false,
+        })
+    }
+}
+
+pub fn component(module: Arc<Module>, position: Point) -> Node {
+    let name = module
+        .path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let mut node = Node::new(Kind::Subcircuit, position, "");
+    node.original_id = name;
+    node.rotation = u8::from(module.chip_default);
+    node.module = Some(module);
+    node
+}

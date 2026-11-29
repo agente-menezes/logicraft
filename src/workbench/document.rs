@@ -1,5 +1,10 @@
 //! Document lifecycle, save confirmation, and the File menu.
-use super::*;
+use crate::format::CircuitDocument as _;
+use super::{
+    AnalogTraceTarget, ChipEditor, Circuit, Command, Context, Example, History, Icon, MINT, MUTED,
+    PathBuf, RichText, Selected, Tabs, Tool, Ui, Workbench, analog_ui, bar_button, divider, egui,
+    icon, simulation_settings, toolbar_button, vec2,
+};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
@@ -12,7 +17,7 @@ pub(super) enum Action {
     Open,
     Import,
     Example(Example),
-    InstalledExample(crate::digital_examples::Library, usize),
+    InstalledExample(logicraft_formats::example_catalog::Library, usize),
     OpenModule(usize),
     Quit,
 }
@@ -180,7 +185,7 @@ impl Workbench {
                 ctx.request_repaint();
             }
             Action::InstalledExample(library, index) => {
-                use crate::digital_examples::Library;
+                use logicraft_formats::example_catalog::Library;
                 let browser = match library {
                     Library::Digital => &self.example_browser,
                     Library::CircuitJs => &self.circuitjs_browser,
@@ -312,6 +317,7 @@ impl Workbench {
     }
 
     pub(super) fn file_controls(&mut self, ui: &mut Ui, compact: bool) {
+        const FILE_MENU_WIDTH: f32 = 172.0;
         let file = toolbar_button(
             ui,
             Icon::Open,
@@ -321,7 +327,6 @@ impl Workbench {
             true,
             "Open, save, or browse example circuits",
         );
-        const FILE_MENU_WIDTH: f32 = 172.0;
         egui::Popup::menu(&file).width(FILE_MENU_WIDTH).show(|ui| {
             let item = |ui: &mut Ui, symbol, title, tip| {
                 bar_button(ui, symbol, title, FILE_MENU_WIDTH, false, true, tip).clicked()
@@ -501,7 +506,7 @@ impl Workbench {
     }
 }
 
-fn file_title(path: &Path) -> String {
+pub(super) fn file_title(path: &Path) -> String {
     path.file_stem()
         .unwrap_or_default()
         .to_string_lossy()

@@ -1,0 +1,735 @@
+//! MCP tools that drive the workbench. Each tool calls the same editor
+//! operations as the window, so edits share its undo history, simulation
+//! worker, and scope.
+use super::{
+    Action, Circuit, Context, Example, ExampleLibrary, Kernel, Kind, Node, PathBuf, Point,
+    Selected, Signal, Workbench, document,
+};
+use crate::format::CircuitDocument as _;
+use eframe::egui_wgpu::wgpu;
+use serde_json::{Map, Value, json};
+use solidcraft_mcp_server::{image_result, text_result};
+use std::time::{Duration, Instant};
+
+mod analyse;
+mod definitions;
+mod edit;
+mod simulate;
+mod view;
+
+pub use definitions::{INSTRUCTIONS, definitions};
+
+type Args = Map<String, Value>;
+type Reply = Result<Value, String>;
+
+/// How long a tool waits for the simulation worker to apply its commands.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
+/// The longest pause one `wait` call may request.
+pub const MAX_WAIT_MS: u64 = 30_000;
+
+/// Graphics device that renders screenshots.
+#[derive(Clone)]
+pub struct Gpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+/// What a tool call may use from its host.
+pub struct Env<'a> {
+    pub ctx: &'a Context,
+    pub gpu: Option<Gpu>,
+    /// No window is attached, so no person can answer a dialog.
+    pub headless: bool,
+}
+
+enum Outcome {
+    Json(Value),
+    Image(Vec<u8>, String),
+}
+
+impl Workbench {
+    /// Runs tool `name` and returns its MCP result. A failure is a result
+    /// flagged as an error.
+    pub fn mcp_call(&mut self, env: &Env<'_>, name: &str, args: &Value) -> Value {
+        let empty = Map::new();
+        let args = args.as_object().unwrap_or(&empty);
+        let mut result = match self.mcp_dispatch(env, name, args) {
+            Ok(Outcome::Json(value)) => text_result(value.to_string(), false),
+            Ok(Outcome::Image(png, caption)) => image_result(&png, "image/png", caption),
+            Err(message) => text_result(message, true),
+        };
+        if env.headless {
+            // Nobody can dismiss these dialogs without a window.
+            self.import_report = None;
+            self.pending = None;
+        } else if let Some(selection) = self.selection_note()
+            && let Some(content) = result.get_mut("content").and_then(Value::as_array_mut)
+        {
+            content.push(json!({"type": "text", "text": selection}));
+        }
+        env.ctx.request_repaint();
+        result
+    }
+
+    fn mcp_dispatch(&mut self, env: &Env<'_>, name: &str, a: &Args) -> Result<Outcome, String> {
+        let value = match name {
+            "get_status" | "wait" => self.tool_status(env),
+            "new_circuit" => self.tool_new(env, a),
+            "open_circuit" => self.tool_open(a),
+            "save_circuit" => self.tool_save(a),
+            "list_examples" => self.tool_list_examples(a),
+            "open_example" => self.tool_open_example(env, a),
+            "get_circuit" => self.tool_get_circuit(a),
+            "list_components" => self.tool_list_components(a),
+            "describe_component" => self.tool_describe_component(a),
+            "add_components" => self.tool_add_components(a),
+            "update_component" => self.tool_update_component(a),
+            "move_items" => self.tool_move_items(a),
+            "remove_items" => self.tool_remove_items(a),
+            "duplicate_items" => self.tool_duplicate_items(a),
+            "add_wires" => self.tool_add_wires(a),
+            "connect" => self.tool_connect(a),
+            "replace_circuit" => self.tool_replace_circuit(a),
+            "set_chip_layout" => self.tool_chip_layout(a),
+            "undo" => self.tool_undo(a, false),
+            "redo" => self.tool_undo(a, true),
+            "set_simulation" => self.tool_set_simulation(a),
+            "step" => self.tool_step(a),
+            "set_inputs" => self.tool_set_inputs(a),
+            "press" => self.tool_press(a),
+            "type_text" => self.tool_type_text(a),
+            "read_signals" => self.tool_read_signals(a),
+            "read_display" => self.tool_read_display(a),
+            "list_issues" => self.tool_list_issues(),
+            "truth_table" => self.tool_truth_table(a),
+            "scope_configure" => self.tool_scope_configure(a),
+            "scope_read" => self.tool_scope_read(a),
+            "memory_read" => self.tool_memory_read(a),
+            "memory_write" => self.tool_memory_write(a),
+            "cpu_trace" => self.tool_cpu_trace(a),
+            "set_view" => self.tool_set_view(a),
+            "screenshot" => return self.tool_screenshot(env, a),
+            _ => Err(format!("unknown tool `{name}`")),
+        }?;
+        Ok(Outcome::Json(value))
+    }
+
+    /// Waits until the simulation worker has applied every command sent so
+    /// far and adopts its frame. Returns whether the frame is current.
+    fn settle(&mut self) -> bool {
+        let deadline = Instant::now() + SETTLE_TIMEOUT;
+        loop {
+            if let Some(sample) = self.runtime.sample() {
+                let current = self.runtime.is_current(&sample);
+                self.sample = sample;
+                if current {
+                    return true;
+                }
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn selection_note(&self) -> Option<String> {
+        let region = self.selection();
+        (!region.is_empty()).then(|| {
+            format!(
+                "Selected in the window: components {:?}, wires {:?}",
+                region.nodes, region.wires
+            )
+        })
+    }
+
+    fn root_editable(&self) -> Result<(), String> {
+        if self.module_view().is_some() {
+            return Err(
+                "The active tab shows a subcircuit, which is read-only. Switch to the main tab \
+                 with set_view {\"tab\": 0}."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn confirm_discard(&self, a: &Args) -> Result<(), String> {
+        if self.dirty() && !flag(a, "discard_changes") {
+            return Err(format!(
+                "“{}” has unsaved edits. Save it with save_circuit, or pass discard_changes: true.",
+                self.title
+            ));
+        }
+        Ok(())
+    }
+
+    fn tool_status(&mut self, env: &Env<'_>) -> Reply {
+        self.settle();
+        let analog = self.circuit.analog;
+        let signals = &self.sample.signals;
+        let mut status = json!({
+            "title": self.title,
+            "path": self.path.as_ref().map(|path| path.display().to_string()),
+            "domain": if analog.is_some() { "analog" } else { "digital" },
+            "unsaved_changes": self.dirty(),
+            "components": self.circuit.nodes.len(),
+            "wires": self.circuit.wires.len(),
+            "running": self.running,
+            "updates": self.sample.updates,
+            "can_undo": self.history.can_undo(),
+            "can_redo": self.history.can_redo(),
+            "notice": self.notice,
+            "window": !env.headless,
+            "view": {
+                "tab": self.tabs_summary(),
+                "analysis": match self.analysis {
+                    Some(super::Analysis::Timing) => "scope",
+                    Some(super::Analysis::Truth) => "truth",
+                    None => "none",
+                },
+            },
+        });
+        if let Some(settings) = analog {
+            status["simulation"] = json!({
+                "step_ns": settings.step_ns,
+                "integration": integration_id(settings.integration),
+            });
+            if let Some(sample) = &self.sample.analog {
+                status["time_s"] = json!(sample.time);
+                status["solver_error"] = json!(sample.error);
+                status["floating_nodes"] = json!(sample.floating);
+            }
+        } else {
+            status["kernel"] = json!(kernel_id(self.kernel));
+            status["conflicts"] = json!(signals.conflicts());
+            status["oscillating"] = json!(signals.oscillating);
+            status["clock_limited"] = json!(self.sample.clock_limited);
+        }
+        let unsupported = self.circuit.unsupported();
+        if unsupported > 0 {
+            status["unsupported_parts"] = json!(unsupported);
+        }
+        Ok(status)
+    }
+
+    fn tool_new(&mut self, env: &Env<'_>, a: &Args) -> Reply {
+        self.confirm_discard(a)?;
+        let action = match text(a, "domain")?.unwrap_or("digital") {
+            "digital" => Action::New,
+            "analog" => Action::NewAnalog,
+            other => return Err(format!("domain must be digital or analog, not `{other}`")),
+        };
+        self.perform(action, env.ctx);
+        self.tool_status(env)
+    }
+
+    fn tool_open(&mut self, a: &Args) -> Reply {
+        self.confirm_discard(a)?;
+        let path = PathBuf::from(required_text(a, "path")?);
+        let opened = crate::import::open(&path)?;
+        let native = opened.format == crate::import::Format::Native;
+        let report = opened.report.lines();
+        let title = document::file_title(&path);
+        self.load(opened.circuit, title, native.then_some(path));
+        if !native {
+            self.notice = Some(format!(
+                "Imported from {}. Save to keep it as a Logicraft circuit.",
+                opened.format.name()
+            ));
+            self.import_report =
+                (!report.is_empty()).then(|| (opened.format.name(), report.clone()));
+        }
+        self.settle();
+        Ok(json!({
+            "title": self.title,
+            "format": opened.format.name(),
+            "domain": if self.circuit.analog.is_some() { "analog" } else { "digital" },
+            "components": self.circuit.nodes.len(),
+            "wires": self.circuit.wires.len(),
+            "import_report": report,
+            "notice": self.notice,
+        }))
+    }
+
+    fn tool_save(&mut self, a: &Args) -> Reply {
+        let path = match text(a, "path")? {
+            Some(path) => {
+                let path = PathBuf::from(path);
+                if path.extension().is_none() {
+                    path.with_extension(crate::format::EXTENSION)
+                } else {
+                    path
+                }
+            }
+            None => self
+                .path
+                .clone()
+                .ok_or("This circuit has no file yet. Pass `path` to choose where to save it.")?,
+        };
+        if !path.is_absolute() {
+            return Err("path must be absolute".into());
+        }
+        self.circuit.save(&path)?;
+        self.title = document::file_title(&path);
+        self.path = Some(path.clone());
+        self.example = None;
+        self.saved = self.circuit.clone();
+        self.dirty_cache.set(Some(false));
+        self.notice = Some("Circuit saved.".into());
+        Ok(json!({"saved": path.display().to_string()}))
+    }
+
+    fn installed_catalog(
+        &mut self,
+        library: ExampleLibrary,
+    ) -> Option<&logicraft_formats::example_catalog::Catalog> {
+        let browser = match library {
+            ExampleLibrary::Digital => &mut self.example_browser,
+            ExampleLibrary::CircuitJs => &mut self.circuitjs_browser,
+        };
+        if browser.catalog().is_none()
+            && let Some(catalog) = logicraft_formats::example_catalog::Catalog::discover(library)
+        {
+            browser.set_catalog(catalog);
+        }
+        browser.catalog()
+    }
+
+    fn tool_list_examples(&mut self, a: &Args) -> Reply {
+        let query = text(a, "query")?.unwrap_or_default().to_lowercase();
+        let terms: Vec<&str> = query.split_whitespace().collect();
+        let matches = |title: &str, category: &str| {
+            let haystack = format!("{title} {category}").to_lowercase();
+            terms.iter().all(|term| haystack.contains(term))
+        };
+        let mut examples = Vec::new();
+        let source = text(a, "source")?.unwrap_or("builtin");
+        match source {
+            "builtin" => {
+                for &(category, group) in Example::GROUPS {
+                    for example in group.iter().filter(|e| matches(e.title(), category)) {
+                        examples.push(json!({
+                            "id": format!("digital:{}", example.title()),
+                            "title": example.title(),
+                            "category": format!("Digital / {category}"),
+                            "hint": example.hint(),
+                        }));
+                    }
+                }
+                if matches("RC filter with live scope", "Analog") {
+                    examples.push(json!({
+                        "id": "analog:rc",
+                        "title": "RC filter with live scope",
+                        "category": "Analog",
+                    }));
+                }
+                for &(category, group) in crate::analog::examples::Example::GROUPS {
+                    for example in group.iter().filter(|e| matches(e.title, category)) {
+                        examples.push(json!({
+                            "id": format!("analog:{}", example.id),
+                            "title": example.title,
+                            "category": format!("Analog / {category}"),
+                        }));
+                    }
+                }
+            }
+            "digital-library" | "circuitjs-library" => {
+                let library = if source == "digital-library" {
+                    ExampleLibrary::Digital
+                } else {
+                    ExampleLibrary::CircuitJs
+                };
+                let catalog = self.installed_catalog(library).ok_or_else(|| {
+                    format!("No installed copy was found. {}", library.folder_hint())
+                })?;
+                for (index, entry) in catalog.entries.iter().enumerate() {
+                    if entry.matches(&terms) {
+                        examples.push(json!({
+                            "id": format!("{source}:{index}"),
+                            "title": entry.display_title,
+                            "category": entry.display_category,
+                        }));
+                    }
+                }
+            }
+            other => {
+                return Err(format!(
+                    "source must be builtin, digital-library or circuitjs-library, not `{other}`"
+                ));
+            }
+        }
+        let total = examples.len();
+        let limit = index_or(a, "limit", 200)?;
+        examples.truncate(limit);
+        Ok(json!({"total": total, "examples": examples}))
+    }
+
+    fn tool_open_example(&mut self, env: &Env<'_>, a: &Args) -> Reply {
+        self.confirm_discard(a)?;
+        let id = required_text(a, "id")?;
+        let (source, key) = id
+            .split_once(':')
+            .ok_or("id must come from list_examples")?;
+        let unknown = || format!("no example `{id}`; list_examples gives the ids");
+        let action = match source {
+            "digital" => Action::Example(
+                Example::GROUPS
+                    .iter()
+                    .flat_map(|(_, group)| group.iter().copied())
+                    .find(|example| example.title() == key)
+                    .ok_or_else(unknown)?,
+            ),
+            "analog" if key == "rc" => Action::RcExample,
+            "analog" => Action::AnalogExample(
+                crate::analog::examples::Example::GROUPS
+                    .iter()
+                    .flat_map(|(_, group)| group.iter().copied())
+                    .find(|example| example.id == key)
+                    .ok_or_else(unknown)?,
+            ),
+            "digital-library" | "circuitjs-library" => {
+                let library = if source == "digital-library" {
+                    ExampleLibrary::Digital
+                } else {
+                    ExampleLibrary::CircuitJs
+                };
+                let index: usize = key.parse().map_err(|_| unknown())?;
+                let catalog = self.installed_catalog(library).ok_or_else(unknown)?;
+                if index >= catalog.entries.len() {
+                    return Err(unknown());
+                }
+                Action::InstalledExample(library, index)
+            }
+            _ => return Err(unknown()),
+        };
+        self.notice = None;
+        self.perform(action, env.ctx);
+        if let Some(notice) = self.notice.as_ref().filter(|n| n.starts_with("Could not")) {
+            return Err(notice.clone());
+        }
+        let report = self.import_report.as_ref().map(|(_, lines)| lines.clone());
+        let mut status = self.tool_status(env)?;
+        if let Some(report) = report {
+            status["import_report"] = json!(report);
+        }
+        Ok(status)
+    }
+
+    fn component_value(&self, circuit: &Circuit, index: usize, explicit: bool) -> Value {
+        let node = &circuit.nodes[index];
+        let mut value: Value = serde_json::from_str(&crate::format::component_json(node, explicit))
+            .unwrap_or_else(|_| json!({}));
+        value["index"] = json!(index);
+        value["name"] = json!(node.name());
+        value["pins"] = pins_value(node);
+        if let Some(error) = &node.module_error {
+            value["error"] = json!(error);
+        }
+        value
+    }
+
+    fn tool_get_circuit(&mut self, a: &Args) -> Reply {
+        let circuit = self.visible_circuit().clone();
+        let explicit = flag(a, "all_properties");
+        let nodes = match indices(a, "components", circuit.nodes.len())? {
+            Some(nodes) => nodes,
+            None => (0..circuit.nodes.len()).collect(),
+        };
+        if flag(a, "document") {
+            return Ok(json!({"document": circuit.to_json()}));
+        }
+        let mut reply = json!({
+            "domain": if circuit.analog.is_some() { "analog" } else { "digital" },
+            "grid": crate::circuit::GRID,
+            "component_count": circuit.nodes.len(),
+            "components": nodes
+                .iter()
+                .map(|&index| self.component_value(&circuit, index, explicit))
+                .collect::<Vec<_>>(),
+        });
+        if a.get("wires").and_then(Value::as_bool).unwrap_or(true) {
+            reply["wires"] = circuit
+                .wires
+                .iter()
+                .map(|wire| json!([wire.0.0, wire.0.1, wire.1.0, wire.1.1]))
+                .collect();
+        }
+        if let Some(view) = self.module_view() {
+            reply["subcircuit_path"] = json!(view.path);
+        }
+        Ok(reply)
+    }
+
+    fn tool_list_components(&mut self, a: &Args) -> Reply {
+        let analog = match text(a, "domain")? {
+            Some("analog") => true,
+            Some("digital") => false,
+            None => self.circuit.analog.is_some(),
+            Some(other) => return Err(format!("domain must be digital or analog, not `{other}`")),
+        };
+        let query = text(a, "query")?.unwrap_or_default().to_lowercase();
+        let terms: Vec<&str> = query.split_whitespace().collect();
+        let mut components = Vec::new();
+        for (category, kinds) in super::library::component_groups(analog) {
+            for kind in kinds {
+                let id = crate::format::kind_id(kind);
+                let aliases = match kind {
+                    Kind::Analog(part) => part.search_aliases(),
+                    _ => "",
+                };
+                let haystack = format!("{category} {id} {} {aliases}", kind.name()).to_lowercase();
+                if terms.iter().all(|term| haystack.contains(term)) {
+                    components.push(json!({
+                        "kind": id,
+                        "name": kind.name(),
+                        "category": category,
+                        "description": kind.description(),
+                    }));
+                }
+            }
+        }
+        if !analog {
+            for chip in crate::chips::CATALOG.iter() {
+                let haystack = format!(
+                    "chip 74 {} {} {}",
+                    chip.number,
+                    chip.description,
+                    chip.category()
+                )
+                .to_lowercase();
+                if !terms.is_empty() && terms.iter().all(|term| haystack.contains(term)) {
+                    components.push(json!({
+                        "kind": "subcircuit",
+                        "builtin": chip.number,
+                        "name": chip.number,
+                        "category": format!("Chips / {}", chip.category()),
+                        "description": chip.description,
+                    }));
+                }
+            }
+        }
+        Ok(json!({
+            "domain": if analog { "analog" } else { "digital" },
+            "components": components,
+            "note": "74xx chips are listed when the query matches them; place one with \
+                     {\"kind\": \"subcircuit\", \"builtin\": number}.",
+        }))
+    }
+
+    fn tool_describe_component(&mut self, a: &Args) -> Reply {
+        let mut object = Map::new();
+        object.insert("kind".into(), json!(required_text(a, "kind")?));
+        object.insert("at".into(), json!([0, 0]));
+        if let Some(builtin) = a.get("builtin").filter(|v| !v.is_null()) {
+            object.insert("builtin".into(), builtin.clone());
+        }
+        let analog = matches!(a.get("kind").and_then(Value::as_str), Some(kind) if kind.starts_with("analog."));
+        let node = node_from_json(analog, Value::Object(object))?;
+        let circuit = Circuit {
+            nodes: vec![node],
+            ..Circuit::default()
+        };
+        let mut value = self.component_value(&circuit, 0, true);
+        if let Some(object) = value.as_object_mut() {
+            object.remove("index");
+        }
+        value["description"] = json!(circuit.nodes[0].kind.description());
+        value["note"] = json!(
+            "Every stored property is shown at its default, including those this kind does not \
+             use. Pins are positions for a part at [0, 0] with rotation 0."
+        );
+        Ok(value)
+    }
+
+    /// The open circuit as a native document.
+    pub fn mcp_document(&self) -> String {
+        self.circuit.to_json()
+    }
+
+    fn tabs_summary(&self) -> Value {
+        json!({
+            "active": self.active_tab(),
+            "titles": self.tab_titles(),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Argument and value helpers
+// ---------------------------------------------------------------------------
+
+fn flag(a: &Args, key: &str) -> bool {
+    a.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn text<'a>(a: &'a Args, key: &str) -> Result<Option<&'a str>, String> {
+    match a.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text)),
+        Some(_) => Err(format!("`{key}` must be a string")),
+    }
+}
+
+fn required_text<'a>(a: &'a Args, key: &str) -> Result<&'a str, String> {
+    text(a, key)?.ok_or_else(|| format!("missing `{key}`"))
+}
+
+fn integer(value: &Value, what: &str) -> Result<i64, String> {
+    value
+        .as_i64()
+        .or_else(|| {
+            value
+                .as_f64()
+                .filter(|v| v.fract() == 0.0)
+                .map(|v| v as i64)
+        })
+        .ok_or_else(|| format!("{what} must be an integer"))
+}
+
+fn index_or(a: &Args, key: &str, default: usize) -> Result<usize, String> {
+    match a.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => usize::try_from(integer(value, &format!("`{key}`"))?)
+            .map_err(|_| format!("`{key}` must not be negative")),
+    }
+}
+
+fn coordinate(value: &Value) -> Result<i32, String> {
+    let value = integer(value, "a coordinate")?;
+    i32::try_from(value)
+        .ok()
+        .filter(|v| v.abs() <= 10_000_000)
+        .ok_or_else(|| "coordinates must be within ±10,000,000".into())
+}
+
+fn point(value: &Value) -> Result<Point, String> {
+    match value.as_array().map(Vec::as_slice) {
+        Some([x, y]) => Ok(Point(coordinate(x)?, coordinate(y)?)),
+        _ => Err(format!("expected a point [x, y], not {value}")),
+    }
+}
+
+fn node_index(value: &Value, len: usize) -> Result<usize, String> {
+    usize::try_from(integer(value, "a component index")?)
+        .ok()
+        .filter(|&index| index < len)
+        .ok_or_else(|| format!("no component {value}; the circuit has {len}"))
+}
+
+/// A list of distinct, sorted indices below `len`.
+fn indices(a: &Args, key: &str, len: usize) -> Result<Option<Vec<usize>>, String> {
+    let Some(value) = a.get(key).filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let items = value
+        .as_array()
+        .ok_or_else(|| format!("`{key}` must be an array of indices"))?;
+    let mut list = items
+        .iter()
+        .map(|item| {
+            usize::try_from(integer(item, "an index")?)
+                .ok()
+                .filter(|&index| index < len)
+                .ok_or_else(|| format!("`{key}` has no item {item}; there are {len}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    list.sort_unstable();
+    list.dedup();
+    Ok(Some(list))
+}
+
+fn pins_value(node: &Node) -> Value {
+    node.positioned_pins()
+        .enumerate()
+        .map(|(index, (pin, at))| {
+            let mut value = json!({
+                "pin": index,
+                "name": node.pin_name(&pin),
+                "at": [at.0, at.1],
+            });
+            // An analog terminal has no direction.
+            if !matches!(node.kind, Kind::Analog(_)) {
+                value["direction"] = json!(if pin.output { "output" } else { "input" });
+            }
+            if let Some(bits) = pin.bits {
+                value["bits"] = json!(bits);
+            }
+            value
+        })
+        .collect()
+}
+
+fn signal_value(signal: Signal) -> Value {
+    match signal {
+        Signal::Bits(value, width) => {
+            json!({"value": value, "bits": width, "text": signal.display()})
+        }
+        Signal::Z => json!({"state": "Z", "text": "high impedance"}),
+        Signal::Unknown => json!({"state": "X", "text": "unknown"}),
+        Signal::Conflict => json!({"state": "conflict", "text": "conflicting drivers"}),
+        Signal::PartialBus {
+            value,
+            driven,
+            width,
+        } => {
+            json!({"state": "partial", "value": value, "driven_mask": driven, "bits": width, "text": signal.display()})
+        }
+    }
+}
+
+fn kernel_id(kernel: Kernel) -> &'static str {
+    match kernel {
+        Kernel::Dirty => "changedSignals",
+        Kernel::Planned => "combinationalPlan",
+        Kernel::FullScan => "fullScan",
+    }
+}
+
+fn integration_id(integration: crate::analog::Integration) -> &'static str {
+    use crate::analog::Integration;
+    match integration {
+        Integration::Trapezoidal => "trapezoidal",
+        Integration::BackwardEuler => "backwardEuler",
+        Integration::ExactRcRl => "hybrid",
+    }
+}
+
+/// Reads one component in the native document encoding.
+fn node_from_json(analog: bool, component: Value) -> Result<Node, String> {
+    let document = json!({
+        "format": crate::format::FORMAT,
+        "version": crate::format::VERSION,
+        "domain": if analog { "analog" } else { "digital" },
+        "components": [component],
+    });
+    let mut circuit = Circuit::from_json(&document.to_string()).map_err(component_error)?;
+    circuit
+        .nodes
+        .pop()
+        .ok_or_else(|| "the component could not be read".into())
+}
+
+/// A codec error about a component read on its own. The codec numbers it
+/// as the first of its document, which is not its index in the circuit.
+fn component_error(error: String) -> String {
+    let error = error.replace(" on component 1 (", " on this component (");
+    if error.starts_with("Unknown property") {
+        format!("{error} describe_component lists the properties of a kind.")
+    } else if error.starts_with("Unknown component kind") {
+        format!("{error} list_components gives the kinds.")
+    } else {
+        error
+    }
+}
+
+fn selected_region(nodes: Vec<usize>, wires: Vec<usize>) -> super::Region {
+    super::Region { nodes, wires }
+}
+
+fn select_one(index: usize) -> Option<Selected> {
+    Some(Selected::Node(index))
+}
+
+#[cfg(test)]
+mod tests;

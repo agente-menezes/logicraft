@@ -1,0 +1,39 @@
+{
+  "format": "logicraft",
+  "version": 3,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.resistor", "at": [300, 120], "rotation": 3, "value": 110000.0 },
+    { "kind": "analog.resistor", "at": [300, 320], "rotation": 3, "value": 10000.0 },
+    { "kind": "analog.npn", "at": [340, 260] },
+    { "kind": "analog.ground", "at": [300, 440] },
+    { "kind": "analog.dcRail", "at": [300, 60], "rotation": 3, "value": 20.0 },
+    { "kind": "analog.resistor", "at": [420, 120], "rotation": 3, "value": 10000.0 },
+    { "kind": "analog.resistor", "at": [420, 320], "rotation": 3 },
+    { "kind": "analog.capacitor", "at": [280, 260], "rotation": 2, "value": 5.0, "extra": [1.5542375158881994] },
+    { "kind": "analog.acRail", "at": [200, 260], "rotation": 3, "value": 0.5, "frequency": 80.0 },
+    { "kind": "analog.capacitor", "at": [440, 240], "value": 5.0, "extra": [10.088518798851988] },
+    { "kind": "analog.probe", "at": [520, 240], "label": "V1", "rotation": 1 },
+    { "kind": "analog.resistor", "at": [520, 260], "rotation": 3, "value": 1000000.0 },
+    { "kind": "analog.ground", "at": [520, 340] }
+  ],
+  "wires": [
+    [300, 60, 420, 60],
+    [300, 440, 420, 440],
+    [300, 60, 300, 120],
+    [300, 260, 300, 200],
+    [300, 260, 300, 320],
+    [300, 440, 300, 400],
+    [300, 260, 340, 260],
+    [420, 240, 400, 240],
+    [420, 280, 400, 280],
+    [420, 60, 420, 120],
+    [420, 240, 420, 200],
+    [420, 280, 420, 320],
+    [420, 440, 420, 400],
+    [300, 260, 280, 260],
+    [420, 240, 440, 240],
+    [520, 240, 520, 260]
+  ]
+}

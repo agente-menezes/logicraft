@@ -1,0 +1,17 @@
+{
+  "id": "analyse-rc-cutoff",
+  "domain": "analog",
+  "activity": "analyse",
+  "tier": 1,
+  "size": 5,
+  "fixture": "rc-filter.logicraft",
+  "prompt": "Open the circuit in {fixture}. It is a first-order RC low-pass filter. What is its -3 dB cutoff frequency in hertz? End your reply with a line of the form `ANSWER: <number>`.",
+  "reference_answer": "15.9",
+  "checks": [
+    {
+      "check": "answer_number",
+      "value": 15.915,
+      "tolerance": 0.05
+    }
+  ]
+}

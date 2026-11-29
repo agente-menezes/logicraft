@@ -1,0 +1,1189 @@
+use crate::analog::{Part as AnalogPart, TraceTarget as AnalogTraceTarget, format_quantity};
+use crate::audio::AudioStatus;
+use crate::bus::Splitter;
+use crate::chips;
+use crate::circuit::{
+    ButtonMode, Circuit, CircuitEdit, GRID, Kind, Node, NumberFormat, Point, RECTANGLE_SIZE,
+    Signal, mask, number,
+};
+use crate::examples::Example;
+use crate::keypad::KeypadMode;
+use crate::package::Package;
+use crate::render::paint::{
+    self, BG, BLUE, BORDER, CanvasBackground, DIM, Icon, MINT, MINT_BG, MUTED, ORANGE, PANEL, RED,
+    SURFACE, TEXT, TOP, View, icon, label, mono, signal_color,
+};
+use crate::rom::RomImage;
+use crate::runtime::{
+    Command, DEFAULT_DIGITAL_KERNEL, Runtime, SAMPLE_INTERVAL, SimulationFrame, TruthTask,
+};
+use crate::scene::{Scene, world_pos};
+use crate::scope::{self, TimingView};
+use crate::sim::{Kernel, SignalView, TruthTable};
+use crate::snapshot;
+use crate::subcircuit::{self, Module};
+use crate::terminal::{self, KeyboardMode};
+use crate::widgets::{
+    bar_button, bar_button_sized, card_frame, divider, focus_outline, icon_button, panel_frame,
+    panel_rows, section, segments, settings_card, settings_window, text, visible_rows,
+};
+use eframe::egui::{
+    self, Align, Align2, Color32, Context, FontId, Frame, Key, Layout, Margin, Painter,
+    PointerButton, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
+use logicraft_formats::example_catalog::Library as ExampleLibrary;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+mod analysis;
+mod app;
+use analysis::{Analysis, csv_writer};
+use app::{configure, shortcut_menu, toolbar_button};
+
+mod analog_ui;
+
+mod canvas;
+use canvas::{Gestures, MatrixTexture};
+
+mod document;
+use document::Action;
+
+mod example_browser;
+mod history;
+use history::History;
+
+mod inspector;
+use inspector::{clock_controls, fast_clock, toggling_label};
+
+mod library;
+
+mod keycapture;
+pub mod mcp;
+mod memory;
+mod model_inspector;
+use canvas::region::{self, Region, Transform};
+mod screenshot;
+use screenshot::Snapshot;
+mod simulation_settings;
+mod tabs;
+use tabs::Tabs;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Select,
+    Wire,
+    Pan,
+    Place(Kind),
+}
+
+#[derive(Clone, Copy)]
+enum Selected {
+    Node(usize),
+    Wire(usize),
+}
+
+enum HeldControl {
+    Button(usize),
+    AnalogButton(usize),
+    ToneKey(usize),
+}
+
+struct LiveInput {
+    index: usize,
+    value: String,
+    focus: bool,
+}
+
+/// Text fields of the Inspector that are applied on Return or with Apply.
+struct PropertyDraft {
+    label: String,
+    value: String,
+    /// The stored label and value that the two fields were last filled from.
+    stored: (String, u64),
+    splitter: Option<Splitter>,
+    rom_text: Option<String>,
+    rom_error: Option<&'static str>,
+    inferred_inout: bool,
+}
+
+struct ChipPort {
+    index: usize,
+    name: String,
+    output: bool,
+    bidirectional: bool,
+    number: u16,
+}
+
+struct ChipEditor {
+    enabled: bool,
+    package: Package,
+    ports: Vec<ChipPort>,
+}
+
+impl ChipEditor {
+    fn new(circuit: &Circuit) -> Self {
+        let (enabled, package) = circuit.chip_settings();
+        let bidirectional = crate::circuit::topology::bidirectional_ports(circuit);
+        let mut ports: Vec<_> = circuit
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.kind.public_port())
+            .map(|(index, node)| ChipPort {
+                index,
+                name: node.label.trim().to_owned(),
+                output: node.kind == Kind::Output,
+                bidirectional: bidirectional.contains(&index),
+                number: node.pin_number.unwrap_or(0),
+            })
+            .collect();
+        ports.sort_by_key(|port| port.output);
+        let (package, numbers) = package.assign(ports.iter().map(|port| Some(port.number)));
+        for (port, number) in ports.iter_mut().zip(numbers) {
+            port.number = number;
+        }
+        Self {
+            enabled,
+            package,
+            ports,
+        }
+    }
+
+    fn issue(&self) -> Option<&'static str> {
+        if !self.enabled {
+            return None;
+        }
+        if !self
+            .ports
+            .iter()
+            .any(|port| port.output || port.bidirectional)
+        {
+            return Some(
+                "Add a labeled output or bidirectional pin to use this circuit as a chip.",
+            );
+        }
+        if self.ports.len() > 1024 {
+            return Some("A subcircuit can have up to 1024 connected pins.");
+        }
+        let mut names = std::collections::HashSet::new();
+        if self
+            .ports
+            .iter()
+            .any(|port| port.name.is_empty() || !names.insert(&port.name))
+        {
+            return Some("Give each input, output, and clock a distinct label.");
+        }
+        if !self.package.count.is_multiple_of(2) {
+            return Some("Use an even pin count for the two rows.");
+        }
+        let mut numbers = std::collections::HashSet::new();
+        if self
+            .ports
+            .iter()
+            .any(|port| port.number == 0 || port.number > self.package.count)
+        {
+            return Some("Pin numbers must fit within the package.");
+        }
+        if self.ports.iter().any(|port| !numbers.insert(port.number)) {
+            return Some("Each signal needs its own pin number.");
+        }
+        None
+    }
+}
+
+#[derive(Default)]
+struct ComponentFinder {
+    query: String,
+    focus: bool,
+}
+
+impl ComponentFinder {
+    fn matches(query: &str, node: &Node) -> bool {
+        let description = format!("{} {}", node.label, node.name()).to_lowercase();
+        query
+            .split_whitespace()
+            .all(|word| description.contains(word))
+    }
+}
+
+struct WorkspacePanels {
+    library: bool,
+    inspector: bool,
+    status: bool,
+    map: bool,
+    controls: bool,
+    background: CanvasBackground,
+}
+
+impl Default for WorkspacePanels {
+    fn default() -> Self {
+        Self {
+            library: true,
+            inspector: true,
+            status: true,
+            map: true,
+            controls: true,
+            background: CanvasBackground::default(),
+        }
+    }
+}
+
+pub struct Workbench {
+    electron_display: analog_ui::ElectronDisplay,
+    analog_flow_sampling: bool,
+    circuit: Circuit,
+    saved: Circuit,
+    dirty_cache: Cell<Option<bool>>,
+    runtime: Runtime,
+    sample: Arc<SimulationFrame>,
+    title: String,
+    example: Option<Example>,
+    path: Option<PathBuf>,
+    running: bool,
+    kernel: Kernel,
+    tool: Tool,
+    selected: Option<Selected>,
+    region: Region,
+    component_library: library::Panel,
+    property: Option<PropertyDraft>,
+    placing_module: Option<Arc<Module>>,
+    placement_rotation: u8,
+    wire_start: Option<Point>,
+    wire_flip: bool,
+    gestures: Gestures,
+    canvas_bounds: Option<Rect>,
+    pan: Vec2,
+    zoom: f32,
+    fit: bool,
+    history: History,
+    table: Option<Result<TruthTable, &'static str>>,
+    truth_task: TruthTask,
+    analysis: Option<Analysis>,
+    timing_view: TimingView,
+    analog_timing_view: scope::ScopeView<crate::runtime::AnalogFrame>,
+    /// The scope trigger last sent to the simulation worker.
+    worker_trigger: Option<crate::runtime::TriggerSpec>,
+    scope_expanded: bool,
+    scope_floating: bool,
+    signals_tab: bool,
+    analog_signals: analog_ui::SignalList,
+    inspector_pin: Option<Point>,
+    conflict_cursor: Option<Point>,
+    finder: Option<ComponentFinder>,
+    tabs: Tabs,
+    scene: Scene,
+    matrix_textures: RefCell<HashMap<(usize, usize), MatrixTexture>>,
+    keyboard_capture: Option<keycapture::Capture>,
+    held_control: Option<HeldControl>,
+    panels: WorkspacePanels,
+    rate: SimulationRate,
+    notice: Option<String>,
+    /// Source format and report lines of the last import, while its dialog is open.
+    import_report: Option<(&'static str, Vec<String>)>,
+    pending: Option<Action>,
+    example_browser: example_browser::Browser,
+    circuitjs_browser: example_browser::Browser,
+    live_input: Option<LiveInput>,
+    memory_viewer: Option<memory::Viewer>,
+    instruction_window: Option<(u64, String)>,
+    chip_editor: Option<ChipEditor>,
+    allow_close: bool,
+    simulation_settings: simulation_settings::Panel,
+    model_libraries: analog_ui::model_libraries::Panel,
+    shot: Option<Snapshot>,
+    mcp_inbox: Option<crate::mcp::Inbox>,
+}
+
+#[derive(Default)]
+struct SimulationRate {
+    baseline: Option<(f64, u64)>,
+    hz: f64,
+}
+
+impl SimulationRate {
+    const WINDOW: f64 = 2.0;
+
+    fn observe(&mut self, now: f64, steps: u64) {
+        let (start, initial) = *self.baseline.get_or_insert((now, steps));
+        if steps < initial || now < start {
+            *self = Self {
+                baseline: Some((now, steps)),
+                hz: 0.0,
+            };
+        } else if now - start >= Self::WINDOW {
+            self.hz = (steps - initial) as f64 / (now - start);
+            self.baseline = Some((now, steps));
+        }
+    }
+
+    fn next_sample(&self, now: f64, steps: u64) -> Option<Duration> {
+        let (start, initial) = self.baseline?;
+        (self.hz > 0.0 || steps != initial)
+            .then(|| Duration::from_secs_f64((start + Self::WINDOW - now).max(0.0)))
+    }
+
+    fn label(&self) -> String {
+        format!("≈{}", format_quantity(self.hz, "Hz"))
+    }
+}
+
+impl Workbench {
+    pub fn new(ctx: &Context, screenshot: Option<PathBuf>, file: Option<PathBuf>) -> Self {
+        let audio = screenshot.is_none();
+        Self::with_audio(ctx, screenshot, file, audio)
+    }
+
+    /// A workbench that no window draws, for a session driven through MCP.
+    pub fn headless(ctx: &Context, file: Option<PathBuf>) -> Self {
+        Self::with_audio(ctx, None, file, false)
+    }
+
+    /// Lets the tools of an MCP endpoint act on this window.
+    pub fn attach_mcp(&mut self, inbox: crate::mcp::Inbox, notice: String) {
+        self.mcp_inbox = Some(inbox);
+        self.notice = Some(notice);
+    }
+
+    fn with_audio(
+        ctx: &Context,
+        screenshot: Option<PathBuf>,
+        file: Option<PathBuf>,
+        audio: bool,
+    ) -> Self {
+        configure(ctx);
+        let example = Example::HalfAdder;
+        let circuit = example.circuit();
+        #[cfg(not(test))]
+        let runtime = {
+            let repaint = ctx.clone();
+            Runtime::spawn(circuit.clone(), audio, move || {
+                repaint.request_repaint()
+            })
+        };
+        #[cfg(test)]
+        let runtime = {
+            let _ = audio;
+            Runtime::manual(circuit.clone())
+        };
+        let sample = runtime.sample().unwrap_or_default();
+        let scene = Scene::new(&circuit);
+        let mut editor = Self {
+            runtime,
+            sample,
+            saved: circuit.clone(),
+            dirty_cache: Cell::new(Some(false)),
+            circuit,
+            title: example.title().into(),
+            example: Some(example),
+            path: None,
+            running: true,
+            kernel: DEFAULT_DIGITAL_KERNEL,
+            tool: Tool::Select,
+            selected: Some(Selected::Node(2)),
+            region: Region::default(),
+            component_library: library::Panel::default(),
+            property: None,
+            placing_module: None,
+            placement_rotation: 0,
+            wire_start: None,
+            wire_flip: false,
+            gestures: Gestures::default(),
+            canvas_bounds: None,
+            pan: Vec2::ZERO,
+            zoom: canvas::DEFAULT_ZOOM,
+            fit: true,
+            history: History::default(),
+            table: None,
+            truth_task: TruthTask::default(),
+            analysis: None,
+            timing_view: TimingView::default(),
+            analog_timing_view: scope::ScopeView::default(),
+            worker_trigger: None,
+            scope_expanded: false,
+            scope_floating: false,
+            signals_tab: false,
+            analog_signals: analog_ui::SignalList::default(),
+            inspector_pin: None,
+            conflict_cursor: None,
+            finder: None,
+            tabs: Tabs::default(),
+            scene,
+            matrix_textures: RefCell::default(),
+            keyboard_capture: None,
+            held_control: None,
+            electron_display: analog_ui::ElectronDisplay::default(),
+            analog_flow_sampling: false,
+            panels: WorkspacePanels::default(),
+            rate: SimulationRate::default(),
+            notice: None,
+            import_report: None,
+            pending: None,
+            example_browser: example_browser::Browser::new(ExampleLibrary::Digital),
+            circuitjs_browser: example_browser::Browser::new(ExampleLibrary::CircuitJs),
+            live_input: None,
+            memory_viewer: None,
+            instruction_window: None,
+            chip_editor: None,
+            allow_close: false,
+            simulation_settings: simulation_settings::Panel::default(),
+            model_libraries: analog_ui::model_libraries::Panel::default(),
+            shot: screenshot.map(Snapshot::new),
+            mcp_inbox: None,
+        };
+        if let Some(file) = file {
+            editor.open_path(file);
+        }
+        editor
+    }
+
+    fn edit(&mut self, action: impl FnOnce(&mut Circuit)) {
+        self.edit_with_preview(None, action);
+    }
+
+    fn edit_with_preview(
+        &mut self,
+        preview: Option<Arc<SimulationFrame>>,
+        action: impl FnOnce(&mut Circuit),
+    ) {
+        self.release_keyboard();
+        self.release_control();
+        let previous = self.circuit.clone();
+        action(&mut self.circuit);
+        // A pin or a wire end that the edit put on a wire connects to it.
+        self.circuit.join_new_contacts(&previous);
+        if let Some(edit) = CircuitEdit::between(previous, &self.circuit) {
+            self.finish_edit(edit, preview);
+        }
+    }
+
+    fn edit_node(&mut self, index: usize, replacement: Node) {
+        self.edit(|circuit| circuit.set_node(index, replacement));
+    }
+
+    fn finish_edit(&mut self, edit: CircuitEdit, preview: Option<Arc<SimulationFrame>>) {
+        self.reconcile_module_tabs(
+            edit.node_positions(self.circuit.nodes.len()),
+            edit.changes_wires(),
+        );
+        self.rebuild(true, preview);
+        self.record_edit(edit);
+    }
+
+    fn edit_rectangle(&mut self, index: usize, draft: Node) {
+        let original = &self.circuit.nodes[index];
+        if original == &draft {
+            return;
+        }
+        let geometry_changed = original.pos != draft.pos
+            || original.dimensions != draft.dimensions
+            || original.label != draft.label;
+        self.command(Command::UpdateRectangle(index, Box::new(draft.clone())));
+        let previous = std::mem::replace(&mut self.circuit.nodes[index], draft);
+        if geometry_changed {
+            self.scene = Scene::new(&self.circuit);
+        }
+        self.record_edit(CircuitEdit::node(index, previous));
+    }
+
+    fn record_edit(&mut self, edit: CircuitEdit) {
+        self.dirty_cache.set(None);
+        self.history.record(edit);
+    }
+
+    fn rebuild(&mut self, preserve: bool, preview: Option<Arc<SimulationFrame>>) {
+        self.release_keyboard();
+        self.release_control();
+        self.matrix_textures.get_mut().clear();
+        self.gestures = Gestures::default();
+        self.electron_display.reset();
+        self.scene = Scene::new(&self.circuit);
+        self.sample = preview.unwrap_or_default();
+        self.timing_view = TimingView::default();
+        self.analog_timing_view = scope::ScopeView::default();
+        self.command(Command::Replace {
+            circuit: self.circuit.clone(),
+            preserve,
+        });
+        self.conflict_cursor = None;
+        self.rate = SimulationRate::default();
+        self.table = None;
+    }
+
+    fn undo(&mut self, reverse: bool) {
+        self.release_keyboard();
+        self.release_control();
+        if let Some((positions, wires_changed)) = self.history.step(&mut self.circuit, reverse) {
+            self.dirty_cache.set(None);
+            self.reconcile_module_tabs(positions, wires_changed);
+            self.select(None);
+            self.wire_start = None;
+            self.rebuild(false, None);
+        }
+    }
+
+    fn select(&mut self, sel: Option<Selected>) {
+        if !matches!((self.selected, sel), (Some(Selected::Node(a)), Some(Selected::Node(b))) if a == b)
+        {
+            self.property = None;
+            self.gestures.cancel_resize();
+        }
+        self.selected = sel;
+        self.region = Region::default();
+        self.conflict_cursor = None;
+    }
+
+    fn visible_signal(&self, point: Point) -> Signal {
+        self.view_scope().map_or(Signal::Unknown, |scope| {
+            self.sample.signals.scoped_at(scope, point)
+        })
+    }
+
+    fn visible_issue(&self, point: Point) -> Option<&'static str> {
+        self.sample.signals.scoped_issue(self.view_scope()?, point)
+    }
+
+    fn update_analog_flow_sampling(&mut self, wire_hovered: bool) {
+        let wanted =
+            self.circuit.analog.is_some() && (wire_hovered || self.electron_display.enabled);
+        if self.analog_flow_sampling != wanted {
+            self.analog_flow_sampling = wanted;
+            self.command(Command::ShowAnalogFlow(wanted));
+        }
+    }
+
+    fn wire_tooltip(&self, ui: &mut Ui, wire: crate::circuit::Wire, view: &View, pointer: Pos2) {
+        let point = wire.0;
+        if self.circuit.analog.is_some() {
+            use egui::{Label, TextWrapMode};
+            let start = world_pos(wire.0);
+            let end = world_pos(wire.1);
+            let axis = end - start;
+            let t = paint::segment_fraction(view.world(pointer), start, axis);
+            let target = start + axis * t;
+            let coordinate = if axis.x.abs() >= axis.y.abs() {
+                target.x
+            } else {
+                target.y
+            };
+            let voltage = self
+                .sample
+                .analog
+                .as_ref()
+                .and_then(|sample| sample.voltage(point))
+                .map(|value| format_quantity(value, "V"));
+            let current = self
+                .sample
+                .analog
+                .as_ref()
+                .and_then(|sample| sample.wire_current(wire, coordinate));
+            let flow_note = if self.electron_display.enabled {
+                match current {
+                    Some(0.0) => Some("No current flows here."),
+                    Some(value) if !crate::analog::wire_flow::moving(value) => {
+                        Some("Current is too small to animate.")
+                    }
+                    None if voltage.is_some()
+                        && self.analog_flow_sampling
+                        && self.runtime.is_current(&self.sample) =>
+                    {
+                        Some("This segment has no unique current.")
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let current = current.map(|value| format_quantity(value.abs(), "A"));
+            ui.add(
+                Label::new(RichText::new("Analog Wire").strong()).wrap_mode(TextWrapMode::Extend),
+            );
+            for (name, value) in [("Voltage", voltage), ("Current", current)] {
+                ui.add(
+                    Label::new(format!(
+                        "{name}  {}",
+                        value.as_deref().unwrap_or("Unavailable")
+                    ))
+                    .wrap_mode(TextWrapMode::Extend),
+                );
+            }
+            if let Some(note) = flow_note {
+                ui.add(
+                    Label::new(RichText::new(note).size(11.5).color(MUTED))
+                        .wrap_mode(TextWrapMode::Extend),
+                );
+            }
+            return;
+        }
+        let Some(net) = self
+            .view_scope()
+            .and_then(|scope| self.sample.signals.read_net(scope, point))
+        else {
+            ui.strong("Wire · Width unavailable");
+            text(ui, "No simulation data for this wire.", 12.0, MUTED);
+            return;
+        };
+        let mut widths = net.widths();
+        let first = widths.next();
+        if let Some(second) = widths.next() {
+            ui.strong("Wire · Width mismatch");
+            let widths = first
+                .into_iter()
+                .chain([second])
+                .chain(widths)
+                .map(|width| width.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            text(
+                ui,
+                format!("Connected widths · {widths} bits"),
+                12.0,
+                ORANGE,
+            );
+        } else if let Some(width) = first {
+            ui.strong(format!(
+                "Wire · {width} {}",
+                if width == 1 { "bit" } else { "bits" }
+            ));
+        } else {
+            ui.strong("Wire · Width unknown");
+            text(ui, "No connected pin specifies a width.", 12.0, MUTED);
+        }
+        let signal = net.signal();
+        match signal {
+            Signal::Bits(value, 1) => {
+                text(
+                    ui,
+                    if value == 1 { "High (1)" } else { "Low (0)" },
+                    13.0,
+                    signal_color(signal),
+                );
+            }
+            Signal::Bits(_, _) => {
+                let color = signal_color(signal);
+                for (name, format) in [
+                    ("Hex", NumberFormat::Hexadecimal),
+                    ("Decimal", NumberFormat::Decimal),
+                    ("Binary", NumberFormat::Binary),
+                ] {
+                    ui.horizontal(|ui| {
+                        text(ui, name, 11.5, MUTED);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(signal.display_as(format))
+                                    .size(12.0)
+                                    .color(color)
+                                    .monospace(),
+                            )
+                            .wrap(),
+                        );
+                    });
+                }
+            }
+            Signal::PartialBus { .. } => text(ui, signal.display(), 13.0, signal_color(signal)),
+            Signal::Z => text(ui, "High impedance (Z)", 13.0, signal_color(signal)),
+            Signal::Unknown => text(ui, "Unknown (X)", 13.0, signal_color(signal)),
+            Signal::Conflict => text(ui, "Conflicting signal", 13.0, signal_color(signal)),
+        }
+        if let Some(issue) = net.issue() {
+            text(ui, issue, 12.0, ORANGE);
+        }
+    }
+
+    fn center_canvas(&mut self, point: Pos2) {
+        self.fit = false;
+        self.zoom = self.zoom.max(0.8);
+        self.pan = -point.to_vec2() * self.zoom;
+    }
+
+    fn center_node(&mut self, index: usize) {
+        let view = View {
+            origin: Pos2::ZERO,
+            zoom: 1.0,
+        };
+        let center = paint::node_rect(&view, &self.visible_circuit().nodes[index]).center();
+        self.change_tool(Tool::Select);
+        self.select(Some(Selected::Node(index)));
+        self.signals_tab = false;
+        self.center_canvas(center);
+    }
+
+    fn next_conflict(&mut self) {
+        let points = self.sample.signals.visible_conflict_points();
+        let Some(first) = points.first().copied() else {
+            self.notice = Some("No conflicting connection is visible in this circuit.".into());
+            return;
+        };
+        let point = self
+            .conflict_cursor
+            .and_then(|previous| {
+                points
+                    .iter()
+                    .copied()
+                    .find(|&point| (point.1, point.0) > (previous.1, previous.0))
+            })
+            .unwrap_or(first);
+        let wire = self
+            .circuit
+            .wires
+            .iter()
+            .position(|wire| wire.0 == point || wire.1 == point);
+        let selected = wire.map(Selected::Wire).or_else(|| {
+            self.circuit
+                .nodes
+                .iter()
+                .position(|node| {
+                    node.pins()
+                        .iter()
+                        .any(|pin| node.transform(pin.offset) == point)
+                })
+                .map(Selected::Node)
+        });
+        self.change_tool(Tool::Select);
+        self.select(selected);
+        self.conflict_cursor = Some(point);
+        self.center_canvas(pos2(point.0 as f32, point.1 as f32));
+        self.notice = self.sample.signals.issue_at(point).map(str::to_owned);
+    }
+
+    fn highlighted_net(&self) -> Option<usize> {
+        let point = self
+            .inspector_pin
+            .or_else(|| {
+                self.conflict_cursor
+                    .filter(|&point| self.sample.signals.issue_at(point).is_some())
+            })
+            .or_else(|| match self.selected {
+                Some(Selected::Wire(index)) => self.circuit.wires.get(index).map(|wire| wire.0),
+                _ => None,
+            })?;
+        self.sample.signals.scoped_net(self.view_scope()?, point)
+    }
+
+    fn open_finder(&mut self) {
+        self.finder = Some(ComponentFinder {
+            focus: true,
+            ..Default::default()
+        });
+    }
+
+    fn change_tool(&mut self, tool: Tool) {
+        self.release_keyboard();
+        self.release_control();
+        self.tool = tool;
+        self.placement_rotation = 0;
+        if tool != Tool::Place(Kind::Subcircuit) {
+            self.placing_module = None;
+        }
+        self.wire_start = None;
+        self.gestures = Gestures::default();
+        self.notice = None;
+    }
+
+    fn delete(&mut self) {
+        self.sample_simulation();
+        if !self.region.is_empty() {
+            let region = std::mem::take(&mut self.region);
+            self.edit(|circuit| region.remove(circuit));
+            return;
+        }
+        match self.selected.take() {
+            Some(Selected::Node(i)) => {
+                let timing_column = self.scene.timing.binary_search(&i).ok();
+                let preview = self.circuit.analog.is_none().then(|| {
+                    Arc::new(
+                        self.sample
+                            .without_node(i, self.circuit.nodes.len(), timing_column),
+                    )
+                });
+                self.edit_with_preview(preview, |c| {
+                    c.nodes.remove(i);
+                });
+            }
+            Some(Selected::Wire(i)) => {
+                self.edit_with_preview(Some(Arc::clone(&self.sample)), |c| {
+                    c.wires.remove(i);
+                })
+            }
+            None => {}
+        }
+        self.property = None;
+    }
+
+    fn rotate(&mut self, reverse: bool) {
+        let turns = if reverse { 3 } else { 1 };
+        if matches!(self.tool, Tool::Place(_)) {
+            self.placement_rotation = (self.placement_rotation + turns) % 4;
+        } else if let Some(Selected::Node(i)) = self.selected {
+            self.edit(|c| {
+                let node = &c.nodes[i];
+                c.move_node(i, node.pos, (node.rotation + turns) % 4);
+            });
+        } else if self.has_selection() {
+            let pivot = paint::snap_offset(self.selection().bounds(&self.scene).center().to_vec2());
+            self.transform_region(Transform::Rotate { pivot, turns });
+        }
+    }
+
+    fn signal(&self, index: usize) -> Signal {
+        self.sample
+            .signals
+            .read_node(index, &self.circuit.nodes[index])
+    }
+    fn sample_simulation(&mut self) {
+        if let Some(sample) = self.runtime.sample() {
+            self.sample = sample;
+        }
+    }
+
+    /// Keeps the worker's trigger in step with the active scope's settings.
+    fn sync_scope_trigger(&mut self) {
+        let trigger = if self.circuit.analog.is_some() {
+            self.analog_timing_view.worker_trigger()
+        } else {
+            self.timing_view.worker_trigger()
+        };
+        if trigger != self.worker_trigger {
+            self.worker_trigger = trigger;
+            self.runtime.send(Command::SetTrigger(trigger));
+        }
+    }
+
+    fn command(&mut self, command: Command) {
+        self.runtime.send(command);
+        #[cfg(test)]
+        self.sample_simulation();
+    }
+
+    fn release_control(&mut self) {
+        match self.held_control.take() {
+            Some(HeldControl::Button(index))
+                if self
+                    .circuit
+                    .nodes
+                    .get(index)
+                    .is_some_and(|node| node.button.mode == ButtonMode::Hold) =>
+            {
+                self.command(Command::ButtonPressed(index, false));
+            }
+            Some(HeldControl::AnalogButton(index)) => {
+                self.command(Command::AnalogSwitchPressed(index, false))
+            }
+            Some(HeldControl::ToneKey(index)) => self.command(Command::KeypadTone(index, None)),
+            _ => {}
+        }
+    }
+
+    fn send_keys(&mut self, index: usize, output: keycapture::Output) {
+        if !output.bytes.is_empty() {
+            self.command(Command::PeripheralBytes(index, output.bytes));
+        }
+        if let Some(mask) = output.matrix {
+            self.command(Command::SetInput(index, Signal::Bits(mask, 64)));
+        }
+    }
+
+    fn release_keyboard(&mut self) {
+        if let Some(capture) = self.keyboard_capture.take() {
+            let index = capture.index;
+            self.send_keys(index, capture.release());
+        }
+    }
+
+    fn keyboard_input(&mut self, ctx: &Context) -> bool {
+        let Some(capture) = &mut self.keyboard_capture else {
+            return false;
+        };
+        let escaped = ctx.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, Key::Escape));
+        if escaped
+            || ctx.input(|input| {
+                !input.focused
+                    || input.pointer.any_pressed()
+                        && input
+                            .pointer
+                            .interact_pos()
+                            .is_some_and(|pos| !capture.bounds.contains(pos))
+            })
+        {
+            self.release_keyboard();
+            return escaped;
+        }
+        let index = capture.index;
+        let output = ctx.input_mut(|input| {
+            let mut events = Vec::new();
+            input.events.retain(|event| {
+                if matches!(
+                    event,
+                    egui::Event::Key { .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                        | egui::Event::Copy
+                        | egui::Event::Cut
+                        | egui::Event::ModifiersChanged(_)
+                ) {
+                    events.push(event.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            capture.handle(&events, input.modifiers)
+        });
+        self.send_keys(index, output);
+        true
+    }
+
+    fn activate_source(&mut self, index: usize) {
+        let node = &self.circuit.nodes[index];
+        let signal = self.sample.signals.source_value(index);
+        if node.kind == Kind::DipSwitch || node.kind == Kind::Input && node.bits > 1 {
+            let value = match signal {
+                Signal::Bits(_, _) => node.format_signal(signal),
+                _ => "0".into(),
+            };
+            self.live_input = Some(LiveInput {
+                index,
+                value,
+                focus: true,
+            });
+        } else {
+            self.command(Command::ToggleInput(index));
+        }
+    }
+
+    fn set_live_input(&mut self, index: usize, signal: Signal) {
+        let node = &mut self.circuit.nodes[index];
+        if node.kind == Kind::DipSwitch
+            && node.remember_dip
+            && let Signal::Bits(value, _) = signal
+            && value != node.initial
+        {
+            let previous = node.clone();
+            node.initial = value;
+            if matches!(self.selected, Some(Selected::Node(selected)) if selected == index)
+                && let Some(fields) = &mut self.property
+            {
+                fields.value = format!("0x{value:X}");
+            }
+            self.record_edit(CircuitEdit::node(index, previous));
+        }
+        self.command(Command::SetInput(index, signal));
+    }
+
+    fn step(&mut self) {
+        self.running = false;
+        self.rate = SimulationRate::default();
+        self.command(Command::Step);
+    }
+
+    fn pulse_clock(&mut self, index: usize) {
+        self.command(Command::Pulse(index));
+    }
+
+    fn pulse_clock_shortcut(&mut self) {
+        if let Some(Selected::Node(index)) = self.selected
+            && self.circuit.nodes[index].kind == Kind::Clock
+        {
+            self.pulse_clock(index);
+            return;
+        }
+        let mut clocks = self
+            .circuit
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| (node.kind == Kind::Clock).then_some(index));
+        match (clocks.next(), clocks.next()) {
+            (Some(index), None) => self.pulse_clock(index),
+            (Some(_), Some(_)) => self.notice = Some("Select a clock to pulse it with C.".into()),
+            _ => {}
+        }
+    }
+
+    fn toggle_run(&mut self) {
+        self.running = !self.running;
+        self.rate = SimulationRate::default();
+        self.command(Command::Run(self.running));
+    }
+
+    #[cfg(test)]
+    fn advance_clocks(&mut self, now: f64) -> Option<f64> {
+        let delay = self.runtime.advance(now);
+        self.sample_simulation();
+        delay
+    }
+
+    fn shortcuts(&mut self, ctx: &Context) {
+        if self.pending.is_some()
+            || self.live_input.is_some()
+            || self.chip_editor.is_some()
+            || self.finder.is_some()
+            || self.import_report.is_some()
+        {
+            return;
+        }
+        let modifiers = ctx.input(|i| i.modifiers);
+        let on = |key| ctx.input_mut(|i| i.consume_key(modifiers, key));
+        let command = modifiers.command;
+        let shift = modifiers.shift;
+        if modifiers.alt || (modifiers.ctrl && !command) {
+            return;
+        }
+        if command && !shift && on(Key::F) {
+            self.open_finder();
+            return;
+        }
+        if command && !ctx.text_edit_focused() {
+            if on(Key::T) {
+                self.duplicate_active_view();
+                return;
+            }
+            if on(Key::W) && self.close_active_view() {
+                return;
+            }
+        }
+        if command && on(Key::S) {
+            self.save(shift);
+        }
+        if command && on(Key::O) {
+            self.action(Action::Open, ctx);
+        }
+        if command && on(Key::N) {
+            self.action(
+                if self.circuit.analog.is_some() {
+                    Action::NewAnalog
+                } else {
+                    Action::New
+                },
+                ctx,
+            );
+        }
+        if ctx.text_edit_focused() {
+            return;
+        }
+        let editable = self.module_view().is_none();
+        let clipboard = ctx.input(|i| {
+            i.events.iter().find_map(|event| match event {
+                egui::Event::Copy => Some(egui::Event::Copy),
+                egui::Event::Cut if editable => Some(egui::Event::Cut),
+                egui::Event::Paste(text)
+                    if editable
+                        && text.len() as u64
+                            <= crate::format::MAX_FILE_BYTES
+                                + region::CLIPBOARD_PREFIX.len() as u64
+                        && text.starts_with(region::CLIPBOARD_PREFIX) =>
+                {
+                    Some(egui::Event::Paste(text.clone()))
+                }
+                _ => None,
+            })
+        });
+        match clipboard {
+            Some(egui::Event::Copy) => {
+                self.copy_selection(ctx);
+            }
+            Some(egui::Event::Cut) => {
+                if self.copy_selection(ctx) {
+                    self.delete();
+                }
+            }
+            Some(egui::Event::Paste(text)) => self.paste_selection(ctx, &text),
+            _ => {}
+        }
+        if command {
+            if on(Key::A) {
+                self.select_region(Region::all(self.visible_circuit()));
+            }
+            if on(Key::Plus) || on(Key::Equals) {
+                self.zoom_centered(1.2);
+            } else if on(Key::Minus) {
+                self.zoom_centered(1.0 / 1.2);
+            }
+            if !editable {
+                return;
+            }
+            if on(Key::Z) {
+                self.undo(shift);
+            }
+            if on(Key::Y) {
+                self.undo(true);
+            }
+            if on(Key::D) {
+                self.duplicate_selection();
+            }
+            return;
+        }
+        if editable && self.has_selection() && self.tool == Tool::Select {
+            let distance = if shift { GRID * 5 } else { GRID };
+            let delta = [
+                (Key::ArrowLeft, Point(-distance, 0)),
+                (Key::ArrowRight, Point(distance, 0)),
+                (Key::ArrowUp, Point(0, -distance)),
+                (Key::ArrowDown, Point(0, distance)),
+            ]
+            .into_iter()
+            .find_map(|(key, delta)| on(key).then_some(delta));
+            if let Some(delta) = delta {
+                if let Some(Selected::Node(index)) = self.selected {
+                    self.edit(|circuit| {
+                        let node = &circuit.nodes[index];
+                        circuit.move_node(index, node.pos + delta, node.rotation);
+                    });
+                } else {
+                    self.transform_region(Transform::Translate(delta));
+                }
+            }
+        }
+        if shift {
+            if editable && on(Key::R) {
+                self.rotate(true);
+            }
+            return;
+        }
+        if on(Key::Escape) {
+            self.change_tool(Tool::Select);
+            self.select(None);
+        }
+        if on(Key::V) {
+            self.change_tool(Tool::Select);
+        }
+        if editable && on(Key::W) {
+            self.change_tool(Tool::Wire);
+        }
+        if on(Key::H) {
+            self.change_tool(Tool::Pan);
+        }
+        if editable && on(Key::F) {
+            self.wire_flip = !self.wire_flip;
+        }
+        if editable && on(Key::R) {
+            self.rotate(false);
+        }
+        if editable && (on(Key::Delete) || on(Key::Backspace)) {
+            self.delete();
+        }
+        if editable && on(Key::C) {
+            self.pulse_clock_shortcut();
+        }
+        if editable && on(Key::F6) {
+            self.set_analysis(Analysis::Timing);
+        }
+        if editable && self.circuit.analog.is_none() && on(Key::F9) {
+            self.set_analysis(Analysis::Truth);
+        }
+        if on(Key::Space) {
+            self.toggle_run();
+        }
+        if on(Key::Period) {
+            self.step();
+        }
+        if on(Key::Num0) {
+            self.fit = true;
+        }
+    }
+}

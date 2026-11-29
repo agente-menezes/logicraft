@@ -47,7 +47,17 @@ def build(root, folder, revision, targets, offline):
     env["CARGO_TARGET_DIR"] = str((root / target).resolve())
     if "release_application" in targets:
         benchmark = "release_application"
-        shutil.copyfile(Path(__file__).with_name(f"{benchmark}.rs"), folder / "benches" / f"{benchmark}.rs")
+        harness = Path(__file__).with_name(f"{benchmark}.rs").read_text()
+        document_sources = [
+            folder / "src/format.rs",
+            folder / "crates/logicraft-formats/src/format.rs",
+            folder / "crates/logicraft-formats/src/format/mod.rs",
+        ]
+        if not any(path.is_file() and "trait CircuitDocument" in path.read_text()
+                   for path in document_sources):
+            # Older revisions provide the same methods directly on Circuit.
+            harness = harness.replace("use logic_workbench::format::CircuitDocument as _;\n", "")
+        (folder / "benches" / f"{benchmark}.rs").write_text(harness)
         manifest = folder / "Cargo.toml"
         if f'name = "{benchmark}"' not in manifest.read_text():
             with manifest.open("a") as cargo:

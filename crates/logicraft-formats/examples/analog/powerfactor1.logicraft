@@ -1,0 +1,24 @@
+{
+  "format": "logicraft",
+  "version": 3,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.acVoltage", "at": [220, 240], "rotation": 3, "value": 169.7056274847714, "frequency": 60.0, "extra": [0.0, 90.0] },
+    { "kind": "analog.resistor", "at": [440, 160], "value": 10.0 },
+    { "kind": "analog.inductor", "at": [560, 240], "rotation": 3, "value": 5.0, "seriesResistance": 0.0 },
+    { "kind": "analog.resistor", "at": [260, 160], "value": 50.0 }
+  ],
+  "wires": [
+    [220, 380, 380, 380],
+    [380, 380, 560, 380],
+    [220, 160, 220, 240],
+    [220, 380, 220, 320],
+    [380, 160, 440, 160],
+    [560, 160, 520, 160],
+    [560, 160, 560, 240],
+    [560, 380, 560, 320],
+    [220, 160, 260, 160],
+    [380, 160, 340, 160]
+  ]
+}

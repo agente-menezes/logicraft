@@ -1,0 +1,22 @@
+[package]
+name = "logicraft-analog"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Headless transient analog circuit simulation for Logicraft"
+
+[lints]
+workspace = true
+
+[dependencies]
+logicraft-circuit = { path = "../logicraft-circuit" }
+
+[dev-dependencies]
+logicraft-formats = { path = "../logicraft-formats" }
+proptest.workspace = true
+rstest.workspace = true
+
+[[bench]]
+name = "transient"
+harness = false

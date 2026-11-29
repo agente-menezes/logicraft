@@ -1,0 +1,26 @@
+{
+  "format": "logicraft",
+  "version": 3,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.inductor", "at": [380, 280], "rotation": 3, "value": 0.5, "seriesResistance": 0.0 },
+    { "kind": "analog.capacitor", "at": [500, 280], "rotation": 3, "value": 31.7 },
+    { "kind": "analog.resistor", "at": [340, 180], "value": 250.0 },
+    { "kind": "analog.probe", "at": [440, 180], "label": "V1", "rotation": 1 },
+    { "kind": "analog.ground", "at": [440, 420] },
+    { "kind": "analog.sweep", "at": [300, 180], "rotation": 3, "extra": [10.0, 150.0, 0.5, 1.0, 1.0] }
+  ],
+  "wires": [
+    [440, 180, 440, 260],
+    [440, 360, 440, 420],
+    [380, 360, 440, 360],
+    [440, 360, 500, 360],
+    [380, 260, 440, 260],
+    [440, 260, 500, 260],
+    [380, 260, 380, 280],
+    [500, 260, 500, 280],
+    [300, 180, 340, 180],
+    [440, 180, 420, 180]
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "id": "analyse-6502",
+  "domain": "digital",
+  "activity": "analyse",
+  "tier": 3,
+  "size": 37,
+  "prompt": "Open the built-in example with a MOS 6502, RAM and ROM. Its firmware runs a loop that calls one subroutine, and that subroutine changes one byte of RAM. Find the address where the subroutine starts and the address of the RAM byte it changes. End your reply with a line of the form `ANSWER: <subroutine address> <RAM address>`, each as four hexadecimal digits.",
+  "reference_answer": "8009 0200",
+  "checks": [
+    {
+      "check": "answer_text",
+      "value": "8009 0200"
+    }
+  ]
+}

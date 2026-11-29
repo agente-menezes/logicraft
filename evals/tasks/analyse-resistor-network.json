@@ -1,0 +1,17 @@
+{
+  "id": "analyse-resistor-network",
+  "domain": "analog",
+  "activity": "analyse",
+  "tier": 2,
+  "size": 8,
+  "fixture": "resistor-network.logicraft",
+  "prompt": "Open the circuit in {fixture}. It is a network of six resistors fed by a DC source. What is the voltage across R6, in volts? End your reply with a line of the form `ANSWER: <number>`.",
+  "reference_answer": "3.39",
+  "checks": [
+    {
+      "check": "answer_number",
+      "value": 3.3923,
+      "tolerance": 0.02
+    }
+  ]
+}

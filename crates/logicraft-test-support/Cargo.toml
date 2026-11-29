@@ -1,0 +1,14 @@
+[package]
+name = "logicraft-test-support"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Shared fixtures for Logicraft tests"
+
+[lints]
+workspace = true
+
+[dependencies]
+logicraft-circuit = { path = "../logicraft-circuit" }
+tempfile = "3"

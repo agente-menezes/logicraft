@@ -1,0 +1,33 @@
+{
+  "id": "fix-half-adder",
+  "domain": "digital",
+  "activity": "repair",
+  "tier": 1,
+  "size": 6,
+  "fixture": "broken-half-adder.logicraft",
+  "prompt": "The circuit in {fixture} should be a half adder with SUM = A XOR B and CARRY = A AND B, but it misbehaves. Open it, find the fault, repair it with the smallest change, and save the repaired circuit to {out}.",
+  "checks": [
+    {
+      "check": "truth_table",
+      "inputs": [
+        "A",
+        "B"
+      ],
+      "outputs": [
+        "SUM",
+        "CARRY"
+      ],
+      "function": "(A ^ B, A & B)"
+    },
+    {
+      "check": "only_kinds",
+      "allowed": [
+        "input",
+        "output",
+        "xor",
+        "and",
+        "tunnel"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "analyse-truth-table",
+  "domain": "digital",
+  "activity": "analyse",
+  "tier": 1,
+  "size": 6,
+  "fixture": "unknown-function.logicraft",
+  "prompt": "Open the circuit in {fixture}. For the input rows ABC = 000, 001, 010, ..., 111 in that order, what does output Y give? End your reply with a line of the form `ANSWER: <eight binary digits>`.",
+  "reference_answer": "01010110",
+  "checks": [
+    {
+      "check": "answer_text",
+      "value": "01010110"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "format": "logicraft",
+  "version": 3,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.variableRail", "at": [380, 300], "rotation": 3, "value": 2.5 },
+    { "kind": "analog.pmos", "at": [380, 300], "geometry": [[0, 0], [60, 20], [60, -20]] },
+    { "kind": "analog.variableRail", "at": [440, 380], "value": 3.0 },
+    { "kind": "analog.dcRail", "at": [440, 220], "rotation": 2 }
+  ],
+  "wires": [
+    [440, 320, 440, 380],
+    [440, 280, 440, 220]
+  ]
+}

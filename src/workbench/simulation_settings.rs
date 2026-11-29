@@ -1,6 +1,10 @@
-use super::*;
+use super::{
+    Align, AnalogPart, Command, Icon, Kernel, Kind, Layout, MUTED, RichText, Tool, Ui, Workbench,
+    analog_ui, bar_button_sized, clock_controls, egui, icon_button, pos2, segments, settings_card,
+    settings_window, text, toolbar_button, vec2,
+};
 use crate::analog::{Integration, Settings};
-use crate::ui::{Form, Property, settings_group};
+use crate::widgets::{Form, Property, settings_group};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Page {
@@ -278,6 +282,9 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::circuit::{Circuit, Node, Point};
+    use crate::workbench::app::TOOLBAR_HEIGHT;
+    use eframe::egui::{Context, PointerButton, Pos2, Rect};
 
     #[test]
     fn toolbar_opens_the_same_settings_and_places_the_correct_clock_in_each_mode() {

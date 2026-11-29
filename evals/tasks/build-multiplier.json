@@ -1,0 +1,41 @@
+{
+  "id": "build-multiplier",
+  "domain": "digital",
+  "activity": "build",
+  "tier": 2,
+  "size": 16,
+  "prompt": "Create a new digital circuit that multiplies two 2-bit numbers. The inputs are single bits labelled A1, A0, B1 and B0, where A1 and B1 are the high bits. The outputs are single bits labelled P3, P2, P1 and P0 and give the product A x B, with P3 the high bit. Use only logic gates, no arithmetic components. Check every input combination, then save the circuit to {out}.",
+  "checks": [
+    {
+      "check": "truth_table",
+      "inputs": [
+        "A1",
+        "A0",
+        "B1",
+        "B0"
+      ],
+      "outputs": [
+        "P3",
+        "P2",
+        "P1",
+        "P0"
+      ],
+      "function": "(lambda p: ((p >> 3) & 1, (p >> 2) & 1, (p >> 1) & 1, p & 1))((A1 * 2 + A0) * (B1 * 2 + B0))"
+    },
+    {
+      "check": "only_kinds",
+      "allowed": [
+        "input",
+        "output",
+        "and",
+        "or",
+        "xor",
+        "xnor",
+        "not",
+        "nand",
+        "nor",
+        "tunnel"
+      ]
+    }
+  ]
+}

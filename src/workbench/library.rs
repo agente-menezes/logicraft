@@ -1,5 +1,9 @@
 //! Component catalog browsing, filtering, and placement.
-use super::*;
+use super::{
+    Align2, AnalogPart, Arc, BG, BLUE, Color32, DIM, FontId, Frame, Icon, Kind, MINT, MINT_BG,
+    MUTED, Margin, Rect, Response, RichText, SURFACE, Sense, TEXT, Tool, Ui, Workbench, bar_button,
+    card_frame, chips, document, egui, icon, mono, paint, pos2, section, text, vec2, visible_rows,
+};
 use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -153,6 +157,18 @@ struct LibraryResults {
     filter: Library,
     query: String,
     groups: Arc<[LibraryGroup]>,
+}
+
+/// Library categories and their parts, in the order the panel lists them.
+pub(super) fn component_groups(analog: bool) -> Vec<(&'static str, Vec<Kind>)> {
+    if analog {
+        ANALOG_COMPONENT_GROUPS.clone()
+    } else {
+        DIGITAL_COMPONENT_GROUPS
+            .iter()
+            .map(|&(title, kinds, _)| (title, kinds.to_vec()))
+            .collect()
+    }
 }
 
 enum LibraryGroup {

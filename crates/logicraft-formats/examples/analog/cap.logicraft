@@ -1,0 +1,26 @@
+{
+  "format": "logicraft",
+  "version": 3,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.dcVoltage", "at": [120, 220], "rotation": 3 },
+    { "kind": "analog.spdt", "at": [320, 180], "rotation": 1 },
+    { "kind": "analog.capacitor", "at": [320, 220], "rotation": 3, "value": 199.99999999999997 },
+    { "kind": "analog.resistor", "at": [320, 340], "rotation": 3, "value": 100.0 }
+  ],
+  "wires": [
+    [120, 80, 300, 80],
+    [340, 80, 500, 80],
+    [500, 80, 500, 420],
+    [120, 420, 320, 420],
+    [320, 420, 500, 420],
+    [120, 80, 120, 220],
+    [120, 420, 120, 300],
+    [300, 80, 300, 100],
+    [340, 80, 340, 100],
+    [320, 180, 320, 220],
+    [320, 320, 320, 300],
+    [320, 320, 320, 340]
+  ]
+}

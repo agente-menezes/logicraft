@@ -1,7 +1,12 @@
 //! View lifecycles, module navigation, and the tab strip.
-use super::*;
+use super::{
+    Align, Align2, Analysis, Arc, BG, BORDER, CanvasBackground, Circuit, FontId, Frame, Icon,
+    Layout, MINT, MUTED, Margin, Module, Rect, Region, RichText, SURFACE, Scene, Selected, Sense,
+    Stroke, TEXT, TOP, Tool, Ui, Vec2, Workbench, bar_button, canvas, egui, focus_outline, paint,
+    pos2, shortcut_menu, vec2,
+};
 use crate::circuit::EditPositions;
-use crate::ui::TabStrip;
+use crate::widgets::TabStrip;
 use std::rc::Rc;
 
 pub(super) struct Tabs {
@@ -47,7 +52,7 @@ impl CanvasTab {
             title: title.into(),
             target,
             pan: Vec2::ZERO,
-            zoom: 1.25,
+            zoom: canvas::DEFAULT_ZOOM,
             fit: true,
             selected: None,
             region: Region::default(),
@@ -170,6 +175,18 @@ fn tab_widget(
 }
 
 impl Workbench {
+    pub(super) fn tab_len(&self) -> usize {
+        self.tabs.entries.len()
+    }
+
+    pub(super) fn active_tab(&self) -> usize {
+        self.tabs.active
+    }
+
+    pub(super) fn tab_titles(&self) -> Vec<&str> {
+        self.tabs.entries.iter().map(CanvasTab::label).collect()
+    }
+
     pub(super) fn active_view_id(&self) -> usize {
         self.tabs.entries[self.tabs.active].id
     }
@@ -364,6 +381,8 @@ impl Workbench {
 
     pub(super) fn view_tabs(&mut self, ui: &mut Ui) {
         const TAB_HEIGHT: f32 = 30.0;
+        const ADD_AND_OPTIONS_SPACE: f32 = 126.0;
+        const MORE_WIDTH: f32 = 30.0;
         let mut action = None;
         Frame::NONE
             .fill(TOP)
@@ -371,8 +390,6 @@ impl Workbench {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    const ADD_AND_OPTIONS_SPACE: f32 = 126.0;
-                    const MORE_WIDTH: f32 = 30.0;
                     let fit = TabStrip::fit(
                         self.tabs.entries.len(),
                         self.tabs.active,

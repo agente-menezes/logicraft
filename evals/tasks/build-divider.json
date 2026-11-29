@@ -1,0 +1,17 @@
+{
+  "id": "build-divider",
+  "domain": "analog",
+  "activity": "build",
+  "tier": 1,
+  "size": 5,
+  "prompt": "Create a new analog circuit: a resistive voltage divider fed by a 9 V DC source that produces 3 V. Put a voltage probe labelled OUT on the 3 V node. Check the voltage, then save the circuit to {out}.",
+  "checks": [
+    {
+      "check": "analog_reading",
+      "label": "OUT",
+      "steps": 2000,
+      "value": 3.0,
+      "tolerance": 0.02
+    }
+  ]
+}
