@@ -13,7 +13,7 @@ pub(super) enum Action {
     Open,
     Import,
     Example(Example),
-    InstalledExample(crate::digital_examples::Library, usize),
+    InstalledExample(logicraft_formats::example_catalog::Library, usize),
     OpenModule(usize),
     Quit,
 }
@@ -181,7 +181,7 @@ impl Workbench {
                 ctx.request_repaint();
             }
             Action::InstalledExample(library, index) => {
-                use crate::digital_examples::Library;
+                use logicraft_formats::example_catalog::Library;
                 let browser = match library {
                     Library::Digital => &self.example_browser,
                     Library::CircuitJs => &self.circuitjs_browser,

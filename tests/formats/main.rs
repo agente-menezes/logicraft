@@ -1,3 +1,4 @@
+mod catalog;
 mod circuitjs;
 mod damaged;
 mod digital;

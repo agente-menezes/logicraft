@@ -5,8 +5,6 @@ pub use render::{scene, snapshot};
 pub use storage::sdcard;
 pub mod workbench;
 
-mod circuitjs_examples;
-mod digital_examples;
 mod render;
 mod scope;
 mod storage;

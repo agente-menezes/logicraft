@@ -17,6 +17,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     entries: BTreeMap<String, usize>,
+    unsupported_components: bool,
 }
 
 impl Report {
@@ -31,13 +32,19 @@ impl Report {
 
     /// Records a component that was kept as an inert placeholder.
     pub fn unsupported(&mut self, element: &str) {
+        self.unsupported_components = true;
         self.note(format!("Unsupported component {element}."));
     }
 
     pub fn merge(&mut self, other: Self) {
+        self.unsupported_components |= other.unsupported_components;
         for (text, count) in other.entries {
             *self.entries.entry(text).or_default() += count;
         }
+    }
+
+    pub fn has_unsupported_components(&self) -> bool {
+        self.unsupported_components
     }
 
     pub fn is_empty(&self) -> bool {
@@ -295,7 +302,11 @@ mod tests {
         let mut report = Report::default();
         report.dropped("And", "small");
         report.dropped("And", "small");
-        report.unsupported("Relay");
+        assert!(!report.has_unsupported_components());
+        let mut nested = Report::default();
+        nested.unsupported("Relay");
+        report.merge(nested);
+        assert!(report.has_unsupported_components());
         assert_eq!(
             report.lines(),
             [

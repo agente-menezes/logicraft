@@ -85,7 +85,7 @@ The [workspace architecture spec](workspace-architecture.md) describes the crate
 | `src/lib.rs` | Declares desktop modules and preserves imports used by the root benchmark harnesses. |
 | `src/workbench/` | Window layout, document state, canvas interaction, and digital and analog inspectors. |
 | `crates/logicraft-circuit/` | Schematic model, component settings and presets, hierarchy expansion, and pin and net connectivity. |
-| `crates/logicraft-formats/` | Native documents, file references, format detection, and Digital, Logisim-evolution and CircuitJS1 importers. |
+| `crates/logicraft-formats/` | Native documents, file references, format detection, installed example catalogues, and Digital, Logisim-evolution and CircuitJS1 importers. |
 | `crates/logicraft-digital/` | Digital simulator, three execution kernels, 6502 integration, and digital devices. |
 | `crates/logicraft-runtime/` | Clock worker, pacing, frame publication, audio, and Telnet. |
 | `crates/logicraft-analog/` | Analog solver, device equations, numerical kernels, and preview calculations. |

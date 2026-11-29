@@ -6,7 +6,7 @@ use crate::circuit::{
     ButtonMode, Circuit, CircuitEdit, GRID, Kind, Node, NumberFormat, Point, RECTANGLE_SIZE,
     Signal, mask, number,
 };
-use crate::digital_examples::Library as ExampleLibrary;
+use logicraft_formats::example_catalog::Library as ExampleLibrary;
 use crate::examples::Example;
 use crate::keypad::KeypadMode;
 use crate::package::Package;

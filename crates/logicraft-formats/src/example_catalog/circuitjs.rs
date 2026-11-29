@@ -3,24 +3,13 @@
 //! `setuplist.txt` beside the `circuits` folder gives each example a title
 //! and a menu path. Lines starting with `+` open a submenu, `-` closes one
 //! and `#` is a comment. A leading `>` marks the circuit shown at startup.
-use crate::digital_examples::{Catalog, Entry, Library};
-use std::path::{Path, PathBuf};
-
-const UNSUPPORTED: &str = "Unsupported component";
-
-pub(crate) fn discover() -> Option<Catalog> {
-    let mut candidates = Vec::new();
-    if let Some(path) = std::env::var_os("CIRCUITJS_EXAMPLES") {
-        candidates.push(PathBuf::from(path));
-    }
-    #[cfg(target_os = "macos")]
-    candidates.push(PathBuf::from("/Applications/CircuitJS1.app"));
-    candidates.into_iter().find_map(|path| catalog(&path).ok())
-}
+use super::{Catalog, Entry, Library};
+use crate::import::read_text;
+use std::path::Path;
 
 /// Lists the examples that import with every component supported. `folder`
 /// is the `circuits` folder, the folder that holds it, or the application.
-pub(crate) fn catalog(folder: &Path) -> Result<Catalog, String> {
+pub(super) fn catalog(folder: &Path) -> Result<Catalog, String> {
     let root = [
         "",
         "circuits",
@@ -63,9 +52,9 @@ pub(crate) fn catalog(folder: &Path) -> Result<Catalog, String> {
         .into_iter()
         .filter_map(|(file, title, category)| {
             let path = root.join(&file);
-            let text = std::fs::read_to_string(&path).ok()?;
+            let text = read_text(&path).ok()?;
             let (_, report) = crate::import::circuitjs::parse(&text).ok()?;
-            if report.lines().iter().any(|line| line.starts_with(UNSUPPORTED)) {
+            if report.has_unsupported_components() {
                 return None;
             }
             Some(Entry {
@@ -80,7 +69,9 @@ pub(crate) fn catalog(folder: &Path) -> Result<Catalog, String> {
         })
         .collect();
     if entries.is_empty() {
-        return Err("This folder contains no CircuitJS1 text circuits that can be imported.".into());
+        return Err(
+            "This folder contains no CircuitJS1 text circuits that can be imported.".into(),
+        );
     }
     Ok(Catalog {
         library: Library::CircuitJs,
@@ -140,9 +131,18 @@ mod tests {
         };
         let started = std::time::Instant::now();
         let catalog = catalog(Path::new(&folder)).unwrap();
-        eprintln!("{} examples in {:?}", catalog.entries.len(), started.elapsed());
+        eprintln!(
+            "{} examples in {:?}",
+            catalog.entries.len(),
+            started.elapsed()
+        );
         assert!(catalog.entries.len() > 200);
-        assert!(catalog.entries.iter().any(|entry| entry.display_title == "Ohm's Law"));
+        assert!(
+            catalog
+                .entries
+                .iter()
+                .any(|entry| entry.display_title == "Ohm's Law")
+        );
         for index in 0..catalog.entries.len() {
             catalog.load(index).unwrap();
         }
@@ -154,11 +154,22 @@ mod tests {
         let circuits = folder.path().join("circuits");
         std::fs::create_dir(&circuits).unwrap();
         let header = "$ 1 5.0E-6 10 50 5.0\n";
-        std::fs::write(circuits.join("ohms.txt"), format!("{header}r 0 0 64 0 0 100\n")).unwrap();
+        std::fs::write(
+            circuits.join("ohms.txt"),
+            format!("{header}r 0 0 64 0 0 100\n"),
+        )
+        .unwrap();
         // A diac imports with a note. A phase comparator is unsupported.
-        std::fs::write(circuits.join("diac.txt"), format!("{header}203 0 0 64 0 0 500 1e8 30 0.01\n"))
-            .unwrap();
-        std::fs::write(circuits.join("pll.txt"), format!("{header}161 0 0 32 0 0\n")).unwrap();
+        std::fs::write(
+            circuits.join("diac.txt"),
+            format!("{header}203 0 0 64 0 0 500 1e8 30 0.01\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            circuits.join("pll.txt"),
+            format!("{header}161 0 0 32 0 0\n"),
+        )
+        .unwrap();
         std::fs::write(
             folder.path().join("setuplist.txt"),
             "# list\n+Basics\nohms.txt Ohm's Law\ndiac.txt Diac\npll.txt Phase comparator\n\

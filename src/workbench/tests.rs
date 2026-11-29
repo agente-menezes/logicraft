@@ -2,6 +2,12 @@ use crate::format::CircuitDocument as _;
 use super::*;
 use std::rc::Rc;
 
+fn write_digital_example(root: &std::path::Path, name: &str) {
+    let path = root.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "<circuit><version>2</version></circuit>").unwrap();
+}
+
 #[test]
 fn remembered_dip_positions_survive_reset_save_and_undo() {
     let ctx = Context::default();
@@ -159,37 +165,29 @@ fn file_examples_open_both_kinds_of_circuit_and_close_the_menu() {
     assert!(locate(&from_analog, "Digital").is_some());
     assert!(locate(&from_analog, "Analog").is_some());
     let folder = tempfile::tempdir().unwrap();
-    let folder_a = folder.path().join("sequential");
-    let folder_b = folder.path().join("cmos");
-    std::fs::create_dir(&folder_a).unwrap();
-    std::fs::create_dir(&folder_b).unwrap();
-    for file in [
-        folder_a.join("Counter sample.dig"),
-        folder_a.join("shiftRegister.dig"),
-        folder_b.join("Inverter sample.dig"),
-    ] {
-        std::fs::write(file, "<circuit><version>2</version></circuit>").unwrap();
+    for file in ["74xx/hexCounter.dig", "sequential/D-MS.dig", "combinatorial/HalfAdder.dig"] {
+        write_digital_example(folder.path(), file);
     }
-    editor
-        .example_browser
-        .set_catalog(crate::digital_examples::Catalog::scan(folder.path()).unwrap());
+    editor.example_browser.set_catalog(
+        logicraft_formats::example_catalog::Catalog::choose(ExampleLibrary::Digital, folder.path()).unwrap(),
+    );
     // Each installed library opens from its own submenu.
     let digital = locate(&from_analog, "Digital").unwrap();
     let library = locate(&click(&mut editor, digital), "Digital example library…").unwrap();
     let browser = click(&mut editor, library);
-    assert!(locate(&browser, "Inverter sample").is_some());
+    assert!(locate(&browser, "Half adder").is_some());
     assert!(locate(&browser, "Choose folder…").is_some());
-    let sequential = locate(&browser, "sequential").unwrap();
+    let sequential = locate(&browser, "Sequential logic").unwrap();
     let filtered = click(&mut editor, sequential);
-    assert!(locate(&filtered, "Inverter sample").is_none());
-    assert!(locate(&filtered, "Shift Register").is_some());
+    assert!(locate(&filtered, "Half adder").is_none());
+    assert!(locate(&filtered, "Master–slave D flip-flop").is_some());
     let search = locate(&filtered, "Search examples or folders").unwrap();
     click(&mut editor, search);
     let searched = frame(&mut editor, vec![egui::Event::Text("counter".into())]);
-    assert!(locate(&searched, "Shift Register").is_none());
-    let entry = locate(&searched, "Counter sample").unwrap();
+    assert!(locate(&searched, "Master–slave D flip-flop").is_none());
+    let entry = locate(&searched, "Three-digit hexadecimal counter").unwrap();
     let after = click(&mut editor, entry);
-    assert_eq!(editor.title, "Counter sample");
+    assert_eq!(editor.title, "Three-digit hexadecimal counter");
     assert!(editor.path.is_none());
     assert!(editor.circuit.analog.is_none());
     assert!(locate(&after, "Digital example library").is_none());
@@ -200,11 +198,10 @@ fn library_examples_use_the_existing_save_confirmation() {
     let ctx = Context::default();
     let mut editor = Workbench::new(&ctx, None, None);
     let folder = tempfile::tempdir().unwrap();
-    let original = folder.path().join("Counter sample.dig");
-    std::fs::write(&original, "<circuit><version>2</version></circuit>").unwrap();
-    editor
-        .example_browser
-        .set_catalog(crate::digital_examples::Catalog::scan(folder.path()).unwrap());
+    write_digital_example(folder.path(), "74xx/hexCounter.dig");
+    editor.example_browser.set_catalog(
+        logicraft_formats::example_catalog::Catalog::choose(ExampleLibrary::Digital, folder.path()).unwrap(),
+    );
     editor.edit(|circuit| {
         circuit
             .nodes
@@ -214,7 +211,7 @@ fn library_examples_use_the_existing_save_confirmation() {
     editor.action(example, &ctx);
     assert!(matches!(editor.pending, Some(Action::InstalledExample(ExampleLibrary::Digital, 0))));
     editor.perform(example, &ctx);
-    assert_eq!(editor.title, "Counter sample");
+    assert_eq!(editor.title, "Three-digit hexadecimal counter");
     assert!(editor.path.is_none());
     assert!(!editor.dirty());
 }

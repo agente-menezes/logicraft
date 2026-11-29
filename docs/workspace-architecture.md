@@ -10,7 +10,7 @@ share a release cadence while their dependencies and public APIs stay explicit.
 | Package | Owns | Workspace dependencies |
 | --- | --- | --- |
 | `logicraft-circuit` | Schematic data, component settings and built-in presets, symbols, pins, subcircuit definitions, and structural connectivity. | None |
-| `logicraft-formats` | Native JSON, bounded reads and atomic writes, file references, Digital, Logisim-evolution, and CircuitJS1 import. | Circuit |
+| `logicraft-formats` | Native JSON, bounded reads and atomic writes, file references, Digital, Logisim-evolution, and CircuitJS1 import, and installed example catalogues. | Circuit |
 | `logicraft-digital` | FullScan, Dirty, and Planned execution, digital device state, RAM, CPU integration, and digital signal snapshots. | Circuit |
 | `logicraft-analog` | Device equations, analog topology and stamping, matrix kernels, integration, and numerical samples. | Circuit |
 | `logicraft-trace` | Packed trace rows, bounded history, UART/I²C/SPI decoding, and timestamped measurements. | Circuit |
@@ -56,7 +56,8 @@ egui, file dialogs, and rendering dependencies.
   decoded events and measurements. `logicraft-trace` owns the data processing
   used by the scope and the runtime history.
 - `src/storage/` owns desktop file adapters. `tests/formats/` exercises
-  imported circuits through the public crate interfaces.
+  imported circuits through the public crate interfaces. The example browser
+  calls the formats crate to discover and open installed examples.
 
 ## Macros and constants
 

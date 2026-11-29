@@ -1,5 +1,5 @@
+use logicraft_formats::example_catalog::{Catalog, Library, category_name};
 use crate::{
-    digital_examples::{Catalog, Library, category_name},
     render::paint::{self, BG, BORDER, Icon, MINT, MINT_BG, MUTED, PANEL, SURFACE, TEXT, icon},
     widgets::{section, text},
 };
@@ -347,7 +347,7 @@ fn category_row(ui: &mut Ui, name: &str, count: usize, active: bool) -> bool {
     response.clicked()
 }
 
-fn example_row(ui: &mut Ui, entry: &crate::digital_examples::Entry) -> bool {
+fn example_row(ui: &mut Ui, entry: &logicraft_formats::example_catalog::Entry) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 43.0), Sense::click());
     let painter = ui.painter();
     let highlighted = response.hovered() || response.has_focus();

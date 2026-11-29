@@ -3,6 +3,7 @@
 pub mod analog_examples;
 pub mod atomic_file;
 pub mod bounded_file;
+pub mod example_catalog;
 pub mod format;
 pub mod import;
 mod references;
