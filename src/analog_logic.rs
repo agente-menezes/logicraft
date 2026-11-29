@@ -94,7 +94,7 @@ impl Family {
     }
 }
 
-pub(super) const MAX_INPUTS: usize = super::parts::MAX_GATE_INPUTS as usize;
+pub(super) const MAX_OUTPUTS: usize = super::parts::MAX_COUNTER_BITS as usize;
 
 /// The gate's logic function over the low `count` bits of `levels`.
 pub fn evaluate(part: Part, levels: u8, count: usize) -> bool {
@@ -116,17 +116,24 @@ pub fn evaluate(part: Part, levels: u8, count: usize) -> bool {
 pub(super) struct Device {
     pub kind: Part,
     /// Nets in pin order. A gate lists only its inputs.
-    pins: [Option<usize>; MAX_INPUTS],
-    count: usize,
-    /// Indices of the branches that hold the output voltages. A gate has one.
-    pub outputs: [usize; 2],
+    pins: [Option<usize>; super::PORTS],
+    pin_count: usize,
+    /// Indices of the branches that hold the output voltages. A gate has
+    /// one, a flip-flop two and a counter one per bit.
+    pub outputs: [usize; MAX_OUTPUTS],
     rising: f64,
     falling: f64,
     /// Asynchronous inputs assert when low.
     active_low: bool,
     falling_edge: bool,
+    /// A counter wraps at this value. Zero uses the full range.
+    modulus: u16,
+    /// A counter's output bits.
+    bits: usize,
+    /// A counter's value.
+    pub count: u8,
     /// Levels read on the previous step, for input hysteresis.
-    pub levels: u8,
+    pub levels: u16,
     /// Bit 0 holds the stored output, bit 1 the previous clock level and
     /// bit 2 a trigger that arrived during reset.
     pub state: u8,
@@ -141,12 +148,12 @@ impl Device {
         kind: Part,
         analog: super::Parameters,
         nets: &[Option<usize>],
-        outputs: [usize; 2],
+        outputs: [usize; MAX_OUTPUTS],
     ) -> Self {
         let all = analog.pins(kind).len();
-        let count = if kind.is_gate() { all - 1 } else { all };
-        let mut pins = [None; MAX_INPUTS];
-        pins[..count].copy_from_slice(&nets[..count]);
+        let pin_count = if kind.is_gate() { all - 1 } else { all };
+        let mut pins = [None; super::PORTS];
+        pins[..pin_count].copy_from_slice(&nets[..pin_count]);
         let (profile, start_high) = if kind == Part::Timer555 {
             (Family::Ideal.profile(5.0, false), analog.extra(0) != 0.0)
         } else {
@@ -159,14 +166,26 @@ impl Device {
         Self {
             kind,
             pins,
-            count,
+            pin_count,
             outputs,
             rising: profile.rising,
             falling: profile.falling,
-            active_low: kind.is_flip_flop() && analog.extra(3) != 0.0,
-            falling_edge: kind == Part::JkFlipFlop && analog.extra(4) != 0.0,
+            active_low: (kind.is_flip_flop() || kind == Part::Counter) && analog.extra(3) != 0.0,
+            falling_edge: matches!(kind, Part::JkFlipFlop | Part::Counter)
+                && analog.extra(4) != 0.0,
+            modulus: if kind == Part::Counter {
+                analog.extra(2).clamp(0.0, 256.0) as u16
+            } else {
+                0
+            },
+            bits: usize::from(analog.counter_bits()),
+            count: 0,
             levels: 0,
-            state: if kind.is_gate() { 0 } else { u8::from(start_high) },
+            state: if kind.is_gate() || kind == Part::Counter {
+                0
+            } else {
+                u8::from(start_high)
+            },
         }
     }
 
@@ -198,14 +217,42 @@ impl Device {
             return;
         }
         let mut levels = 0;
-        for pin in 0..self.count {
+        for pin in 0..self.pin_count {
             let was_high = self.levels >> pin & 1 != 0;
             let threshold = if was_high { self.falling } else { self.rising };
-            levels |= u8::from(voltage(pin) > threshold) << pin;
+            levels |= u16::from(voltage(pin) > threshold) << pin;
         }
         self.levels = levels;
         let level = |pin: usize| levels >> pin & 1 != 0;
-        let asserted = |pin: usize| pin < self.count && level(pin) != self.active_low;
+        let asserted = |pin: usize| pin < self.pin_count && level(pin) != self.active_low;
+        if self.kind == Part::Counter {
+            // Pins: clock, reset, the outputs from the top bit down, then
+            // the optional direction pin.
+            let bits = self.bits;
+            let direction_pin = (self.pin_count > bits + 2).then_some(bits + 2);
+            let clock = level(0);
+            let was = self.state & CLOCK != 0;
+            let edge = if self.falling_edge { !clock && was } else { clock && !was };
+            if edge {
+                let range = 1i32 << bits;
+                let step = if direction_pin.is_some_and(level) { -1 } else { 1 };
+                let mut value = i32::from(self.count) + step;
+                if self.modulus != 0 {
+                    value = value.rem_euclid(i32::from(self.modulus));
+                }
+                self.count = value.rem_euclid(range) as u8;
+            }
+            if asserted(1) {
+                self.count = 0;
+            }
+            self.state = if clock { CLOCK } else { 0 };
+            for (row, &output) in self.outputs[..bits].iter().enumerate() {
+                if let Some(branch) = &mut branches[output] {
+                    branch.drive_gate(self.count >> (bits - 1 - row) & 1 != 0, dt);
+                }
+            }
+            return;
+        }
         let [q, complement] = match self.kind {
             Part::DFlipFlop => {
                 // Pins: D, Q, complement, clock, reset, set.
@@ -245,17 +292,18 @@ impl Device {
                 [q, !q]
             }
             _ => {
-                let level = evaluate(self.kind, levels, self.count);
+                let level = evaluate(self.kind, levels as u8, self.pin_count);
                 if let Some(branch) = &mut branches[self.outputs[0]] {
                     branch.drive_gate(level, dt);
                 }
                 return;
             }
         };
-        for (output, level) in self.outputs.into_iter().zip([q, complement]) {
+        for (&output, level) in self.outputs.iter().zip([q, complement]) {
             if let Some(branch) = &mut branches[output] {
                 branch.drive_gate(level, dt);
             }
         }
     }
 }
+

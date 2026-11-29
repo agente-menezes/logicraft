@@ -134,6 +134,7 @@ catalog! {
     JkFlipFlop => ("jkFlipFlop", "JK flip-flop", "JK FF"),
     Timer555 => ("timer555", "555 timer", "555"),
     Speaker => ("speaker", "Speaker", "SPK"),
+    Counter => ("counter", "Counter", "CTR"),
 }
 
 #[derive(Clone, Copy)]
@@ -238,6 +239,47 @@ static TIMER_PINS: [(Point, &str); 8] = [
     (Point(3 * GRID, 5 * GRID), "Ground"),
 ];
 
+pub const MAX_COUNTER_BITS: u8 = 8;
+
+/// Clock, reset, the outputs from the most significant bit down, then the
+/// optional direction pin.
+const fn counter_pin_table<const N: usize>() -> [(Point, &'static str); N] {
+    const NAMES: [&str; MAX_COUNTER_BITS as usize] =
+        ["Q0", "Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7"];
+    let bits = N - 3;
+    let mut pins = [(Point(0, 0), "Clock"); N];
+    pins[1] = (Point(0, (bits as i32 - 1) * GRID), "Reset");
+    let mut row = 0;
+    while row < bits {
+        pins[2 + row] = (Point(3 * GRID, row as i32 * GRID), NAMES[bits - 1 - row]);
+        row += 1;
+    }
+    pins[N - 1] = (Point(GRID, -GRID), "Up/down");
+    pins
+}
+
+static COUNTER_PINS_2: [(Point, &str); 5] = counter_pin_table();
+static COUNTER_PINS_3: [(Point, &str); 6] = counter_pin_table();
+static COUNTER_PINS_4: [(Point, &str); 7] = counter_pin_table();
+static COUNTER_PINS_5: [(Point, &str); 8] = counter_pin_table();
+static COUNTER_PINS_6: [(Point, &str); 9] = counter_pin_table();
+static COUNTER_PINS_7: [(Point, &str); 10] = counter_pin_table();
+static COUNTER_PINS_8: [(Point, &str); 11] = counter_pin_table();
+
+/// Pins of a counter with 2 to 8 output bits.
+pub fn counter_pins(bits: u8, direction: bool) -> &'static [(Point, &'static str)] {
+    let table: &'static [(Point, &'static str)] = match bits {
+        2 => &COUNTER_PINS_2,
+        3 => &COUNTER_PINS_3,
+        5 => &COUNTER_PINS_5,
+        6 => &COUNTER_PINS_6,
+        7 => &COUNTER_PINS_7,
+        8 => &COUNTER_PINS_8,
+        _ => &COUNTER_PINS_4,
+    };
+    &table[..table.len() - usize::from(!direction)]
+}
+
 /// Pins of a gate with the given number of inputs. The output comes last.
 pub fn gate_pins(inputs: u8) -> &'static [(Point, &'static str)] {
     match inputs {
@@ -262,6 +304,7 @@ impl Part {
             Self::LogicInput => "digital input logic level high low toggle",
             part if part.is_gate() => "digital logic gate 74 hc hct ls ac act cmos ttl",
             Self::DFlipFlop | Self::JkFlipFlop => "digital logic latch register edge triggered 74",
+            Self::Counter => "digital logic binary divider modulus up down 74",
             Self::Timer555 => "ne555 lm555 astable monostable oscillator",
             Self::Speaker => "audio output sound loudspeaker",
             _ => "",
@@ -398,6 +441,7 @@ impl Part {
                 Self::XorGate,
                 Self::DFlipFlop,
                 Self::JkFlipFlop,
+                Self::Counter,
                 Self::Timer555,
             ],
         ),
@@ -495,6 +539,7 @@ impl Part {
             Self::DFlipFlop => &D_FLIP_FLOP_PINS[..4],
             Self::JkFlipFlop => &JK_FLIP_FLOP_PINS[..5],
             Self::Timer555 => &TIMER_PINS,
+            Self::Counter => counter_pins(4, false),
             Self::TriStateBuffer => &[
                 (START, "In"),
                 (END, "Out"),
@@ -939,6 +984,17 @@ impl Part {
                 }
             }
             Self::Timer555 => const { &[field("Start high", 0.0, 0.0, 1.0)] },
+            Self::Counter => {
+                const {
+                    &[
+                        field(LOGIC_FAMILY, 1.0, 0.0, (super::logic::Family::ALL.len() - 1) as f64),
+                        field("Supply voltage (V)", 5.0, 0.5, 100.0),
+                        field("Modulus (0 for the full range)", 0.0, 0.0, 256.0),
+                        field("Active-low reset", 0.0, 0.0, 1.0),
+                        field("Falling-edge clock", 0.0, 0.0, 1.0),
+                    ]
+                }
+            }
             Self::Speaker => {
                 const {
                     &[
@@ -1015,6 +1071,14 @@ impl Part {
             _ => &[],
         };
         labels.get(index).copied()
+    }
+
+    /// A part drawn as a rectangular body with named pins.
+    pub fn is_chip(self) -> bool {
+        matches!(
+            self,
+            Self::DFlipFlop | Self::JkFlipFlop | Self::Timer555 | Self::Counter
+        )
     }
 
     /// A flip-flop with optional asynchronous control pins.
@@ -1095,6 +1159,7 @@ impl Part {
             Self::DFlipFlop => Some(1),
             Self::JkFlipFlop => Some(3),
             Self::Timer555 => Some(5),
+            Self::Counter => Some(2),
             _ => None,
         }
     }
@@ -1152,6 +1217,7 @@ impl Part {
             Self::DelayBuffer | Self::TriStateBuffer => Some("Out to ground"),
             part if part.is_gate() => Some("Out to ground"),
             Self::DFlipFlop | Self::JkFlipFlop => Some("Q to ground"),
+            Self::Counter => Some("Top output to ground"),
             Self::Timer555 => Some("Out to load"),
             Self::Npn | Self::Pnp | Self::Ndarlington | Self::Pdarlington | Self::Optocoupler => {
                 Some("into collector")

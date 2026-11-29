@@ -3811,3 +3811,73 @@ fn timer_555_runs_as_an_astable_oscillator_between_one_and_two_thirds_of_the_sup
         near(solver.sample().voltage(control).unwrap(), 10.0 / 3.0, 1e-6);
     }
 }
+
+#[test]
+fn counter_counts_wraps_resets_and_reverses() {
+    use super::logic::Family::Ideal;
+    let (clock, reset, direction) = (Point(0, 0), Point(0, 80), Point(0, 160));
+    let outputs: Vec<Point> = (0..3).map(|row| Point(200, 40 * row)).collect();
+    let build = |modulus: f64, falling: bool| {
+        let part = Part::Counter;
+        let mut counter = Node::new(Kind::Analog(part), INPUT, "");
+        counter.analog.set_counter(3, true);
+        let mut pins = vec![clock, reset];
+        pins.extend(&outputs);
+        pins.push(direction);
+        counter.analog.set_geometry(part, &pins);
+        counter.analog.set_extra(part, 0, Ideal.field());
+        counter.analog.set_extra(part, 2, modulus);
+        counter.analog.set_extra(part, 4, f64::from(falling));
+        circuit(vec![
+            logic_input(clock, false),
+            logic_input(reset, false),
+            logic_input(direction, false),
+            counter,
+        ])
+    };
+    let value = |sample: &super::Sample| {
+        // The first output is the most significant bit.
+        outputs.iter().fold(0, |value, &output| {
+            value << 1 | u32::from(sample.voltage(output).unwrap() > 2.5)
+        })
+    };
+    let mut circuit = build(0.0, false);
+    let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
+    assert_eq!(reopened, circuit);
+    assert_eq!(reopened.nodes[3].pins().len(), 6);
+    let mut solver = solve(&circuit);
+    let pulse = |solver: &mut Solver, circuit: &mut Circuit| {
+        settle_inputs(solver, circuit, &[(0, 1)]);
+        value(&settle_inputs(solver, circuit, &[(0, 0)]))
+    };
+    // Eight rising edges run through the full range and wrap.
+    let counted: Vec<u32> = (0..9).map(|_| pulse(&mut solver, &mut circuit)).collect();
+    assert_eq!(counted, [1, 2, 3, 4, 5, 6, 7, 0, 1]);
+    // The direction pin counts down, through zero.
+    settle_inputs(&mut solver, &mut circuit, &[(2, 1)]);
+    assert_eq!(pulse(&mut solver, &mut circuit), 0);
+    assert_eq!(pulse(&mut solver, &mut circuit), 7);
+    // Reset clears without a clock and holds while asserted.
+    assert_eq!(value(&settle_inputs(&mut solver, &mut circuit, &[(1, 1)])), 0);
+    assert_eq!(pulse(&mut solver, &mut circuit), 0);
+
+    // A modulus of five wraps in both directions.
+    let mut circuit = build(5.0, false);
+    let mut solver = solve(&circuit);
+    let counted: Vec<u32> = (0..6).map(|_| pulse(&mut solver, &mut circuit)).collect();
+    assert_eq!(counted, [1, 2, 3, 4, 0, 1]);
+    settle_inputs(&mut solver, &mut circuit, &[(2, 1)]);
+    assert_eq!(pulse(&mut solver, &mut circuit), 0);
+    assert_eq!(pulse(&mut solver, &mut circuit), 4);
+
+    // A falling-edge counter advances when the clock returns low.
+    let mut circuit = build(0.0, true);
+    let mut solver = solve(&circuit);
+    assert_eq!(value(&settle_inputs(&mut solver, &mut circuit, &[(0, 1)])), 0);
+    assert_eq!(value(&settle_inputs(&mut solver, &mut circuit, &[(0, 0)])), 1);
+
+    // The standard layout has four bits and no direction pin.
+    let plain = Node::new(Kind::Analog(Part::Counter), INPUT, "");
+    let names: Vec<&str> = plain.pins().iter().map(|pin| pin.name).collect();
+    assert_eq!(names, ["Clock", "Reset", "Q3", "Q2", "Q1", "Q0"]);
+}

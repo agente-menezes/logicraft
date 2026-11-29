@@ -54,7 +54,7 @@ mod transistors;
 mod waveform;
 #[path = "analog_wire_flow.rs"]
 pub mod wire_flow;
-pub use parts::{MAX_GATE_INPUTS, MAX_SWITCH_THROWS, PORTS, Part};
+pub use parts::{MAX_COUNTER_BITS, MAX_GATE_INPUTS, MAX_SWITCH_THROWS, PORTS, Part};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Parameters {
@@ -82,7 +82,8 @@ impl Parameters {
         Self {
             extra,
             geometry: None,
-            throws: 2,
+            // A counter keeps its bit count here and starts with four bits.
+            throws: if kind == Kind::Analog(Part::Counter) { 4 } else { 2 },
             op_amp: None,
             value: value.to_bits(),
             frequency: match kind {
@@ -167,6 +168,25 @@ impl Parameters {
         }
     }
 
+    /// Number of output bits of a counter.
+    pub fn counter_bits(self) -> u8 {
+        (self.throws & 15).clamp(2, parts::MAX_COUNTER_BITS)
+    }
+
+    /// Whether a counter shows its up/down pin.
+    pub fn counter_direction(self) -> bool {
+        self.throws & 16 != 0
+    }
+
+    /// Changes a counter's pins and returns it to the standard layout.
+    pub fn set_counter(&mut self, bits: u8, direction: bool) {
+        let throws = bits.clamp(2, parts::MAX_COUNTER_BITS) | if direction { 16 } else { 0 };
+        if throws != self.throws {
+            self.throws = throws;
+            self.geometry = None;
+        }
+    }
+
     /// Number of asynchronous control pins a flip-flop shows.
     pub fn control_pins(self, part: Part) -> u8 {
         (self.throws - 2).min(part.max_control_pins())
@@ -185,6 +205,8 @@ impl Parameters {
     pub fn pins(self, part: Part) -> &'static [(Point, &'static str)] {
         if part == Part::Spdt {
             &parts::SPDT_PINS[..=usize::from(self.throws)]
+        } else if part == Part::Counter {
+            parts::counter_pins(self.counter_bits(), self.counter_direction())
         } else if part == Part::DFlipFlop {
             &parts::D_FLIP_FLOP_PINS[..4 + usize::from(self.control_pins(part))]
         } else if part == Part::JkFlipFlop {
@@ -1225,14 +1247,23 @@ impl Solver {
                 let Kind::Analog(kind) = node.kind else {
                     return None;
                 };
-                let outputs = match &compounds[index] {
-                    Some(compound) if kind.is_flip_flop() => [compound.child(0), compound.child(1)],
-                    Some(compound) if kind == Part::Timer555 => {
-                        [compound.child(2), compound.child(4)]
+                let mut outputs = [index; logic::MAX_OUTPUTS];
+                match &compounds[index] {
+                    Some(compound) if kind.is_flip_flop() => {
+                        outputs[..2].copy_from_slice(&[compound.child(0), compound.child(1)]);
                     }
-                    None if kind.is_gate() => [index; 2],
+                    Some(compound) if kind == Part::Timer555 => {
+                        outputs[..2].copy_from_slice(&[compound.child(2), compound.child(4)]);
+                    }
+                    Some(compound) if kind == Part::Counter => {
+                        let bits = usize::from(node.analog.counter_bits());
+                        for (bit, output) in outputs[..bits].iter_mut().enumerate() {
+                            *output = compound.child(bit);
+                        }
+                    }
+                    None if kind.is_gate() => {}
                     _ => return None,
-                };
+                }
                 Some(logic::Device::new(kind, node.analog, pins, outputs))
             })
             .collect();
@@ -1383,6 +1414,7 @@ impl Solver {
             if old.outputs == new.outputs && old.kind == new.kind {
                 new.levels = old.levels;
                 new.state = old.state;
+                new.count = old.count;
             }
         }
         for device in &mut next.semiconductor_devices {

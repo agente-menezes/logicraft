@@ -57,6 +57,7 @@ A component stores `kind`, `at`, and the properties that differ from the default
 - A subcircuit has exactly one of `builtin` (a 74xx chip number), `definition` (a name in `definitions`) or `file` (a `.logicraft` path relative to the referring file).
 - A multi-throw analog switch stores its contact count as `throws` when it is not 2.
 - An analog logic gate stores its input count as `inputs` when it is not 2.
+- An analog counter stores its output count as `bits` when it is not 4, and `directionPin` when it shows the up/down pin.
 - An analog flip-flop stores the number of asynchronous control pins it shows as `controls` when it is not 0.
 - A configurable op-amp with settings beyond the Ideal default stores its
   effective settings in `opAmp`. Model encoding
@@ -132,14 +133,14 @@ Logicraft identifies a JSON object as native and uses the XML roots `circuit`, `
 
 ### CircuitJS1 (text export)
 
-- Covered: wires, grounds, resistors, capacitors, inductors, voltage sources and rails (DC, AC, square, triangle and sawtooth; pulse for two-terminal sources), noise rails, adjustable rails, sweeps, current sources, switches, switches with 2 to 10 throws or a centre-off position, voltage-controlled SPST and SPDT switches, diodes, Zener diodes, tunnel diodes, varactors, LEDs with the current or legacy model, bipolar transistors, MOSFETs, JFETs, memristors, spark gaps, lamps, transformers, transmission lines, single-pole relays, current conveyors with a gain of 1 or −1, transconductance amplifiers, Schmitt triggers, antennas, ammeters, audio outputs, op-amps, potentiometers, outputs, probes, text, logic inputs with two or three levels, logic outputs, inverters, AND, NAND, OR, NOR and XOR gates with 2 to 8 inputs and optional Schmitt inputs, D and JK flip-flops, and 555 timers.
+- Covered: wires, grounds, resistors, capacitors, inductors, voltage sources and rails (DC, AC, square, triangle and sawtooth; pulse for two-terminal sources), noise rails, adjustable rails, sweeps, current sources, switches, switches with 2 to 10 throws or a centre-off position, voltage-controlled SPST and SPDT switches, diodes, Zener diodes, tunnel diodes, varactors, LEDs with the current or legacy model, bipolar transistors, MOSFETs, JFETs, memristors, spark gaps, lamps, transformers, transmission lines, single-pole relays, current conveyors with a gain of 1 or −1, transconductance amplifiers, Schmitt triggers, antennas, ammeters, audio outputs, op-amps, potentiometers, outputs, probes, text, logic inputs with two or three levels, logic outputs, inverters, AND, NAND, OR, NOR and XOR gates with 2 to 8 inputs and optional Schmitt inputs, D and JK flip-flops, counters with 2 to 8 bits, and 555 timers.
 - A triangle or sawtooth rail becomes a two-terminal source with a ground at the rail's far end. A lamp starts cold and a memristor starts with no doped width.
 - Logic elements import as [analog logic parts](analog.md#logic-gates) with the Ideal family. A gate keeps its high voltage and starting output level. A logic output becomes a voltage probe.
 - Coordinates scale from the 16-unit grid by 1.25. Long component spans are shortened to native symbols and the remainder becomes wire.
 - The [bundled analog examples](../examples/analog/README.md) document their CircuitJS1 sources.
 - A 555 timer without a reset pin has its reset tied to Vcc, and one without a ground pin gets a ground symbol.
 - An audio output becomes a [speaker](analog.md#speaker) that plays while the circuit runs. Its recording length and sample rate are dropped.
-- Dropped with a report: inductor saturation current, a memristor's starting state, a logic output's pull-down, and named diode, LED and transistor models other than the defaults.
+- Dropped with a report: inductor saturation current, a memristor's starting state, a counter's stored count, a logic output's pull-down, and named diode, LED and transistor models other than the defaults.
 - A relay keeps its coil and contact values and starts released. Its off resistance has no counterpart.
 - Logicraft reports gates with more than 8 inputs, relays with more than one pole, flipped chips, and other unsupported element types. Named diode models are reported and replaced by the default diode. To measure coverage of a local CircuitJS1 example set, run the importer test with `CIRCUITJS_EXAMPLES` pointing to its folder and `LOGICRAFT_IMPORT_AUDIT=1`. [Coverage test](../src/import/circuitjs.rs)
 - XML exports (`<cir>`) are rejected.

@@ -1084,11 +1084,12 @@ The **Logic** group adds a logic input, an inverter, and AND, NAND, OR, NOR and 
 
 ### Flip-flops and the 555 timer
 
-The group also has a D flip-flop, a JK flip-flop and a 555 timer.
+The group also has a D flip-flop, a JK flip-flop, a counter and a 555 timer.
 
 - The D flip-flop stores D on the rising clock edge. **Reset pin** and **Set pin** add asynchronous inputs, and **Active-low set and reset** inverts them. Asserting both raises both outputs.
 - The JK flip-flop holds, sets, clears or toggles on the rising clock edge, or on the falling edge with **Falling-edge clock**. **Reset pin** adds an asynchronous reset.
-- Flip-flop inputs and outputs use the selected logic family, like the gates.
+- The counter has 2 to 8 output bits, most significant first. It advances on the rising clock edge, or the falling edge with **Falling-edge clock**. **Modulus** wraps the count below the full range, **Up/down pin** adds a pin that counts down while high, and the reset clears the count while asserted.
+- Flip-flop and counter inputs and outputs use the selected logic family, like the gates.
 - The 555 timer follows CircuitJS1's `TimerElm`: 5 kΩ from Vcc to the control pin and 10 kΩ from the control pin to ground, an output that switches between the Vcc and ground pin voltages behind 1 Ω, and a 10 Ω discharge switch that closes while the output is low. The output goes low when the threshold pin exceeds the control pin, high when the trigger pin falls below half the control voltage, and low while the reset pin is within 0.7 V of ground.
 - An astable test with 1 kΩ, 4.7 kΩ and 0.1 µF checks the 555 against 1.44 / ((R1 + 2 R2) C), the 1/3 and 2/3 supply limits, and the duty cycle, under Trapezoidal and Hybrid.
 

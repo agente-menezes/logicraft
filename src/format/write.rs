@@ -229,7 +229,14 @@ impl Writer<'_> {
                 model["negative"] = encoding.negative.into();
                 object.push(("semiconductor", model));
             }
-            if part.is_flip_flop() {
+            if part == AnalogPart::Counter {
+                if analog.counter_bits() != fresh.counter_bits() {
+                    object.push(("bits", analog.counter_bits().into()));
+                }
+                if analog.counter_direction() {
+                    object.push(("directionPin", true.into()));
+                }
+            } else if part.is_flip_flop() {
                 if analog.control_pins(part) != 0 {
                     object.push(("controls", analog.control_pins(part).into()));
                 }

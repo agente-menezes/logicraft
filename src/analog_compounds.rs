@@ -132,6 +132,7 @@ pub(super) fn expand(
             Part::CrossSwitch => &[1, 2, 3, 4],
             Part::MakeBeforeBreak => &[1, 2, 3],
             Part::DFlipFlop | Part::JkFlipFlop | Part::Timer555 => &[1, 2, 3, 4, 5, 6, 7, 8],
+            Part::Counter => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
             _ => unreachable!(),
         };
         let mut expansion = Expansion {
@@ -221,6 +222,16 @@ pub(super) fn expand(
                         parameters.set_extra(Part::NotGate, 1, source.extra(1));
                         let high = (source.extra(2) != 0.0) != inverted;
                         parameters.set_extra(Part::NotGate, 2, f64::from(high));
+                    });
+                }
+            }
+            Part::Counter => {
+                // One output driver per bit, on nets 3 onward.
+                let source = node.analog;
+                for bit in 0..usize::from(source.counter_bits()) {
+                    expansion.add(Part::NotGate, &[0, 3 + bit], |parameters| {
+                        parameters.set_extra(Part::NotGate, 0, source.extra(0));
+                        parameters.set_extra(Part::NotGate, 1, source.extra(1));
                     });
                 }
             }

@@ -162,6 +162,7 @@ fn element_name(kind: &str) -> String {
         "160" => "analog SPDT switch",
         "165" => "555 timer",
         "171" => "transmission line",
+        "164" => "counter",
         "178" => "relay",
         "211" => "audio output",
         "179" => "current conveyor",
@@ -212,7 +213,7 @@ impl Reader {
             "w", "g", "r", "c", "l", "v", "R", "172", "170", "s", "S", "d", "z", "162", "t", "f",
             "i", "a", "174", "O", "p", "x", "L", "M", "I", "150", "151", "152", "153", "154",
             "n", "m", "187", "181", "175", "j", "159", "155", "156", "165", "T", "171", "178",
-            "179", "402", "211", "160", "182", "183", "176", "A", "370",
+            "179", "402", "211", "160", "182", "183", "176", "A", "370", "164",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -934,6 +935,50 @@ impl Reader {
                 node.analog.set_extra(Part::Ota, 0, negative);
                 node.analog.set_extra(Part::Ota, 1, positive);
             }
+            "164" => {
+                // Tokens: the bit count, an optional high voltage, one stored
+                // voltage per output, then the reset polarity and modulus.
+                if flags & (7 << 10) != 0 {
+                    self.report
+                        .unsupported(&format!("flipped {}", element_name(kind)));
+                    return Ok(());
+                }
+                let bits = p.or(0, 4.0) as i64;
+                if !(2..=8).contains(&bits) {
+                    self.report
+                        .unsupported(&format!("CircuitJS1 counter with {bits} bits"));
+                    return Ok(());
+                }
+                let custom = usize::from(flags & (1 << 13) != 0);
+                let high = if custom == 1 { p.or(1, 5.0) } else { 5.0 };
+                let states = 1 + custom..1 + custom + bits as usize;
+                if states.clone().any(|index| p.or(index, 0.0) > high * 0.5) {
+                    self.report
+                        .note("A counter's stored count was reset to zero.");
+                }
+                // A file without the polarity token has an active-low reset.
+                let active_low = rest.get(states.end).is_none_or(|token| *token == "true");
+                let modulus = p.or(states.end + 1, 0.0);
+                let direction = flags & 4 != 0;
+                let pitch = if flags & 1 != 0 { GRID } else { 2 * GRID };
+                let west = |row: i64| Point(a.0, a.1 + pitch * row as i32);
+                let mut pins = vec![west(0), west(bits - 1)];
+                pins.extend((0..bits).map(|row| Point(a.0 + 3 * pitch, a.1 + pitch * row as i32)));
+                if direction {
+                    pins.push(west(bits - 2));
+                }
+                let part = Part::Counter;
+                let mut node = Node::new(Kind::Analog(part), pins[0], "");
+                node.analog.set_counter(bits as u8, direction);
+                let relative: Vec<Point> = pins.iter().map(|pin| *pin - pins[0]).collect();
+                node.analog.set_geometry(part, &relative);
+                node.analog.set_extra(part, 0, Family::Ideal.field());
+                node.analog.set_extra(part, 1, high);
+                node.analog.set_extra(part, 2, modulus);
+                node.analog.set_extra(part, 3, f64::from(active_low));
+                node.analog.set_extra(part, 4, f64::from(flags & 8 != 0));
+                self.circuit.nodes.push(node);
+            }
             "155" | "156" | "165" => {
                 // A chip is placed by its first point. Pins sit one pitch
                 // outside a body of `columns` by `rows` cells.
@@ -1546,6 +1591,43 @@ mod tests {
         // Scopes, lines and boxes add nothing.
         let (circuit, report) = import("403 0 0 64 64 0 1\n423 0 0 64 0 0\nb 0 0 64 64 0");
         assert!(circuit.nodes.is_empty() && report.is_empty());
+    }
+
+    #[test]
+    fn counters_keep_their_bits_modulus_and_pin_options() {
+        let import = |body: &str| parse(&format!("$ 1 5.0E-6 10 50 5.0\n{body}")).unwrap();
+        // Three bits, active-high reset, modulus six.
+        let (circuit, report) = import("164 0 0 64 0 0 3 0 0 0 false 6");
+        assert!(report.is_empty(), "{:?}", report.lines());
+        let counter = &circuit.nodes[0];
+        assert_eq!(counter.kind, Kind::Analog(Part::Counter));
+        assert_eq!(
+            (counter.analog.counter_bits(), counter.analog.counter_direction()),
+            (3, false)
+        );
+        assert_eq!(
+            [0, 2, 3, 4].map(|index| counter.analog.extra(index)),
+            [Family::Ideal.field(), 6.0, 0.0, 0.0]
+        );
+        // Old files omit the polarity, which leaves the reset active-low.
+        // Flags 4 and 8 add the direction pin and select the falling edge.
+        let (circuit, report) = import("164 0 0 64 0 13 4 0 5 0 0");
+        let counter = &circuit.nodes[0];
+        assert_eq!(report.lines(), ["A counter's stored count was reset to zero."]);
+        assert_eq!(
+            (counter.analog.counter_bits(), counter.analog.counter_direction()),
+            (4, true)
+        );
+        assert_eq!(counter.pins().len(), 7);
+        assert_eq!(
+            [3, 4].map(|index| counter.analog.extra(index)),
+            [1.0, 1.0]
+        );
+        let (_, report) = import("164 0 0 64 0 0 12 0");
+        assert_eq!(
+            report.lines(),
+            ["Unsupported component CircuitJS1 counter with 12 bits."]
+        );
     }
 
     #[test]

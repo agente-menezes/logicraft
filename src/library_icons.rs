@@ -599,7 +599,7 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
             ]);
             g.path(&[(5.5, -3.5), (7.5, 0.), (5.5, 3.5)]);
         }
-        DFlipFlop | JkFlipFlop | Timer555 => {
+        DFlipFlop | JkFlipFlop | Timer555 | Counter => {
             g.path(&[(-7., -7.5), (7., -7.5), (7., 7.5), (-7., 7.5), (-7., -7.5)]);
             g.line((-10., -3.5), (-7., -3.5));
             g.line((7., -3.5), (10., -3.5));
@@ -608,7 +608,12 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
             } else {
                 g.path(&[(-7., 1.5), (-4.5, 3.5), (-7., 5.5)]);
                 g.line((-10., 3.5), (-7., 3.5));
-                g.text(1., -1., if part == DFlipFlop { "D" } else { "JK" }, 7.);
+                let caption = match part {
+                    DFlipFlop => "D",
+                    JkFlipFlop => "JK",
+                    _ => "+1",
+                };
+                g.text(1., -1., caption, 7.);
             }
         }
         DifferentialProbe => g.meter("V"),

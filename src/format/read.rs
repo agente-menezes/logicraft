@@ -490,6 +490,13 @@ impl Scope<'_> {
             {
                 node.analog.set_throw_count(throws as u8);
             }
+            if part == AnalogPart::Counter {
+                let bits = members
+                    .clamped("bits", 2, 8)?
+                    .map_or(node.analog.counter_bits(), |bits| bits as u8);
+                let direction = members.take("directionPin") == Some(Value::Bool(true));
+                node.analog.set_counter(bits, direction);
+            }
             if part.is_flip_flop()
                 && let Some(controls) = members.clamped("controls", 0, 2)?
             {

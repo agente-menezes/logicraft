@@ -530,6 +530,22 @@ impl Workbench {
             });
             draft.analog.set_gate_inputs(inputs);
         }
+        if part == AnalogPart::Counter {
+            let mut bits = draft.analog.counter_bits();
+            let mut direction = draft.analog.counter_direction();
+            inspector_row(ui, "Bits", |ui| {
+                egui::ComboBox::from_id_salt("analog counter bits")
+                    .width(ui.spacing().interact_size.x)
+                    .selected_text(bits.to_string())
+                    .show_ui(ui, |ui| {
+                        for count in 2..=crate::analog::MAX_COUNTER_BITS {
+                            ui.selectable_value(&mut bits, count, count.to_string());
+                        }
+                    });
+            });
+            boolean_property(ui, "Up/down pin", &mut direction);
+            draft.analog.set_counter(bits, direction);
+        }
         if part.is_flip_flop() {
             let mut shown = draft.analog.control_pins(part);
             let mut reset = shown >= 1;

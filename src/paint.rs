@@ -3755,13 +3755,18 @@ pub fn analog_node(
     } else if part.terminals() == 1 {
         analog_symbol(painter, at, view.zoom, stroke, [leads[0]; 2], part, false);
     } else {
-        analog_multiport(painter, &pins, view.zoom, stroke, &leads, symbol, position);
+        if symbol.is_chip() {
+            let names: Vec<&str> = node.pins().iter().map(|pin| pin.name).collect();
+            analog_chip_symbol(painter, &pins, view.zoom, stroke, &leads, symbol, &names);
+        } else {
+            analog_multiport(painter, &pins, view.zoom, stroke, &leads, symbol, position);
+        }
     }
     for (&pin, lead) in pins.iter().zip(&leads) {
         painter.circle_filled(pin, (2.3 * view.zoom).clamp(1.5, 4.0), lead.stroke.color);
     }
-    // A gate's shape already shows its function.
-    let captioned_body = part == AnalogPart::Ground || part.is_gate();
+    // A gate's shape and a chip's pin names already show the function.
+    let captioned_body = part == AnalogPart::Ground || part.is_gate() || part.is_chip();
     if view.zoom < 0.55 || captioned_body && node.label.is_empty() {
         return;
     }
@@ -3997,10 +4002,6 @@ fn analog_multiport(
         analog_gate_symbol(painter, pins, zoom, stroke, leads, part);
         return;
     }
-    if part.chip_pin_label(0).is_some() {
-        analog_chip_symbol(painter, pins, zoom, stroke, leads, part);
-        return;
-    }
     if part == AnalogPart::Potentiometer {
         analog_between(
             painter,
@@ -4193,6 +4194,7 @@ fn analog_chip_symbol(
     outline: Stroke,
     leads: &[AnalogLead],
     part: AnalogPart,
+    names: &[&str],
 ) {
     let bounds = Rect::from_points(pins);
     let near = |a: f32, b: f32| (a - b).abs() < 0.5;
@@ -4255,9 +4257,18 @@ fn analog_chip_symbol(
     for (index, (pin, lead)) in pins.iter().zip(leads).enumerate() {
         let entry = body.clamp(*pin);
         lead.draw(painter, [*pin, entry]);
-        let Some(name) = part.chip_pin_label(index).filter(|_| zoom >= 0.55) else {
+        if zoom < 0.55 {
             continue;
-        };
+        }
+        // Flip-flops and timers have short labels. Other chips show the
+        // pin name, with a clock mark and initials for the control pins.
+        let name = part.chip_pin_label(index).unwrap_or(match names.get(index) {
+            Some(&"Clock") => ">",
+            Some(&"Reset") => "R",
+            Some(&"Up/down") => "U/D",
+            Some(name) => name,
+            None => continue,
+        });
         let gap = 3.0 * zoom;
         let (offset, align) = if near(entry.x, body.left()) && pin.x < body.left() {
             (vec2(gap, 0.0), Align2::LEFT_CENTER)
