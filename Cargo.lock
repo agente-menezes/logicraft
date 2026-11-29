@@ -1338,8 +1338,8 @@ dependencies = [
  "image",
  "logic-workbench",
  "logicraft-circuit",
+ "logicraft-formats",
  "rfd",
- "roxmltree",
  "serde_json",
  "tempfile",
  "winit",
@@ -1350,6 +1350,16 @@ name = "logicraft-circuit"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "logicraft-formats"
+version = "0.1.0"
+dependencies = [
+ "logicraft-circuit",
+ "roxmltree",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

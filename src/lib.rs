@@ -21,6 +21,8 @@ macro_rules! internal {
 }
 
 mod atomic_file;
+#[cfg(test)]
+mod format_integration;
 mod bounded_file;
 pub mod snapshot;
 pub mod workbench;

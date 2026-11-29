@@ -53,7 +53,7 @@ mod waveform;
 #[path = "analog_wire_flow.rs"]
 pub mod wire_flow;
 pub use logicraft_circuit::analog::{Choice, Integration, MAX_GATE_INPUTS, MAX_SWITCH_THROWS, PORTS, Parameters, Part, Settings};
-pub(crate) use logicraft_circuit::analog::{geometry, parts};
+use logicraft_circuit::analog::parts;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TraceTarget {

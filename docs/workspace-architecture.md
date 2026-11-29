@@ -62,10 +62,10 @@ Preserve accepted ranges and defaults during extraction.
    subcircuits, persisted settings, bundled preset data, and shared topology.
    The root package re-exports circuit types for existing callers and benchmark
    comparisons. Op-amp and semiconductor evaluation run above the settings API.
-2. **Extract the formats crate.** Move recursive reference tracking and
-   native JSON handling into the formats crate with the importers. Verify
-   nested circuits, legacy fixtures, and native round trips using only the
-   formats and circuit crates at runtime.
+2. **Complete.** The formats crate owns recursive references, native JSON,
+   and the importers. Its tests cover nested circuits, legacy content, and
+   native round trips. Tests that drive circuits through an engine run at the
+   integration layer.
 3. **Extract the two engines.** Move each engine with its unit tests and
    keep independently runnable benchmarks for the digital kernels and analog
    stepping. Keep cross-engine and import-to-simulation tests at the workspace

@@ -1,0 +1,13 @@
+[package]
+name = "logicraft-formats"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Native circuit documents and schematic importers for Logicraft"
+
+[dependencies]
+logicraft-circuit = { path = "../logicraft-circuit" }
+roxmltree = "0.21"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tempfile = "3"

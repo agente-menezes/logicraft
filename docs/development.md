@@ -78,13 +78,11 @@ The [workspace architecture spec](workspace-architecture.md) describes the crate
 | `src/lib.rs` | Declares the library modules. The desktop binary calls `workbench` and `snapshot`. The `internals` feature exposes additional modules to tests and benchmarks. |
 | `src/workbench.rs`, `src/workbench/` | Editor application: menus, canvas interaction, example browser, memory editor. |
 | `crates/logicraft-circuit/` | Schematic model, component settings and presets, hierarchy expansion, and pin and net connectivity. |
-| `src/format.rs`, `src/format/` | Native `.logicraft` reader and writer. |
-| `src/import.rs`, `src/import/` | Format detection and the Digital, Logisim-evolution and CircuitJS1 importers. |
+| `crates/logicraft-formats/` | Native documents, file references, format detection, and Digital, Logisim-evolution and CircuitJS1 importers. |
 | `src/sim.rs`, `src/sim/` | Digital simulator and its three kernels, 6502 integration. |
 | `src/runtime.rs` | Clock worker and real-time pacing. |
 | `src/analog*.rs` | Analog solver, device models, parts and examples. |
 | `src/timing.rs`, `src/timing/` | Scope acquisition, triggers, measurements and protocol decoding. |
-| `src/chips.rs`, `src/subcircuit.rs` | 74xx catalogue and subcircuit definitions. |
 | `src/terminal.rs`, `src/uart.rs`, `src/spi.rs`, `src/sdcard.rs`, `src/audio.rs`, `src/displays.rs` | Peripherals. |
 | `src/paint.rs`, `src/scene.rs`, `src/ui.rs` | Rendering and shared widgets. |
 | `tests/core.rs` | Integration tests. |

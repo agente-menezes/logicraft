@@ -1,6 +1,5 @@
 use super::write::{Writer, inline_object};
 use super::*;
-use crate::circuit::Signal;
 use crate::subcircuit;
 use std::collections::HashSet;
 
@@ -70,7 +69,7 @@ fn defaults_and_kind_identifiers_match_the_pinned_schema() {
     // run the tests once with LOGICRAFT_UPDATE_FIXTURES=1.
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/format/defaults-v1.jsonl"
+        "/../../tests/fixtures/format/defaults-v1.jsonl"
     );
     let current = explicit_defaults();
     let pinned = std::fs::read_to_string(path).unwrap_or_default();
@@ -781,50 +780,6 @@ fn configurable_mosfet_legacy_payload_preserves_constant_gate_capacitance() {
 
 /// An AND gate with input 0 inverted and wired at the version 1 position of
 /// that pin, 20 left of the other input.
-const OFFSET_INVERTED_INPUT: &str = r#""components":[
-        {"kind":"input","at":[0,0],"label":"A"},
-        {"kind":"input","at":[0,40],"label":"B","initial":1},
-        {"kind":"and","at":[200,0],"invertedPins":1},
-        {"kind":"output","at":[300,20],"label":"Y"}],
-    "wires":[[0,0,180,0],[0,40,200,40],[260,20,300,20]]"#;
-
-#[test]
-fn a_version_1_document_keeps_its_inverted_inputs_connected() {
-    let text = format!(
-        r#"{{"format":"logicraft","version":1,"domain":"digital",
-            "definitions":{{"Inner":{{{OFFSET_INVERTED_INPUT}}}}},
-            {}}}"#,
-        OFFSET_INVERTED_INPUT.replacen(
-            '[',
-            r#"[{"kind":"subcircuit","at":[400,0],"definition":"Inner"},"#,
-            1
-        )
-    );
-    let circuit = Circuit::from_json(&text).unwrap();
-    let bridge = Wire(Point(180, 0), Point(200, 0));
-    assert_eq!(circuit.wires.len(), 4);
-    assert!(circuit.wires.contains(&bridge));
-    let inner = circuit.nodes[0].module.as_ref().unwrap();
-    assert!(inner.circuit.wires.contains(&bridge));
-    let mut sim = crate::sim::Simulator::new(&circuit);
-    assert_eq!(sim.at(Point(260, 20)), Signal::Bits(1, 1));
-    sim.set_source(1, Signal::Bits(1, 1));
-    sim.settle();
-    assert_eq!(sim.at(Point(260, 20)), Signal::Bits(0, 1));
-
-    // The saved copy is a current document that reads back unchanged.
-    let saved = circuit.to_json();
-    assert!(saved.contains(&format!("\"version\": {VERSION},")));
-    assert_eq!(reread(&circuit), circuit);
-}
-
-#[test]
-fn a_current_document_gets_no_wires_for_inverted_inputs() {
-    let circuit = Circuit::from_json(&document(OFFSET_INVERTED_INPUT)).unwrap();
-    assert_eq!(circuit.wires.len(), 3);
-    assert_eq!(crate::sim::Simulator::new(&circuit).at(Point(200, 0)), Signal::Z);
-}
-
 #[test]
 fn an_unconnected_inverted_input_of_a_version_1_document_gets_no_wire() {
     let text = r#"{"format":"logicraft","version":1,"domain":"digital",

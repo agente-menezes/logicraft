@@ -7,7 +7,7 @@ description = "Desktop schematic editor and simulator for digital and analog cir
 license = "MIT AND GPL-2.0-or-later"
 
 [workspace]
-members = ["crates/logicraft-circuit"]
+members = ["crates/logicraft-circuit", "crates/logicraft-formats"]
 resolver = "3"
 
 [features]
@@ -23,12 +23,12 @@ name = "release_application"
 harness = false
 
 [dependencies]
+logicraft-formats = { path = "crates/logicraft-formats" }
 logicraft-circuit = { path = "crates/logicraft-circuit" }
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "links", "wgpu", "x11", "wayland"] }
 emu198x-mos-6502 = "0.6.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.17"
-roxmltree = "0.21"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3"
 

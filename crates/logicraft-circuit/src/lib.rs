@@ -2,6 +2,7 @@
 
 pub mod analog;
 pub mod bus;
+pub mod chips;
 pub mod circuit;
 pub mod connections;
 pub mod displays;
