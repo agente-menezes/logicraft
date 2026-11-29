@@ -13,7 +13,7 @@ share a release cadence while their dependencies and public APIs stay explicit.
 | `logicraft-formats` | Native JSON, bounded reads and atomic writes, file references, Digital, Logisim-evolution, and CircuitJS1 import, and installed example catalogues. | Circuit |
 | `logicraft-digital` | FullScan, Dirty, and Planned execution, digital device state, RAM, CPU integration, and digital signal snapshots. | Circuit |
 | `logicraft-analog` | Device equations, analog topology and stamping, matrix kernels, integration, and numerical samples. | Circuit |
-| `logicraft-trace` | Packed trace rows, bounded history, UART/I²C/SPI decoding, and timestamped measurements. | Circuit |
+| `logicraft-trace` | Packed trace rows, bounded history, UART/I²C/SPI decoding, timestamped measurements, and VCD export. | Circuit |
 | `logicraft-runtime` | Real-time scheduling, commands and frames, trigger retention, audio output, and live peripheral I/O. | Circuit, Digital, Analog, Trace |
 | `logic-workbench` | Desktop startup, editing, rendering, inspectors, scope controls, example browsing, and screenshots. | The libraries it uses |
 
@@ -106,6 +106,9 @@ module owns native retry and offscreen fallback timing.
    live terminal I/O. The desktop supplies an SD image factory when mounting
    a file. The runtime's `manual` feature allows deterministic clock stepping
    in desktop tests. Root benchmarks use explicit re-exports.
+5. **Complete.** The trace crate owns capture buffers, protocol decoding,
+   measurements, and waveform export. The runtime owns the live capture policy
+   and the desktop supplies the channel labels and selected range for export.
 
 Every extraction runs workspace tests and Clippy. Build each extracted package
 independently and inspect its dependency tree. Use the existing revision

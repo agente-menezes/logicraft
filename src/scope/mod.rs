@@ -14,7 +14,6 @@ use eframe::egui::{
     self, Align2, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2,
 };
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::ops::Range;
 use std::sync::Arc;
@@ -1595,132 +1594,17 @@ pub fn write_vcd(
     frame: &SimulationFrame,
     range: Range<usize>,
 ) -> io::Result<()> {
-    let channels = &frame.trace_channels;
-    if channels.is_empty() || range.is_empty() || range.end > frame.trace.len() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "The VCD capture range is empty or invalid.",
-        ));
-    }
-    let first = &frame.trace[range.start];
-    const CHUNK_BYTES: usize = 8 * 1024;
-    let timed = frame.trace_times.len() == frame.trace.len();
-    let origin = frame.trace_times.get(range.start).copied().unwrap_or(0.0);
-    let basis = if timed {
-        "Elapsed simulation time in nanoseconds."
-    } else {
-        "One tick per simulation update."
-    };
-    let mut output = format!(
-        "$timescale 1 ns $end\n$comment Capture starts at update {}. {basis} $end\n$scope module circuit $end\n",
-        first_update(frame) + range.start as u64
-    );
-    let mut observed_widths = vec![None; channels.len()];
-    for sample in frame.trace.range(range.clone()) {
-        for (observed, &signal) in observed_widths.iter_mut().zip(sample) {
-            if let Signal::Bits(_, width) = signal {
-                *observed = (*observed).max(Some(width));
-            }
-        }
-    }
-    let wires: Vec<_> = channels
-        .iter()
-        .zip(observed_widths)
-        .enumerate()
-        .map(|(column, (node, observed))| {
-            let width = observed.unwrap_or(node.bits);
-            let mut reference: String = node
-                .label
-                .chars()
-                .map(|ch| {
-                    if ch.is_ascii_alphanumeric() || ch == '_' {
-                        ch
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            if !reference.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_') {
-                reference.insert(0, '_');
-            }
-            let identifier = format!("s{column}");
-            let _ = writeln!(
-                output,
-                "$var wire {width} {identifier} {reference}_{column} $end"
-            );
-            (width, identifier)
-        })
-        .collect();
-    output.push_str("$upscope $end\n$enddefinitions $end\n#0\n$dumpvars\n");
-    for (column, &signal) in first.iter().enumerate() {
-        let (width, identifier) = &wires[column];
-        vcd_value(&mut output, *width, identifier, signal);
-    }
-    output.push_str("$end\n");
-    for row in range.start + 1..range.end {
-        if output.len() >= CHUNK_BYTES {
-            destination.write_all(output.as_bytes())?;
-            output.clear();
-        }
-        let tick = if timed {
-            ((frame.trace_times[row] - origin).max(0.0) * 1e9).round() as u64
-        } else {
-            (row - range.start) as u64
-        };
-        let _ = writeln!(output, "#{tick}");
-        for (column, (&before, &after)) in frame.trace[row - 1]
+    logicraft_trace::vcd::write(
+        destination,
+        &frame.trace,
+        &frame.trace_times,
+        first_update(frame),
+        frame
+            .trace_channels
             .iter()
-            .zip(&frame.trace[row])
-            .enumerate()
-        {
-            if before != after {
-                let (width, identifier) = &wires[column];
-                vcd_value(&mut output, *width, identifier, after);
-            }
-        }
-    }
-    destination.write_all(output.as_bytes())
-}
-
-fn vcd_value(output: &mut String, width: u8, identifier: &str, signal: Signal) {
-    let (prefix, separator) = if width == 1 { ("", "") } else { ("b", " ") };
-    match signal {
-        Signal::Bits(value, _) if width <= 64 => {
-            const BINARY: [&str; 16] = [
-                "0000", "0001", "0010", "0011", "0100", "0101", "0110", "0111", "1000", "1001",
-                "1010", "1011", "1100", "1101", "1110", "1111",
-            ];
-            let bits = usize::from(width).max((u64::BITS - value.leading_zeros()).max(1) as usize);
-            let first_width = (bits - 1) % 4 + 1;
-            let remaining = bits - first_width;
-            let leading = BINARY[((value >> remaining) & 0xf) as usize];
-            output.push_str(prefix);
-            output.push_str(&leading[4 - first_width..]);
-            for shift in (0..remaining).step_by(4).rev() {
-                output.push_str(BINARY[((value >> shift) & 0xf) as usize]);
-            }
-            output.push_str(separator);
-            output.push_str(identifier);
-            output.push('\n');
-        }
-        Signal::Bits(value, _) => {
-            let _ = writeln!(
-                output,
-                "{prefix}{value:0width$b}{separator}{identifier}",
-                width = width as usize
-            );
-        }
-        Signal::PartialBus { .. } => {
-            let binary = signal.display();
-            let _ = writeln!(output, "b{} {identifier}", binary[2..].to_ascii_lowercase());
-        }
-        Signal::Z => {
-            let _ = writeln!(output, "{prefix}z{separator}{identifier}");
-        }
-        Signal::Unknown | Signal::Conflict => {
-            let _ = writeln!(output, "{prefix}x{separator}{identifier}");
-        }
-    }
+            .map(|channel| (channel.label.as_str(), channel.bits)),
+        range,
+    )
 }
 
 #[cfg(test)]

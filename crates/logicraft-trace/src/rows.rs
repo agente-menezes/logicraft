@@ -12,8 +12,9 @@ pub struct TraceHistory {
 }
 
 impl TraceHistory {
-    /// Appends one row of the same width as the current capture. Call
-    /// `trim` before reducing the positive capacity.
+    /// Appends one row of the same width as the current capture. Capacity
+    /// must be positive. Call `trim` before changing it so the ring is in
+    /// chronological order when it starts filling at the new capacity.
     #[inline]
     pub fn push(
         &mut self,
