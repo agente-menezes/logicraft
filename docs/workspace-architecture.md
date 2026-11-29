@@ -91,7 +91,39 @@ first extraction and the baseline commit `4324ab9`. All digital output checks pa
 and all nine analog RLC cases reported identical waveform errors at the
 printed precision. The median change in update time across cases was +1.4%
 for digital and +0.7% for analog RLC. The Planned 6502 fixtures were about 7%
-slower across the two rounds. Recheck those fixtures during the digital
-extraction.
+slower across the two rounds.
+
+## Full workspace verification
+
+The normal dependency graph matches the table above. Each library builds
+headlessly, and both engine benchmark targets run without the desktop package.
+On macOS, all 481 workspace tests passed with the installed Digital and
+CircuitJS1 corpora enabled. The desktop keyboard tests and the loopback Telnet
+smoke test passed. The release executable opened the bundled bridge rectifier,
+wrote a 2704 × 1696 screenshot, and exited. The 28 analog example documents
+and their declared scope traces matched the pre-migration versions.
+
+The following release comparison ran two alternating rounds on aarch64 macOS
+using Rust 1.99.0.
+
+```sh
+python3 benches/compare.py --offline --baseline 4324ab9 --candidate 65075c9 --rounds 2
+```
+
+| Suite | Cases | Median change in time per update |
+| --- | ---: | ---: |
+| Application | 10 | −0.8% |
+| Digital | 30 | −1.2% |
+| Analog solver and snapshots | 20 | −1.4% |
+| Analog Newton | 6 | +0.2% |
+
+Planned 6502 took 3.0% less time without tracing and 0.7% less with tracing.
+The Planned display case took 7.6% longer per update. The Dirty display case
+took 1.8% less time. The archived execution benchmarks also reported identical
+waveform errors at their printed precision in 18 RLC and off-grid pulse cases.
+The median update time fell 1.7% for RLC and 1.3% for the off-grid pulse suite.
+The paced inverting-amplifier worker varied across the two comparison rounds
+and four follow-up rounds. Its observed ranges were 114–161 thousand steps/s
+before the split and 117–149 thousand steps/s after it.
 
 [Development and benchmarks](development.md) · [Native file format](file-format.md)
