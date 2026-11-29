@@ -150,6 +150,36 @@ Logicraft identifies a JSON object as native and uses the XML roots `circuit`, `
 - Logicraft reports gates with more than 8 inputs, relays with more than four poles, flipped chips, registers with enable pins, [expression-controlled sources](analog.md#future-work-expression-sources), phase comparators, custom logic and other unsupported element types. Named diode models are reported and replaced by the default diode. To measure coverage of a local CircuitJS1 example set, run the importer test with `CIRCUITJS_EXAMPLES` pointing to its folder and `LOGICRAFT_IMPORT_AUDIT=1`. [Coverage test](../src/import/circuitjs.rs)
 - XML exports (`<cir>`) are rejected.
 
+#### CircuitJS1 elements that are not imported
+
+Each of these is left out of the circuit and listed in the import report. The counts are from the 337 text circuits installed with CircuitJS1.
+
+| Element | Type | Files | What it would need |
+| --- | --- | ---: | --- |
+| Voltage-controlled voltage and current sources with an expression | 212, 213 | 4 | [Expression sources](analog.md#future-work-expression-sources) |
+| Phase comparator | 161 | 1 | An output that drives high, drives low or floats. Logic outputs here always drive. |
+| Custom logic chip | 208 | 1 | A truth-table part with user-defined pins. The `!` lines that define the tables are skipped. |
+| Three-phase motor | 427 | 1 | A motor model. Logicraft has no electromechanical parts besides the relay. |
+| Motor protection switch, and relay contacts that name it | 428, 426 | 1 | A three-pole thermal switch. A relay contact whose label matches no relay coil is reported. |
+| Current conveyor drawn flipped | 179 | 1 | The mirrored pin layouts of CircuitJS1 chips. Flipped flip-flops, counters, converters, registers, multiplexers and timers are reported the same way. |
+| Register with input or output enable pins | 168 | 0 | Outputs that can float |
+| Multiplexer with an inverted output, strobe or bus pins, demultiplexer with inverted outputs or bus pins | 184, 185 | 0 | More pins on the multiplexer |
+| Displays with 14 or 16 segments or a colon | 157 | 0 | A display part |
+| Latching relay with separate set and reset coils | 425 | 0 | A second coil on the relay |
+
+Elements that import with a reported difference:
+
+| Element | Difference |
+| --- | --- |
+| Diac | Becomes a spark gap. The 0.6 V junction drop in each direction is omitted. |
+| Numeric display, seven-segment display with logic inputs | Becomes one labelled voltage probe per input. No digit is drawn. |
+| Counter, ring counter | Starts at zero. A stored count is dropped. |
+| Inductor | The saturation current is dropped. |
+| Memristor | Starts with no doped width. |
+| Logic output | The optional 1 MΩ pull-down is dropped. |
+| Diode, LED or transistor with a named model | Uses the default model. Model definition lines are skipped. |
+| Register with reset and set pins and an inverted reset | The set pin becomes active low as well. |
+
 ## Editing imported circuits
 
 An imported circuit starts unmodified. Closing it without saving leaves the

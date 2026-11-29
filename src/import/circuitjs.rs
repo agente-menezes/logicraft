@@ -56,10 +56,11 @@ pub fn parse(text: &str) -> Result<(Circuit, Report), String> {
             continue;
         }
         // Scopes, hints, slider definitions, boxes and lines carry no
-        // circuit content.
+        // circuit content. Diode and transistor model definitions are
+        // reported where an element uses them.
         if matches!(
             kind,
-            "o" | "h" | "38" | "&" | "%" | "?" | "B" | "b" | "!" | "403" | "423"
+            "o" | "h" | "38" | "&" | "%" | "?" | "B" | "b" | "!" | "403" | "423" | "32" | "34"
         ) {
             continue;
         }
@@ -587,11 +588,11 @@ impl Reader {
             }
             "S" => {
                 // A label, present with flag 4, precedes the link and the
-                // throw count.
-                let throws = match rest.get(3 + usize::from(flags & 4 != 0)) {
-                    Some(token) => token.parse::<usize>().unwrap_or(0),
-                    None => 2,
-                };
+                // throw count. A missing or unreadable count means two.
+                let throws = rest
+                    .get(3 + usize::from(flags & 4 != 0))
+                    .and_then(|token| token.parse::<usize>().ok())
+                    .unwrap_or(2);
                 if !(2..=usize::from(MAX_SWITCH_THROWS)).contains(&throws) {
                     self.report
                         .unsupported(&format!("CircuitJS1 switch with {throws} throws"));
