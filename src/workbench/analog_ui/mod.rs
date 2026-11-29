@@ -402,6 +402,32 @@ impl Workbench {
         draft: &mut Node,
         part: AnalogPart,
     ) {
+        use crate::analog::wiring::{CABLES, Conductor, awg_resistance};
+        if part == AnalogPart::PhysicalWire {
+            ui.menu_button("Wire presets", |ui| {
+                for (material, name) in Conductor::ALL {
+                    ui.menu_button(name, |ui| {
+                        for gauge in (10..=30).step_by(2) {
+                            if ui.button(format!("{gauge} AWG")).clicked() {
+                                draft
+                                    .analog
+                                    .set_extra(part, 0, awg_resistance(gauge, material));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            });
+        } else if matches!(part, AnalogPart::Cable | AnalogPart::DistributedCable) {
+            ui.menu_button("Cable presets", |ui| {
+                for preset in &CABLES {
+                    if ui.button(preset.name).clicked() {
+                        preset.apply(part, &mut draft.analog);
+                        ui.close();
+                    }
+                }
+            });
+        }
         if let Some((title, _, range)) = part.parameter() {
             let mut value = draft.analog.value();
             let speed = (value.abs() * 0.01).max(0.001);
@@ -459,6 +485,31 @@ impl Workbench {
             };
             if changed {
                 draft.analog.set_extra(part, index, value);
+            }
+        }
+
+        if part == AnalogPart::PhysicalWire {
+            Property::inspector("Total DC resistance").value(
+                ui,
+                &format_quantity(draft.analog.value() * draft.analog.extra(0), "Ω"),
+                TEXT,
+            );
+        } else if part == AnalogPart::DistributedCable {
+            let delay_ns = draft.analog.value() * draft.analog.extra(1);
+            Property::inspector("One-way delay").value(
+                ui,
+                &format_quantity(delay_ns * 1e-9, "s"),
+                TEXT,
+            );
+            if self
+                .circuit
+                .analog
+                .is_some_and(|settings| delay_ns < f64::from(settings.step_ns))
+            {
+                warning(
+                    ui,
+                    "Set the analog time step at or below the one-way delay.",
+                );
             }
         }
 

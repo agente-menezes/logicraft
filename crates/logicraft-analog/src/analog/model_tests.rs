@@ -4314,3 +4314,240 @@ fn oscillator_frequency_follows_the_control_voltage() {
         );
     }
 }
+
+#[test]
+fn physical_wire_obeys_ohms_law_and_round_trips() {
+    use super::wiring::{Conductor, awg_resistance};
+
+    let resistance_per_m = awg_resistance(18, Conductor::Copper);
+    near(resistance_per_m, 0.02095, 0.00001);
+    near(
+        awg_resistance(18, Conductor::Aluminium) / resistance_per_m,
+        2.8264 / 1.7241,
+        1e-12,
+    );
+    for length in [1.0, 4.0] {
+        let mut wire = valued(Part::PhysicalWire, &[INPUT, OUTPUT], length);
+        wire.analog
+            .set_extra(Part::PhysicalWire, 0, resistance_per_m);
+        let circuit = circuit(vec![
+            rail(INPUT, 12.0),
+            wire,
+            valued(Part::Resistor, &[OUTPUT, GND], 4.0),
+        ]);
+        let reopened = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(reopened, circuit);
+        let sample = step(&mut solve(&reopened));
+        let current = 12.0 / (4.0 + length * resistance_per_m);
+        near(sample.voltage(OUTPUT).unwrap(), 4.0 * current, 1e-11);
+        near(sample.currents[1].unwrap(), current, 1e-11);
+        near(sample.pin_currents[1][1], -current, 1e-11);
+    }
+}
+
+#[test]
+fn lumped_cable_loop_current_matches_the_rl_step() {
+    let return_pin = Point(120, 120);
+    let mut cable = valued(Part::Cable, &[INPUT, GND, OUTPUT, return_pin], 10.0);
+    super::wiring::CABLES[0].apply(Part::Cable, &mut cable.analog);
+    cable.analog.set_extra(Part::Cable, 3, 0.0);
+    let mut circuit = circuit(vec![
+        rail(INPUT, 1.0),
+        cable,
+        valued(Part::Resistor, &[OUTPUT, return_pin], 2.0),
+    ]);
+    let settings = circuit.analog.as_mut().unwrap();
+    settings.step_ns = 50;
+    settings.integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    let resistance = 2.0 + 10.0 * (0.03281 + 0.0124678);
+    let time_constant = 10.0 * 0.351067e-6 / resistance;
+    for _ in 0..120 {
+        let sample = step(&mut solver);
+        let expected = -(-sample.time / time_constant).exp_m1() / resistance;
+        near(sample.currents[1].unwrap(), expected, 1e-10);
+        near(
+            sample.voltage(return_pin).unwrap(),
+            0.124678 * expected,
+            1e-10,
+        );
+        near(sample.pin_currents[1].iter().sum(), 0.0, 1e-12);
+    }
+}
+
+#[test]
+fn lumped_cable_divides_shunt_capacitance_between_its_ends() {
+    let sending = Point(60, 0);
+    let mut cable = valued(Part::Cable, &[sending, GND, OUTPUT, GND], 100.0);
+    for (i, value) in [10.0, 1.0, 0.0, 100.0].into_iter().enumerate() {
+        cable.analog.set_extra(Part::Cable, i, value);
+    }
+    let mut circuit = circuit(vec![
+        rail(INPUT, 5.0),
+        valued(Part::Resistor, &[INPUT, sending], 1000.0),
+        cable,
+    ]);
+    circuit.analog.as_mut().unwrap().integration = Integration::ExactRcRl;
+    let mut solver = solve(&circuit);
+    for _ in 0..20 {
+        let sample = step(&mut solver);
+        // Two 1 kΩ series sections and 5 nF per end. The normalized
+        // nodal conductance matrix is [[2, -1], [-1, 1]].
+        let time = sample.time / 5e-6;
+        let root = 5.0_f64.sqrt();
+        let low = (3.0 - root) / 2.0;
+        let high = (3.0 + root) / 2.0;
+        let expected =
+            5.0 * (1.0 - (high * (-low * time).exp() - low * (-high * time).exp()) / root);
+        near(sample.voltage(OUTPUT).unwrap(), expected, 1e-10);
+    }
+}
+
+#[test]
+fn fractional_line_delay_loss_and_independent_returns() {
+    let left_return = Point(0, 80);
+    let right_return = Point(120, 80);
+    let mut line = valued(
+        Part::DistributedCable,
+        &[INPUT, left_return, OUTPUT, right_return],
+        0.5,
+    );
+    for (index, value) in [75.0, 5.0, 40.0].into_iter().enumerate() {
+        line.analog.set_extra(Part::DistributedCable, index, value);
+    }
+    for integration in [
+        Integration::Trapezoidal,
+        Integration::BackwardEuler,
+        Integration::ExactRcRl,
+    ] {
+        let mut circuit = circuit(vec![
+            rail(left_return, 2.0),
+            rail(INPUT, 3.0),
+            rail(right_return, -4.0),
+            line.clone(),
+            valued(Part::Resistor, &[OUTPUT, right_return], 75.0),
+        ]);
+        let settings = circuit.analog.as_mut().unwrap();
+        settings.step_ns = 1;
+        settings.integration = integration;
+        let mut solver = solve(&circuit);
+        for expected in [0.0, 0.0, 0.05, 0.1, 0.1] {
+            let sample = step(&mut solver);
+            near(sample.voltage(OUTPUT).unwrap(), -4.0 + expected, 1e-12);
+            near(sample.pin_currents[3][2], -expected / 75.0, 1e-12);
+            near(sample.pin_currents[3].iter().sum(), 0.0, 1e-12);
+        }
+    }
+}
+
+#[test]
+fn belden_1505a_preset_scales_transit_time_and_attenuation_with_length() {
+    let near_end = Point(60, 0);
+    for length in [5.0, 10.0, 20.0] {
+        let mut cable = valued(
+            Part::DistributedCable,
+            &[near_end, GND, OUTPUT, GND],
+            length,
+        );
+        super::wiring::CABLES[0].apply(Part::DistributedCable, &mut cable.analog);
+        assert_eq!(cable.analog.value(), length);
+        let mut circuit = circuit(vec![
+            rail(INPUT, 1.4),
+            valued(Part::Resistor, &[INPUT, near_end], 75.0),
+            cable,
+            valued(Part::Resistor, &[OUTPUT, GND], 75.0),
+        ]);
+        circuit.analog.as_mut().unwrap().step_ns = 1;
+        let mut solver = solve(&circuit);
+        // Belden specifies 4.068 ns/m and 0.984 dB/100 m at 1 MHz.
+        let arrival = (4.068 * length).ceil() as usize;
+        let level = 0.7 * 10.0_f64.powf(-0.984 * length / 2000.0);
+        for index in 0..=arrival + 2 {
+            let sample = step(&mut solver);
+            let voltage = sample.voltage(OUTPUT).unwrap();
+            if index < arrival - 1 {
+                near(voltage, 0.0, 1e-12);
+            } else if index >= arrival {
+                near(voltage, level, 1e-12);
+            }
+        }
+    }
+}
+
+#[test]
+fn vga_fixture_matches_the_reflection_and_termination_equations() {
+    let mut circuit = vga_fixture();
+    for node in &mut circuit.nodes {
+        if node.kind == Kind::Analog(Part::SquareRail) {
+            node.analog.set_extra(Part::SquareRail, 2, 50.0);
+        }
+    }
+    let mut solver = solve(&circuit);
+    let (source, source_ohms): (f64, f64) = (1.4, 75.0);
+    let launch_52 = source * 52.0 / (source_ohms + 52.0);
+    let reflection_52 = (75.0 - 52.0) / (75.0 + 52.0);
+    let first_52 = launch_52 * (1.0 + reflection_52);
+    let echo_52 = first_52 * reflection_52 * reflection_52;
+    for index in 0..180 {
+        let sample = step(&mut solver);
+        for (row, expected) in match index {
+            0..=39 => [Some(0.0); 4],
+            40 => [Some(0.224), Some(0.1792), Some(0.448), Some(0.0)],
+            41..=49 => [Some(0.7), Some(0.56), Some(1.4), Some(0.0)],
+            51..=149 => [Some(0.7), Some(0.56), Some(1.4), Some(first_52)],
+            153..=179 => [Some(0.7), Some(0.56), Some(1.4), Some(first_52 + echo_52)],
+            _ => [None; 4],
+        }
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(expected) = expected {
+                near(
+                    sample.voltage(Point(380, 80 + row as i32 * 160)).unwrap(),
+                    expected,
+                    2e-12,
+                );
+            }
+        }
+    }
+}
+
+fn vga_fixture() -> Circuit {
+    Circuit::from_json(include_str!(
+        "../../../../examples/vga-termination.logicraft"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn vga_bright_pulse_leaves_a_delayed_ghost_with_the_wrong_cable() {
+    let circuit = vga_fixture();
+    assert_eq!(Circuit::from_json(&circuit.to_json()).unwrap(), circuit);
+    let mut solver = solve(&circuit);
+    let reflection = (75.0 - 52.0) / (75.0 + 52.0);
+    let first = 1.4 * 52.0 / (75.0 + 52.0) * (1.0 + reflection);
+    let echo = first * reflection * reflection;
+    for index in 0..210 {
+        let sample = step(&mut solver);
+        let expected = match index {
+            53..=78 => Some([0.7, 0.56, 1.4, first]),
+            93..=149 => Some([0.0; 4]),
+            // Three 50.54-step traversals. Each first contribution has
+            // weight 0.46, at the first rising and falling echo samples.
+            150 => Some([0.0, 0.0, 0.0, echo * 0.46_f64.powi(3)]),
+            155..=189 => Some([0.0, 0.0, 0.0, echo]),
+            190 => Some([0.0, 0.0, 0.0, echo * (1.0 - 0.46_f64.powi(3))]),
+            194..=210 => Some([0.0; 4]),
+            _ => None,
+        };
+        if let Some(expected) = expected {
+            for (row, expected) in expected.into_iter().enumerate() {
+                let voltage = sample.voltage(Point(380, 80 + row as i32 * 160)).unwrap();
+                assert!(
+                    (voltage - expected).abs() < 2e-12,
+                    "step {index}, row {row}: {voltage} vs {expected}"
+                );
+            }
+        }
+    }
+}

@@ -221,13 +221,32 @@ pub(super) fn analog(painter: &Painter, center: Pos2, part: AnalogPart, color: C
                 g.dot(3.9, 0.);
             }
         }
-        TransmissionLine => {
+        PhysicalWire => {
+            g.leads(5.);
+            g.rect(10., 4.);
+        }
+        Cable => {
+            g.line((-10., -5.), (10., -5.));
+            g.line((-10., 5.), (10., 5.));
+            for x in [-5., 5.] {
+                g.line((x, -5.), (x, -1.));
+                g.line((x, 1.), (x, 5.));
+                g.line((x - 2., -1.), (x + 2., -1.));
+                g.line((x - 2., 1.), (x + 2., 1.));
+            }
+        }
+        TransmissionLine | DistributedCable => {
             for y in [-4., 4.] {
                 g.line((-10., y), (10., y));
                 g.circle(-6.5, y, 1.4);
                 g.circle(6.5, y, 1.4);
             }
-            g.arrow((-3., 0.), (3., 0.));
+            if part == DistributedCable {
+                g.arrow((-4., 1.), (4., 1.));
+                g.arrow((4., -1.), (-4., -1.));
+            } else {
+                g.arrow((-3., 0.), (3., 0.));
+            }
         }
         Gyrator => {
             g.rect(13., 13.);

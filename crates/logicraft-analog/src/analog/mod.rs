@@ -40,7 +40,7 @@ pub mod wire_flow;
 use logicraft_circuit::analog::parts;
 pub use logicraft_circuit::analog::{
     Choice, Integration, MAX_GATE_INPUTS, MAX_SWITCH_THROWS, PORTS, Parameters, Part, Settings,
-    TraceChannel, TraceTarget, VoltageKey, VoltageNodes,
+    TraceChannel, TraceTarget, VoltageKey, VoltageNodes, wiring,
 };
 
 #[derive(Clone, Copy)]
@@ -1013,6 +1013,7 @@ impl Solver {
                     .map(|branch| {
                         models::Line::new(
                             branch.extra[0],
+                            branch.extra[1],
                             self.settings,
                             &mut line_samples_remaining,
                         )
@@ -1020,6 +1021,15 @@ impl Solver {
                     .transpose()
             })
             .collect::<Result<_, _>>()?;
+        if let Some(stride) = self
+            .lines
+            .iter()
+            .flatten()
+            .map(models::Line::scope_stride)
+            .min()
+        {
+            self.trace_history.stride = self.trace_history.stride.min(stride);
+        }
         self.branches = branches;
         self.solution.resize(size, 0.0);
         self.rhs.resize(size, 0.0);
@@ -1228,13 +1238,7 @@ impl Solver {
             }
             let v = branch.voltage(&self.solution);
             branch.last_current = if let Some(line) = line {
-                match line.finish(branch, v, &self.solution) {
-                    Ok(current) => current,
-                    Err(error) => {
-                        self.error = Some(error);
-                        return false;
-                    }
-                }
+                line.finish(branch, v, &self.solution)
             } else if branch.step_model
                 && !exact_battery
                 && let Some(current) = branch.finish_model(

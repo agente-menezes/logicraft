@@ -169,6 +169,10 @@ fn analog_symbol(
         lead(1, (80., 0.), (58., 0.));
     }
     match part {
+        AnalogPart::PhysicalWire => {
+            let body = [(22., -3.), (58., -3.), (58., 3.), (22., 3.), (22., -3.)];
+            line(&body);
+        }
         AnalogPart::Resistor
         | AnalogPart::Photoresistor
         | AnalogPart::Thermistor
@@ -579,8 +583,15 @@ fn caption_value(
     position: u64,
     measurement: Option<f64>,
 ) -> Option<String> {
+    if part == AnalogPart::PhysicalWire {
+        return Some(format_quantity(
+            node.analog.value() * node.analog.extra(0),
+            "Ω",
+        ));
+    }
     let units = match part {
         AnalogPart::Resistor | AnalogPart::Potentiometer => ("Ω", 1.0),
+        AnalogPart::Cable | AnalogPart::DistributedCable => ("m", 1.0),
         AnalogPart::Capacitor | AnalogPart::PolarCapacitor => ("F", 1e-6),
         AnalogPart::Inductor => ("H", 1.0),
         AnalogPart::Battery | AnalogPart::Antenna => ("", 0.0),

@@ -325,6 +325,29 @@ fn headers_wires_and_the_empty_state_read_the_same_in_both_domains() {
 }
 
 #[test]
+fn converting_an_analog_wire_preserves_both_connections_and_undoes_in_one_step() {
+    let ctx = Context::default();
+    let part = crate::analog::Part::PhysicalWire;
+    let (original, ..) = analog_ui::rc_example();
+    let wire = original.wires[0];
+    let mut editor = editor_with(&ctx, original.clone(), Selected::Wire(0));
+    assert!(editor.convert_physical_wire(0));
+    let index = original.nodes.len();
+    assert!(matches!(editor.selected, Some(Selected::Node(i)) if i == index));
+    let node = &editor.circuit.nodes[index];
+    assert_eq!(node.kind, Kind::Analog(part));
+    assert_eq!(
+        node.positioned_pins()
+            .map(|(_, point)| point)
+            .collect::<Vec<_>>(),
+        [wire.0, wire.1]
+    );
+    assert_eq!(editor.circuit.wires, original.wires[1..]);
+    editor.undo(false);
+    assert_eq!(editor.circuit, original);
+}
+
+#[test]
 fn a_subcircuit_view_shows_the_same_sections_without_edits() {
     let ctx = Context::default();
     let mut circuit = Circuit::default();

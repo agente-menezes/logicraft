@@ -631,8 +631,11 @@ series resonance.
 Hybrid holds each incoming transmission-line wave constant during a step
 and integrates the attached linear storage from that drive. It evaluates
 terminal voltages and currents at the end of the step before writing the
-outgoing waves to the existing delay buffer. The buffer retains the same
-delay quantization, reflection timing, and history across switch events.
+outgoing waves to the delay buffer. Fractional delays use linear interpolation
+between the two surrounding history samples. Choose a step no larger than
+the one-way delay. A smaller step resolves sharper edges. The buffer keeps
+its history across switch events. The scope shortens its sampling interval
+for transmission lines to show arrivals and echoes.
 
 Hybrid holds each noise, FM, sweep and antenna voltage sample constant
 during the step. It preserves the numerical integrator's source sequence
@@ -1083,7 +1086,32 @@ The library includes the following CircuitJS1-derived model families. These part
 | DPDT, crossover, make-before-break and voltage-controlled SPDT switches, SPDT relay, both Schmitt triggers, analog delay buffer, and tri-state buffer | `DPDTSwitchElm`, `CrossSwitchElm`, `MBBSwitchElm`, `AnalogSwitch2Elm`, `RelayElm`, `SchmittElm`, `InvertingSchmittElm`, `DelayBufferElm`, `TriStateElm` |
 | Analog output indicator and live ohmmeter | `OutputElm`, `OhmMeterElm` |
 
-The battery uses the lithium-ion charge curve; its capacity and equivalent-circuit values are editable. The controlled sources have one linear sense pair. A new relay has one pole and supports up to four. The tri-state buffer has one lane. The clocked models use the configured analog time step. Noise is reproducible per source and simulation time. The analog delay buffer rejects input changes shorter than its configured delay. The transmission line uses a bounded travelling-wave buffer and expects grounded return terminals.
+The battery uses the lithium-ion charge curve; its capacity and equivalent-circuit values are editable. The controlled sources have one linear sense pair. A new relay has one pole and supports up to four. The tri-state buffer has one lane. The clocked models use the configured analog time step. Noise is reproducible per source and simulation time. The analog delay buffer rejects input changes shorter than its configured delay. The transmission line uses a bounded travelling-wave buffer and supports independent return potentials.
+
+## Physical wire and cable
+
+Select an analog connection and choose **Convert to physical wire** to replace that segment with an editable two-terminal component at the same endpoints. Enter its length in metres. The Inspector offers copper and aluminium AWG presets at 20 °C and shows the total DC resistance. A wire with length \(\ell\) and resistance per metre \(R'\) stamps \(R = R'\ell\). Schematic geometry has no length scale. [Copper Wire Tables](https://nvlpubs.nist.gov/nistpubs/Legacy/circ/nbscircular31e4.pdf) · [Aluminum Wire Tables](https://nvlpubs.nist.gov/nistpubs/Legacy/hb/nbshandbook109.pdf)
+
+**Lumped cable** uses separate signal and return paths. It places the cable's total loop inductance in series with the signal conductor and half of its signal-to-return capacitance at each end. The signal and return resistances are calculated separately from length. This model includes DC drop along both conductors and is intended for cables whose delay is small compared with the signal rise time. [Keysight transmission-line guidance](https://www.keysight.com/sn/en/assets/9018-04650/user-manuals/9018-04650.pdf)
+
+**Distributed cable** uses separate signal and return pins at each end. It takes characteristic impedance, propagation delay per metre and one-way loss per metre. Each differential mode wave travels for \(\ell\tau'\) and its voltage is multiplied by \(10^{-\ell a'/20}\), where \(a'\) is the positive loss in dB/m. Each port is referenced to its own return. This is a single-mode model with frequency-independent loss. Use the lumped model when galvanic return continuity or DC drop in the shield matters. Distributed simulation covers differential propagation and reflections. [Reflection equations](https://www.keysight.com/content/dam/keysight/en/doc/gate/application-notes/5992-0190.pdf)
+
+Both cable types offer Belden 1505A (RG-59) and 9201 (RG-58) presets. The Inspector copies editable nominal values and keeps the entered length. Distributed presets use the attenuation specified at 1 MHz as a constant. The 9201 delay is calculated from its 66% velocity factor, and the lumped loop inductance is estimated from \(Z_0^2C'\). [1505A datasheet](https://catalog.belden.com/techdatam/1505A.pdf) · [9201 datasheet](https://catalog.belden.com/techdata/en/9201_techdata.pdf)
+
+### VGA RGB termination example
+
+Open [VGA termination](../examples/vga-termination.logicraft) and add the four receiver probes to the scope. The circuit sends a 40 ns bright pulse through 10 m of cable with a 1 ns solver step. Each source has a 1.4 V high level before its 75 Ω source resistor, producing the standard 700 mV RGB level into a matched 75 Ω display input. The fixture uses the datasheet impedances and delays with loss set to zero to isolate reflections. [Analog Devices RGB video termination](https://www.analog.com/en/resources/app-notes/an-2543.html)
+
+| Cable and load | First received level | Later behavior |
+| --- | ---: | --- |
+| 75 Ω cable, 75 Ω load | 700 mV | Matched pulse |
+| 75 Ω cable, 50 Ω load | 560 mV | Lower brightness |
+| 75 Ω cable, open load | 1,400 mV | The incident voltage doubles at the open end |
+| 52 Ω cable, 75 Ω load | 677 mV | A roughly 22 mV echo follows 101 ns later |
+
+![Logicraft scope samples for four VGA terminations, with the 22.21 mV echo enlarged](figures/vga-termination.png)
+
+The load reflection coefficient is \(\Gamma_L=(Z_L-Z_0)/(Z_L+Z_0)\). The first arrival is the launched voltage multiplied by \(1+\Gamma_L\). A round trip scales that arrival by \(\Gamma_L\Gamma_S\). The 75 Ω source absorbs return waves on the 75 Ω cable, while both ends reflect on the 52 Ω cable. Regression tests check arrivals, levels, port current conservation, and the delayed bright-pulse echo. [Analytical regression tests](../crates/logicraft-analog/src/analog/model_tests.rs)
 
 For the full part list and Inspector parameters, see the [analog part
 definitions](../crates/logicraft-circuit/src/analog/parts.rs). See the

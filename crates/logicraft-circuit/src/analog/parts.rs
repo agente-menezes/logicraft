@@ -119,6 +119,9 @@ catalog! {
     CrossSwitch => ("crossSwitch", "Crossover switch", "CROSS"),
     MakeBeforeBreak => ("makeBeforeBreak", "Make-before-break switch", "MBB"),
     TransmissionLine => ("transmissionLine", "Transmission line", "LINE"),
+    PhysicalWire => ("physicalWire", "Physical wire", "WIRE"),
+    Cable => ("cable", "Lumped cable", "CABLE"),
+    DistributedCable => ("distributedCable", "Distributed cable", "LINE"),
     TappedTransformer => ("tappedTransformer", "Center-tapped transformer", "TAP XFMR"),
     Relay => ("relay", "SPDT relay", "RELAY"),
     DelayBuffer => ("delayBuffer", "Analog delay buffer", "DELAY"),
@@ -583,6 +586,9 @@ impl Part {
                 Self::TappedTransformer,
                 Self::Gyrator,
                 Self::TransmissionLine,
+                Self::PhysicalWire,
+                Self::Cable,
+                Self::DistributedCable,
             ],
         ),
         (
@@ -838,7 +844,7 @@ impl Part {
                 (END, "Tap"),
                 (Point(4 * GRID, GRID), "S−"),
             ],
-            Self::TransmissionLine => &[
+            Self::TransmissionLine | Self::Cable | Self::DistributedCable => &[
                 (Point(0, -GRID), "Left +"),
                 (Point(0, GRID), "Left return"),
                 (Point(4 * GRID, -GRID), "Right +"),
@@ -933,6 +939,9 @@ impl Part {
             | Self::CrossSwitch
             | Self::MakeBeforeBreak => ("On resistance (Ω)", 0.0, 0.0..=1e9),
             Self::TransmissionLine => ("Characteristic impedance (Ω)", 75.0, 1e-6..=1e12),
+            Self::PhysicalWire | Self::Cable | Self::DistributedCable => {
+                ("Length (m)", 1.0, 1e-5..=1e6)
+            }
             Self::AnalogSwitch | Self::AnalogSwitchSpdt | Self::Comparator => {
                 ("On resistance (Ω)", 20.0, 1e-6..=1e9)
             }
@@ -1299,6 +1308,26 @@ impl Part {
             Self::TransmissionLine => {
                 const { &[field("Propagation delay (µs)", 5000.0, 0.001, 1e9)] }
             }
+            Self::PhysicalWire => const { &[field("DC resistance (Ω/m)", 0.05296, 1e-6, 1e3)] },
+            Self::Cable => {
+                const {
+                    &[
+                        field("Conductor resistance (Ω/m)", 0.03281, 1e-6, 1e3),
+                        field("Return resistance (Ω/m)", 0.0124678, 1e-6, 1e3),
+                        field("Loop inductance (µH/m)", 0.351067, 0.0, 1e3),
+                        field("Capacitance to return (pF/m)", 53.4803, 0.0, 1e9),
+                    ]
+                }
+            }
+            Self::DistributedCable => {
+                const {
+                    &[
+                        field("Characteristic impedance (Ω)", 75.0, 1e-6, 1e9),
+                        field("Propagation delay (ns/m)", 4.068, 0.001, 1e6),
+                        field("One-way loss (dB/m)", 0.0, 0.0, 300.0),
+                    ]
+                }
+            }
             Self::Inductor => const { &[field("Initial current (A)", 0.0, -1e4, 1e4)] },
             _ => const { &[] },
         }
@@ -1540,6 +1569,7 @@ impl Part {
 
     pub fn compound_current_pin(self) -> Option<usize> {
         match self {
+            Self::Cable => Some(0),
             Self::Ndarlington | Self::Pdarlington => Some(1),
             Self::Scr | Self::Ujt => Some(0),
             Self::Vco => Some(1),
@@ -1629,7 +1659,8 @@ impl Part {
             Self::AnalogSwitchSpdt => Some("into common"),
             Self::Dpdt | Self::CrossSwitch => Some("into A"),
             Self::MakeBeforeBreak => Some("into common"),
-            Self::TransmissionLine => Some("Left + to left return"),
+            Self::TransmissionLine | Self::DistributedCable => Some("Left + to left return"),
+            Self::Cable => Some("Into left signal pin"),
             Self::Potentiometer => Some("A to wiper"),
             Self::Spdt => Some("Common to selected throw"),
             _ if self.is_voltage_source() => Some(if self.terminals() == 1 {

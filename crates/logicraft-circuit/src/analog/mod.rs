@@ -6,6 +6,7 @@ pub mod op_amp;
 pub mod parts;
 pub mod semiconductor;
 mod trace;
+pub mod wiring;
 
 pub use trace::{TraceChannel, TraceTarget, VoltageKey, VoltageNodes};
 
