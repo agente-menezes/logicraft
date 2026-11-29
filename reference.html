@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Learn digital logic and analog circuits with Logicraft, an open-source desktop circuit workbench.">
+  <title>Reference · Logicraft</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="bar">
+      <a class="brand" href="index.html"><img src="icon.svg" width="32" height="32" alt="">Logicraft</a>
+      <nav aria-label="Main"><a href="index.html">Overview</a><a href="learn.html">Circuit labs</a><a href="reference.html" aria-current="page">Reference</a></nav>
+      <a class="repo" href="https://github.com/hugoferreira/logicraft">GitHub</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="wrap doc">
+  <aside class="contents">
+    <nav aria-label="Reference contents">
+      <strong>On this page</strong>
+      <a href="#workbench">Workbench</a>
+      <a href="#solvers">Solvers and evidence</a>
+      <a href="#development">Development</a>
+    </nav>
+  </aside>
+  <div class="doc-body">
+    <h1>Reference</h1>
+    <p class="intro">Find the workbench controls, component behavior, and measurement methods behind the circuit labs. These guides track the public release on GitHub.</p>
+    <section class="lab" id="workbench">
+      <h2>Workbench</h2>
+      <dl class="reference-list">
+        <div><dt><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/user-guide.md">User guide</a></dt><dd>Place parts, wire a schematic, choose a solver, and open examples.</dd></div>
+        <div><dt><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/oscilloscope.md">Oscilloscope</a></dt><dd>Capture, trigger, measure, decode digital protocols, and export traces.</dd></div>
+        <div><dt><a href="https://github.com/hugoferreira/logicraft/blob/release/MECHANICS.md">Digital components</a></dt><dd>Gates, memory, buses, processors, and peripherals.</dd></div>
+        <div><dt><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/op-amp-models.md">Analog device models</a></dt><dd>Op-amp and semiconductor presets and their characteristic plots.</dd></div>
+        <div><dt><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/file-format.md#importers">Import coverage</a></dt><dd>Supported Digital, Logisim-evolution, and CircuitJS1 circuits and limitations.</dd></div>
+      </dl>
+    </section>
+    <section class="lab" id="solvers">
+      <h2>Solvers and evidence</h2>
+      <dl class="reference-list">
+        <div><dt><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/analog.md">Analog simulation</a></dt><dd>Integration methods, circuit support, and waveform verification.</dd></div>
+        <div><dt><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/simulation-kernels.md">Digital simulation kernels</a></dt><dd>Signal resolution, clock and propagation timing, and execution strategies.</dd></div>
+        <div><dt><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/performance.md">Performance</a></dt><dd>Benchmark conditions, dated results, and commands to reproduce them.</dd></div>
+      </dl>
+      <h3>Reproduce a waveform comparison</h3>
+      <p>The switched RC and RL fixtures have monotonic ideal responses. At a 5 µs timestep, the comparison records ringing in CircuitJS1 and Logicraft’s Trapezoidal method. Logicraft Hybrid follows the analytical curves for these two fixtures.</p>
+      <figure class="capture"><a href="assets/circuitjs-ringing.png"><img loading="lazy" src="assets/circuitjs-ringing.png" width="1800" height="666" alt="RC charging and RL decay plots comparing CircuitJS1, Logicraft Hybrid, and the analytical reference."></a><figcaption>Matched-timestep RC and RL step-response fixtures</figcaption></figure>
+      <p><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/circuitjs-fidelity.md">Circuit fixtures, measured errors, and replay commands</a></p>
+    </section>
+    <section class="lab" id="development">
+      <h2>Development</h2>
+      <dl class="reference-list">
+        <div><dt><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/development.md">Build and test</a></dt><dd>Platform setup, workspace checks, and distribution terms.</dd></div>
+        <div><dt><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/mcp.md">MCP server</a></dt><dd>Connect an agent to the workbench and inspect the available tools.</dd></div>
+        <div><dt><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/README.md">Documentation index</a></dt><dd>Architecture, testing, benchmarks, and design notes.</dd></div>
+      </dl>
+    </section>
+  </div>
+</div>
+
+  </main>
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <span>Logicraft · Public alpha</span>
+      <a href="https://github.com/hugoferreira/logicraft/blob/release/README.md#license-and-attribution">License and attribution</a>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Learn digital logic and analog circuits with Logicraft, an open-source desktop circuit workbench.">
+  <title>Logicraft · A circuit workbench</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="bar">
+      <a class="brand" href="index.html"><img src="icon.svg" width="32" height="32" alt="">Logicraft</a>
+      <nav aria-label="Main"><a href="index.html" aria-current="page">Overview</a><a href="learn.html">Circuit labs</a><a href="reference.html">Reference</a></nav>
+      <a class="repo" href="https://github.com/hugoferreira/logicraft">GitHub</a>
+    </div>
+  </header>
+  <main id="main">
+<section class="hero">
+  <div class="wrap hero-inner">
+    <div>
+      <p class="eyebrow">Open-source desktop circuit workbench</p>
+      <h1>Build a circuit.<br>Follow the signal.</h1>
+      <p class="intro">Logicraft is a schematic editor and simulator for digital logic and analog circuits. Start with two logic gates, read a waveform on the scope, then watch a processor write to RAM.</p>
+      <div class="actions">
+        <a class="button" href="learn.html">Start the circuit labs</a>
+        <a class="secondary" href="#run-locally">Run Logicraft</a>
+      </div>
+    </div>
+    <figure class="hero-shot">
+      <a href="assets/half-adder.png"><img src="assets/half-adder.png" width="2704" height="1696" alt="Logicraft’s half-adder schematic with XOR and AND gates, live pin values, and the Inspector."></a>
+      <figcaption>The half-adder in the Logicraft workbench</figcaption>
+    </figure>
+  </div>
+</section>
+<section class="wrap section" aria-labelledby="learn-title">
+  <h2 id="learn-title">Three circuits to learn with</h2>
+  <div class="lesson-grid">
+    <article><p class="eyebrow">Digital logic</p><h3><a href="learn.html#half-adder">Add two bits</a></h3><p>Toggle two inputs and explain why XOR supplies Sum and AND supplies Carry.</p></article>
+    <article><p class="eyebrow">Analog signals</p><h3><a href="learn.html#rc-filter">Read a low-pass filter</a></h3><p>Change the input frequency and see how attenuation and phase lag show up on the scope.</p></article>
+    <article><p class="eyebrow">Computer architecture</p><h3><a href="learn.html#mos-6502">Follow a 6502 memory write</a></h3><p>Connect the instruction trace to a changing byte in RAM.</p></article>
+  </div>
+</section>
+<section class="wrap section install" id="run-locally">
+  <div>
+    <h2>Run Logicraft locally</h2>
+    <p>Install stable Rust, then build the public release. On Linux, install the ALSA development files before building.</p>
+    <p><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/development.md">Platform setup and build guide</a></p>
+  </div>
+  <div>
+    <pre><code>git clone https://github.com/hugoferreira/logicraft.git
+cd logicraft
+cargo run --release --locked</code></pre>
+    <p>The desktop app opens a half-adder. <kbd>F9</kbd> opens its truth table and <kbd>F6</kbd> opens the scope.</p>
+  </div>
+</section>
+<aside class="wrap alpha">
+  <p><strong>Public alpha.</strong> Component and import coverage are still growing. Keep the original files when converting a design.</p>
+  <p><strong>Development disclosure.</strong> The maintainer uses AI coding agents to develop Logicraft. <a href="https://github.com/hugoferreira/logicraft/blob/release/README.md">Project README</a></p>
+</aside>
+
+  </main>
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <span>Logicraft · Public alpha</span>
+      <a href="https://github.com/hugoferreira/logicraft/blob/release/README.md#license-and-attribution">License and attribution</a>
+    </div>
+  </footer>
+</body>
+</html>

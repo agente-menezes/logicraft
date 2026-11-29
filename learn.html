@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Learn digital logic and analog circuits with Logicraft, an open-source desktop circuit workbench.">
+  <title>Circuit labs · Logicraft</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="bar">
+      <a class="brand" href="index.html"><img src="icon.svg" width="32" height="32" alt="">Logicraft</a>
+      <nav aria-label="Main"><a href="index.html">Overview</a><a href="learn.html" aria-current="page">Circuit labs</a><a href="reference.html">Reference</a></nav>
+      <a class="repo" href="https://github.com/hugoferreira/logicraft">GitHub</a>
+    </div>
+  </header>
+  <main id="main">
+<div class="wrap doc">
+  <aside class="contents">
+    <nav aria-label="Lab contents">
+      <strong>On this page</strong>
+      <a href="#half-adder">Add two bits</a>
+      <a href="#rc-filter">Read a low-pass filter</a>
+      <a href="#mos-6502">Follow a 6502 memory write</a>
+    </nav>
+  </aside>
+  <div class="doc-body">
+    <h1>Circuit labs</h1>
+    <p class="intro">Make a prediction, change an input, and check what happens. Try the first two models here, then reproduce the observations in the desktop workbench.</p>
+
+    <article class="lab" id="half-adder">
+      <p class="eyebrow">Digital logic</p>
+      <h2>Add two bits</h2>
+      <p>A half-adder adds two one-bit inputs. Predict what happens to <strong>Sum</strong> and <strong>Carry</strong> when both inputs are high.</p>
+      <div class="lab-display">
+        <fieldset class="switches" id="adder-inputs" disabled>
+          <legend>Inputs</legend>
+          <label><input type="checkbox" id="input-a"> A</label>
+          <label><input type="checkbox" id="input-b"> B</label>
+        </fieldset>
+        <p class="readout" id="adder-result" aria-live="polite">Sum = 0 · Carry = 0</p>
+        <table id="truth-table">
+          <caption>Half-adder truth table</caption>
+          <thead><tr><th scope="col">A</th><th scope="col">B</th><th scope="col">Sum (XOR)</th><th scope="col">Carry (AND)</th></tr></thead>
+          <tbody>
+            <tr><td>0</td><td>0</td><td>0</td><td>0</td></tr>
+            <tr><td>0</td><td>1</td><td>1</td><td>0</td></tr>
+            <tr><td>1</td><td>0</td><td>1</td><td>0</td></tr>
+            <tr><td>1</td><td>1</td><td>0</td><td>1</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>With both inputs high, the answer is binary <code>10</code>. Carry is the twos bit and Sum is the ones bit.</p>
+      <h3>Try it in Logicraft</h3>
+      <p>Open the startup half-adder. Toggle A and B, then press <kbd>F9</kbd> to check every combination. Select the XOR gate and look at its live pin values in the Inspector.</p>
+      <p><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/user-guide.md#follow-digital-signals">Digital workbench guide</a></p>
+    </article>
+
+    <article class="lab" id="rc-filter">
+      <p class="eyebrow">Analog signals</p>
+      <h2>Read a low-pass filter</h2>
+      <p>In a first-order RC low-pass filter, the output is measured across the capacitor. Predict how a faster sine wave changes the output’s amplitude and the position of its peaks.</p>
+      <figure class="lab-display">
+        <fieldset class="frequency" id="rc-controls" disabled>
+          <legend>Change the input</legend>
+          <label for="frequency">Frequency ÷ cutoff</label>
+          <select id="frequency"><option value="0.1">0.1×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="10">10×</option></select>
+        </fieldset>
+        <p class="readout" id="rc-result" aria-live="polite">Output amplitude 71% · phase lag 45°</p>
+        <canvas hidden id="waveform" width="720" height="260" role="img" aria-label="Input sine and output sine at the cutoff frequency. The output is smaller and peaks later."></canvas>
+        <div class="plot-key" hidden><span class="vin">Vin</span><span class="vout">Vout</span><span>Time in input periods</span></div>
+        <figcaption>Ideal steady-state RC response, with time scaled to show two input periods at each setting. The cutoff is 1 / (2πRC).</figcaption>
+      </figure>
+      <noscript><p>At one-tenth of the cutoff the amplitude is 99.5% of the input and the phase lag is 5.7°. At ten times cutoff those values are 10.0% and 84.3°.</p></noscript>
+      <h3>Try it in Logicraft</h3>
+      <p>Open <strong>File → Browse examples → Analog → RC filter with live scope</strong>. Compare <strong>Vin</strong> and <strong>Vout</strong>. Freeze the scope and look for the smaller output swing and the later output peak. Open <strong>Measure</strong> to compare peak-to-peak voltages.</p>
+      <figure class="capture"><a href="assets/rc-filter.png"><img loading="lazy" src="assets/rc-filter.png" width="2704" height="1696" alt="An RC low-pass circuit and Logicraft’s scope showing input and output waveforms."></a><figcaption>Logicraft scope capture of the bundled RC example</figcaption></figure>
+      <p><a href="https://github.com/hugoferreira/logicraft/blob/release/docs/oscilloscope.md">Oscilloscope guide</a></p>
+    </article>
+
+    <article class="lab" id="mos-6502">
+      <p class="eyebrow">Computer architecture</p>
+      <h2>Follow a 6502 memory write</h2>
+      <p>The CPU fetches instructions from ROM and runs a loop that increments a counter in RAM. Find the changing byte, then identify the instruction that writes it.</p>
+      <ol class="steps">
+        <li>Open <strong>File → Browse examples → Digital → Processors → MOS 6502 with RAM and ROM</strong>.</li>
+        <li>Select <strong>32 KiB RAM</strong>, open <strong>Browse memory…</strong>, and watch address <code>$0200</code>. Lower the clock frequency in the Inspector if the value changes too quickly.</li>
+        <li>Select the CPU, open <strong>Instruction trace…</strong>, and pause. Find the instruction in the loop that changes <code>$0200</code>.</li>
+      </ol>
+      <details><summary>Check your observation</summary><p>The byte at <code>$0200</code> increments and wraps from <code>$FF</code> to <code>$00</code>. <code>INC $0200</code> reads, increments, and writes the byte. The following <code>LDA $0200</code> reads back the result.</p></details>
+      <figure class="capture"><a href="assets/mos-6502.png"><img loading="lazy" src="assets/mos-6502.png" width="2704" height="1696" alt="Logicraft schematic showing the MOS 6502 wired to RAM and ROM, with live pin values in the Inspector."></a><figcaption>The 6502, RAM, and ROM share the address and data buses.</figcaption></figure>
+      <p><a href="https://github.com/hugoferreira/logicraft/blob/release/MECHANICS.md#mos-6502">6502 memory map, bus timing, and firmware</a></p>
+    </article>
+  </div>
+</div>
+<script src="labs.js" defer></script>
+
+  </main>
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <span>Logicraft · Public alpha</span>
+      <a href="https://github.com/hugoferreira/logicraft/blob/release/README.md#license-and-attribution">License and attribution</a>
+    </div>
+  </footer>
+</body>
+</html>
