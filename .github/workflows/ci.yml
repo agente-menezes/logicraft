@@ -35,4 +35,4 @@ jobs:
       # The audio backend exists only on macOS, so other targets report
       # unused fields in crates/logicraft-runtime/src/audio.rs.
       - if: runner.os == 'macOS'
-        run: cargo clippy --workspace --locked --all-targets -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings

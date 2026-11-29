@@ -114,7 +114,7 @@ const HISTORY: usize = 6;
 const FADE_RECORD_INTERVAL: f64 = FADE_SECONDS / HISTORY as f64;
 
 impl<T: Capture> Acquisition<T> {
-    pub fn reset(&mut self, arm_after: Option<f64>) {
+    pub(super) fn reset(&mut self, arm_after: Option<f64>) {
         *self = Self {
             trigger: self.trigger,
             persistence: self.persistence,
@@ -124,21 +124,21 @@ impl<T: Capture> Acquisition<T> {
         };
     }
 
-    pub fn clear_persistence(&mut self) {
+    pub(super) fn clear_persistence(&mut self) {
         self.past.clear();
         if self.trigger.mode == Mode::Live {
             self.latest = None;
         }
     }
 
-    pub fn expire_persistence(&mut self, now: f64) {
+    pub(super) fn expire_persistence(&mut self, now: f64) {
         if self.persistence == Persistence::Fade {
             self.past
                 .retain(|past| now - past.retired_at < FADE_SECONDS);
         }
     }
 
-    pub fn advance(&mut self, frame: &Arc<T>, now: f64, live_width: Option<usize>) {
+    pub(super) fn advance(&mut self, frame: &Arc<T>, now: f64, live_width: Option<usize>) {
         self.expire_persistence(now);
         let mode = self.trigger.mode;
         if mode == Mode::Live {
@@ -202,7 +202,7 @@ impl<T: Capture> Acquisition<T> {
     }
 
     /// The edge trigger for the simulation worker. Live mode needs none.
-    pub fn worker_trigger(&self) -> Option<TriggerSpec> {
+    pub(super) fn worker_trigger(&self) -> Option<TriggerSpec> {
         let trigger = self.trigger;
         if trigger.mode == Mode::Live {
             return None;
@@ -244,7 +244,7 @@ impl<T: Capture> Acquisition<T> {
         }
     }
 
-    pub fn triggered_sweep(&self) -> Option<&Sweep<T>> {
+    pub(super) fn triggered_sweep(&self) -> Option<&Sweep<T>> {
         self.latest
             .as_ref()
             .filter(|_| self.trigger.mode != Mode::Live)
@@ -349,7 +349,7 @@ impl<T: Capture> Acquisition<T> {
         found
     }
 
-    pub fn past_sweeps(&self, now: f64) -> impl Iterator<Item = (&Sweep<T>, f32)> + Clone {
+    pub(super) fn past_sweeps(&self, now: f64) -> impl Iterator<Item = (&Sweep<T>, f32)> + Clone {
         self.past.iter().filter_map(move |past| {
             let strength = match self.persistence {
                 Persistence::Off => return None,
@@ -362,7 +362,7 @@ impl<T: Capture> Acquisition<T> {
         })
     }
 
-    pub fn repaint_after(&self, now: f64, frozen: bool) -> Option<Duration> {
+    pub(super) fn repaint_after(&self, now: f64, frozen: bool) -> Option<Duration> {
         let fade = (self.persistence == Persistence::Fade && !self.past.is_empty())
             .then_some(Duration::from_millis(40));
         let timeout = self

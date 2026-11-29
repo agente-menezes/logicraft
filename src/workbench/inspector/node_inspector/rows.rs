@@ -1,6 +1,10 @@
 //! The rows of the digital property card. Each function draws the controls
 //! of one concept for every kind that has it.
-use super::*;
+use super::{
+    AudioStatus, BORDER, ButtonMode, KeyboardMode, KeypadMode, Kind, Node, Property, PropertyDraft,
+    RECTANGLE_SIZE, Response, Splitter, Ui, egui, entered, hint, keycapture, paint, terminal,
+    warning,
+};
 use crate::circuit::{
     BUTTON_CYCLES, MAX_BIT_INDEX_BITS, MAX_DELAY_CYCLES, MAX_RECTANGLE_STROKE, MAX_SELECTOR_BITS,
     SPEAKER_BUFFER_MS, ShiftMode, SymbolLayout,

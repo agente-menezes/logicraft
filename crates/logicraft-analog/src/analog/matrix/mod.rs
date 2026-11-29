@@ -671,8 +671,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn lapack_solves_unsymmetric_equations_and_refines_with_the_same_scales() {
-        let (matrix, rhs, expected) = scaled_cyclic_matrix();
         const N: usize = 64;
+        let (matrix, rhs, expected) = scaled_cyclic_matrix();
         let mut factor = matrix.factor().unwrap();
         assert!(matches!(factor.kernel, LuKernel::Accelerate(_)));
         let mut solution = [0.0; N];
@@ -698,8 +698,8 @@ mod tests {
 
     #[test]
     fn cached_sparse_lu_keeps_pivots_row_scales_and_checked_residuals() {
-        let (mut matrix, rhs, expected) = scaled_cyclic_matrix();
         const N: usize = 64;
+        let (mut matrix, rhs, expected) = scaled_cyclic_matrix();
         let LuKernel::Portable {
             matrix: portable,
             swaps,

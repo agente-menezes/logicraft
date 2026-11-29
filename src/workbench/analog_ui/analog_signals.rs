@@ -1,6 +1,9 @@
 #[cfg(test)]
 use crate::format::CircuitDocument as _;
-use super::*;
+use super::{
+    AnalogPart, Arc, Circuit, HashMap, Kind, MUTED, SIGNAL_ROW_HEIGHT, SIGNAL_SECTION_GAP,
+    TRACE_CHANNELS, TraceTarget, Ui, Workbench, egui, panel_rows, section, signal_list, text,
+};
 
 use crate::analog::{VoltageKey, VoltageNodes};
 
@@ -257,6 +260,9 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::circuit::Point;
+    use crate::workbench::Analysis;
+    use eframe::egui::{Context, PointerButton, Pos2, Rect, pos2, vec2};
 
     #[test]
     fn scope_can_plot_voltage_and_current_without_a_canvas_selection() {

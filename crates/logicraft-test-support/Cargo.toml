@@ -6,6 +6,9 @@ license = "MIT"
 publish = false
 description = "Shared fixtures for Logicraft tests"
 
+[lints]
+workspace = true
+
 [dependencies]
 logicraft-circuit = { path = "../logicraft-circuit" }
 tempfile = "3"

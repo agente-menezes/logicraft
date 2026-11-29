@@ -1,4 +1,7 @@
-use super::*;
+use crate::analog::Part as AnalogPart;
+use crate::circuit::Kind;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
 // Each digital spelling is declared once for both directions of the codec.
 // The exhaustive encoding match also covers kinds outside the editor library.

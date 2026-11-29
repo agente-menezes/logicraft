@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    Align2, AnalogPart, Analysis, Arc, BG, BLUE, BORDER, Circuit, Color32, Command, Context, DIM,
+    HashMap, Icon, Kind, MINT, MUTED, Node, ORANGE, Painter, Point, Pos2, Rect, Response, RichText,
+    Selected, Sense, Stroke, TEXT, Ui, Workbench, csv_row, egui, format_quantity, icon, inspector,
+    label, model_inspector, paint, panel_rows, pos2, scope, section, text, vec2,
+};
 use crate::analog::{MAX_SWITCH_THROWS, Sample, TRACE_CHANNELS, TraceChannel, TraceTarget};
 use crate::storage::model_library::Model;
 use crate::widgets::{

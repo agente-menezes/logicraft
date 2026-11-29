@@ -1,5 +1,9 @@
 //! Component catalog browsing, filtering, and placement.
-use super::*;
+use super::{
+    Align2, AnalogPart, Arc, BG, BLUE, Color32, DIM, FontId, Frame, Icon, Kind, MINT, MINT_BG,
+    MUTED, Margin, Rect, Response, RichText, SURFACE, Sense, TEXT, Tool, Ui, Workbench, bar_button,
+    card_frame, chips, document, egui, icon, mono, paint, pos2, section, text, vec2, visible_rows,
+};
 use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

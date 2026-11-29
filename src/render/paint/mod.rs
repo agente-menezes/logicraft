@@ -6,26 +6,26 @@ mod bounds;
 mod digital;
 mod icons;
 
-pub use analog::{ELECTRON_SPACING, analog_node, captions_value, electron_dots};
-pub use bounds::{button_face, dip_bit_at, keypad_digit_at, node_rect};
-pub use digital::{matrix_screen, node, register_badge, terminal_content};
-pub use icons::{Icon, component_icon, icon};
+pub(crate) use analog::{ELECTRON_SPACING, analog_node, captions_value, electron_dots};
+pub(crate) use bounds::{button_face, dip_bit_at, keypad_digit_at, node_rect};
+pub(crate) use digital::{matrix_screen, node, register_badge, terminal_content};
+pub(crate) use icons::{Icon, component_icon, icon};
 
-pub const BG: Color32 = Color32::from_rgb(13, 19, 29);
-pub const PANEL: Color32 = Color32::from_rgb(20, 28, 41);
-pub const TOP: Color32 = Color32::from_rgb(18, 25, 37);
-pub const SURFACE: Color32 = Color32::from_rgb(24, 35, 50);
-pub const BORDER: Color32 = Color32::from_rgb(43, 57, 76);
-pub const TEXT: Color32 = Color32::from_rgb(234, 240, 250);
-pub const MUTED: Color32 = Color32::from_rgb(155, 173, 198);
-pub const DIM: Color32 = Color32::from_rgb(111, 132, 161);
-pub const MINT: Color32 = Color32::from_rgb(93, 229, 190);
-pub const MINT_BG: Color32 = Color32::from_rgb(24, 59, 56);
-pub const BLUE: Color32 = Color32::from_rgb(107, 153, 221);
-pub const ORANGE: Color32 = Color32::from_rgb(244, 186, 107);
-pub const RED: Color32 = Color32::from_rgb(243, 125, 140);
+pub(crate) const BG: Color32 = Color32::from_rgb(13, 19, 29);
+pub(crate) const PANEL: Color32 = Color32::from_rgb(20, 28, 41);
+pub(crate) const TOP: Color32 = Color32::from_rgb(18, 25, 37);
+pub(crate) const SURFACE: Color32 = Color32::from_rgb(24, 35, 50);
+pub(crate) const BORDER: Color32 = Color32::from_rgb(43, 57, 76);
+pub(crate) const TEXT: Color32 = Color32::from_rgb(234, 240, 250);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(155, 173, 198);
+pub(crate) const DIM: Color32 = Color32::from_rgb(111, 132, 161);
+pub(crate) const MINT: Color32 = Color32::from_rgb(93, 229, 190);
+pub(crate) const MINT_BG: Color32 = Color32::from_rgb(24, 59, 56);
+pub(crate) const BLUE: Color32 = Color32::from_rgb(107, 153, 221);
+pub(crate) const ORANGE: Color32 = Color32::from_rgb(244, 186, 107);
+pub(crate) const RED: Color32 = Color32::from_rgb(243, 125, 140);
 
-pub fn signal_color(signal: Signal) -> Color32 {
+pub(crate) fn signal_color(signal: Signal) -> Color32 {
     match signal {
         Signal::Bits(0, _) => BLUE,
         Signal::Bits(_, _) => MINT,
@@ -35,15 +35,15 @@ pub fn signal_color(signal: Signal) -> Color32 {
     }
 }
 
-pub fn to_screen(origin: Pos2, zoom: f32, point: Point) -> Pos2 {
+pub(crate) fn to_screen(origin: Pos2, zoom: f32, point: Point) -> Pos2 {
     origin + vec2(point.0 as f32, point.1 as f32) * zoom
 }
 
-pub fn label(p: &Painter, pos: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
+pub(crate) fn label(p: &Painter, pos: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
     p.text(pos, align, text, FontId::proportional(size), color);
 }
 
-pub fn mono(p: &Painter, pos: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
+pub(crate) fn mono(p: &Painter, pos: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
     p.text(pos, align, text, FontId::monospace(size), color);
 }
 
@@ -84,12 +84,12 @@ impl View {
     }
 }
 
-pub fn snap_offset(offset: Vec2) -> Point {
+pub(crate) fn snap_offset(offset: Vec2) -> Point {
     let round = |coordinate: f32| (coordinate / GRID as f32 + 0.5).floor() as i32 * GRID;
     Point(round(offset.x), round(offset.y))
 }
 
-pub fn component_color(node: &Node) -> Color32 {
+pub(crate) fn component_color(node: &Node) -> Color32 {
     node.display.color.map_or(
         if node.kind == Kind::SixteenSegment {
             Color32::from_rgb(170, 139, 255)
@@ -115,7 +115,7 @@ pub(crate) fn one_line(
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub enum CanvasBackground {
+pub(crate) enum CanvasBackground {
     #[default]
     Dotted,
     Grid,
@@ -123,14 +123,14 @@ pub enum CanvasBackground {
 }
 
 impl CanvasBackground {
-    pub const OPTIONS: [(Self, &'static str); 3] = [
+    pub(crate) const OPTIONS: [(Self, &'static str); 3] = [
         (Self::Dotted, "Dotted"),
         (Self::Grid, "Grid"),
         (Self::None, "None"),
     ];
 }
 
-pub fn canvas_background(painter: &Painter, rect: Rect, view: &View, background: CanvasBackground) {
+pub(crate) fn canvas_background(painter: &Painter, rect: Rect, view: &View, background: CanvasBackground) {
     painter.rect_filled(rect, 0.0, BG);
     if background == CanvasBackground::None {
         return;

@@ -51,6 +51,7 @@ def build(root, folder, revision, targets, offline):
         document_sources = [
             folder / "src/format.rs",
             folder / "crates/logicraft-formats/src/format.rs",
+            folder / "crates/logicraft-formats/src/format/mod.rs",
         ]
         if not any(path.is_file() and "trait CircuitDocument" in path.read_text()
                    for path in document_sources):

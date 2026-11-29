@@ -6,7 +6,13 @@
 //! [`Row::ORDER`], and each row is written once.
 use super::clock_inspector::{clock_settings, clock_status};
 use super::memory_inspector::{address_width, rom_contents, sd_image_choice, sd_image_status};
-use super::*;
+use super::{
+    Action, AudioStatus, BORDER, ButtonMode, Command, KeyboardMode, KeypadMode, Kind, LIVE_SIGNALS,
+    Node, NumberFormat, PROPERTIES, Property, PropertyDraft, RECTANGLE_SIZE, Response, Signal,
+    Splitter, TEXT, Ui, Workbench, chip_inspector, chips, egui, entered, family, has_value_field,
+    hint, inspector_card, inspector_section, keycapture, node_header, paint, section, signal_list,
+    terminal, text, warning,
+};
 use crate::circuit::PinLayout;
 use crate::terminal::TelnetStatus;
 use crate::widgets::Form;
@@ -15,7 +21,11 @@ mod properties;
 mod rows;
 use properties::Group;
 pub(in crate::workbench) use properties::Row;
-use rows::*;
+use rows::{
+    active_level, baud_rate, bit_width, button, chip_view, count_limit, delay, display, driver,
+    input_pin, key_matrix, keyboard, keypad, light_color, matrix, node_pin_spacing, output_width,
+    rectangle, selector, shift, signed, speaker, splitter, terminal_rows,
+};
 
 /// Something a button of the Inspector asks the workbench to do once the
 /// form is drawn.

@@ -29,10 +29,10 @@ const HOVER_GUIDE: Stroke = Stroke {
     width: 1.0,
     color: MUTED,
 };
-pub const NO_VISIBLE_SIGNALS: &str = "Choose signals in the scope’s More menu to show waveforms.";
-pub const CURSOR_HELP: &str = "Scroll to zoom · drag to pan · double-click to fit\nClick for A · Shift-click for B · Shift-drag to measure";
+pub(crate) const NO_VISIBLE_SIGNALS: &str = "Choose signals in the scope’s More menu to show waveforms.";
+pub(crate) const CURSOR_HELP: &str = "Scroll to zoom · drag to pan · double-click to fit\nClick for A · Shift-click for B · Shift-drag to measure";
 
-pub trait Capture {
+pub(crate) trait Capture {
     const TITLE: &'static str;
     const SUPPORTS_VCD: bool;
     const BROWSE_SIGNALS: bool = false;
@@ -52,7 +52,7 @@ pub trait Capture {
     fn channels(&self) -> impl Iterator<Item = (usize, &str)>;
 }
 
-pub enum ScopeAction {
+pub(crate) enum ScopeAction {
     Close,
     ToggleDock,
     BrowseSignals,
@@ -152,7 +152,7 @@ impl Capture for crate::runtime::AnalogFrame {
     }
 }
 
-pub type TimingView = ScopeView<SimulationFrame>;
+pub(crate) type TimingView = ScopeView<SimulationFrame>;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ScopeTool {
@@ -174,7 +174,7 @@ enum PlotDrag {
 }
 
 #[derive(Default)]
-pub struct ScopeView<T> {
+pub(crate) struct ScopeView<T> {
     frozen: Option<Arc<T>>,
     visible_samples: Option<usize>,
     end: Option<usize>,
@@ -196,7 +196,7 @@ impl<T: Capture> ScopeView<T> {
         self.acquisition.worker_trigger()
     }
 
-    pub fn frame<'a>(&'a self, live: &'a Arc<T>) -> &'a Arc<T> {
+    pub(crate) fn frame<'a>(&'a self, live: &'a Arc<T>) -> &'a Arc<T> {
         self.frozen
             .as_ref()
             .or_else(|| self.sweep().map(|sweep| &sweep.frame))
@@ -246,7 +246,7 @@ impl<T: Capture> ScopeView<T> {
         self.channels_changed();
     }
 
-    pub fn visible_range(&self, length: usize) -> Range<usize> {
+    pub(crate) fn visible_range(&self, length: usize) -> Range<usize> {
         let sweep = self.sweep();
         let width = self
             .visible_samples
@@ -270,7 +270,7 @@ impl<T: Capture> ScopeView<T> {
         }
     }
 
-    pub fn follow(&mut self) {
+    pub(crate) fn follow(&mut self) {
         self.frozen = None;
         self.end = None;
         self.markers = [None; 2];
@@ -410,7 +410,7 @@ impl<T: Capture> ScopeView<T> {
             });
     }
 
-    pub fn toolbar(
+    pub(crate) fn toolbar(
         &mut self,
         ui: &mut Ui,
         live: &Arc<T>,
@@ -719,11 +719,11 @@ impl<T: Capture> ScopeView<T> {
         self.end = None;
     }
 
-    pub fn is_visible(&self, column: usize) -> bool {
+    pub(crate) fn is_visible(&self, column: usize) -> bool {
         !self.hidden.contains(&column)
     }
 
-    pub fn show_signal(&mut self, column: usize) {
+    pub(crate) fn show_signal(&mut self, column: usize) {
         self.hidden.remove(&column);
     }
 
@@ -753,7 +753,7 @@ impl<T: Capture> ScopeView<T> {
         );
     }
 
-    pub fn cursor_area(
+    pub(crate) fn cursor_area(
         &mut self,
         ui: &Ui,
         frame: &Arc<T>,
@@ -878,16 +878,16 @@ impl<T: Capture> ScopeView<T> {
         response
     }
 
-    pub fn markers(&self) -> [Option<usize>; 2] {
+    pub(crate) fn markers(&self) -> [Option<usize>; 2] {
         self.markers
     }
 
-    pub fn clear_markers(&mut self) {
+    pub(crate) fn clear_markers(&mut self) {
         self.markers = [None; 2];
     }
 }
 
-pub fn paint_cursors(
+pub(crate) fn paint_cursors(
     painter: &Painter,
     plot: Rect,
     range: &Range<usize>,
@@ -977,7 +977,7 @@ impl TimingView {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, live: &Arc<SimulationFrame>) {
+    pub(crate) fn show(&mut self, ui: &mut Ui, live: &Arc<SimulationFrame>) {
         if self.waiting_for_trigger() {
             ui.label("Waiting for a trigger and a complete sweep…");
             return;
@@ -1323,7 +1323,7 @@ fn time_ticks(range: std::ops::RangeInclusive<f64>, divisions: f32) -> impl Iter
     (0..count).map(move |offset| (first + offset as f64) * step)
 }
 
-pub fn first_update(frame: &SimulationFrame) -> u64 {
+pub(crate) fn first_update(frame: &SimulationFrame) -> u64 {
     frame
         .updates
         .saturating_add(1)
@@ -1589,7 +1589,7 @@ fn draw_bus(
     }
 }
 
-pub fn write_vcd(
+pub(crate) fn write_vcd(
     destination: &mut dyn Write,
     frame: &SimulationFrame,
     range: Range<usize>,

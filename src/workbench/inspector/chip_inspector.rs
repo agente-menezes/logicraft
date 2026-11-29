@@ -1,6 +1,10 @@
 //! Pins of a subcircuit instance and the dialog that assigns a circuit's
 //! signals to the pins of a chip package.
-use super::*;
+use super::{
+    Align2, BLUE, Color32, Context, FontId, HashMap, MINT, MINT_BG, MUTED, Module, Node, ORANGE,
+    Point, Property, Rect, SURFACE, Sense, SignalView, TEXT, Ui, Workbench, egui, mono, paint,
+    pos2, section, signal_color, text, vec2,
+};
 use crate::package::{MAX_PACKAGE_PINS, MAX_PIN_SPACING};
 
 fn pin_role(output: bool, bidirectional: bool) -> (&'static str, Color32) {

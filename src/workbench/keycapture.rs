@@ -18,14 +18,14 @@ const MATRIX: [[Key; 8]; 7] = {
     ]
 };
 
-pub fn matrix_labels() -> impl Iterator<Item = [String; 8]> {
+pub(super) fn matrix_labels() -> impl Iterator<Item = [String; 8]> {
     MATRIX
         .into_iter()
         .map(|row| row.map(|key| key.symbol_or_name().to_owned()))
         .chain([["Shift", "Ctrl", "Alt", "Esc", "—", "—", "—", "—"].map(str::to_owned)])
 }
 
-pub struct Capture {
+pub(super) struct Capture {
     pub index: usize,
     pub mode: KeyboardMode,
     pub bounds: Rect,
@@ -35,13 +35,13 @@ pub struct Capture {
 }
 
 #[derive(Default)]
-pub struct Output {
+pub(super) struct Output {
     pub bytes: Vec<u8>,
     pub matrix: Option<u64>,
 }
 
 impl Capture {
-    pub fn new(index: usize, mode: KeyboardMode, bounds: Rect) -> Self {
+    pub(super) fn new(index: usize, mode: KeyboardMode, bounds: Rect) -> Self {
         Self {
             index,
             mode,
@@ -52,7 +52,7 @@ impl Capture {
         }
     }
 
-    pub fn handle(&mut self, events: &[Event], modifiers: Modifiers) -> Output {
+    pub(super) fn handle(&mut self, events: &[Event], modifiers: Modifiers) -> Output {
         let mut output = Output::default();
         if self.mode == KeyboardMode::Uart {
             for event in events {
@@ -160,7 +160,7 @@ impl Capture {
         self.modifiers = modifiers;
     }
 
-    pub fn release(mut self) -> Output {
+    pub(super) fn release(mut self) -> Output {
         let mut output = Output::default();
         if self.mode == KeyboardMode::Ps2 {
             for key in &self.keys {

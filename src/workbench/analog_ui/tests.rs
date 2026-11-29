@@ -1,4 +1,8 @@
 use super::*;
+use crate::examples::Example;
+use crate::render::paint::View;
+use crate::workbench::Action;
+use eframe::egui::{Key, PointerButton, Vec2};
 
 #[test]
 fn analog_afterglow_preserves_the_scale_of_earlier_peaks() {

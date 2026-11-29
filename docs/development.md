@@ -32,6 +32,16 @@ cargo test --workspace --locked
 The [testing guide](testing.md) covers named cases, reusable fixtures, property
 tests, and coverage.
 
+```sh
+cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+```
+
+The workspace shares one lint policy. Use `name/mod.rs` for modules with
+submodules and `name.rs` for leaf modules. Import production dependencies
+explicitly, place local declarations before executable statements, and put
+inline test modules after the code they exercise. Use the narrowest visibility
+that covers an item's callers and give lint exceptions a reason.
+
 Set these variables to include tests that read example circuits from other simulators. Leave a variable unset to skip its external corpus.
 
 ```sh

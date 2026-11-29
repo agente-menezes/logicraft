@@ -88,7 +88,7 @@ pub(crate) struct TabStrip {
 }
 
 impl TabStrip {
-    pub fn fit(count: usize, active: usize, available: f32, overflow_space: f32) -> Self {
+    pub(crate) fn fit(count: usize, active: usize, available: f32, overflow_space: f32) -> Self {
         const PREFERRED_WIDTH: f32 = 126.0;
         const MIN_WIDTH: f32 = 92.0;
         let available = available.max(0.0);
@@ -119,7 +119,7 @@ impl TabStrip {
         }
     }
 
-    pub fn visible_index(&self, slot: usize) -> usize {
+    pub(crate) fn visible_index(&self, slot: usize) -> usize {
         if slot + 1 == self.visible {
             self.promoted.unwrap_or(slot)
         } else {
@@ -127,7 +127,7 @@ impl TabStrip {
         }
     }
 
-    pub fn hidden_index(&self, row: usize) -> usize {
+    pub(crate) fn hidden_index(&self, row: usize) -> usize {
         if let Some(active) = self.promoted {
             let index = self.visible - 1 + row;
             index + usize::from(index >= active)

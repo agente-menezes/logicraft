@@ -1,4 +1,6 @@
 use super::*;
+use crate::workbench::analog_ui;
+use eframe::egui::{PointerButton, Pos2};
 
 const WIDTH: f32 = 215.0;
 

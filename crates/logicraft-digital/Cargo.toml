@@ -6,6 +6,9 @@ license = "MIT AND GPL-2.0-or-later"
 publish = false
 description = "Headless digital circuit simulation for Logicraft"
 
+[lints]
+workspace = true
+
 [dependencies]
 logicraft-circuit = { path = "../logicraft-circuit" }
 emu198x-mos-6502 = "0.6.0"

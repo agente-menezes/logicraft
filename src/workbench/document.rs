@@ -1,6 +1,10 @@
 //! Document lifecycle, save confirmation, and the File menu.
 use crate::format::CircuitDocument as _;
-use super::*;
+use super::{
+    AnalogTraceTarget, ChipEditor, Circuit, Command, Context, Example, History, Icon, MINT, MUTED,
+    PathBuf, RichText, Selected, Tabs, Tool, Ui, Workbench, analog_ui, bar_button, divider, egui,
+    icon, simulation_settings, toolbar_button, vec2,
+};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
@@ -313,6 +317,7 @@ impl Workbench {
     }
 
     pub(super) fn file_controls(&mut self, ui: &mut Ui, compact: bool) {
+        const FILE_MENU_WIDTH: f32 = 172.0;
         let file = toolbar_button(
             ui,
             Icon::Open,
@@ -322,7 +327,6 @@ impl Workbench {
             true,
             "Open, save, or browse example circuits",
         );
-        const FILE_MENU_WIDTH: f32 = 172.0;
         egui::Popup::menu(&file).width(FILE_MENU_WIDTH).show(|ui| {
             let item = |ui: &mut Ui, symbol, title, tip| {
                 bar_button(ui, symbol, title, FILE_MENU_WIDTH, false, true, tip).clicked()

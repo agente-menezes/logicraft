@@ -18,7 +18,7 @@ Component outputs and resolved net values have separate storage because several
 outputs can drive the same net. The runtime supplies clock and peripheral
 events to the simulator and observes the settled values after each update.
 The UI receives snapshots at its own cadence.
-[Netlist and evaluator](../crates/logicraft-digital/src/sim.rs) · [Runtime](../crates/logicraft-runtime/src/runtime.rs)
+[Netlist and evaluator](../crates/logicraft-digital/src/sim.rs) · [Runtime](../crates/logicraft-runtime/src/runtime/mod.rs)
 
 In a delta step, components read the previous set of net values and update
 their own outputs or state. The scheduler then resolves the affected nets

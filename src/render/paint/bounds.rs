@@ -368,12 +368,12 @@ fn analog_body_bounds(node: &Node, part: AnalogPart) -> (Point, Point) {
     )
 }
 
-pub fn node_rect(view: &View, node: &Node) -> Rect {
+pub(crate) fn node_rect(view: &View, node: &Node) -> Rect {
     let (first, second) = local_bounds(node);
     view.component_rect(node, first, second)
 }
 
-pub fn button_face(view: &View, node: &Node) -> Rect {
+pub(crate) fn button_face(view: &View, node: &Node) -> Rect {
     view.component_rect(node, Point(-46, -11), Point(-14, 11))
 }
 
@@ -389,7 +389,7 @@ pub(super) fn keypad_key(view: &View, node: &Node, digit: usize) -> Rect {
     )
 }
 
-pub fn keypad_digit_at(view: &View, node: &Node, pointer: Pos2) -> Option<u8> {
+pub(crate) fn keypad_digit_at(view: &View, node: &Node, pointer: Pos2) -> Option<u8> {
     (0..KEYS.len())
         .find(|&digit| keypad_key(view, node, digit).contains(pointer))
         .map(|digit| digit as u8)
@@ -413,7 +413,7 @@ pub(super) fn bank_cell_x(node: &Node, bit: u8) -> i32 {
     }
 }
 
-pub fn dip_bit_at(view: &View, node: &Node, pointer: Pos2) -> Option<u8> {
+pub(crate) fn dip_bit_at(view: &View, node: &Node, pointer: Pos2) -> Option<u8> {
     (0..node.bits).find(|&bit| {
         let x = bank_cell_x(node, bit);
         view.component_rect(node, Point(x - 10, -18), Point(x + 10, 18))

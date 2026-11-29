@@ -1,5 +1,8 @@
 //! Screenshot view selection and native or offscreen capture.
-use super::*;
+use super::{
+    AnalogTraceTarget, Analysis, Arc, Context, Duration, Instant, PathBuf, Pos2, Rect, Selected,
+    Vec2, Workbench, configure, egui, snapshot,
+};
 
 const NATIVE_RETRY_FRAME: u16 = 120;
 const OFFSCREEN_FALLBACK_FRAME: u16 = 150;

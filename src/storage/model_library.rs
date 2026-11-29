@@ -29,11 +29,11 @@ impl Default for Catalog {
 }
 
 impl Catalog {
-    pub fn reload(&mut self) {
+    pub(crate) fn reload(&mut self) {
         *self = Self::load(self.directory.clone());
     }
 
-    pub fn load(directory: Option<PathBuf>) -> Self {
+    pub(crate) fn load(directory: Option<PathBuf>) -> Self {
         let mut catalog = Self {
             directory,
             user: Vec::new(),
@@ -93,29 +93,29 @@ impl Catalog {
         catalog
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &Library> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Library> {
         BUILTIN
             .iter()
             .chain(self.user.iter().map(|file| &file.library))
     }
 
-    pub fn get(&self, index: usize) -> Option<&Library> {
+    pub(crate) fn get(&self, index: usize) -> Option<&Library> {
         self.iter().nth(index)
     }
 
-    pub fn is_bundled(index: usize) -> bool {
+    pub(crate) fn is_bundled(index: usize) -> bool {
         index < BUILTIN.len()
     }
 
-    pub fn first_user(&self) -> Option<usize> {
+    pub(crate) fn first_user(&self) -> Option<usize> {
         (!self.user.is_empty()).then_some(BUILTIN.len())
     }
 
-    pub fn find(&self, model: Model) -> Option<&Preset> {
+    pub(crate) fn find(&self, model: Model) -> Option<&Preset> {
         self.locate(model).map(|(_, preset)| preset)
     }
 
-    pub fn locate(&self, model: Model) -> Option<(usize, &Preset)> {
+    pub(crate) fn locate(&self, model: Model) -> Option<(usize, &Preset)> {
         let key = (model.family(), model.id());
         self.iter().enumerate().find_map(|(index, library)| {
             let preset = library
@@ -147,14 +147,14 @@ impl Catalog {
         Ok(())
     }
 
-    pub fn create(&mut self, name: &str) -> Result<usize, LibraryError> {
+    pub(crate) fn create(&mut self, name: &str) -> Result<usize, LibraryError> {
         self.add(Library {
             name: valid_name(name)?.into(),
             presets: Vec::new(),
         })
     }
 
-    pub fn import(&mut self, path: &Path) -> Result<usize, LibraryError> {
+    pub(crate) fn import(&mut self, path: &Path) -> Result<usize, LibraryError> {
         self.add(Library::read(&read_file(path)?, false).map_err(|error| error.in_file(path))?)
     }
 
@@ -179,7 +179,7 @@ impl Catalog {
         Ok(index)
     }
 
-    pub fn put_preset(
+    pub(crate) fn put_preset(
         &mut self,
         index: usize,
         existing: Option<Model>,
@@ -233,7 +233,7 @@ impl Catalog {
         Ok(())
     }
 
-    pub fn export(&self, index: usize, path: &Path) -> Result<(), LibraryError> {
+    pub(crate) fn export(&self, index: usize, path: &Path) -> Result<(), LibraryError> {
         let library = self.get(index).ok_or("Choose a library to export.")?;
         if Self::is_bundled(index) {
             return Err("Add presets to an editable library to export them.".into());

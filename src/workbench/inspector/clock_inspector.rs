@@ -1,6 +1,10 @@
 //! Clock settings shared by the Inspector, the simulation settings and the
 //! canvas.
-use super::*;
+use super::{
+    Align, Align2, FontId, Frame, Icon, Key, Kind, Layout, MINT, MUTED, Margin, Node, Property,
+    Rect, RichText, Sense, Signal, Ui, bar_button_sized, egui, format_quantity, pos2, segments,
+    signal_color, text, vec2, warning,
+};
 use crate::circuit::MAX_PACED_CLOCK_HZ;
 use crate::widgets::{CONTROL_NUMBER, CONTROL_PADDING, Form, control_frame_shape};
 

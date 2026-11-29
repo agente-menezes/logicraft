@@ -1,5 +1,6 @@
 use super::*;
 use crate::format::CircuitDocument as _;
+use eframe::egui::{Frame, Key};
 
 #[test]
 fn rotated_rectangle_resizes_from_a_corner_and_keeps_its_style() {

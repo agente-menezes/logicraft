@@ -1,6 +1,14 @@
 //! The Inspector panel: its tabs, the dispatch on the selection, and the
 //! pieces that the digital and analog Inspectors share.
-use super::*;
+use super::{
+    Action, Align, Align2, Analysis, Arc, AudioStatus, BLUE, BORDER, ButtonMode, Circuit, Color32,
+    Command, Context, FontId, Frame, HashMap, Icon, Key, KeyboardMode, KeypadMode, Kind, Layout,
+    MINT, MINT_BG, MUTED, Margin, Module, Node, NumberFormat, ORANGE, Point, PropertyDraft,
+    RECTANGLE_SIZE, RED, Rect, Response, RichText, RomImage, SURFACE, Selected, Sense, Signal,
+    SignalView, Splitter, Stroke, TEXT, TOP, Ui, Workbench, bar_button_sized, card_frame, chips,
+    egui, format_quantity, keycapture, label, mask, memory, mono, number, paint, panel_rows, pos2,
+    section, segments, signal_color, terminal, text, vec2,
+};
 use crate::widgets::{
     Property, SignalMarker, SignalRow, SignalValue, hint, inspector_card, signal_list, warning,
 };

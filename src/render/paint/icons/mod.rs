@@ -8,7 +8,7 @@ use eframe::egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKi
 mod library_icons;
 
 #[derive(Clone, Copy)]
-pub enum Icon {
+pub(crate) enum Icon {
     New,
     Open,
     Save,
@@ -41,7 +41,9 @@ pub enum Icon {
     More,
 }
 
-pub fn icon(p: &Painter, center: Pos2, size: f32, color: Color32, icon: Icon) {
+pub(crate) fn icon(p: &Painter, center: Pos2, size: f32, color: Color32, icon: Icon) {
+    use Icon::*;
+
     let v = |x: f32, y: f32| center + size * vec2(x, y);
     let stroke = Stroke::new((size * 0.085).clamp(1.15, 2.3), color);
     let line = |points: &[(f32, f32)]| {
@@ -61,7 +63,6 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, color: Color32, icon: Icon) {
     let dot = |x, y| {
         p.circle(v(x, y), size * 0.10, BG, stroke);
     };
-    use Icon::*;
     match icon {
         New => {
             line(&[
@@ -303,7 +304,7 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, color: Color32, icon: Icon) {
     }
 }
 
-pub fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
+pub(crate) fn component_icon(p: &Painter, center: Pos2, kind: Kind, color: Color32) {
     let s = Stroke::new(1.2, color);
     let at = |x, y| center + vec2(x, y);
     let frame = |size: Vec2, rounding: f32, kind: StrokeKind| {

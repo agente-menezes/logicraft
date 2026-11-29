@@ -1,5 +1,8 @@
 //! Shared layout and controls for configurable component models.
-use super::*;
+use super::{
+    Align, Align2, BG, BORDER, FontId, Layout, MUTED, Painter, Rect, Response, RichText, Sense,
+    Stroke, TEXT, Ui, egui, format_quantity, pos2, section, vec2,
+};
 use crate::widgets::{Property, inspector_card};
 
 pub(super) fn effects(ui: &mut Ui, any_enabled: bool, contents: impl FnOnce(&mut Ui, bool)) {

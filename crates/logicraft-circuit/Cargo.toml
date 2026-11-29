@@ -6,6 +6,9 @@ license = "MIT"
 publish = false
 description = "In-memory circuit model and connectivity for Logicraft"
 
+[lints]
+workspace = true
+
 [dependencies]
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

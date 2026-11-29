@@ -7,33 +7,10 @@ use std::sync::Arc;
 /// Deterministic damage: truncations, single-character replacements and
 /// numbers swapped for extreme values.
 fn mutations(seed: &str) -> Vec<String> {
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ seed.len() as u64;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
-    };
-    let boundaries: Vec<usize> = seed.char_indices().map(|(index, _)| index).collect();
-    let mut out = Vec::new();
-    for step in 0..40 {
-        let cut = boundaries[boundaries.len() * step / 40];
-        out.push(seed[..cut].to_owned());
-    }
     const REPLACEMENTS: &[&str] = &[
         "{", "}", "[", "]", "\"", "<", ">", "/", "=", ",", ":", "-", "0", "9", " ", "\n", "x",
         "\u{0}", "é", "",
     ];
-    for _ in 0..300 {
-        let at = boundaries[next() as usize % boundaries.len()];
-        let width = seed[at..].chars().next().map_or(0, char::len_utf8);
-        let replacement = REPLACEMENTS[next() as usize % REPLACEMENTS.len()];
-        out.push(format!(
-            "{}{replacement}{}",
-            &seed[..at],
-            &seed[at + width..]
-        ));
-    }
     const NUMBERS: &[&str] = &[
         "0",
         "-1",
@@ -48,6 +25,30 @@ fn mutations(seed: &str) -> Vec<String> {
         "NaN",
         "18446744073709551615",
     ];
+
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ seed.len() as u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let boundaries: Vec<usize> = seed.char_indices().map(|(index, _)| index).collect();
+    let mut out = Vec::new();
+    for step in 0..40 {
+        let cut = boundaries[boundaries.len() * step / 40];
+        out.push(seed[..cut].to_owned());
+    }
+    for _ in 0..300 {
+        let at = boundaries[next() as usize % boundaries.len()];
+        let width = seed[at..].chars().next().map_or(0, char::len_utf8);
+        let replacement = REPLACEMENTS[next() as usize % REPLACEMENTS.len()];
+        out.push(format!(
+            "{}{replacement}{}",
+            &seed[..at],
+            &seed[at + width..]
+        ));
+    }
     let digits: Vec<(usize, usize)> = {
         let bytes = seed.as_bytes();
         let mut runs = Vec::new();

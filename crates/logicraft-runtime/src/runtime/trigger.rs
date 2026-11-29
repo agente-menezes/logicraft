@@ -45,7 +45,7 @@ pub(super) struct Detector {
 }
 
 impl Detector {
-    pub fn arm(&mut self, spec: Option<TriggerSpec>) {
+    pub(super) fn arm(&mut self, spec: Option<TriggerSpec>) {
         *self = Self {
             spec: spec.filter(|spec| spec.after > 0),
             ..Self::default()
@@ -53,21 +53,21 @@ impl Detector {
     }
 
     /// Forgets the samples seen so far. Call when the scope history restarts.
-    pub fn restart(&mut self) {
+    pub(super) fn restart(&mut self) {
         self.arm(self.spec);
     }
 
-    pub fn release(&mut self) {
+    pub(super) fn release(&mut self) {
         self.held = false;
     }
 
-    pub fn spec(&self) -> Option<TriggerSpec> {
+    pub(super) fn spec(&self) -> Option<TriggerSpec> {
         self.spec
     }
 
     /// Records one scope sample. Returns `true` when the sample completes the
     /// post-trigger part of a record.
-    pub fn sample(&mut self, value: Option<f64>) -> bool {
+    pub(super) fn sample(&mut self, value: Option<f64>) -> bool {
         let Some(spec) = self.spec else {
             return false;
         };

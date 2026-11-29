@@ -2,8 +2,8 @@
 
 Logicraft saves digital and analog circuits as `.logicraft` JSON. Use **File → Open…** for native documents and **File → Import…** for Digital, Logisim-evolution, or CircuitJS1 files. An import opens as an untitled circuit. If the conversion reports omissions, Logicraft shows an import report. Save the untitled circuit to keep a native copy.
 
-- Reader and writer: [`crates/logicraft-formats/src/format.rs`](../crates/logicraft-formats/src/format.rs), [`crates/logicraft-formats/src/format/`](../crates/logicraft-formats/src/format)
-- Format detection and importers: [`crates/logicraft-formats/src/import.rs`](../crates/logicraft-formats/src/import.rs), [`crates/logicraft-formats/src/import/`](../crates/logicraft-formats/src/import)
+- Reader and writer [Formats crate](../crates/logicraft-formats/src/format/mod.rs)
+- Format detection and importers [Importer modules](../crates/logicraft-formats/src/import/mod.rs)
 
 ## Native format
 

@@ -1,6 +1,9 @@
 //! Selection geometry and connection routing shared by drag previews and edits.
 use crate::format::CircuitDocument as _;
-use super::*;
+use super::{
+    Arc, Circuit, Context, GRID, HashMap, Module, Point, Rect, Scene, Selected, TEXT, Tool, Ui,
+    View, Workbench, paint, section, text,
+};
 use crate::circuit::Wire;
 use std::collections::BTreeSet;
 
@@ -13,20 +16,20 @@ pub(in crate::workbench) struct Region {
 }
 
 impl Region {
-    pub fn all(circuit: &Circuit) -> Self {
+    pub(crate) fn all(circuit: &Circuit) -> Self {
         Self {
             nodes: (0..circuit.nodes.len()).collect(),
             wires: (0..circuit.wires.len()).collect(),
         }
     }
 
-    pub fn single(item: Selected) -> Self {
+    pub(crate) fn single(item: Selected) -> Self {
         let mut region = Self::default();
         region.toggle(item);
         region
     }
 
-    pub fn boxed(scene: &Scene, bounds: Rect) -> Self {
+    pub(crate) fn boxed(scene: &Scene, bounds: Rect) -> Self {
         Self {
             nodes: scene
                 .parts_in(bounds)
@@ -39,18 +42,18 @@ impl Region {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.nodes.is_empty() && self.wires.is_empty()
     }
 
-    pub fn contains(&self, item: Selected) -> bool {
+    pub(crate) fn contains(&self, item: Selected) -> bool {
         match item {
             Selected::Node(index) => self.nodes.binary_search(&index).is_ok(),
             Selected::Wire(index) => self.wires.binary_search(&index).is_ok(),
         }
     }
 
-    pub fn toggle(&mut self, item: Selected) {
+    pub(crate) fn toggle(&mut self, item: Selected) {
         let (items, index) = match item {
             Selected::Node(index) => (&mut self.nodes, index),
             Selected::Wire(index) => (&mut self.wires, index),
@@ -63,7 +66,7 @@ impl Region {
         }
     }
 
-    pub fn extend(&mut self, other: Self) {
+    pub(crate) fn extend(&mut self, other: Self) {
         self.nodes.extend(other.nodes);
         self.nodes.sort_unstable();
         self.nodes.dedup();
@@ -72,7 +75,7 @@ impl Region {
         self.wires.dedup();
     }
 
-    pub fn bounds(&self, scene: &Scene) -> Rect {
+    pub(crate) fn bounds(&self, scene: &Scene) -> Rect {
         self.nodes
             .iter()
             .map(|&index| scene.parts[index].body)
@@ -80,7 +83,7 @@ impl Region {
             .fold(Rect::NOTHING, Rect::union)
     }
 
-    pub fn fragment(&self, circuit: &Circuit) -> Circuit {
+    pub(crate) fn fragment(&self, circuit: &Circuit) -> Circuit {
         Circuit {
             analog: circuit.analog,
             nodes: self
@@ -93,7 +96,7 @@ impl Region {
         }
     }
 
-    pub fn remove(&self, circuit: &mut Circuit) {
+    pub(crate) fn remove(&self, circuit: &mut Circuit) {
         let mut i = 0;
         circuit.nodes.retain(|_| {
             let keep = !self.contains(Selected::Node(i));
@@ -108,7 +111,7 @@ impl Region {
         });
     }
 
-    pub fn insert(circuit: &mut Circuit, mut fragment: Circuit, delta: Point) -> Self {
+    pub(crate) fn insert(circuit: &mut Circuit, mut fragment: Circuit, delta: Point) -> Self {
         let nodes = circuit.nodes.len()..circuit.nodes.len() + fragment.nodes.len();
         let wires = circuit.wires.len()..circuit.wires.len() + fragment.wires.len();
         for node in &mut fragment.nodes {
@@ -305,7 +308,7 @@ pub(in crate::workbench) struct Motion {
 }
 
 impl Motion {
-    pub fn new(circuit: &Circuit, scene: &Scene, region: &Region) -> Self {
+    pub(crate) fn new(circuit: &Circuit, scene: &Scene, region: &Region) -> Self {
         let mut moving = BTreeSet::new();
         let mut fixed_pins = BTreeSet::new();
         for index in 0..scene.parts.len() {
@@ -371,7 +374,7 @@ impl Motion {
         Self { attached, bridges }
     }
 
-    pub fn segments(
+    pub(crate) fn segments(
         &self,
         region: &Region,
         index: usize,
@@ -405,7 +408,7 @@ impl Motion {
         }
     }
 
-    pub fn bridge_segments(&self, transform: Transform, mut emit: impl FnMut(Point, Wire)) {
+    pub(crate) fn bridge_segments(&self, transform: Transform, mut emit: impl FnMut(Point, Wire)) {
         for &point in &self.bridges {
             dogleg(point, transform.point(point), true, |wire| {
                 emit(point, wire)
@@ -413,7 +416,7 @@ impl Motion {
         }
     }
 
-    pub fn apply(&self, circuit: &mut Circuit, mut region: Region, transform: Transform) -> Region {
+    pub(crate) fn apply(&self, circuit: &mut Circuit, mut region: Region, transform: Transform) -> Region {
         for &index in &region.nodes {
             let node = &mut circuit.nodes[index];
             node.pos = transform.point(node.pos);

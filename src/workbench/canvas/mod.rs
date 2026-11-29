@@ -1,7 +1,15 @@
 //! Schematic canvas input, rendering and navigation.
 pub(super) mod region;
 
-use super::*;
+use super::{
+    Align2, AnalogPart, AnalogTraceTarget, Analysis, Arc, BG, BLUE, BORDER, Circuit, Color32,
+    Command, Context, DIM, GRID, HashMap, HashSet, HeldControl, Icon, KeyboardMode, KeypadMode,
+    Kind, MINT, MUTED, Module, Node, ORANGE, Painter, Point, PointerButton, Pos2, RECTANGLE_SIZE,
+    RED, Rect, Region, RichText, SURFACE, Scene, Selected, Sense, Signal, Stroke, StrokeKind, TEXT,
+    TOP, TimingView, Tool, Transform, Ui, Vec2, View, Workbench, analog_ui, egui, fast_clock, icon,
+    keycapture, label, mask, mono, paint, pos2, section, signal_color, subcircuit, text,
+    toggling_label, vec2, world_pos,
+};
 use region::Motion;
 use std::sync::Weak;
 

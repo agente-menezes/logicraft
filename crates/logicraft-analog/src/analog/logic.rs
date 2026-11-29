@@ -65,7 +65,7 @@ const CLOCK: u8 = 2;
 const SUPPRESSED: u8 = 4;
 
 impl Device {
-    pub fn new(
+    pub(super) fn new(
         kind: Part,
         analog: super::Parameters,
         nets: &[Option<usize>],
@@ -184,7 +184,7 @@ impl Device {
     }
 
     /// Reads the pins of an accepted step and sets the outputs for the next.
-    pub fn step(&mut self, solution: &[f64], branches: &mut [Option<super::Branch>], dt: f64) {
+    pub(super) fn step(&mut self, solution: &[f64], branches: &mut [Option<super::Branch>], dt: f64) {
         let voltage = |pin: usize| self.pins[pin].map_or(0.0, |node| solution[node]);
         if self.kind == Part::Relay {
             // Each further pole takes the coil state, from which it works

@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Arc, BLUE, Color32, DIM, MINT, MUTED, ORANGE, RichText, Stroke, TEXT, Ui, egui,
+    format_quantity, model_inspector, pos2, text,
+};
 use crate::analog::semiconductor::preview::{Curve, Plot, Reference};
 use crate::analog::semiconductor::{Effect, Family, Parameter, Settings};
 use crate::widgets::Property;

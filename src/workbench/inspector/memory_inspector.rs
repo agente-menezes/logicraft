@@ -1,6 +1,9 @@
 //! Memory, ROM, SD card and processor controls of the Inspector, and the
 //! dialogs they open.
-use super::*;
+use super::{
+    Align2, Arc, Command, Context, Kind, MUTED, Node, Property, PropertyDraft, RomImage, Sense,
+    SignalView, TEXT, TOP, Ui, Workbench, egui, hint, memory, mono, section, text, vec2, warning,
+};
 use crate::rom::MAX_ADDRESS_BITS;
 
 /// The address width of a memory and the number of words it holds.

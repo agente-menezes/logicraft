@@ -9,6 +9,9 @@ description = "Real-time circuit execution and host peripherals for Logicraft"
 [features]
 manual = []
 
+[lints]
+workspace = true
+
 [dependencies]
 logicraft-trace = { path = "../logicraft-trace" }
 logicraft-analog = { path = "../logicraft-analog" }

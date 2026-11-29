@@ -1011,6 +1011,8 @@ mod tests {
 
     #[test]
     fn series_resistance_resolves_voltage_drops_at_tiny_bias() {
+        use Parameter::*;
+
         for voltage in [-1e-300_f64, 1e-300] {
             let evaluations = std::cell::Cell::new(0);
             let point = solve_series(voltage, 1e6, voltage, |inner| {
@@ -1023,7 +1025,6 @@ mod tests {
             assert!(evaluations.get() <= 3);
         }
 
-        use Parameter::*;
         let mut settings = Settings::new(Family::Diode);
         settings.disable_all();
         settings.set_enabled(Effect::SeriesResistance, true);

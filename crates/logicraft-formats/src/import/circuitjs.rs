@@ -1498,6 +1498,7 @@ impl Reader {
                 node.analog.set_extra(part, 1, high);
             }
             "419" | "157" => {
+                const SEGMENTS: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "dp"];
                 // A display with logic inputs becomes one probe per pin.
                 // A display with LED segments becomes one LED per segment.
                 if flags & (7 << 10) != 0 {
@@ -1505,7 +1506,6 @@ impl Reader {
                         .unsupported(&format!("flipped {}", element_name(kind)));
                     return Ok(());
                 }
-                const SEGMENTS: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "dp"];
                 let custom = usize::from(flags & (1 << 13) != 0);
                 let (pins, common): (Vec<Point>, i64) = if kind == "419" {
                     let bits = p.or(custom, 4.0) as i32;

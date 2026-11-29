@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(opened.format, Format::Digital);
         assert!(opened.report.is_empty(), "{:?}", opened.report.lines());
         let shipped = Circuit::from_json(include_str!(
-            "../examples/analog/voltdivide.logicraft"
+            "../../examples/analog/voltdivide.logicraft"
         ));
         assert_eq!(opened.circuit, shipped.unwrap());
     }

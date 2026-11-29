@@ -1,7 +1,7 @@
 //! MSB-first SPI peripheral transport for CPOL=0, CPHA=0.
 
 #[derive(Clone)]
-pub struct Mode0 {
+pub(crate) struct Mode0 {
     clock_high: bool,
     selected: bool,
     bits: u8,
@@ -27,7 +27,7 @@ impl Default for Mode0 {
 
 impl Mode0 {
     /// A completed byte contains an error if any sampled MOSI bit was indeterminate.
-    pub fn update(
+    pub(crate) fn update(
         &mut self,
         selected: bool,
         clock: Option<bool>,
@@ -70,11 +70,11 @@ impl Mode0 {
     }
 
     /// Queue a byte to present on the falling edge that starts the next byte.
-    pub fn reply(&mut self, value: u8) {
+    pub(crate) fn reply(&mut self, value: u8) {
         self.next = value;
     }
 
-    pub fn miso(&self) -> Option<bool> {
+    pub(crate) fn miso(&self) -> Option<bool> {
         self.selected.then_some(self.output & 0x80 != 0)
     }
 }

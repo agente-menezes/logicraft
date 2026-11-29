@@ -1125,12 +1125,12 @@ impl Solver {
     }
 
     pub fn advance(&mut self) -> bool {
+        use exact::StoragePlan;
+
         if self.error.is_some() {
             return false;
         }
         let time_step = self.settings.step();
-        use exact::StoragePlan;
-
         let held_models_prepared = matches!(
             self.exact,
             Some(StoragePlan::Switched(_) | StoragePlan::Variable(_))

@@ -41,8 +41,6 @@ use std::time::{Duration, Instant};
 mod analysis;
 mod app;
 use analysis::{Analysis, csv_row};
-#[cfg(test)]
-use app::TOOLBAR_HEIGHT;
 use app::{configure, shortcut_menu, toolbar_button};
 
 mod analog_ui;

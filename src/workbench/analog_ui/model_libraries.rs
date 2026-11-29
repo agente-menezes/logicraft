@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Context, MUTED, ORANGE, RichText, Ui, egui, inspector_card, op_amp_inspector, section,
+    semiconductor_inspector, text, vec2,
+};
 use crate::storage::model_library::{Catalog, Family, Model};
 use crate::widgets::Property;
 
@@ -22,7 +25,7 @@ struct Draft {
 }
 
 impl Panel {
-    pub fn open(&mut self) {
+    pub(crate) fn open(&mut self) {
         self.open = true;
         self.component = None;
         self.family = None;
@@ -30,7 +33,7 @@ impl Panel {
         self.notice = None;
     }
 
-    pub fn controls(&mut self, ui: &mut Ui, mut model: Model) -> Model {
+    pub(crate) fn controls(&mut self, ui: &mut Ui, mut model: Model) -> Model {
         let family = model.family();
         let mut matched = self.catalog.find(model);
         let selected = matched.filter(|preset| preset.model == model);
@@ -87,7 +90,7 @@ impl Panel {
         }
     }
 
-    pub fn show(&mut self, ctx: &Context) {
+    pub(crate) fn show(&mut self, ctx: &Context) {
         if !self.open {
             return;
         }
@@ -359,6 +362,7 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::{PointerButton, Pos2, Rect};
 
     #[test]
     fn inspector_opens_library_editor_and_saves_a_copy() {

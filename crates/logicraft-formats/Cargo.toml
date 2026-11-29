@@ -6,6 +6,9 @@ license = "MIT AND GPL-2.0-or-later"
 publish = false
 description = "Native circuit documents and schematic importers for Logicraft"
 
+[lints]
+workspace = true
+
 [dependencies]
 logicraft-circuit = { path = "../logicraft-circuit" }
 roxmltree = "0.21"

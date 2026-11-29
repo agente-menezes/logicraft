@@ -702,13 +702,13 @@ mod host {
         played: std::sync::atomic::AtomicUsize,
     }
 
-    pub struct Output {
+    pub(super) struct Output {
         queue: Queue,
         state: *mut CallbackState,
     }
 
     impl Output {
-        pub fn open(samples: Samples, monitor: Arc<AudioMonitor>) -> Result<Self, ()> {
+        pub(super) fn open(samples: Samples, monitor: Arc<AudioMonitor>) -> Result<Self, ()> {
             let format = Format {
                 rate: f64::from(SAMPLE_RATE),
                 id: u32::from_be_bytes(*b"lpcm"),
@@ -846,10 +846,13 @@ mod host {
 
 #[cfg(not(target_os = "macos"))]
 mod host {
-    pub struct Output;
+    pub(super) struct Output;
 
     impl Output {
-        pub fn open(_: super::Samples, _: std::sync::Arc<super::AudioMonitor>) -> Result<Self, ()> {
+        pub(super) fn open(
+            _: super::Samples,
+            _: std::sync::Arc<super::AudioMonitor>,
+        ) -> Result<Self, ()> {
             Err(())
         }
     }

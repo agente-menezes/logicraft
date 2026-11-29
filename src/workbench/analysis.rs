@@ -1,5 +1,9 @@
 //! Workbench analysis modes, scope and truth-table panels, and data encoding.
-use super::*;
+use super::{
+    Align, Arc, BLUE, Command, Context, FontId, Layout, MINT, MUTED, PANEL, Rect, RichText,
+    SAMPLE_INTERVAL, Sense, TruthTable, Ui, Workbench, egui, panel_frame, panel_rows, pos2, scope,
+    signal_color, text, vec2,
+};
 use std::io::{self, Write};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -367,6 +371,8 @@ pub(super) fn csv_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::circuit::{Circuit, Kind, Node, Point, Signal};
+    use eframe::egui::Pos2;
 
     #[test]
     fn truth_table_scrolls_in_both_directions_to_the_last_cell() {

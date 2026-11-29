@@ -109,7 +109,7 @@ fn centered_line(
     painter.galley(center - galley.size() / 2.0, galley, color);
 }
 
-pub fn terminal_content(
+pub(crate) fn terminal_content(
     painter: &Painter,
     view: &View,
     node: &Node,
@@ -206,7 +206,7 @@ fn terminal_color(index: u8, depth: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-pub fn matrix_screen(painter: &Painter, view: &View, node: &Node, texture: egui::TextureId) {
+pub(crate) fn matrix_screen(painter: &Painter, view: &View, node: &Node, texture: egui::TextureId) {
     let Point(width, height) = matrix_screen_size(node);
     let mut mesh = egui::Mesh::with_texture(texture);
     for (x, y, u, v) in [
@@ -226,7 +226,7 @@ pub fn matrix_screen(painter: &Painter, view: &View, node: &Node, texture: egui:
     painter.add(Shape::mesh(mesh));
 }
 
-pub fn register_badge(painter: &Painter, view: &View, node: &Node, value: &str) {
+pub(crate) fn register_badge(painter: &Painter, view: &View, node: &Node, value: &str) {
     let bbox = node_rect(view, node);
     let z = view.zoom;
     let y = match node.kind {
@@ -300,7 +300,7 @@ pub(super) fn pull_symbol(
 
 /// Draws a component with its pin markers. Analog parts use their schematic
 /// symbol with leads in the selection colour.
-pub fn node(
+pub(crate) fn node(
     painter: &Painter,
     view: &View,
     node: &Node,
@@ -1788,8 +1788,9 @@ mod tests {
 
     #[test]
     fn side_pin_captions_stay_inside_the_body_and_follow_their_pin_rows() {
-        let ctx = egui::Context::default();
         use crate::circuit::PinLayout;
+
+        let ctx = egui::Context::default();
         for (kind, layout) in [
             (Kind::Mos6502, PinLayout::Default),
             (Kind::Mos6502, PinLayout::AllRight),

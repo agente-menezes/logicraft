@@ -7,9 +7,9 @@ use eframe::egui::{
     self, Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 
-pub const ELECTRON_SPACING: f32 = 16.0;
+pub(crate) const ELECTRON_SPACING: f32 = 16.0;
 
-pub fn electron_dots(painter: &Painter, [start, end]: [Pos2; 2], phase: f32) {
+pub(crate) fn electron_dots(painter: &Painter, [start, end]: [Pos2; 2], phase: f32) {
     let length = start.distance(end);
     if length >= 2.0 {
         // Fit a whole animation cycle on a single short lead.
@@ -426,7 +426,7 @@ fn drawn_part(node: &Node, part: AnalogPart) -> AnalogPart {
 /// Draws an analog part: its symbol, a lead and a dot per terminal, and a
 /// caption with its value or reading. `terminal_style` gives each terminal's
 /// colour and, while current flows, the phase of its electron animation.
-pub fn analog_node(
+pub(crate) fn analog_node(
     painter: &Painter,
     view: &View,
     node: &Node,
@@ -564,7 +564,7 @@ pub fn analog_node(
 }
 
 /// Whether the caption of this part can include a value or reading.
-pub fn captions_value(node: &Node) -> bool {
+pub(crate) fn captions_value(node: &Node) -> bool {
     let Kind::Analog(part) = node.kind else {
         return false;
     };
@@ -910,6 +910,7 @@ impl Terminals<'_> {
     /// An AND, OR or XOR body between the input terminals and the output
     /// terminal, with a bubble on an inverting output.
     fn gate(&self, part: AnalogPart) {
+        const STEPS: usize = 20;
         let (painter, zoom, outline, pins, leads) =
             (self.painter, self.zoom, self.stroke, self.pins, self.leads);
         let (inputs, output) = (&pins[..pins.len() - 1], pins[pins.len() - 1]);
@@ -930,7 +931,6 @@ impl Terminals<'_> {
         let and_shape = matches!(part, AnalogPart::AndGate | AnalogPart::NandGate);
         let exclusive = part == AnalogPart::XorGate;
         let back = |y: f32| if and_shape { 0.0 } else { 0.2 * (1.0 - y * y) };
-        const STEPS: usize = 20;
         let mut body = Vec::with_capacity(3 * STEPS + 4);
         if and_shape {
             let radius = (half / width).min(0.6);

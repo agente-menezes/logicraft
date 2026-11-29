@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Arc, BLUE, DIM, MINT, MUTED, ORANGE, RichText, Stroke, TEXT, Ui, egui, format_quantity,
+    model_inspector, pos2, text,
+};
 use crate::analog::op_amp::{
     Effect, FrequencyConditions, OpAmpSettings, Parameter, Region, SwingConditions, SwingStatus,
     maximum_undistorted_swing, output_swing,

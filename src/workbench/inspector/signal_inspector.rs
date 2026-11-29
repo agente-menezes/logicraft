@@ -1,6 +1,10 @@
 //! The list of the circuit's live signals and the dialog that sets the value
 //! of an input.
-use super::*;
+use super::{
+    Command, Context, Key, Kind, LIVE_SIGNALS, MINT, MUTED, ORANGE, Selected, Sense, Signal,
+    SignalMarker, SignalRow, SignalValue, Ui, Workbench, egui, fast_clock, mask, number,
+    panel_rows, section, signal_color, signal_list, text, toggling_label,
+};
 use crate::widgets::SIGNAL_ROW_HEIGHT;
 
 impl Workbench {
