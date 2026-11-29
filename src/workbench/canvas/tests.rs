@@ -288,3 +288,17 @@ fn a_part_or_wire_that_an_edit_puts_on_a_wire_is_connected_to_it() {
         assert!(!editor.dirty());
     }
 }
+
+#[test]
+fn the_crossing_outline_of_a_wire_stops_short_of_its_ends() {
+    let width = 4.0;
+    // The outline is two pixels wider on each side. At a corner it would
+    // reach across half the width of the wire that meets this one.
+    let [start, end] = crossing_gap([pos2(100.0, 50.0), pos2(300.0, 50.0)], width).unwrap();
+    assert_eq!((start.y, end.y), (50.0, 50.0));
+    assert!(start.x >= 100.0 + width / 2.0 && end.x <= 300.0 - width / 2.0);
+    let [top, bottom] = crossing_gap([pos2(100.0, 250.0), pos2(100.0, 50.0)], width).unwrap();
+    assert!(top.y <= 250.0 - width / 2.0 && bottom.y >= 50.0 + width / 2.0);
+    // A stub shorter than the two insets has no outline.
+    assert!(crossing_gap([pos2(0.0, 0.0), pos2(4.0, 0.0)], width).is_none());
+}

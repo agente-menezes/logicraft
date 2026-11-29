@@ -91,6 +91,23 @@ impl RectangleResize {
     }
 }
 
+/// Background drawn on each side of a wire, which separates it from a wire
+/// it crosses.
+const CROSSING_GAP: f32 = 4.0;
+
+/// The stretch of a wire that gets a background outline. The outline stops
+/// short of both ends, where it would cut into a wire that meets this one at
+/// a corner or a junction.
+fn crossing_gap([start, end]: [Pos2; 2], width: f32) -> Option<[Pos2; 2]> {
+    let inset = width / 2.0 + 0.5;
+    let along = end - start;
+    let length = along.length();
+    (length > 2.0 * inset).then(|| {
+        let step = along / length * inset;
+        [start + step, end - step]
+    })
+}
+
 /// The label a part gets when it is placed among `existing` parts.
 pub(super) fn placement_label<'a>(kind: Kind, existing: impl Iterator<Item = &'a Node>) -> String {
     let number = || existing.filter(|node| node.kind == kind).count() + 1;
@@ -1188,17 +1205,14 @@ impl Workbench {
             let highlighted = highlighted_net.is_some()
                 && scope.and_then(|scope| self.sample.signals.scoped_net(scope, point))
                     == highlighted_net;
-            painter.line_segment(
-                points,
-                Stroke::new(
-                    width + if highlighted || selected { 7.0 } else { 4.0 },
-                    if highlighted || selected {
-                        MINT.gamma_multiply(0.36)
-                    } else {
-                        BG
-                    },
-                ),
-            );
+            if highlighted || selected {
+                painter.line_segment(
+                    points,
+                    Stroke::new(width + 7.0, MINT.gamma_multiply(0.36)),
+                );
+            } else if let Some(gap) = crossing_gap(points, width) {
+                painter.line_segment(gap, Stroke::new(width + CROSSING_GAP, BG));
+            }
             painter.line_segment(
                 points,
                 Stroke::new(
