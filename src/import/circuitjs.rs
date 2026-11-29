@@ -413,7 +413,7 @@ impl Reader {
             "n", "m", "187", "181", "175", "j", "159", "155", "156", "165", "T", "171", "178",
             "179", "402", "211", "160", "182", "183", "176", "A", "370", "164", "400", "173",
             "169", "430", "203", "418", "207", "425", "426", "163", "168", "193", "184", "185",
-            "167", "166", "419", "157", "405", "177", "206",
+            "167", "166", "419", "157", "405", "177", "206", "158", "417",
         ];
         if !SUPPORTED.contains(&kind) {
             self.report.unsupported(&element_name(kind));
@@ -1371,6 +1371,32 @@ impl Reader {
                 });
                 node.analog.set_extra(part, 0, Family::Ideal.field());
                 node.analog.set_extra(part, 1, high);
+            }
+            "158" => {
+                if flags & (7 << 10) != 0 {
+                    self.report
+                        .unsupported(&format!("flipped {}", element_name(kind)));
+                    return Ok(());
+                }
+                // The input and the output on the west side, the capacitor
+                // and the two resistor pins on the east side.
+                let chip = Chip::new(a, flags, 2, 4);
+                let pins = [
+                    chip.west(0),
+                    chip.west(3),
+                    chip.east(0),
+                    chip.east(1),
+                    chip.east(2),
+                    chip.east(3),
+                ];
+                self.part(Part::Vco, &pins);
+            }
+            "417" => {
+                // The emitter and base 2 are the two points. Base 1 sits
+                // 32 units beside base 2. Flag 2 mirrors it.
+                let flip = if flags & 2 != 0 { -1 } else { 1 };
+                let pins = [a, beside(a, b, b, -2 * side * direction * flip), b];
+                self.part(Part::Ujt, &pins);
             }
             "168" => {
                 // Tokens: the bit count, then an optional high voltage.
@@ -2759,6 +2785,26 @@ mod tests {
         );
         let (_, report) = parse("$ 1 5.0E-6 10 50 5.0\n168 160 160 192 160 32 4").unwrap();
         assert_eq!(report.lines().len(), 1);
+    }
+
+    #[test]
+    fn oscillators_and_unijunction_transistors_keep_their_pins() {
+        let (circuit, report) = parse(
+            "$ 1 5.0E-6 10 50 5.0\n158 432 224 464 224 0\n417 416 176 496 176 1",
+        )
+        .unwrap();
+        assert!(report.is_empty(), "{:?}", report.lines());
+        let [vco, ujt] = &circuit.nodes[..] else {
+            panic!("{} components", circuit.nodes.len());
+        };
+        assert_eq!(vco.kind, Kind::Analog(Part::Vco));
+        assert_eq!(vco.pins().len(), 6);
+        assert_eq!(ujt.kind, Kind::Analog(Part::Ujt));
+        // Base 1 is below base 2 for a rightward element.
+        let pins: Vec<Point> = ujt.pins().iter().map(|pin| ujt.transform(pin.offset)).collect();
+        assert!(pins[1].1 > pins[2].1 && pins[0].0 < pins[2].0);
+        let reread = Circuit::from_json(&circuit.to_json()).unwrap();
+        assert_eq!(reread, circuit);
     }
 
     #[test]

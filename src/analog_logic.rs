@@ -288,6 +288,39 @@ impl Device {
             }
             return;
         }
+        if self.kind == Part::Ujt {
+            // The lower bar conducts 0.28 mS plus 5.75 S per ampere of
+            // emitter current.
+            use super::compounds::{UJT_HIGH, UJT_LOW};
+            let emitter = branches[self.outputs[0]].map_or(0.0, |junction| junction.last_current);
+            let resistance = (0.00028 + 5.75 * emitter.max(0.0)).recip();
+            if let Some(bar) = &mut branches[self.outputs[1]] {
+                bar.state[0] = ((UJT_HIGH - resistance) / (UJT_HIGH - UJT_LOW)).clamp(0.0, 1.0);
+            }
+            return;
+        }
+        if self.kind == Part::Vco {
+            // Pins: input, output, the two capacitor pins, R1, R2. The
+            // capacitor charges while the output is low and the output
+            // changes at 4.5 V and 0.5 V.
+            let capacitor = voltage(3) - voltage(2);
+            let mut high = self.state & STORED != 0;
+            if !high && capacitor > 4.5 {
+                high = true;
+            } else if high && capacitor < 0.5 {
+                high = false;
+            }
+            self.state = u8::from(high);
+            if let Some(output) = &mut branches[self.outputs[0]] {
+                output.drive_gate(high, dt);
+            }
+            for (index, &switch) in self.outputs[1..5].iter().enumerate() {
+                if let Some(switch) = &mut branches[switch] {
+                    switch.closed = (index < 2) != high;
+                }
+            }
+            return;
+        }
         if self.kind == Part::Scr {
             // Pins: anode, cathode, gate.
             let Some(switch) = &mut branches[self.outputs[0]] else {

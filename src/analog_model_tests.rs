@@ -4173,3 +4173,61 @@ fn mosfet_body_pin_separates_the_body_junctions_from_the_source() {
     let sample = step(&mut solve(&build(Part::Pmos, 5.0, 0.0)));
     near(sample.voltage(drain).unwrap(), 0.0, 0.01);
 }
+
+#[test]
+fn unijunction_transistor_runs_a_relaxation_oscillator() {
+    let (supply, emitter, base1, base2) = (Point(0, -200), Point(200, 0), Point(260, 20), Point(260, -20));
+    let mut solver = solve(&circuit(vec![
+        rail(supply, 10.0),
+        valued(Part::Resistor, &[supply, emitter], 10_000.0),
+        valued(Part::Capacitor, &[emitter, GND], 1.0),
+        component(Part::Ujt, &[emitter, base1, base2]),
+        valued(Part::Resistor, &[supply, base2], 470.0),
+        valued(Part::Resistor, &[base1, GND], 47.0),
+    ]));
+    // The capacitor charges to the peak point, about 0.6 of the supply plus
+    // a junction drop, then discharges through the emitter.
+    let mut trace = Vec::new();
+    for _ in 0..20_000 {
+        trace.push(step(&mut solver).voltage(emitter).unwrap());
+    }
+    let peak = trace.iter().copied().fold(f64::MIN, f64::max);
+    let valley = trace[4000..].iter().copied().fold(f64::MAX, f64::min);
+    assert!((5.5..8.0).contains(&peak), "peak {peak}");
+    assert!(valley < 3.0, "valley {valley}");
+    let falls = trace.windows(2).filter(|pair| pair[0] > 4.5 && pair[1] <= 4.5).count();
+    assert!(falls >= 3, "{falls} cycles in 100 ms");
+}
+
+#[test]
+fn oscillator_frequency_follows_the_control_voltage() {
+    let vco = Node::new(Kind::Analog(Part::Vco), Point(200, 0), "");
+    let at = |name: &str| pin(&vco, name);
+    let frequency = |control: f64| {
+        let mut circuit = circuit(vec![
+            rail(at("In"), control),
+            valued(Part::Capacitor, &[at("C1"), at("C2")], 0.01),
+            valued(Part::Resistor, &[at("R1"), GND], 10_000.0),
+            valued(Part::Resistor, &[at("R2"), GND], 100_000.0),
+            valued(Part::Resistor, &[at("Out"), GND], 10_000.0),
+            vco.clone(),
+        ]);
+        circuit.analog.as_mut().unwrap().step_ns = 1000;
+        let mut solver = solve(&circuit);
+        let mut edges = 0;
+        let mut was = false;
+        for _ in 0..20_000 {
+            let now = step(&mut solver).voltage(at("Out")).unwrap() > 2.5;
+            edges += usize::from(now && !was);
+            was = now;
+        }
+        edges as f64 / 0.02
+    };
+    // The capacitor current is In / R1 + 5 V / R2 and each half cycle
+    // moves the capacitor by 4 V.
+    for control in [1.0, 2.5, 4.0] {
+        let expected = (control / 10_000.0 + 5.0 / 100_000.0) / (2.0 * 4.0 * 0.01e-6);
+        let measured = frequency(control);
+        assert!((measured / expected - 1.0).abs() < 0.05, "{control} V: {measured} vs {expected}");
+    }
+}

@@ -140,6 +140,8 @@ catalog! {
     Scr => ("scr", "Thyristor", "SCR"),
     Multiplexer => ("multiplexer", "Multiplexer", "MUX"),
     Register => ("register", "Register", "REG"),
+    Ujt => ("ujt", "Unijunction transistor", "UJT"),
+    Vco => ("vco", "Voltage-controlled oscillator", "VCO"),
 }
 
 #[derive(Clone, Copy)]
@@ -489,6 +491,8 @@ impl Part {
             Self::DFlipFlop | Self::JkFlipFlop => "digital logic latch register edge triggered 74",
             Self::Counter => "digital logic binary divider modulus up down ring decade 4017 74",
             Self::Adc | Self::Dac => "converter quantizer data",
+            Self::Ujt => "2n2646 relaxation oscillator",
+            Self::Vco => "oscillator 4046 pll frequency",
             Self::Multiplexer => "digital logic mux demux demultiplexer selector decoder 74",
             Self::Register => "digital logic latch transparent d flip-flop parallel 74",
             Self::SparkGap => "diac breakover",
@@ -600,6 +604,7 @@ impl Part {
                 Self::Pjfet,
                 Self::Ndarlington,
                 Self::Pdarlington,
+                Self::Ujt,
                 Self::Triode,
             ],
         ),
@@ -616,6 +621,7 @@ impl Part {
                 Self::InvertingSchmitt,
                 Self::DelayBuffer,
                 Self::TriStateBuffer,
+                Self::Vco,
             ],
         ),
         (
@@ -698,6 +704,19 @@ impl Part {
                 (Point(3 * GRID, GRID), "S"),
             ],
             Self::ConfigurableDiode => &[(START, "Anode"), (END, "Cathode")],
+            Self::Ujt => &[
+                (START, "Emitter"),
+                (Point(3 * GRID, GRID), "Base 1"),
+                (Point(3 * GRID, -GRID), "Base 2"),
+            ],
+            Self::Vco => &[
+                (START, "In"),
+                (Point(0, 3 * GRID), "Out"),
+                (Point(3 * GRID, 0), "C1"),
+                (Point(3 * GRID, GRID), "C2"),
+                (Point(3 * GRID, 2 * GRID), "R1"),
+                (Point(3 * GRID, 3 * GRID), "R2"),
+            ],
             Self::Triode => &[
                 (START, "Grid"),
                 (Point(3 * GRID, -GRID), "Plate"),
@@ -1395,6 +1414,7 @@ impl Part {
                 | Self::Dac
                 | Self::Multiplexer
                 | Self::Register
+                | Self::Vco
         )
     }
 
@@ -1470,7 +1490,8 @@ impl Part {
     pub fn compound_current_pin(self) -> Option<usize> {
         match self {
             Self::Ndarlington | Self::Pdarlington => Some(1),
-            Self::Scr => Some(0),
+            Self::Scr | Self::Ujt => Some(0),
+            Self::Vco => Some(1),
             Self::Optocoupler | Self::Norton | Self::OpAmp741 => Some(2),
             Self::Ota => Some(4),
             Self::Dpdt | Self::CrossSwitch | Self::MakeBeforeBreak => Some(0),
@@ -1545,6 +1566,8 @@ impl Part {
             }
             Self::Triode => Some("into plate"),
             Self::Scr => Some("into anode"),
+            Self::Ujt => Some("into emitter"),
+            Self::Vco => Some("Out to ground"),
             Self::Nmos | Self::Pmos | Self::Njfet | Self::Pjfet => Some("into drain"),
             Self::Vcvs | Self::Vccs | Self::Ccvs | Self::Cccs => Some("Out + to Out −"),
             Self::CciiPlus | Self::CciiMinus => Some("X to ground"),

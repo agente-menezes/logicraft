@@ -31,6 +31,13 @@ const SEQUENTIAL: [usize; PORTS] = {
     ids
 };
 
+/// Resistance limits of a unijunction transistor's lower bar in ohms. The
+/// upper one is its conductance of 0.28 mS with no emitter current.
+pub(super) const UJT_LOW: f64 = 0.1;
+pub(super) const UJT_HIGH: f64 = 1.0 / 0.00028;
+/// Gain from a timing resistor's current to the capacitor current.
+const VCO_MIRROR: f64 = 1.0;
+
 /// First net id an expansion with sequential pins can use internally.
 const INTERNAL: usize = PORTS + 1;
 
@@ -287,6 +294,57 @@ pub(super) fn expand(
                         expansion.add(Part::Diode, &pins, |_| {});
                     }
                 }
+            }
+            Part::Ujt => {
+                // Pins: 1 emitter, 2 base 1, 3 base 2. CircuitJS1's 2N2646
+                // network: the emitter junction meets the bar at net 15,
+                // 2518 Ω from base 2. The lower bar is a resistance that
+                // the solver's logic device lowers as the emitter current
+                // rises, in parallel with 35 pF and in series with 38.15 Ω.
+                expansion.add(Part::Diode, &[1, INTERNAL], |_| {});
+                expansion.add(Part::Memristor, &[INTERNAL, INTERNAL + 1], |parameters| {
+                    parameters.value = UJT_LOW.to_bits();
+                    parameters.extra[0] = UJT_HIGH.to_bits();
+                    // The state changes only when the device sets it.
+                    parameters.extra[2] = 0.0_f64.to_bits();
+                });
+                expansion.value(Part::Capacitor, &[INTERNAL, INTERNAL + 1], 3.5e-5);
+                expansion.value(Part::Resistor, &[INTERNAL + 1, 2], 38.15);
+                expansion.value(Part::Resistor, &[3, INTERNAL], 2518.0);
+            }
+            Part::Vco => {
+                // Pins: 1 input, 2 output, 3 and 4 capacitor, 5 and 6
+                // resistors. The R1 pin follows the input and the R2 pin
+                // sits at 5 V. The sum of their currents flows from net 16
+                // to net 17, and four switches steer it through the
+                // capacitor in the direction the logic device selects.
+                let (follower, supply, from, to) =
+                    (INTERNAL, INTERNAL + 3, INTERNAL + 1, INTERNAL + 2);
+                let ideal = super::logic::Family::Ideal.field();
+                expansion.add(Part::NotGate, &[0, 2], |parameters| {
+                    parameters.set_extra(Part::NotGate, 0, ideal);
+                });
+                for (pins, closed) in [
+                    ([from, 4], true),
+                    ([to, 3], true),
+                    ([from, 3], false),
+                    ([to, 4], false),
+                ] {
+                    expansion.add(Part::SparkGap, &pins, |parameters| {
+                        parameters.value = f64::INFINITY.to_bits();
+                        parameters.set_extra(Part::SparkGap, 0, 1e-3);
+                        parameters.set_extra(Part::SparkGap, 1, 1e9);
+                        parameters.set_extra(Part::SparkGap, 2, 0.0);
+                    });
+                    expansion.children.last_mut().unwrap().as_mut().unwrap().initial =
+                        u64::from(closed);
+                }
+                expansion.value(Part::Vcvs, &[1, 0, follower, 0], 1.0);
+                expansion.value(Part::Cccs, &[follower, 5, from, to], VCO_MIRROR);
+                expansion.value(Part::DcRail, &[supply], 5.0);
+                expansion.value(Part::Cccs, &[supply, 6, from, to], VCO_MIRROR);
+                expansion.value(Part::Resistor, &[3, 4], 1e6);
+                expansion.value(Part::Resistor, &[to, 0], 1e6);
             }
             Part::Scr => {
                 // Pins: 1 anode, 2 cathode, 3 gate. The main path is a

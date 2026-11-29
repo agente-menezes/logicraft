@@ -1333,11 +1333,22 @@ impl Solver {
                     }
                     Some(compound) if kind == Part::Relay => {
                         // One relay primitive per pole. The first has the coil.
-                        for pole in 0..usize::from(node.analog.relay_poles()) {
-                            outputs[pole] = compound.child(pole);
+                        let poles = usize::from(node.analog.relay_poles());
+                        for (pole, output) in outputs[..poles].iter_mut().enumerate() {
+                            *output = compound.child(pole);
                         }
                     }
                     // The switch in the main path.
+                    // The emitter junction and the lower bar.
+                    Some(compound) if kind == Part::Ujt => {
+                        outputs[..2].copy_from_slice(&[compound.child(0), compound.child(1)]);
+                    }
+                    // The output stage and the four steering switches.
+                    Some(compound) if kind == Part::Vco => {
+                        for (stage, output) in outputs[..5].iter_mut().enumerate() {
+                            *output = compound.child(stage);
+                        }
+                    }
                     Some(compound) if kind == Part::Scr => {
                         let bidirectional = node.analog.structure(kind, 0) != 0;
                         outputs[0] = compound.child(if bidirectional { 2 } else { 0 });

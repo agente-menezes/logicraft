@@ -1126,9 +1126,18 @@ Limits of the model:
 
 ## Relays, thyristors and the MOSFET body pin
 
-- A relay has 1 to 4 poles. **Operation** selects Standard, On-delay, Off-delay or Latching. An on-delay relay takes the switching time to operate and releases at once, an off-delay relay does the opposite, and a latching relay changes over each time the coil is energised. The poles after the first follow it one time step later.
-- The thyristor conducts from anode to cathode once the gate current divided by the trigger current plus the anode current divided by the holding current exceeds one. With **Bidirectional (triac)** it conducts both ways, starts when the gate current magnitude exceeds the trigger current and stops when the main current magnitude falls below the holding current. The gate connects to the cathode through the gate resistance. The state changes one time step after the currents that cause it.
+- A relay has 1 to 4 poles. **Operation** selects Standard, On-delay, Off-delay or Latching. An on-delay relay takes the switching time to operate and releases at once, an off-delay relay does the opposite, and a latching relay changes over each time the coil is energised. All poles change in the same time step.
+- The thyristor conducts from anode to cathode once the gate current divided by the trigger current plus the anode current divided by the holding current exceeds one. With **Bidirectional (triac)** it conducts both ways, starts when the gate current magnitude exceeds the trigger current and stops when the main current magnitude falls below the holding current. The gate connects to the cathode through the gate resistance. The state is decided from the currents of the last accepted step, as for the spark gap, the fuse and the relay.
 - **Body pin** gives an N-channel or P-channel MOSFET a fourth pin. The channel then conducts in either direction, and **Intrinsic body diode** adds a junction from the body to each end of the channel.
+
+- The unijunction transistor uses CircuitJS1's 2N2646 network: an emitter junction onto a bar of 2518 Ω above it and, below it, 38.15 Ω in series with a conductance of 0.28 mS plus 5.75 S per ampere of emitter current, in parallel with 35 pF. The emitter junction is the default diode, where CircuitJS1 uses a dedicated emitter model. The conductance follows the emitter current of the previous step. A relaxation-oscillator test checks the peak, the valley and the repetition.
+- The voltage-controlled oscillator holds its R1 pin at the input voltage and its R2 pin at 5 V. The sum of the two pin currents charges the capacitor between C1 and C2, and the 0 V to 5 V output changes when the capacitor reaches 4.5 V and 0.5 V. A test checks the frequency (In / R1 + 5 V / R2) / (8 V × C) within 5 % at three input voltages.
+- The multiplexer has 1 to 3 select lines. **Demultiplexer** turns it around: the input goes to the selected output and the others stay low.
+- The register has 2 to 8 bits. It loads on the rising clock edge, or follows its inputs while the clock is high with **Transparent while the clock is high**. **Reset pin** and **Set pin** add asynchronous inputs, and set wins over reset.
+
+### Future work: expression sources
+
+CircuitJS1's voltage-controlled sources take an expression over up to eight inputs, time, the last output and the time step, for example `a*b*2/1000`. Logicraft's VCVS and VCCS take a gain over one input pair, and the importer reports the expression sources as unsupported. Supporting them needs an expression parser, a text property and an input count on the two existing parts, and a choice between evaluating the expression once per step from the previous solution, which is unstable in a feedback loop with gain above one, and linearising it inside the nonlinear solve.
 
 ## Named nets
 
