@@ -6,7 +6,6 @@ use crate::circuit::{
     ButtonMode, Circuit, CircuitEdit, GRID, Kind, Node, NumberFormat, Point, RECTANGLE_SIZE,
     Signal, mask, number,
 };
-use logicraft_formats::example_catalog::Library as ExampleLibrary;
 use crate::examples::Example;
 use crate::keypad::KeypadMode;
 use crate::package::Package;
@@ -19,11 +18,11 @@ use crate::runtime::{
     Command, DEFAULT_DIGITAL_KERNEL, Runtime, SAMPLE_INTERVAL, SimulationFrame, TruthTask,
 };
 use crate::scene::{Scene, world_pos};
+use crate::scope::{self, TimingView};
 use crate::sim::{Kernel, SignalView, TruthTable};
 use crate::snapshot;
 use crate::subcircuit::{self, Module};
 use crate::terminal::{self, KeyboardMode};
-use crate::scope::{self, TimingView};
 use crate::widgets::{
     bar_button, bar_button_sized, card_frame, divider, focus_outline, icon_button, panel_frame,
     panel_rows, section, segments, settings_card, settings_window, text, visible_rows,
@@ -32,6 +31,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, Context, FontId, Frame, Key, Layout, Margin, Painter,
     PointerButton, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
+use logicraft_formats::example_catalog::Library as ExampleLibrary;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -40,10 +40,10 @@ use std::time::{Duration, Instant};
 
 mod analysis;
 mod app;
-use app::{configure, shortcut_menu, toolbar_button};
+use analysis::{Analysis, csv_row};
 #[cfg(test)]
 use app::TOOLBAR_HEIGHT;
-use analysis::{Analysis, csv_row};
+use app::{configure, shortcut_menu, toolbar_button};
 
 mod analog_ui;
 
@@ -62,11 +62,12 @@ use inspector::{clock_controls, fast_clock, toggling_label};
 
 mod library;
 
+mod keycapture;
 mod memory;
 mod model_inspector;
-mod keycapture;
 use canvas::region::{self, Region, Transform};
 mod screenshot;
+use screenshot::Snapshot;
 mod simulation_settings;
 mod tabs;
 use tabs::Tabs;
@@ -234,12 +235,6 @@ impl Default for WorkspacePanels {
     }
 }
 
-struct Snapshot {
-    path: PathBuf,
-    frames: u16,
-    started: Instant,
-}
-
 pub struct Workbench {
     electron_display: analog_ui::ElectronDisplay,
     analog_flow_sampling: bool,
@@ -377,7 +372,7 @@ impl Workbench {
             gestures: Gestures::default(),
             canvas_bounds: None,
             pan: Vec2::ZERO,
-            zoom: 1.25,
+            zoom: canvas::DEFAULT_ZOOM,
             fit: true,
             history: History::default(),
             table: None,
@@ -414,11 +409,7 @@ impl Workbench {
             allow_close: false,
             simulation_settings: simulation_settings::Panel::default(),
             model_libraries: analog_ui::model_libraries::Panel::default(),
-            shot: screenshot.map(|path| Snapshot {
-                path,
-                frames: 0,
-                started: Instant::now(),
-            }),
+            shot: screenshot.map(Snapshot::new),
         };
         if let Some(file) = file {
             editor.open_path(file);

@@ -1,7 +1,39 @@
 //! Screenshot view selection and native or offscreen capture.
 use super::*;
 
+const NATIVE_RETRY_FRAME: u16 = 120;
+const OFFSCREEN_FALLBACK_FRAME: u16 = 150;
+const OFFSCREEN_FALLBACK_TIMEOUT: Duration = Duration::from_secs(5);
+const CAPTURE_REPAINT_INTERVAL: Duration = Duration::from_millis(16);
+const OFFSCREEN_VIEWPORT_POINTS: std::ops::Range<f32> = 100.0..10_000.0;
+
+pub(super) struct Snapshot {
+    path: PathBuf,
+    frames: u16,
+    started: Instant,
+}
+
+impl Snapshot {
+    pub(super) fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            frames: 0,
+            started: Instant::now(),
+        }
+    }
+}
+
 impl Workbench {
+    pub(super) fn poll_snapshot(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        if let Some(shot) = &self.shot {
+            if shot.started.elapsed() >= OFFSCREEN_FALLBACK_TIMEOUT {
+                self.snapshot_offscreen(ctx, frame);
+            } else {
+                ctx.request_repaint_after(CAPTURE_REPAINT_INTERVAL);
+            }
+        }
+    }
+
     /// Preselect what a `--screenshot` run shows. `view` is a comma separated
     /// list of `signals`, `node=<index>`, `wire=<index>` and `measure`.
     /// `measure` opens the scope with its measurement panel and, in an analog
@@ -54,7 +86,7 @@ impl Workbench {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
-    pub(super) fn snapshot_offscreen(&mut self, ctx: &Context, frame: &eframe::Frame) {
+    fn snapshot_offscreen(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let Some(shot) = self.shot.take() else {
             return;
         };
@@ -62,12 +94,13 @@ impl Workbench {
         configure(&capture);
         let (size, scale, time) = ctx.input(|input| {
             let size = input.viewport_rect().size();
-            let size =
-                if size.x >= 100.0 && size.y >= 100.0 && size.x < 10_000.0 && size.y < 10_000.0 {
-                    size
-                } else {
-                    Vec2::from(snapshot::WINDOW_SIZE)
-                };
+            let size = if OFFSCREEN_VIEWPORT_POINTS.contains(&size.x)
+                && OFFSCREEN_VIEWPORT_POINTS.contains(&size.y)
+            {
+                size
+            } else {
+                Vec2::from(snapshot::WINDOW_SIZE)
+            };
             (
                 size,
                 input.viewport().native_pixels_per_point.unwrap_or(1.0),
@@ -109,9 +142,9 @@ impl Workbench {
             let result = snapshot::write(&shot.path, &image);
             self.shot = None;
             self.finish_snapshot(ctx, result);
-        } else if shot.frames == 120 {
+        } else if shot.frames == NATIVE_RETRY_FRAME {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-        } else if shot.frames >= 150 {
+        } else if shot.frames >= OFFSCREEN_FALLBACK_FRAME {
             // An occluded Metal window can refuse drawable textures. Capture
             // the same egui view with wgpu even when the surface is unavailable.
             self.snapshot_offscreen(ctx, frame);

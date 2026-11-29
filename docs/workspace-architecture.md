@@ -51,13 +51,22 @@ egui, file dialogs, and rendering dependencies.
   and screenshot orchestration. `app.rs` contains egui frame layout and
   `tests.rs` contains editor integration tests.
 - `src/render/` owns schematic geometry, component painting, and screenshot
-  output. `src/widgets.rs` contains shared controls.
+  output. `src/widgets/` contains shared controls.
 - `src/scope/` owns the scope UI, acquisition state, and presentation of
   decoded events and measurements. `logicraft-trace` owns the data processing
   used by the scope and the runtime history.
 - `src/storage/` owns desktop file adapters. `tests/formats/` exercises
   imported circuits through the public crate interfaces. The example browser
   calls the formats crate to discover and open installed examples.
+
+## Crate placement
+
+Trace storage and analysis have a headless crate because they accept captured
+rows and timestamps. The live worker, the scope, and offline consumers can use
+the same operations. Installed example discovery belongs in the formats crate
+because it needs the same import and reference-resolution rules. Scene layout,
+painting, and native window capture share the desktop's egui theme and graphics
+context. User preset writes and file-backed SD images stay in desktop storage.
 
 ## Macros and constants
 
@@ -66,11 +75,15 @@ generates exhaustive encoding, decoding, and accepted-value diagnostics.
 Display labels and UI choice order remain independent of those spellings.
 Existing kind IDs use the same single-table approach. Use declarative macros
 for repeated declarations whose fields have to agree. Preserve explicit types
-and control flow at crate interfaces.
+and control flow at crate interfaces. The digital inspector generates its enum,
+row order, and visibility checks from one declaration. The scope protocol
+picker and the installed Digital catalogue also use single declarations.
 
 Name domain and resource limits at their owner. Derive limits from
 representations where possible, such as the width of a `u64` signal.
-Preserve accepted ranges and defaults during extraction.
+Preserve accepted ranges and defaults during extraction. The canvas owns the
+default zoom and fit limits, the scene owns minimap budgets, and the screenshot
+module owns native retry and offscreen fallback timing.
 
 ## Migration
 

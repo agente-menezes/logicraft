@@ -92,7 +92,7 @@ The [workspace architecture spec](workspace-architecture.md) describes the crate
 | `src/scope/` | Scope UI, acquisition, triggers, and presentation of measurements and decoded events. |
 | `crates/logicraft-trace/` | Captured sample buffers, UART/I²C/SPI decoding, and measurement algorithms. |
 | `src/storage/` | Desktop storage for model libraries and file-backed SD images. |
-| `src/render/`, `src/widgets.rs` | Schematic rendering, screenshot output, and shared controls. |
+| `src/render/`, `src/widgets/` | Schematic rendering, screenshot output, and shared controls. |
 | `tests/core.rs`, `tests/formats/` | Cross-crate circuit and import-to-engine integration tests. |
 | `benches/execution.rs` | Benchmark harness. |
 

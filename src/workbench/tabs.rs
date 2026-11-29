@@ -47,7 +47,7 @@ impl CanvasTab {
             title: title.into(),
             target,
             pan: Vec2::ZERO,
-            zoom: 1.25,
+            zoom: canvas::DEFAULT_ZOOM,
             fit: true,
             selected: None,
             region: Region::default(),

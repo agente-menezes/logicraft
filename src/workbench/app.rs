@@ -3,13 +3,7 @@ use super::*;
 
 impl eframe::App for Workbench {
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
-        if let Some(shot) = &self.shot {
-            if shot.started.elapsed() >= Duration::from_secs(5) {
-                self.snapshot_offscreen(ctx, frame);
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(16));
-            }
-        }
+        self.poll_snapshot(ctx, frame);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -126,10 +120,16 @@ impl Workbench {
         self.save_changes_dialog(&ctx);
         if self.pending.is_none() {
             if let Some(index) = self.example_browser.show(&ctx) {
-                self.action(Action::InstalledExample(ExampleLibrary::Digital, index), &ctx);
+                self.action(
+                    Action::InstalledExample(ExampleLibrary::Digital, index),
+                    &ctx,
+                );
             }
             if let Some(index) = self.circuitjs_browser.show(&ctx) {
-                self.action(Action::InstalledExample(ExampleLibrary::CircuitJs, index), &ctx);
+                self.action(
+                    Action::InstalledExample(ExampleLibrary::CircuitJs, index),
+                    &ctx,
+                );
             }
             self.live_input_dialog(&ctx);
             self.chip_layout_dialog(&ctx);

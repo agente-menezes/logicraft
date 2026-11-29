@@ -10,21 +10,28 @@ use crate::runtime::{
 };
 use crate::widgets::{bar_button_sized, divider, icon_button};
 use acquisition::{Acquisition, Mode, Persistence, Sweep};
-use eframe::egui::{self, Align2, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use eframe::egui::{
+    self, Align2, FontId, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2,
+};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::ops::Range;
 use std::sync::Arc;
 
+const WHEEL_ZOOM_OCTAVE_POINTS: f32 = 120.0;
+const MAX_WHEEL_ZOOM_OCTAVES: f32 = 2.0;
+
 const CHANNEL_VALUE_WIDTH: f32 = 45.0;
 const MIN_VISIBLE_SAMPLES: usize = 4;
 const MIN_DIGITAL_ROW_HEIGHT: f32 = 27.0;
 const MAX_DIGITAL_ROW_HEIGHT: f32 = 80.0;
-const HOVER_GUIDE: Stroke = Stroke { width: 1.0, color: MUTED };
+const HOVER_GUIDE: Stroke = Stroke {
+    width: 1.0,
+    color: MUTED,
+};
 pub const NO_VISIBLE_SIGNALS: &str = "Choose signals in the scope’s More menu to show waveforms.";
-pub const CURSOR_HELP: &str =
-    "Scroll to zoom · drag to pan · double-click to fit\nClick for A · Shift-click for B · Shift-drag to measure";
+pub const CURSOR_HELP: &str = "Scroll to zoom · drag to pan · double-click to fit\nClick for A · Shift-click for B · Shift-drag to measure";
 
 pub trait Capture {
     const TITLE: &'static str;
@@ -157,8 +164,14 @@ enum ScopeTool {
 }
 
 enum PlotDrag {
-    Pan { origin_x: f32, end: usize, width: usize },
-    Measure { anchor: usize },
+    Pan {
+        origin_x: f32,
+        end: usize,
+        width: usize,
+    },
+    Measure {
+        anchor: usize,
+    },
 }
 
 #[derive(Default)]
@@ -312,12 +325,21 @@ impl<T: Capture> ScopeView<T> {
 
     fn tool_button(&mut self, ui: &mut Ui, tool: ScopeTool, compact: bool) {
         let (icon, label, width, hint) = match tool {
-            ScopeTool::Measure => (Icon::Ruler, "Measure", 86.0, "Measure the visible window or the A–B range"),
+            ScopeTool::Measure => (
+                Icon::Ruler,
+                "Measure",
+                86.0,
+                "Measure the visible window or the A–B range",
+            ),
             ScopeTool::Decode => (Icon::Table, "Decode", 82.0, "Decode UART, I²C, or SPI"),
             ScopeTool::None => return,
         };
         if scope_button(ui, icon, label, width, compact, self.tool == tool, hint).clicked() {
-            self.tool = if self.tool == tool { ScopeTool::None } else { tool };
+            self.tool = if self.tool == tool {
+                ScopeTool::None
+            } else {
+                tool
+            };
             self.select_range = false;
         }
     }
@@ -455,7 +477,13 @@ impl<T: Capture> ScopeView<T> {
             if !floating && icon_button(ui, Icon::Close, false, true, "Hide scope").clicked() {
                 *action = Some(ScopeAction::Close);
             }
-            let options = icon_button(ui, Icon::More, self.trigger_open, true, "More scope actions");
+            let options = icon_button(
+                ui,
+                Icon::More,
+                self.trigger_open,
+                true,
+                "More scope actions",
+            );
             self.toolbar_menu(ui, live, expanded, floating, action, &options);
             let (icon, hint) = if floating {
                 (Icon::Dock, "Dock the scope")
@@ -511,7 +539,10 @@ impl<T: Capture> ScopeView<T> {
             if T::SUPPORTS_VCD {
                 ui.menu_button("History depth", |ui| {
                     for depth in [HISTORY_LENGTH, 256, 512, 1024, MAX_HISTORY_LENGTH] {
-                        if ui.selectable_label(live.capacity() == depth, format!("{depth} updates")).clicked() {
+                        if ui
+                            .selectable_label(live.capacity() == depth, format!("{depth} updates"))
+                            .clicked()
+                        {
                             *action = Some(ScopeAction::TraceDepth(depth));
                             ui.close();
                         }
@@ -529,12 +560,17 @@ impl<T: Capture> ScopeView<T> {
             }
             ui.separator();
             let can_export = length > 0 && !self.waiting_for_trigger();
-            if ui.add_enabled(can_export, egui::Button::new("Export CSV…")).clicked() {
+            if ui
+                .add_enabled(can_export, egui::Button::new("Export CSV…"))
+                .clicked()
+            {
                 *action = Some(ScopeAction::ExportCsv);
                 ui.close();
             }
             if T::SUPPORTS_VCD
-                && ui.add_enabled(can_export, egui::Button::new("Export VCD…")).clicked()
+                && ui
+                    .add_enabled(can_export, egui::Button::new("Export VCD…"))
+                    .clicked()
             {
                 *action = Some(ScopeAction::ExportVcd);
                 ui.close();
@@ -556,7 +592,11 @@ impl<T: Capture> ScopeView<T> {
                     ui.close();
                 }
             } else {
-                let label = if *expanded { "Restore dock height" } else { "Expand dock" };
+                let label = if *expanded {
+                    "Restore dock height"
+                } else {
+                    "Expand dock"
+                };
                 if ui.button(label).clicked() {
                     *expanded = !*expanded;
                     ui.close();
@@ -673,7 +713,6 @@ impl<T: Capture> ScopeView<T> {
         {
             self.fit_capture(length);
         }
-
     }
 
     fn fit_capture(&mut self, length: usize) {
@@ -731,9 +770,8 @@ impl<T: Capture> ScopeView<T> {
             return response;
         }
         if response.drag_started_by(Primary) {
-            let (shift, origin) = ui.input(|input| {
-                (input.modifiers.shift, input.pointer.press_origin())
-            });
+            let (shift, origin) =
+                ui.input(|input| (input.modifiers.shift, input.pointer.press_origin()));
             let origin = origin.or(response.interact_pointer_pos());
             self.plot_drag = Some(if std::mem::take(&mut self.select_range) || shift {
                 self.freeze(frame);
@@ -750,9 +788,14 @@ impl<T: Capture> ScopeView<T> {
         }
         if response.dragged_by(Primary) || response.drag_stopped_by(Primary) {
             match self.plot_drag {
-                Some(PlotDrag::Pan { origin_x, end, width }) => {
+                Some(PlotDrag::Pan {
+                    origin_x,
+                    end,
+                    width,
+                }) => {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        let shift = ((origin_x - pos.x) * width as f32 / rect.width()).round() as isize;
+                        let shift =
+                            ((origin_x - pos.x) * width as f32 / rect.width()).round() as isize;
                         let target = end.saturating_add_signed(shift).clamp(width, length);
                         if target != range.end {
                             self.freeze(frame);
@@ -782,22 +825,38 @@ impl<T: Capture> ScopeView<T> {
         } else if response.dragged_by(Primary) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
-        if response.hovered() && !response.dragged() && let Some(pos) = response.hover_pos() {
-            let (scroll, pinch, pan) = ui.input(|input| (
-                input.smooth_scroll_delta,
-                input.zoom_delta(),
-                input.modifiers.shift,
-            ));
+        if response.hovered()
+            && !response.dragged()
+            && let Some(pos) = response.hover_pos()
+        {
+            let (scroll, pinch, pan) = ui.input(|input| {
+                (
+                    input.smooth_scroll_delta,
+                    input.zoom_delta(),
+                    input.modifiers.shift,
+                )
+            });
             if pinch != 1.0 || scroll != Vec2::ZERO {
                 let fraction = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
                 if pinch != 1.0 {
                     self.zoom_at(frame, sample_at(pos), fraction, pinch);
                 } else if scroll.x.abs() > scroll.y.abs() || pan {
-                    let delta = if scroll.x.abs() > scroll.y.abs() { scroll.x } else { scroll.y };
+                    let delta = if scroll.x.abs() > scroll.y.abs() {
+                        scroll.x
+                    } else {
+                        scroll.y
+                    };
                     let shift = (-delta * range.len() as f32 / rect.width()).round() as isize;
                     self.move_window(frame, shift);
                 } else {
-                    self.zoom_at(frame, sample_at(pos), fraction, (scroll.y / 120.0).clamp(-2.0, 2.0).exp2());
+                    self.zoom_at(
+                        frame,
+                        sample_at(pos),
+                        fraction,
+                        (scroll.y / WHEEL_ZOOM_OCTAVE_POINTS)
+                            .clamp(-MAX_WHEEL_ZOOM_OCTAVES, MAX_WHEEL_ZOOM_OCTAVES)
+                            .exp2(),
+                    );
                 }
                 ui.input_mut(|input| input.smooth_scroll_delta = Vec2::ZERO);
                 ui.ctx().request_repaint();
@@ -842,8 +901,16 @@ pub fn paint_cursors(
         && a.min(b) < range.end
         && a.max(b) >= range.start
     {
-        let left = if a.min(b) < range.start { plot.left() } else { x(a.min(b)) };
-        let right = if a.max(b) >= range.end { plot.right() } else { x(a.max(b)) };
+        let left = if a.min(b) < range.start {
+            plot.left()
+        } else {
+            x(a.min(b))
+        };
+        let right = if a.max(b) >= range.end {
+            plot.right()
+        } else {
+            x(a.max(b))
+        };
         painter.rect_filled(
             Rect::from_min_max(pos2(left, plot.top()), pos2(right, plot.bottom())).intersect(plot),
             0.0,
@@ -878,7 +945,9 @@ impl TimingView {
         } else if ui.available_width() >= 320.0 {
             let frame = Arc::clone(self.frame(live));
             let range = self.visible_range(frame.sample_count());
-            let origin = self.trigger_index().map_or(0.0, |index| frame.event_time(index));
+            let origin = self
+                .trigger_index()
+                .map_or(0.0, |index| frame.event_time(index));
             self.inspection_panel(ui, |scope, ui| {
                 ui.strong("Protocol analysis");
                 decode::protocol_picker(ui, &mut scope.decoder);
@@ -893,9 +962,14 @@ impl TimingView {
                         });
                 }
                 ui.separator();
-                if let Some(index) =
-                    decode::events_panel(ui, &frame, &range, origin, scope.decoder, &mut scope.decoded)
-                {
+                if let Some(index) = decode::events_panel(
+                    ui,
+                    &frame,
+                    &range,
+                    origin,
+                    scope.decoder,
+                    &mut scope.decoded,
+                ) {
                     scope.freeze(&frame);
                     scope.markers = [Some(index), None];
                     ui.ctx().request_repaint();
@@ -953,10 +1027,11 @@ impl TimingView {
         let width = ui.available_width();
         let (ruler, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
         let axis = waveform_rect(ruler);
-        let ruler_response = self.cursor_area(ui, &frame, axis, ui.id().with("scope ruler"), |pos| {
-            axis_scale.index_at(axis, pos)
-        })
-        .on_hover_text(CURSOR_HELP);
+        let ruler_response = self
+            .cursor_area(ui, &frame, axis, ui.id().with("scope ruler"), |pos| {
+                axis_scale.index_at(axis, pos)
+            })
+            .on_hover_text(CURSOR_HELP);
         let cursor_label = |name, index| format!("{name} #{}", first + index as u64);
         let [a, b] = self.markers;
         let measurement = match (a, b) {
@@ -1021,13 +1096,13 @@ impl TimingView {
                     continue;
                 }
                 labeled = true;
-                ruler_label(
-                    x,
-                    &crate::analog::format_quantity(tick, "s"),
-                );
+                ruler_label(x, &crate::analog::format_quantity(tick, "s"));
             }
             if !labeled {
-                ruler_label(axis.left(), &crate::analog::format_quantity(time.start() - origin, "s"));
+                ruler_label(
+                    axis.left(),
+                    &crate::analog::format_quantity(time.start() - origin, "s"),
+                );
             }
         } else {
             let dx = axis.width() / range.len() as f32;
@@ -1050,7 +1125,11 @@ impl TimingView {
         }
         let ruler_painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(axis));
         for &x in &grid {
-            ruler_painter.vline(x, axis.bottom() - 4.0..=axis.bottom(), Stroke::new(1.0, BORDER));
+            ruler_painter.vline(
+                x,
+                axis.bottom() - 4.0..=axis.bottom(),
+                Stroke::new(1.0, BORDER),
+            );
         }
         if let Some(index) = trigger_index.filter(|index| range.contains(index)) {
             paint_trigger_badge(ui.painter(), axis, axis_scale.x(axis, index));
@@ -1074,12 +1153,18 @@ impl TimingView {
         let row_height = (ui.available_height() / columns.len() as f32 - row_gap)
             .clamp(MIN_DIGITAL_ROW_HEIGHT, MAX_DIGITAL_ROW_HEIGHT);
         let rows_height = (row_height + row_gap) * columns.len() as f32 - row_gap;
-        let waveform_area = waveform_rect(Rect::from_min_size(ui.cursor().min, vec2(width, rows_height.min(ui.available_height()))));
-        let hover_x = ruler_response.hover_pos().or_else(|| {
-            ui.rect_contains_pointer(waveform_area.intersect(ui.clip_rect()))
-                .then(|| ui.input(|input| input.pointer.hover_pos()))
-                .flatten()
-        }).map(|position| position.x);
+        let waveform_area = waveform_rect(Rect::from_min_size(
+            ui.cursor().min,
+            vec2(width, rows_height.min(ui.available_height())),
+        ));
+        let hover_x = ruler_response
+            .hover_pos()
+            .or_else(|| {
+                ui.rect_contains_pointer(waveform_area.intersect(ui.clip_rect()))
+                    .then(|| ui.input(|input| input.pointer.hover_pos()))
+                    .flatten()
+            })
+            .map(|position| position.x);
         let hover_index = hover_x.map(|x| axis_scale.index_at(axis, pos2(x, axis.center().y)));
         if let Some(x) = hover_x {
             ruler_painter.vline(x, axis.y_range(), HOVER_GUIDE);
@@ -1115,21 +1200,24 @@ impl TimingView {
                 );
                 let font = FontId::proportional(12.5);
                 let name_width = channel_gutter(width) - value.size().x - 14.0;
-                let title =
-                    paint::one_line(ui.painter(), &node.label, font, TEXT, name_width);
+                let title = paint::one_line(ui.painter(), &node.label, font, TEXT, name_width);
                 let name_area = Rect::from_min_max(rect.min, pos2(plot.left(), rect.bottom()));
-                ui.interact(name_area, ui.id().with(("channel actions", column)), Sense::click())
-                    .on_hover_text(format!("{}  ·  {value_text}", node.label))
-                    .context_menu(|ui| {
-                        if ui.button("Hide signal").clicked() {
-                            self.hidden.insert(column);
-                            ui.close();
-                        }
-                        if ui.button("Show all signals").clicked() {
-                            self.hidden.clear();
-                            ui.close();
-                        }
-                    });
+                ui.interact(
+                    name_area,
+                    ui.id().with(("channel actions", column)),
+                    Sense::click(),
+                )
+                .on_hover_text(format!("{}  ·  {value_text}", node.label))
+                .context_menu(|ui| {
+                    if ui.button("Hide signal").clicked() {
+                        self.hidden.insert(column);
+                        ui.close();
+                    }
+                    if ui.button("Show all signals").clicked() {
+                        self.hidden.clear();
+                        ui.close();
+                    }
+                });
                 let label_width = title.size().x;
                 ui.painter().galley(
                     pos2(rect.left(), rect.center().y - title.size().y / 2.0),
@@ -1148,7 +1236,11 @@ impl TimingView {
                 let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(plot));
                 painter.rect_filled(plot, 3.0, BG);
                 for &x in &grid {
-                    painter.vline(x, plot.y_range(), Stroke::new(1.0, BORDER.gamma_multiply(0.65)));
+                    painter.vline(
+                        x,
+                        plot.y_range(),
+                        Stroke::new(1.0, BORDER.gamma_multiply(0.65)),
+                    );
                 }
                 for (past, opacity) in self.past_sweeps(now) {
                     if let Some(channel) = past.frame.trace_channels.get(column)
@@ -1228,8 +1320,7 @@ fn time_ticks(range: std::ops::RangeInclusive<f64>, divisions: f32) -> impl Iter
         .find(|step| *step >= raw_step)
         .unwrap_or(raw_step);
     let first = (range.start() / step).ceil();
-    let count = (((range.end() / step).floor() - first + 1.0) as usize)
-        .min(divisions as usize + 1);
+    let count = (((range.end() / step).floor() - first + 1.0) as usize).min(divisions as usize + 1);
     (0..count).map(move |offset| (first + offset as f64) * step)
 }
 
@@ -1640,309 +1731,4 @@ fn vcd(frame: &SimulationFrame, range: Range<usize>) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::circuit::{Circuit, Kind, Node, Point};
-
-    fn capture(updates: u64, rows: Vec<Vec<Signal>>) -> Arc<SimulationFrame> {
-        let mut frame = SimulationFrame::default();
-        frame.updates = updates;
-        for row in rows {
-            frame.trace.push(&row);
-        }
-        Arc::new(frame)
-    }
-
-    #[test]
-    fn digital_rows_use_available_height_and_share_the_hover_guide() {
-        let mut frame = capture(8, vec![vec![Signal::Bits(0, 1); 2]; 8]);
-        Arc::make_mut(&mut frame).trace_channels = Arc::new(
-            ["A", "B"]
-                .into_iter()
-                .enumerate()
-                .map(|(index, name)| {
-                    TraceChannel::root(index, &Node::new(Kind::Input, Point(0, 0), name))
-                })
-                .collect(),
-        );
-        let ctx = egui::Context::default();
-        let mut view = TimingView::default();
-        let mut render = |events| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 320.0))),
-                    events,
-                    ..Default::default()
-                },
-                |ui| view.show(ui, &frame),
-            );
-            output.textures_delta.clear();
-            output
-        };
-        let first = render(vec![]);
-        let plots: Vec<_> = first.shapes.iter().filter_map(|shape| match &shape.shape {
-            egui::Shape::Rect(rect) if rect.fill == BG && rect.rect.width() > 400.0 => Some(rect.rect),
-            _ => None,
-        }).collect();
-        assert_eq!(plots.len(), 2);
-        assert_eq!(plots[0].height(), MAX_DIGITAL_ROW_HEIGHT);
-        let pointer = plots[0].center();
-        let hovered = render(vec![egui::Event::PointerMoved(pointer)]);
-        let guides = hovered.shapes.iter().filter(|shape| matches!(
-            &shape.shape,
-            egui::Shape::LineSegment { points, stroke }
-                if stroke.color == HOVER_GUIDE.color
-                    && (points[0].x - pointer.x).abs() < 1.0
-                    && (points[1].x - pointer.x).abs() < 1.0
-        )).count();
-        assert_eq!(guides, 3, "one guide in each row and one in the ruler");
-    }
-
-    #[test]
-    fn time_grid_keeps_round_ticks_when_the_viewport_pans() {
-        let ticks = |start, end| time_ticks(start..=end, 5.0).collect::<Vec<_>>();
-        assert_eq!(ticks(-11.0, 11.0), [-10.0, -5.0, 0.0, 5.0, 10.0]);
-        assert_eq!(ticks(-9.0, 13.0), [-5.0, 0.0, 5.0, 10.0]);
-        assert!(ticks(0.0, 0.0).is_empty());
-    }
-
-    #[test]
-    fn zoom_and_pan_keep_the_capture_stable_until_following_live() {
-        let live = capture(100, vec![vec![Signal::Bits(0, 1)]; 12]);
-        let newer = capture(140, vec![vec![Signal::Bits(1, 1)]; 12]);
-        let mut view = TimingView::default();
-        assert_eq!(view.visible_range(12), 0..12);
-        view.zoom(12, true);
-        assert_eq!(view.visible_range(12), 6..12);
-        view.move_window(&live, -3);
-        assert_eq!(view.visible_range(12), 3..9);
-        assert!(Arc::ptr_eq(view.frame(&newer), &live));
-        view.markers = [Some(5), Some(7)];
-        view.zoom(12, true);
-        assert!(view.visible_range(12).contains(&5));
-        view.follow();
-        assert!(Arc::ptr_eq(view.frame(&newer), &newer));
-        assert_eq!(view.markers, [None; 2]);
-        assert_eq!(view.visible_range(12).end, 12);
-    }
-
-    #[test]
-    fn waveform_gestures_zoom_at_pointer_and_select_a_range() {
-        let frame = capture(64, vec![vec![Signal::Bits(0, 1)]; 64]);
-        let mut view = TimingView::default();
-        let ctx = egui::Context::default();
-        let plot = Rect::from_min_size(pos2(40.0, 40.0), vec2(400.0, 100.0));
-        let render = |view: &mut TimingView, modifiers, events| {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
-                    events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
-                        .chain(events)
-                        .collect(),
-                    ..Default::default()
-                },
-                |ui| {
-                    view.measurement_panel(ui, &frame);
-                    let range = view.visible_range(frame.sample_count());
-                    view.cursor_area(ui, &frame, plot, ui.id().with("waveform"), |pos| {
-                        let fraction = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
-                        range.start + (fraction * (range.len() - 1) as f32).round() as usize
-                    });
-                },
-            );
-            output.textures_delta.clear();
-            output
-        };
-        let pointer = |fraction| pos2(egui::lerp(plot.x_range(), fraction), plot.center().y);
-        let no_modifiers = egui::Modifiers::NONE;
-        let shift = egui::Modifiers::SHIFT;
-        render(&mut view, no_modifiers, vec![]);
-        render(
-            &mut view,
-            no_modifiers,
-            vec![egui::Event::PointerMoved(pointer(0.25)), egui::Event::Zoom(2.0)],
-        );
-        assert_eq!(view.visible_range(64), 8..40);
-        assert!(Arc::ptr_eq(view.frozen.as_ref().unwrap(), &frame));
-        let button = |pos, pressed, modifiers| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers,
-        };
-        render(
-            &mut view,
-            no_modifiers,
-            vec![egui::Event::PointerMoved(pointer(0.5)), button(pointer(0.5), true, no_modifiers)],
-        );
-        render(&mut view, no_modifiers, vec![egui::Event::PointerMoved(pointer(0.25))]);
-        assert_eq!(view.visible_range(64), 16..48);
-        render(
-            &mut view,
-            no_modifiers,
-            vec![egui::Event::PointerMoved(pointer(0.125)), button(pointer(0.125), false, no_modifiers)],
-        );
-        assert_eq!(view.visible_range(64), 20..52);
-        render(
-            &mut view,
-            shift,
-            vec![egui::Event::PointerMoved(pointer(0.75)), button(pointer(0.75), true, shift)],
-        );
-        render(&mut view, shift, vec![egui::Event::PointerMoved(pointer(0.25))]);
-        render(&mut view, shift, vec![button(pointer(0.25), false, shift)]);
-        assert_eq!(view.markers(), [Some(43), Some(28)]);
-        assert_eq!(view.measurement_range(64), 28..44);
-        assert!(view.tool == ScopeTool::Measure);
-        let output = render(&mut view, no_modifiers, vec![]);
-        assert!(output.shapes.iter().any(|shape| matches!(
-            &shape.shape, egui::Shape::Text(text) if text.galley.text() == "Select range"
-        )));
-    }
-
-    #[test]
-    fn rendered_digital_sweep_shows_the_trigger_and_exports_its_record() {
-        let node = Node::new(Kind::Clock, Point(0, 0), "CLK");
-        let mut frame = capture(
-            10,
-            [0, 0, 0, 1, 1, 1, 0, 0]
-                .into_iter()
-                .map(|bit| vec![Signal::Bits(bit, 1)])
-                .collect(),
-        );
-        let owned = Arc::make_mut(&mut frame);
-        owned.trace_channels = Arc::new(vec![TraceChannel::root(0, &node)]);
-        owned.trace_times = [0.0, 0.001, 0.002, 0.004, 0.005, 0.007, 0.008, 0.009].into();
-        let mut view = TimingView::default();
-        view.acquisition.trigger.mode = Mode::Normal;
-        view.acquisition.trigger.samples = 4;
-        let ctx = egui::Context::default();
-        let mut expanded = false;
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            view.toolbar(ui, &frame, &mut expanded, false);
-            view.show(ui, &frame);
-        });
-        output.textures_delta.clear();
-        let labels = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some(text.galley.text()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert!(labels.contains(&"T"));
-        assert!(labels.contains(&"Triggered"));
-        let range = view.export_range(frame.trace.len());
-        assert_eq!(range, 2..6);
-        let export = vcd(&frame, range).unwrap();
-        assert!(export.contains("Capture starts at update 5"));
-        assert!(export.contains("#2000000\n1s0"));
-        assert!(!export.contains("0s0\n#"));
-    }
-
-    #[test]
-    fn live_digital_afterglow_is_painted_and_fades_while_frozen() {
-        let node = Node::new(Kind::Input, Point(0, 0), "Pulse");
-        let channels = Arc::new(vec![TraceChannel::root(0, &node)]);
-        let make_frame = |updates, value| {
-            let mut frame = capture(updates, vec![vec![Signal::Bits(value, 1)]; 8]);
-            Arc::make_mut(&mut frame).trace_channels = Arc::clone(&channels);
-            frame
-        };
-        let high = make_frame(8, 1);
-        let low = make_frame(16, 0);
-        let ctx = egui::Context::default();
-        let mut view = TimingView::default();
-        view.acquisition.persistence = Persistence::Fade;
-        let mut render = |time, live: &Arc<SimulationFrame>, freeze| {
-            if freeze {
-                view.freeze(live);
-            }
-            let input = egui::RawInput {
-                time: Some(time),
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| {
-                view.toolbar(ui, live, &mut false, false);
-                view.show(ui, live);
-            });
-            output.textures_delta.clear();
-            output
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::LineSegment { stroke, .. } if stroke.width == 2.65 => {
-                        Some(stroke.color)
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        render(0.0, &high, false);
-        assert!(render(0.1, &low, false).contains(&paint::MINT.gamma_multiply(0.62)));
-        assert!(render(0.475, &low, true).contains(&paint::MINT.gamma_multiply(0.31)));
-        assert!(render(0.9, &low, true).is_empty());
-    }
-
-    #[test]
-    fn vcd_preserves_bus_width_floating_values_and_capture_offset() {
-        let mut circuit = Circuit::default();
-        let clock = Node::new(Kind::Clock, Point(0, 0), "CLK");
-        let mut bus = Node::new(Kind::Output, Point(60, 0), "data bus");
-        bus.bits = 8;
-        circuit.nodes = vec![clock, bus];
-        let mut frame = capture(
-            14,
-            vec![
-                vec![Signal::Bits(0, 1), Signal::Z],
-                vec![Signal::Bits(1, 1), Signal::Bits(10, 4)],
-                vec![Signal::Bits(1, 1), Signal::Conflict],
-            ],
-        );
-        Arc::make_mut(&mut frame).trace_channels = Arc::new(
-            circuit
-                .nodes
-                .iter()
-                .enumerate()
-                .map(|(index, node)| TraceChannel::root(index, node))
-                .collect(),
-        );
-        let text = vcd(&frame, 0..frame.trace.len()).unwrap();
-        assert!(text.contains("Capture starts at update 12."));
-        assert!(text.contains("$var wire 1 s0 CLK_0 $end\n$var wire 4 s1 data_bus_1 $end"));
-        assert!(text.ends_with("#0\n$dumpvars\n0s0\nbz s1\n$end\n#1\n1s0\nb1010 s1\n#2\nbx s1\n"));
-        let floating = vcd(&frame, 0..1).unwrap();
-        assert!(floating.contains("$var wire 8 s1 data_bus_1 $end"));
-        let mut short_output = [0; 32];
-        let error = write_vcd(
-            &mut short_output.as_mut_slice(),
-            &frame,
-            0..frame.trace.len(),
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
-
-        // Optionally check the generated dump with GTKWave's command-line reader.
-        if let Some(reader) = std::env::var_os("GTK_WAVE_VCD_READER") {
-            let dir = tempfile::tempdir().unwrap();
-            let input = dir.path().join("capture.vcd");
-            std::fs::write(&input, &text).unwrap();
-            let result = std::process::Command::new(reader)
-                .arg(input)
-                .arg(dir.path().join("capture.fst"))
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-            assert!(
-                std::fs::metadata(dir.path().join("capture.fst"))
-                    .unwrap()
-                    .len()
-                    > 0
-            );
-        }
-    }
-}
+mod tests;

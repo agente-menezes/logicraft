@@ -11,159 +11,11 @@ use crate::circuit::PinLayout;
 use crate::terminal::TelnetStatus;
 use crate::widgets::Form;
 
+mod properties;
 mod rows;
+use properties::Group;
+pub(in crate::workbench) use properties::Row;
 use rows::*;
-
-/// One row, or one run of rows that belong together, of the property card.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::workbench) enum Row {
-    Label,
-    // The shape of the data the component handles.
-    BitWidth,
-    OutputWidth,
-    Inputs,
-    Selector,
-    AddressWidth,
-    Splitter,
-    // The behaviour of one family.
-    Clock,
-    Button,
-    Display,
-    Matrix,
-    Terminal,
-    Keyboard,
-    Keypad,
-    BaudRate,
-    Speaker,
-    Delay,
-    Shift,
-    ToggleInput,
-    Signed,
-    CountLimit,
-    Driver,
-    ResetLevel,
-    Blown,
-    SdCapacity,
-    Rectangle,
-    // The value the component shows or stores.
-    NumberFormat,
-    Value,
-    InputPin,
-    SwitchMemory,
-    // The symbol on the canvas.
-    LightColor,
-    ChipView,
-    PinLayout,
-    PinSpacing,
-}
-
-impl Row {
-    /// The order of the rows in the property card of every kind.
-    pub(in crate::workbench) const ORDER: [Self; 34] = [
-        Self::Label,
-        Self::BitWidth,
-        Self::OutputWidth,
-        Self::Inputs,
-        Self::Selector,
-        Self::AddressWidth,
-        Self::Splitter,
-        Self::Clock,
-        Self::Button,
-        Self::Display,
-        Self::Matrix,
-        Self::Terminal,
-        Self::Keyboard,
-        Self::Keypad,
-        Self::BaudRate,
-        Self::Speaker,
-        Self::Delay,
-        Self::Shift,
-        Self::ToggleInput,
-        Self::Signed,
-        Self::CountLimit,
-        Self::Driver,
-        Self::ResetLevel,
-        Self::Blown,
-        Self::SdCapacity,
-        Self::Rectangle,
-        Self::NumberFormat,
-        Self::Value,
-        Self::InputPin,
-        Self::SwitchMemory,
-        Self::LightColor,
-        Self::ChipView,
-        Self::PinLayout,
-        Self::PinSpacing,
-    ];
-
-    /// Whether the property card of `node` has this row.
-    pub(in crate::workbench) fn applies(self, node: &Node) -> bool {
-        let kind = node.kind;
-        match self {
-            Self::Label => true,
-            Self::BitWidth => kind.width_editable(),
-            Self::OutputWidth => kind == Kind::BitExtend,
-            Self::Inputs => kind.fan_in(),
-            Self::Selector => {
-                kind.has_selector() || matches!(kind, Kind::BitSelect | Kind::PinPriorityEncoder)
-            }
-            Self::AddressWidth => kind.writable_memory() || kind.read_only_memory(),
-            Self::Splitter => node.splitter.is_some(),
-            Self::Clock => kind == Kind::Clock,
-            Self::Button => kind.button(),
-            Self::Display => kind.display(),
-            Self::Matrix => kind == Kind::MatrixDisplay,
-            Self::Terminal => matches!(kind, Kind::Terminal | Kind::ParallelTerminal),
-            Self::Keyboard => kind == Kind::Keyboard,
-            Self::Keypad => kind == Kind::DigitKeypad,
-            Self::BaudRate => {
-                kind == Kind::Terminal
-                    || kind == Kind::Keyboard && node.terminal.keyboard_mode == KeyboardMode::Uart
-            }
-            Self::Speaker => kind == Kind::Speaker,
-            Self::Delay => matches!(kind, Kind::PropagationDelay | Kind::DelayedBuffer),
-            Self::Shift => kind == Kind::Shift,
-            Self::ToggleInput => kind == Kind::TFlipFlop,
-            Self::Signed => kind.signed_arithmetic(),
-            Self::CountLimit => kind == Kind::CounterPreset,
-            Self::Driver => kind == Kind::Driver,
-            Self::ResetLevel => kind == Kind::StartupReset,
-            Self::Blown => kind.can_blow(),
-            Self::SdCapacity => kind == Kind::SdCard,
-            Self::Rectangle => kind == Kind::Rectangle,
-            Self::NumberFormat => kind.number_format(),
-            Self::Value => has_value_field(node),
-            Self::InputPin => kind == Kind::Input,
-            Self::SwitchMemory => kind == Kind::DipSwitch,
-            Self::LightColor => kind.light_color(),
-            Self::ChipView => node.supports_chip_view() || node.module.is_some(),
-            Self::PinLayout => node.supports_pin_layout(),
-            Self::PinSpacing => kind == Kind::BusTransceiver || node.package().is_some(),
-        }
-    }
-}
-
-/// A block below the property card that only some kinds have.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Group {
-    RomContents,
-    KeyMatrix,
-    SdImage,
-}
-
-impl Group {
-    const ORDER: [Self; 3] = [Self::RomContents, Self::KeyMatrix, Self::SdImage];
-
-    fn applies(self, node: &Node) -> bool {
-        match self {
-            Self::RomContents => node.kind.read_only_memory() && !node.unsupported_options,
-            Self::KeyMatrix => {
-                node.kind == Kind::Keyboard && node.terminal.keyboard_mode == KeyboardMode::Matrix
-            }
-            Self::SdImage => node.kind == Kind::SdCard,
-        }
-    }
-}
 
 /// Something a button of the Inspector asks the workbench to do once the
 /// form is drawn.
@@ -292,14 +144,14 @@ impl Workbench {
 
         inspector_section(ui, PROPERTIES);
         inspector_card(ui, |ui| {
-            for row in Row::ORDER {
+            for &row in Row::ORDER {
                 if row.applies(&edit.draft) {
                     self.property_row(ui, row, &mut edit);
                 }
             }
             edit.apply |= edit.fields.apply_row(ui, &original);
         });
-        for group in Group::ORDER {
+        for &group in Group::ORDER {
             if group.applies(&edit.draft) {
                 ui.add_space(5.0);
                 self.property_group(ui, group, &mut edit);
@@ -543,7 +395,10 @@ impl Workbench {
                         let name = &names[index];
                         let repeated = names.iter().filter(|other| *other == name).count() > 1;
                         let name = if repeated {
-                            let number = names[..=index].iter().filter(|other| *other == name).count();
+                            let number = names[..=index]
+                                .iter()
+                                .filter(|other| *other == name)
+                                .count();
                             format!("{name} {number}")
                         } else {
                             name.clone()

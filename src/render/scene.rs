@@ -7,6 +7,11 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::Arc;
 
+const MAP_WIRE_BUDGET: usize = 1_500;
+const MAP_COMPONENT_BUDGET: usize = 1_000;
+const MAP_SMALL_SCENE_LIMIT: usize = 64;
+const MAP_DETAIL_GRID_POINTS: f32 = 2.0;
+
 pub struct PartGeometry {
     pub body: Rect,
     pub extent: Rect,
@@ -80,7 +85,7 @@ impl Scene {
                 let mut extent = body;
                 let pin_start = pins.len();
                 pins.extend(node.positioned_pins().inspect(|&(_, point)| {
-                        extent.extend_with(world_pos(point));
+                    extent.extend_with(world_pos(point));
                 }));
                 let pin_range = pin_start..pins.len();
                 let part_pins = &pins[pin_range.clone()];
@@ -169,11 +174,12 @@ impl Scene {
             return Arc::clone(&entry.mesh);
         }
         let mut mesh = Mesh::default();
-        let wire_stride = circuit.wires.len().div_ceil(1500).max(1);
-        let node_stride = self.parts.len().div_ceil(1000).max(1);
+        let wire_stride = circuit.wires.len().div_ceil(MAP_WIRE_BUDGET).max(1);
+        let node_stride = self.parts.len().div_ceil(MAP_COMPONENT_BUDGET).max(1);
         // Once a grid interval is only a couple of points wide, internal
         // symbol details run together. Keep the same scale in the dense view.
-        let detailed = view.zoom * crate::circuit::GRID as f32 >= 2.0 || self.parts.len() <= 64;
+        let detailed = view.zoom * crate::circuit::GRID as f32 >= MAP_DETAIL_GRID_POINTS
+            || self.parts.len() <= MAP_SMALL_SCENE_LIMIT;
         let nodes = circuit.nodes.iter().step_by(node_stride);
         if detailed {
             map_symbols(
@@ -417,7 +423,10 @@ mod tests {
             ..Default::default()
         };
         let scene = Scene::new(&circuit);
-        assert_eq!(scene.junctions, [(center, 3), (lower, 2), (Point(20, 20), 2)]);
+        assert_eq!(
+            scene.junctions,
+            [(center, 3), (lower, 2), (Point(20, 20), 2)]
+        );
     }
 
     #[test]

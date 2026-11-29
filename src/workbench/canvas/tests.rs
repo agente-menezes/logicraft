@@ -1,0 +1,217 @@
+use super::*;
+use crate::format::CircuitDocument as _;
+
+#[test]
+fn rotated_rectangle_resizes_from_a_corner_and_keeps_its_style() {
+    let ctx = Context::default();
+    let mut editor = Workbench::new(&ctx, None, None);
+    let mut circuit = Circuit::default();
+    let mut rectangle = Node::new(Kind::Rectangle, Point(0, 0), "");
+    rectangle.rotation = 1;
+    rectangle.rectangle.stroke = Some([240, 80, 30, 200]);
+    rectangle.rectangle.stroke_width = 4;
+    rectangle.rectangle.fill = [20, 100, 160, 96];
+    circuit.nodes.push(rectangle.clone());
+    let loaded = Circuit::from_json(&circuit.to_json()).unwrap();
+    assert_eq!(loaded.nodes[0], rectangle);
+    editor.load(loaded, "Rectangle".into(), None);
+    editor.panels.controls = false;
+    editor.panels.map = false;
+    editor.fit = false;
+    editor.zoom = 1.0;
+    editor.select(Some(Selected::Node(0)));
+    let revision = editor.runtime.revision();
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let press = screen.center() + vec2(60.0, -60.0);
+    let moved = press + vec2(40.0, -20.0);
+    let frame = |editor: &mut Workbench, events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default()
+                    .frame(Frame::NONE)
+                    .show(ui, |ui| editor.canvas(ui));
+            },
+        );
+        output.textures_delta.clear();
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut editor, vec![]);
+    frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(press), button(press, true)],
+    );
+    frame(&mut editor, vec![egui::Event::PointerMoved(moved)]);
+    assert_eq!(editor.circuit.nodes[0], rectangle);
+    assert!(editor.gestures.rectangle_resize.is_some());
+    frame(&mut editor, vec![button(moved, false)]);
+    assert_eq!(editor.circuit.nodes[0].dimensions, Point(4, 5));
+    assert_eq!(editor.circuit.nodes[0].pos, rectangle.pos);
+    assert_eq!(editor.circuit.nodes[0].rectangle, rectangle.rectangle);
+    assert_eq!(editor.runtime.revision(), revision);
+    assert_eq!(editor.history.undo_len(), 1);
+    editor.undo(false);
+    assert_eq!(editor.circuit.nodes[0], rectangle);
+}
+
+#[test]
+fn canvas_marquee_moves_connected_parts_and_supports_clipboard_edits() {
+    use crate::circuit::Wire;
+
+    let ctx = Context::default();
+    let mut editor = Workbench::new(&ctx, None, None);
+    let mut source = Node::new(Kind::Input, Point(-160, 0), "A");
+    source.initial = 1;
+    let buffer = Node::new(Kind::Buffer, Point(-40, 0), "");
+    let output = Node::new(Kind::Output, Point(200, 0), "Y");
+    let buffer_in = buffer
+        .positioned_pins()
+        .find(|(pin, _)| !pin.output)
+        .unwrap()
+        .1;
+    let buffer_out = buffer
+        .positioned_pins()
+        .find(|(pin, _)| pin.output)
+        .unwrap()
+        .1;
+    let circuit = Circuit {
+        wires: vec![Wire(source.pos, buffer_in), Wire(buffer_out, output.pos)],
+        nodes: vec![source, buffer, output],
+        ..Circuit::default()
+    };
+    editor.load(circuit.clone(), "Region test".into(), None);
+    editor.fit = false;
+    editor.zoom = 1.0;
+    editor.pan = Vec2::ZERO;
+    editor.panels.map = false;
+    editor.panels.controls = false;
+
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 650.0));
+    let mut time = 0.0;
+    let mut render = |editor: &mut Workbench, mut events: Vec<_>, modifiers| {
+        time += 1.0 / 60.0;
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                editor.shortcuts(&ctx);
+                editor.canvas(ui);
+            },
+        );
+        output.textures_delta.clear();
+        output
+    };
+    let none = egui::Modifiers::NONE;
+    render(&mut editor, Vec::new(), none);
+    let origin = editor.canvas_bounds.unwrap().center();
+    let pointer_with = |pos, pressed, modifiers| egui::Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    let pointer = |pos, pressed| pointer_with(pos, pressed, none);
+    let from = origin + vec2(editor.scene.parts[0].body.left() - 30.0, -100.0);
+    let to = origin + vec2(70.0, 70.0);
+    render(
+        &mut editor,
+        vec![egui::Event::PointerMoved(from), pointer(from, true)],
+        none,
+    );
+    render(&mut editor, vec![egui::Event::PointerMoved(to)], none);
+    assert!(editor.gestures.marquee.is_some());
+    render(&mut editor, vec![pointer(to, false)], none);
+    assert_eq!(editor.region.nodes, [0, 1]);
+    assert_eq!(editor.region.wires, [0]);
+    assert_eq!(editor.circuit, circuit);
+
+    let shift = egui::Modifiers::SHIFT;
+    let output_pos = origin + editor.scene.parts[2].body.center().to_vec2();
+    for expected in [&[0, 1, 2][..], &[0, 1][..]] {
+        render(
+            &mut editor,
+            vec![
+                egui::Event::PointerMoved(output_pos),
+                pointer_with(output_pos, true, shift),
+            ],
+            shift,
+        );
+        render(
+            &mut editor,
+            vec![pointer_with(output_pos, false, shift)],
+            shift,
+        );
+        assert_eq!(editor.region.nodes, expected);
+    }
+
+    let from = origin + editor.scene.parts[1].body.center().to_vec2();
+    let to = from + vec2(40.0, 80.0);
+    render(
+        &mut editor,
+        vec![egui::Event::PointerMoved(from), pointer(from, true)],
+        none,
+    );
+    render(&mut editor, vec![egui::Event::PointerMoved(to)], none);
+    assert_eq!(editor.gestures.drag.as_ref().unwrap().delta, Point(40, 80));
+    assert_eq!(editor.circuit, circuit);
+    render(&mut editor, vec![pointer(to, false)], none);
+    assert_eq!(editor.circuit.nodes[0].pos, Point(-120, 80));
+    assert_eq!(editor.circuit.nodes[1].pos, Point(0, 80));
+    assert_eq!(editor.circuit.nodes[2], circuit.nodes[2]);
+    assert_eq!(editor.signal(2), Signal::Bits(1, 1));
+    assert_eq!(editor.history.undo_len(), 1);
+
+    let moved = editor.circuit.clone();
+    let command = egui::Modifiers::COMMAND;
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    render(&mut editor, vec![key(Key::R, none)], none);
+    assert_eq!(editor.circuit.nodes[1].rotation, 1);
+    assert_eq!(editor.signal(2), Signal::Bits(1, 1));
+    render(&mut editor, vec![key(Key::Z, command)], command);
+    assert_eq!(editor.circuit, moved);
+    render(&mut editor, vec![key(Key::Z, command)], command);
+    assert_eq!(editor.circuit, circuit);
+
+    render(&mut editor, vec![key(Key::A, command)], command);
+    let output = render(&mut editor, vec![egui::Event::Copy], command);
+    let text = output
+        .platform_output
+        .commands
+        .into_iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text),
+            _ => None,
+        })
+        .expect("selection copied to the clipboard");
+    render(
+        &mut editor,
+        vec![egui::Event::PointerGone, egui::Event::Paste(text)],
+        command,
+    );
+    assert_eq!(editor.region.nodes, [3, 4, 5]);
+    assert_eq!(editor.region.wires, [2, 3]);
+    assert_eq!(editor.circuit.nodes[3].pos, Point(-160 + GRID, GRID));
+    render(&mut editor, vec![egui::Event::Cut], command);
+    assert_eq!(editor.circuit, circuit);
+    assert!(!editor.has_selection());
+}
