@@ -146,6 +146,18 @@ fn analog_symbol(
             stroke,
         ));
     };
+    // Glyphs inside the body circle keep their screen orientation when the
+    // part is rotated. Points are in symbol units around the centre (40, 0).
+    let upright = |points: &[(f32, f32)]| {
+        let centre = at(40., 0.);
+        painter.add(Shape::line(
+            points
+                .iter()
+                .map(|&(x, y)| centre + vec2(x - 40., y) * zoom)
+                .collect(),
+            stroke,
+        ));
+    };
     let lead = |index: usize, from, to| {
         let (x0, y0) = from;
         let (x1, y1) = to;
@@ -212,9 +224,9 @@ fn analog_symbol(
                 AnalogPart::DcVoltage | AnalogPart::Battery => {
                     line(&[(29., 0.), (37., 0.)]);
                     line(&[(33., -4.), (33., 4.)]);
-                    line(&[(44., 0.), (51., 0.)]);
+                    bar(painter, at(47.5, 0.), vec2(3.5 * zoom, 0.), stroke);
                 }
-                AnalogPart::AcVoltage => line(&[
+                AnalogPart::AcVoltage => upright(&[
                     (30., 0.),
                     (33., -4.),
                     (36., -5.),
@@ -227,7 +239,7 @@ fn analog_symbol(
                     line(&[(30., 0.), (49., 0.)]);
                     line(&[(44., -5.), (49., 0.), (44., 5.)]);
                 }
-                AnalogPart::SquareVoltage | AnalogPart::PulseVoltage => line(&[
+                AnalogPart::SquareVoltage | AnalogPart::PulseVoltage => upright(&[
                     (30., 4.),
                     (34., 4.),
                     (34., -4.),
@@ -235,8 +247,8 @@ fn analog_symbol(
                     (44., 4.),
                     (50., 4.),
                 ]),
-                AnalogPart::TriangleVoltage => line(&[(30., 5.), (40., -6.), (50., 5.)]),
-                _ => line(&[(30., 5.), (45., -5.), (45., 5.), (50., 2.)]),
+                AnalogPart::TriangleVoltage => upright(&[(30., 5.), (40., -6.), (50., 5.)]),
+                _ => upright(&[(30., 5.), (45., -5.), (45., 5.), (50., 2.)]),
             }
         }
         AnalogPart::Diode
@@ -308,8 +320,8 @@ fn analog_symbol(
             circle(40., 0., 14.);
             match part {
                 AnalogPart::Ammeter => {
-                    line(&[(34., 6.), (40., -6.), (46., 6.)]);
-                    line(&[(36., 2.), (44., 2.)]);
+                    upright(&[(34., 6.), (40., -6.), (46., 6.)]);
+                    upright(&[(36., 2.), (44., 2.)]);
                 }
                 AnalogPart::Ohmmeter => {
                     label(
@@ -325,7 +337,7 @@ fn analog_symbol(
                     line(&[(31., -9.), (49., 9.)]);
                     line(&[(49., -9.), (31., 9.)]);
                 }
-                _ => line(&[(34., -6.), (40., 6.), (46., -6.)]),
+                _ => upright(&[(34., -6.), (40., 6.), (46., -6.)]),
             }
         }
         AnalogPart::Fuse | AnalogPart::Memristor | AnalogPart::SparkGap => {
