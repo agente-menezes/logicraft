@@ -1099,6 +1099,7 @@ impl Terminals<'_> {
                     Some(&"Clock") => ">",
                     Some(&"Reset") => "R",
                     Some(&"Up/down") => "U/D",
+            Some(&"Reference") => "Ref",
                     Some(name) => name,
                     None => continue,
                 });

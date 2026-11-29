@@ -12,7 +12,7 @@ pub(super) enum Action {
     Open,
     Import,
     Example(Example),
-    InstalledExample(usize),
+    InstalledExample(crate::digital_examples::Library, usize),
     OpenModule(usize),
     Quit,
 }
@@ -179,11 +179,22 @@ impl Workbench {
                 }
                 ctx.request_repaint();
             }
-            Action::InstalledExample(index) => {
-                if let Some(catalog) = self.example_browser.catalog() {
+            Action::InstalledExample(library, index) => {
+                use crate::digital_examples::Library;
+                let browser = match library {
+                    Library::Digital => &self.example_browser,
+                    Library::CircuitJs => &self.circuitjs_browser,
+                };
+                if let Some(catalog) = browser.catalog() {
                     let title = catalog.entries[index].display_title.clone();
                     match catalog.load(index) {
-                        Ok(circuit) => self.load(circuit, title, None),
+                        Ok((circuit, report)) => {
+                            self.load(circuit, title, None);
+                            // A converted example reports what it changed.
+                            if library == Library::CircuitJs {
+                                self.imported(crate::import::Format::CircuitJs, report);
+                            }
+                        }
                         Err(error) => {
                             self.notice = Some(format!("Could not open {title}. {error}"))
                         }
@@ -434,12 +445,12 @@ impl Workbench {
 
     fn example_menu(&mut self, ui: &mut Ui) -> Option<Action> {
         let mut chosen = None;
-        if ui.button("Digital example library…").clicked() {
-            self.example_browser.open();
-            ui.close();
-        }
-        ui.separator();
         ui.menu_button("Digital", |ui| {
+            if ui.button("Digital example library…").clicked() {
+                self.example_browser.open();
+                ui.close();
+            }
+            ui.separator();
             for &(category, examples) in Example::GROUPS {
                 ui.menu_button(category, |ui| {
                     for &example in examples {
@@ -459,6 +470,11 @@ impl Workbench {
             }
         });
         ui.menu_button("Analog", |ui| {
+            if ui.button("CircuitJS1 example library…").clicked() {
+                self.circuitjs_browser.open();
+                ui.close();
+            }
+            ui.separator();
             if ui.button("RC filter with live scope").clicked() {
                 chosen = Some(Action::RcExample);
                 ui.close();

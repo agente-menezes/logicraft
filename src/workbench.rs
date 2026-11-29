@@ -6,6 +6,7 @@ use crate::circuit::{
     ButtonMode, Circuit, CircuitEdit, GRID, Kind, Node, NumberFormat, Point, RECTANGLE_SIZE,
     Signal, mask, number,
 };
+use crate::digital_examples::Library as ExampleLibrary;
 use crate::examples::Example;
 use crate::keycapture;
 use crate::keypad::KeypadMode;
@@ -296,6 +297,7 @@ pub struct Workbench {
     import_report: Option<(&'static str, Vec<String>)>,
     pending: Option<Action>,
     example_browser: example_browser::Browser,
+    circuitjs_browser: example_browser::Browser,
     live_input: Option<LiveInput>,
     memory_viewer: Option<memory::Viewer>,
     instruction_window: Option<(u64, String)>,
@@ -406,7 +408,8 @@ impl Workbench {
             notice: None,
             import_report: None,
             pending: None,
-            example_browser: example_browser::Browser::default(),
+            example_browser: example_browser::Browser::new(ExampleLibrary::Digital),
+            circuitjs_browser: example_browser::Browser::new(ExampleLibrary::CircuitJs),
             live_input: None,
             memory_viewer: None,
             instruction_window: None,
@@ -1370,7 +1373,10 @@ impl Workbench {
         self.save_changes_dialog(&ctx);
         if self.pending.is_none() {
             if let Some(index) = self.example_browser.show(&ctx) {
-                self.action(Action::InstalledExample(index), &ctx);
+                self.action(Action::InstalledExample(ExampleLibrary::Digital, index), &ctx);
+            }
+            if let Some(index) = self.circuitjs_browser.show(&ctx) {
+                self.action(Action::InstalledExample(ExampleLibrary::CircuitJs, index), &ctx);
             }
             self.live_input_dialog(&ctx);
             self.chip_layout_dialog(&ctx);
@@ -2046,7 +2052,9 @@ mod tests {
         assert!(locate(&after, "Browse examples").is_none());
 
         let analog = locate(&open_examples(&mut editor), "Analog").unwrap();
-        let category = locate(&click(&mut editor, analog), "Fundamentals").unwrap();
+        let submenu = click(&mut editor, analog);
+        assert!(locate(&submenu, "CircuitJS1 example library…").is_some());
+        let category = locate(&submenu, "Fundamentals").unwrap();
         let entry = locate(&click(&mut editor, category), "Ohm’s law").unwrap();
         let after = click(&mut editor, entry);
         assert!(editor.circuit.analog.is_some());
@@ -2072,7 +2080,9 @@ mod tests {
         editor
             .example_browser
             .set_catalog(crate::digital_examples::Catalog::scan(folder.path()).unwrap());
-        let library = locate(&from_analog, "Digital example library…").unwrap();
+        // Each installed library opens from its own submenu.
+        let digital = locate(&from_analog, "Digital").unwrap();
+        let library = locate(&click(&mut editor, digital), "Digital example library…").unwrap();
         let browser = click(&mut editor, library);
         assert!(locate(&browser, "Inverter sample").is_some());
         assert!(locate(&browser, "Choose folder…").is_some());
@@ -2107,9 +2117,10 @@ mod tests {
                 .nodes
                 .push(Node::new(Kind::Note, Point(0, 0), "edit"))
         });
-        editor.action(Action::InstalledExample(0), &ctx);
-        assert!(matches!(editor.pending, Some(Action::InstalledExample(0))));
-        editor.perform(Action::InstalledExample(0), &ctx);
+        let example = Action::InstalledExample(ExampleLibrary::Digital, 0);
+        editor.action(example, &ctx);
+        assert!(matches!(editor.pending, Some(Action::InstalledExample(ExampleLibrary::Digital, 0))));
+        editor.perform(example, &ctx);
         assert_eq!(editor.title, "Counter sample");
         assert!(editor.path.is_none());
         assert!(!editor.dirty());

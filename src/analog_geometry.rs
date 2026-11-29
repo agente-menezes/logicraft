@@ -18,6 +18,11 @@ pub(crate) fn separate_legacy_leads(circuit: &mut Circuit) {
         if node.analog.geometry().is_none() || part.terminals() < 2 {
             continue;
         }
+        // A chip's outline follows its pins, and a relay with several
+        // poles spreads its contacts. Neither has a fixed symbol size.
+        if part.is_chip() || node.pins().len() > 5 {
+            continue;
+        }
         let original = terminals(node);
         let mut layouts = [0.5, 0.0, 1.0]
             .into_iter()

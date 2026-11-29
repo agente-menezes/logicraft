@@ -3,19 +3,44 @@ use crate::{circuit::Circuit, import::digital::Loader};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The application whose installed examples a catalog lists.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Library {
+    Digital,
+    CircuitJs,
+}
+
+impl Library {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Digital => "Digital example library",
+            Self::CircuitJs => "CircuitJS1 example library",
+        }
+    }
+
+    /// What to choose when no installation was found.
+    pub fn folder_hint(self) -> &'static str {
+        match self {
+            Self::Digital => "Choose the Digital installation or its examples folder.",
+            Self::CircuitJs => "Choose the CircuitJS1 application or its circuits folder.",
+        }
+    }
+}
+
 pub struct Catalog {
-    root: PathBuf,
+    pub library: Library,
+    pub(crate) root: PathBuf,
     pub entries: Vec<Entry>,
 }
 
 pub struct Entry {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     pub title: String,
     pub category: String,
     pub display_title: String,
     pub display_category: String,
     pub state_machine: bool,
-    search: String,
+    pub(crate) search: String,
 }
 
 // A representative library of complete demonstrations, excluding internal building blocks.
@@ -122,7 +147,11 @@ impl Entry {
 }
 
 impl Catalog {
-    pub fn discover() -> Option<Self> {
+    /// Finds the library where its application installs it.
+    pub fn discover(library: Library) -> Option<Self> {
+        if library == Library::CircuitJs {
+            return crate::circuitjs_examples::discover();
+        }
         let mut candidates = Vec::new();
         if let Some(path) = std::env::var_os("DIGITAL_EXAMPLES") {
             candidates.push(PathBuf::from(path));
@@ -132,6 +161,14 @@ impl Catalog {
         candidates
             .into_iter()
             .find_map(|path| Self::curated(&path).ok())
+    }
+
+    /// Lists the library in a folder the user chose.
+    pub fn choose(library: Library, folder: &Path) -> Result<Self, String> {
+        match library {
+            Library::Digital => Self::curated(folder),
+            Library::CircuitJs => crate::circuitjs_examples::catalog(folder),
+        }
     }
 
     pub fn curated(folder: &Path) -> Result<Self, String> {
@@ -172,7 +209,11 @@ impl Catalog {
         if entries.is_empty() {
             return Err("Choose the Digital installation or its original examples folder.".into());
         }
-        Ok(Self { root, entries })
+        Ok(Self {
+            library: Library::Digital,
+            root,
+            entries,
+        })
     }
 
     #[cfg(test)]
@@ -248,11 +289,21 @@ impl Catalog {
                 .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
                 .then_with(|| a.path.cmp(&b.path))
         });
-        Ok(Self { root, entries })
+        Ok(Self {
+            library: Library::Digital,
+            root,
+            entries,
+        })
     }
 
-    pub fn load(&self, index: usize) -> Result<Circuit, String> {
+    /// Opens an example. A CircuitJS1 example also returns what its import
+    /// left out or changed.
+    pub fn load(&self, index: usize) -> Result<(Circuit, crate::import::Report), String> {
         let entry = &self.entries[index];
+        if self.library == Library::CircuitJs {
+            let text = std::fs::read_to_string(&entry.path).map_err(|error| error.to_string())?;
+            return crate::import::circuitjs::parse(&text);
+        }
         let mut circuit = entry.read(&mut Loader::for_examples(&self.root))?;
         if circuit.unsupported() != 0 {
             return Err("This copy is missing a supported component or setting. Choose the original Digital installation.".into());
@@ -265,7 +316,7 @@ impl Catalog {
                 }
             }
         }
-        Ok(circuit)
+        Ok((circuit, crate::import::Report::default()))
     }
 }
 
@@ -361,7 +412,7 @@ mod tests {
         assert_eq!(catalog.entries.len(), 1);
         assert!(catalog.entries[0].matches(&["counter", "sequential"]));
         assert_eq!(catalog.entries[0].category, "Sequential / Counters");
-        let loaded = catalog.load(0).unwrap();
+        let (loaded, _) = catalog.load(0).unwrap();
         assert_eq!(loaded.unsupported(), 0);
         assert_eq!(fs::read(&source).unwrap(), original);
     }
@@ -399,7 +450,7 @@ mod tests {
         assert_eq!(catalog.entries.len(), FEATURED.len());
         let mut failed = Vec::new();
         for (index, entry) in catalog.entries.iter().enumerate() {
-            let circuit = catalog.load(index).unwrap();
+            let (circuit, _) = catalog.load(index).unwrap();
             if circuit.unsupported() != 0 {
                 failed.push(format!(
                     "{}: {} unsupported parts",
@@ -470,7 +521,7 @@ mod tests {
                 .unwrap()
         };
 
-        let comparator = catalog.load(file("Comp7485")).unwrap();
+        let comparator = catalog.load(file("Comp7485")).unwrap().0;
         let mut sim = Simulator::new(&comparator);
         let pin = |name: &str| {
             comparator
@@ -502,7 +553,7 @@ mod tests {
             }
         }
 
-        let subtractor = catalog.load(file("FullSubRC")).unwrap();
+        let subtractor = catalog.load(file("FullSubRC")).unwrap().0;
         let mut sim = Simulator::new(&subtractor);
         let pin = |name: &str| {
             subtractor
@@ -628,7 +679,7 @@ mod cpu_tests {
             .iter()
             .position(|entry| entry.path == path)
             .unwrap();
-        let circuit = catalog.load(index).unwrap();
+        let circuit = catalog.load(index).unwrap().0;
         assert_eq!(circuit.unsupported(), 0);
         let saved = tempfile::tempdir().unwrap();
         let path = saved.path().join("Fibonacci.logicraft");

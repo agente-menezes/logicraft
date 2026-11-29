@@ -1,5 +1,5 @@
 use crate::{
-    digital_examples::{Catalog, category_name},
+    digital_examples::{Catalog, Library, category_name},
     paint::{self, BG, BORDER, Icon, MINT, MINT_BG, MUTED, PANEL, SURFACE, TEXT, icon},
     ui::{section, text},
 };
@@ -9,8 +9,8 @@ use eframe::egui::{
 };
 use std::collections::BTreeMap;
 
-#[derive(Default)]
 pub(super) struct Browser {
+    library: Library,
     catalog: Option<Catalog>,
     categories: Vec<Category>,
     matches: Option<Vec<usize>>,
@@ -27,6 +27,19 @@ struct Category {
 }
 
 impl Browser {
+    pub(super) fn new(library: Library) -> Self {
+        Self {
+            library,
+            catalog: None,
+            categories: Vec::new(),
+            matches: None,
+            open: false,
+            query: String::new(),
+            category: None,
+            error: None,
+        }
+    }
+
     pub(super) fn catalog(&self) -> Option<&Catalog> {
         self.catalog.as_ref()
     }
@@ -50,7 +63,7 @@ impl Browser {
 
     pub(super) fn open(&mut self) {
         if self.catalog.is_none()
-            && let Some(catalog) = Catalog::discover()
+            && let Some(catalog) = Catalog::discover(self.library)
         {
             self.set_catalog(catalog);
         }
@@ -63,7 +76,7 @@ impl Browser {
         }
         let width = (ctx.content_rect().width() - 48.0).min(748.0);
         let height = (ctx.content_rect().height() - 170.0).clamp(230.0, 430.0);
-        let modal = egui::Modal::new(egui::Id::new("digital example browser"))
+        let modal = egui::Modal::new(egui::Id::new(("example browser", self.library.title())))
             .backdrop_color(Color32::from_black_alpha(155))
             .frame(
                 Frame::NONE
@@ -102,7 +115,7 @@ impl Browser {
         clipped_label(
             ui,
             rect.left_center(),
-            "Digital example library",
+            self.library.title(),
             20.0,
             TEXT,
             folder.left() - rect.left() - 12.0,
@@ -112,13 +125,13 @@ impl Browser {
             folder,
             Icon::Open,
             "Choose folder…",
-            "Choose the Digital examples folder",
+            self.library.folder_hint(),
         );
         if header_button(ui, close, Icon::Close, "", "Close example library") {
             ui.close();
         }
         if choose && let Some(folder) = rfd::FileDialog::new().pick_folder() {
-            match Catalog::curated(&folder) {
+            match Catalog::choose(self.library, &folder) {
                 Ok(catalog) => {
                     self.set_catalog(catalog);
                     self.query.clear();
@@ -129,12 +142,7 @@ impl Browser {
             }
         }
         if self.catalog.is_none() {
-            text(
-                ui,
-                "Choose the Digital installation or its examples folder.",
-                12.0,
-                MUTED,
-            );
+            text(ui, self.library.folder_hint(), 12.0, MUTED);
         }
     }
 

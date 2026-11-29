@@ -60,7 +60,9 @@ For solver settings, analog signal display, and model coverage, see [Analog simu
 
 Use **File → Import…** and review the import report when it appears. Check component values, connections, and the expected outputs before saving the result as a new `.logicraft` file. The conversion leaves the original file intact. Check [import coverage](file-format.md#importers) for supported parts and settings.
 
-To browse examples from an installed copy of Digital, open **File → Browse examples → Digital example library…** and choose the installation or its examples folder. On macOS, Logicraft checks `/Applications/Digital/examples`. Set `DIGITAL_EXAMPLES` when launching to specify a different folder.
+To browse examples from an installed copy of Digital, open **File → Browse examples → Digital → Digital example library…** and choose the installation or its examples folder. On macOS, Logicraft checks `/Applications/Digital/examples`. Set `DIGITAL_EXAMPLES` when launching to specify a different folder.
+
+To browse the examples installed with CircuitJS1, open **File → Browse examples → Analog → CircuitJS1 example library…**. The library uses the titles and categories of CircuitJS1's own menu and lists the circuits whose components are all supported. An example opens as an untitled analog circuit, with an import report when the conversion changed something. On macOS, Logicraft checks `/Applications/CircuitJS1.app`. Set `CIRCUITJS_EXAMPLES` to the `circuits` folder to specify a different copy, or use **Choose folder…** with the application, the folder that holds `circuits`, or `circuits` itself.
 
 ## Report an alpha issue
 
