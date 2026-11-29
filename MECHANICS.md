@@ -201,7 +201,7 @@ The card uses 512-byte sectors and SDHC block addressing. Command arguments for 
 
 The image opens on the first initialization command that accesses it, normally a valid `CMD0`. The card takes an exclusive file lock and sizes a new image with `File::set_len` (`ftruncate` on Unix). On a sparse filesystem such as APFS, unwritten sectors read as zero and occupy no data blocks. Existing images keep their size. Sector writes go directly to the image, and the card syncs changed data before returning the accepted-write token. [SD card implementation](src/storage/sdcard.rs)
 
-The ILI9341 LCD and SD card share the [SPI mode 0 transport](src/spi.rs). The terminal and keyboard use the [deadline-driven UART and PS/2 framing](src/uart.rs). The [I²C target transport](src/i2c.rs) handles seven-bit addresses, open-drain SDA, repeated starts, acknowledgments, and sequential bytes for future I²C devices. [NXP I²C specification](https://www.nxp.com/docs/en/user-guide/UM10204.pdf)
+The ILI9341 LCD and SD card share the [SPI mode 0 transport](crates/logicraft-digital/src/spi.rs). The terminal and keyboard use the [deadline-driven UART and PS/2 framing](crates/logicraft-digital/src/uart.rs). The [I²C target transport](crates/logicraft-digital/src/i2c.rs) handles seven-bit addresses, open-drain SDA, repeated starts, acknowledgments, and sequential bytes for future I²C devices. [NXP I²C specification](https://www.nxp.com/docs/en/user-guide/UM10204.pdf)
 
 ## MOS 6502
 
@@ -234,7 +234,7 @@ Open **File → Browse examples → Digital → Processors → MOS 6502 with RAM
 | `$0000–$7FFF` | 32 KiB RAM, including zero page and the stack | `A15 = 0` selects SRAM. `OE#` is low on reads. A NAND gate asserts `WE#` during the high phase of each write cycle, including consecutive writes. |
 | `$8000–$FFFF` | 32 KiB firmware ROM | `A15 = 1` and `R/W = 1` enable the ROM output. The reset vector at CPU addresses `$FFFC–$FFFD` sits at offsets `$7FFC–$7FFD` in the ROM. |
 
-A splitter sends address bits 0 through 14 to both memories and bit 15 to the decode gates. The CPU completes each transaction on the falling edge of `PHI2`, giving the gates and memory time to settle before the next rising edge. The SRAM releases the data bus while `CS#` and `WE#` are low. It commits the last known sample in a write window when either control rises. The chip exposes separate data input and output pins for wiring to the same data net. The firmware calls a subroutine, increments and reads back `$0200`, then returns through the stack in page one. [Built-in example](src/examples.rs)
+A splitter sends address bits 0 through 14 to both memories and bit 15 to the decode gates. The CPU completes each transaction on the falling edge of `PHI2`, giving the gates and memory time to settle before the next rising edge. The SRAM releases the data bus while `CS#` and `WE#` are low. It commits the last known sample in a write window when either control rises. The chip exposes separate data input and output pins for wiring to the same data net. The firmware calls a subroutine, increments and reads back `$0200`, then returns through the stack in page one. [Built-in example](crates/logicraft-circuit/src/examples.rs)
 
 ### Boot a ROM-only smoke test
 
@@ -248,7 +248,7 @@ A splitter sends address bits 0 through 14 to both memories and bit 15 to the de
 
 Use **Step edge** on the clock to advance the program. Each high-to-low transition completes one CPU cycle. After seven cycles, `SYNC` goes high at `$8000` for the first opcode fetch. On the store cycle, `A` shows `$2000`, `R/W` goes low, and the CPU drives `$42` on the data bus. Add probes to see those values. The program then loops at `$8005`. To run it again, pull `RESET#` low and release it.
 
-All three kernels use the same adapter and NMOS core. The dependency is `emu198x-mos-6502` version 0.6.0, licensed GPL-2.0-or-later. [Logicraft adapter](src/sim/mos6502.rs) · [Upstream crate](https://docs.rs/crate/emu198x-mos-6502/0.6.0)
+All three kernels use the same adapter and NMOS core. The dependency is `emu198x-mos-6502` version 0.6.0, licensed GPL-2.0-or-later. [Logicraft adapter](crates/logicraft-digital/src/sim/mos6502.rs) · [Upstream crate](https://docs.rs/crate/emu198x-mos-6502/0.6.0)
 
 ## Pull resistors and additional storage
 

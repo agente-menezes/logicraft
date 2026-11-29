@@ -158,4 +158,24 @@ The paced inverting-amplifier worker varied across the two comparison rounds
 and four follow-up rounds. Its observed ranges were 114–161 thousand steps/s
 before the split and 117–149 thousand steps/s after it.
 
+## Desktop layout and trace verification
+
+At `aa24779`, all 485 workspace tests passed with the installed Digital and
+CircuitJS1 corpora. The trace crate also passed its eight tests independently.
+GTKWave's `vcd2fst` read the scope's exported capture. The macOS release
+executable opened the bridge rectifier in Measure view and wrote a
+2704 × 1696 screenshot. Strict workspace Clippy and a desktop build check
+with default features disabled passed.
+
+Two alternating release rounds compared `7620e3b` and `aa24779` on arm64
+macOS with Rust 1.99.0. The median change in time per update was +0.9% across
+10 application cases and +0.6% across 20 analog solver and snapshot cases.
+The largest increases were +2.0% for native encoding and for the DC resistor
+trace case. The two active paced-worker cases changed by −0.2% and +1.0% in
+steps per second.
+
+```sh
+python3 benches/compare.py --offline --baseline 7620e3b --candidate aa24779 --suite application --suite analog-speed --rounds 2
+```
+
 [Development and benchmarks](development.md) · [Native file format](file-format.md)
