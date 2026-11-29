@@ -14,6 +14,8 @@ Desktop canvas, inspector, and scope tests drive egui input and observed output.
 | Native format and importer integration | `cargo test --locked --test formats` |
 | A headless crate | `cargo test --locked -p logicraft-analog` |
 | Desktop package | `cargo test --locked -p logic-workbench --lib` |
+| MCP tools and window transport | `cargo test --locked -p logic-workbench --lib mcp::` |
+| MCP server over stdio | `cargo test --locked --test mcp` |
 
 [Optional external corpora](development.md#tests-and-benchmarks) ·
 [Kernel property sources](../crates/logicraft-digital/tests/kernel_properties.rs) ·
@@ -50,6 +52,43 @@ PROPTEST_RNG_SEED=9001 PROPTEST_CASES=2048 \
 Proptest shrinks failing inputs and prints the reproduced case. Keep a saved
 regression seed when it reproduces a defect. Add a named fixed case when it can
 express the failure more clearly.
+
+## MCP server
+
+The [MCP tools](mcp.md) are tested at three levels. None needs a display.
+
+| Level | Location | Checks |
+| --- | --- | --- |
+| Tool calls on a workbench | [`src/workbench/mcp/tests/`](../src/workbench/mcp/tests/mod.rs) | Scenarios, properties, agreement with window actions, and agreement between the schemas, sources, and guide. |
+| Window transport | [`src/mcp/tests.rs`](../src/mcp/tests.rs) | A thread plays the interface thread while an HTTP client calls the endpoint. Covers the bearer token, forwarding, the reply timeout, and shutdown. |
+| Built application | [`tests/mcp/main.rs`](../tests/mcp/main.rs) | Spawns `logic-workbench --mcp` and speaks JSON-RPC over its pipes, with the real simulation worker. |
+
+- `hostile_arguments_return_a_result_and_leave_a_drawable_document` generates each call from its tool's schema. Most values are plausible, so the call reaches the tool's work, and the others are arbitrary JSON. A panic fails the property. `generated_calls_complete_every_tool_that_needs_no_file_or_device` keeps the generator honest: each tool has to complete at least once.
+- `edits_take_one_history_step_each_and_undo_exactly` applies random edits, then checks that undo returns the opened circuit and redo the edited one.
+- The equivalence cases perform one action through the canvas and through a tool on two workbenches and compare the circuits and history depth.
+- `every_bundled_example_survives_reading_and_writing_back_through_the_tools` round-trips each example through `get_circuit`, `replace_circuit`, and `update_component`.
+- `the_guide_lists_exactly_the_served_tools` and `every_declared_argument_is_read_by_a_tool` fail when the guide, a schema, and the sources disagree.
+- The two workbench properties run 96 cases by default because each case opens a workbench and draws a frame. `PROPTEST_CASES` overrides the count.
+- The screenshot case of the stdio target needs a graphics adapter. Set `LOGICRAFT_TEST_GPU=1` to run it.
+
+```sh
+PROPTEST_CASES=2048 cargo test --locked -p logic-workbench --lib mcp::tests::properties
+LOGICRAFT_TEST_GPU=1 cargo test --locked --test mcp
+```
+
+Five defects were planted one at a time to check the suite. Each failed at least one test.
+
+| Planted defect | Failing check |
+| --- | --- |
+| Index lists accepted without a bounds check | Hostile-argument property |
+| `remove_items` recorded as two edits | History property and the region delete case |
+| Default wire bend swapped | Three wire tool equivalence cases |
+| Readings taken without waiting for the simulation worker | Two stdio cases |
+| Window replies without the selection | Window transport case |
+
+Not covered by automated tests: a call against a real window, the installed Digital and CircuitJS1 libraries through the tools, and I²C and SPI decoding through `scope_read`. The stdio target has run on macOS only.
+
+Whether a model can complete tasks with the tools is measured by the [agent evaluations](../evals/README.md). They start model sessions, so they run on demand and not in `cargo test`. Their graders are checked without a model by `python3 evals/run.py --self-check`.
 
 ## Mathematical kernel properties
 

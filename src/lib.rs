@@ -1,6 +1,7 @@
 //! Logicraft desktop application and entry points for workspace benchmarks.
 
 pub mod analog;
+pub mod mcp;
 pub use render::{scene, snapshot};
 pub use storage::sdcard;
 pub mod workbench;

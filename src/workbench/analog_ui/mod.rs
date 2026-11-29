@@ -180,7 +180,7 @@ impl Workbench {
         self.command(Command::AddAnalogTrace(TraceChannel { target, label }));
     }
 
-    fn analog_trace_slot(&self, target: TraceTarget) -> Option<usize> {
+    pub(super) fn analog_trace_slot(&self, target: TraceTarget) -> Option<usize> {
         let sample = self.sample.analog.as_ref()?;
         sample.trace_channels.iter().position(|channel| {
             channel.as_ref().is_some_and(|channel| {
@@ -667,10 +667,22 @@ impl Workbench {
         row.on_hover_text(name);
     }
 
-    fn remove_analog_trace(&mut self, slot: usize) {
+    pub(super) fn remove_analog_trace(&mut self, slot: usize) {
         self.analog_timing_view.channels_changed();
         self.analog_timing_view.show_signal(slot);
         self.command(Command::RemoveAnalogTrace(slot));
+    }
+
+    /// Writes the analog scope capture that Export CSV saves.
+    pub(super) fn write_analog_scope_csv(&self, output: &mut dyn Write) -> io::Result<()> {
+        let sample = self
+            .sample
+            .analog
+            .as_ref()
+            .ok_or_else(|| io::Error::other("The analog capture is empty."))?;
+        let capture = self.analog_timing_view.frame(sample);
+        let range = self.analog_timing_view.export_range(capture.trace.len());
+        scope_csv(output, capture, range)
     }
 
     pub(super) fn save_analog_scope_csv(&mut self) {

@@ -213,6 +213,20 @@ pub fn save(circuit: &Circuit, path: &Path) -> Result<(), String> {
     circuit.save(path)
 }
 
+/// One component as the native writer stores it. `explicit` includes the
+/// properties that are at their default. A subcircuit names its definition
+/// without the definition itself.
+pub fn component_json(node: &Node, explicit: bool) -> String {
+    let mut writer = write::Writer {
+        destination: paths::Destination::Memory,
+        explicit,
+        definitions: Vec::new(),
+    };
+    let mut out = String::new();
+    write::inline_object(&mut out, &writer.node(node));
+    out
+}
+
 pub fn reference_from(directory: &Path, target: &Path) -> String {
     let directory = directory.canonicalize().ok();
     paths::relative_reference(directory.as_deref(), target)

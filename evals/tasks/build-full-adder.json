@@ -1,0 +1,23 @@
+{
+  "id": "build-full-adder",
+  "domain": "digital",
+  "activity": "build",
+  "tier": 1,
+  "size": 10,
+  "prompt": "Create a new digital circuit for a one-bit full adder. Label the inputs A, B and CIN and the outputs SUM and COUT. Check that it works, then save it to {out}.",
+  "checks": [
+    {
+      "check": "truth_table",
+      "inputs": [
+        "A",
+        "B",
+        "CIN"
+      ],
+      "outputs": [
+        "SUM",
+        "COUT"
+      ],
+      "function": "((A + B + CIN) & 1, (A + B + CIN) >> 1)"
+    }
+  ]
+}

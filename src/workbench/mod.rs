@@ -61,6 +61,7 @@ use inspector::{clock_controls, fast_clock, toggling_label};
 mod library;
 
 mod keycapture;
+pub mod mcp;
 mod memory;
 mod model_inspector;
 use canvas::region::{self, Region, Transform};
@@ -296,6 +297,7 @@ pub struct Workbench {
     simulation_settings: simulation_settings::Panel,
     model_libraries: analog_ui::model_libraries::Panel,
     shot: Option<Snapshot>,
+    mcp_inbox: Option<crate::mcp::Inbox>,
 }
 
 #[derive(Default)]
@@ -333,18 +335,42 @@ impl SimulationRate {
 
 impl Workbench {
     pub fn new(ctx: &Context, screenshot: Option<PathBuf>, file: Option<PathBuf>) -> Self {
+        let audio = screenshot.is_none();
+        Self::with_audio(ctx, screenshot, file, audio)
+    }
+
+    /// A workbench that no window draws, for a session driven through MCP.
+    pub fn headless(ctx: &Context, file: Option<PathBuf>) -> Self {
+        Self::with_audio(ctx, None, file, false)
+    }
+
+    /// Lets the tools of an MCP endpoint act on this window.
+    pub fn attach_mcp(&mut self, inbox: crate::mcp::Inbox, notice: String) {
+        self.mcp_inbox = Some(inbox);
+        self.notice = Some(notice);
+    }
+
+    fn with_audio(
+        ctx: &Context,
+        screenshot: Option<PathBuf>,
+        file: Option<PathBuf>,
+        audio: bool,
+    ) -> Self {
         configure(ctx);
         let example = Example::HalfAdder;
         let circuit = example.circuit();
         #[cfg(not(test))]
         let runtime = {
             let repaint = ctx.clone();
-            Runtime::spawn(circuit.clone(), screenshot.is_none(), move || {
+            Runtime::spawn(circuit.clone(), audio, move || {
                 repaint.request_repaint()
             })
         };
         #[cfg(test)]
-        let runtime = Runtime::manual(circuit.clone());
+        let runtime = {
+            let _ = audio;
+            Runtime::manual(circuit.clone())
+        };
         let sample = runtime.sample().unwrap_or_default();
         let scene = Scene::new(&circuit);
         let mut editor = Self {
@@ -408,6 +434,7 @@ impl Workbench {
             simulation_settings: simulation_settings::Panel::default(),
             model_libraries: analog_ui::model_libraries::Panel::default(),
             shot: screenshot.map(Snapshot::new),
+            mcp_inbox: None,
         };
         if let Some(file) = file {
             editor.open_path(file);

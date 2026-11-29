@@ -1,0 +1,448 @@
+//! Round trips over the bundled examples, agreement between the tool list,
+//! its sources and its documentation, and the tools with a single scenario.
+use super::Session;
+use crate::circuit::SymbolLayout;
+use crate::examples::Example;
+use crate::workbench::mcp::definitions;
+use rstest::rstest;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+const GUIDE: &str = include_str!("../../../../docs/mcp.md");
+const TOOL_SOURCES: [&str; 6] = [
+    include_str!("../../../mcp/mod.rs"),
+    include_str!("../mod.rs"),
+    include_str!("../edit.rs"),
+    include_str!("../simulate.rs"),
+    include_str!("../analyse.rs"),
+    include_str!("../view.rs"),
+];
+
+fn example_ids() -> Vec<String> {
+    let digital = Example::GROUPS
+        .iter()
+        .flat_map(|(_, group)| group.iter())
+        .map(|example| format!("digital:{}", example.title()));
+    let analog = crate::analog::examples::Example::GROUPS
+        .iter()
+        .flat_map(|(_, group)| group.iter())
+        .map(|example| format!("analog:{}", example.id));
+    digital.chain(analog).collect()
+}
+
+#[test]
+fn every_bundled_example_survives_reading_and_writing_back_through_the_tools() {
+    let mut session = Session::new();
+    for id in example_ids() {
+        session.call("open_example", json!({"id": id, "discard_changes": true}));
+        let opened = session.editor.circuit.clone();
+
+        let document = session.call("get_circuit", json!({"document": true}));
+        session.call("replace_circuit", json!({"document": document["document"]}));
+        assert_eq!(session.editor.circuit, opened, "{id}: replace_circuit");
+        assert!(
+            !session.editor.dirty(),
+            "{id}: replace_circuit left an edit"
+        );
+
+        let listed = session.call("get_circuit", json!({"wires": false}));
+        for component in listed["components"].as_array().unwrap() {
+            let mut own = component.as_object().unwrap().clone();
+            let index = own.remove("index").unwrap();
+            for derived in ["name", "pins", "error"] {
+                own.remove(derived);
+            }
+            let updated = session.call("update_component", json!({"component": index, "set": own}));
+            assert_eq!(updated["changed"], false, "{id}: component {index}");
+        }
+        assert_eq!(session.editor.circuit, opened, "{id}: update_component");
+    }
+}
+
+/// Backticked tool-like words in `text`.
+fn named_tools(text: &str) -> BTreeSet<&str> {
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+        .collect()
+}
+
+#[test]
+fn the_guide_lists_exactly_the_served_tools() {
+    let tools = definitions();
+    let served: BTreeSet<&str> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    let section = |heading: &str| {
+        let start = GUIDE
+            .find(heading)
+            .unwrap_or_else(|| panic!("no section {heading}"));
+        let rest = &GUIDE[start + heading.len()..];
+        &rest[..rest
+            .find("\n## ")
+            .or_else(|| rest.find("\n### "))
+            .unwrap_or(rest.len())]
+    };
+    assert_eq!(named_tools(section("\n## Tools\n")), served);
+
+    let mapped = named_tools(section("\n### Window actions and their tools\n"));
+    let unknown: Vec<_> = mapped.difference(&served).collect();
+    assert!(unknown.is_empty(), "the guide maps actions to {unknown:?}");
+}
+
+#[test]
+fn every_declared_argument_is_read_by_a_tool() {
+    fn collect(schema: &Value, names: &mut BTreeSet<String>) {
+        match schema {
+            Value::Object(members) => {
+                if let Some(Value::Object(properties)) = members.get("properties") {
+                    names.extend(properties.keys().cloned());
+                }
+                members.values().for_each(|member| collect(member, names));
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect(item, names)),
+            _ => {}
+        }
+    }
+    for tool in definitions() {
+        let mut names = BTreeSet::new();
+        collect(&tool["inputSchema"], &mut names);
+        for name in names {
+            let quoted = format!("\"{name}\"");
+            assert!(
+                TOOL_SOURCES.iter().any(|source| source.contains(&quoted)),
+                "{} declares `{name}`, which no tool reads",
+                tool["name"]
+            );
+        }
+    }
+}
+
+#[rstest]
+#[case::number("add_components", json!({"components": 3}), "must be of type")]
+#[case::unknown("get_circuit", json!({"component": [0]}), "unknown argument")]
+#[case::missing("update_component", json!({"component": 0}), "missing required")]
+#[case::choice("new_circuit", json!({"domain": "mixed"}), "must be one of")]
+fn the_listed_schema_rejects_arguments_before_a_tool_runs(
+    #[case] tool: &str,
+    #[case] arguments: Value,
+    #[case] reason: &str,
+) {
+    let refusal = solidcraft_mcp_server::check_arguments(&definitions(), tool, &arguments)
+        .expect_err("the schema refuses the call");
+    assert!(refusal.contains(reason), "{refusal}");
+}
+
+#[test]
+fn a_chip_layout_numbers_the_pins_and_refuses_a_clash() {
+    let mut session = Session::new();
+    let layout = session.call(
+        "set_chip_layout",
+        json!({
+            "enabled": true,
+            "pin_count": 8,
+            "pins": [
+                {"component": 0, "number": 1},
+                {"component": 1, "number": 2},
+                {"component": 4, "number": 7},
+                {"component": 5, "number": 6},
+            ],
+        }),
+    );
+    assert_eq!(layout["enabled"], true);
+    assert_eq!(layout["pin_count"], 8);
+    assert_eq!(session.editor.circuit.symbol.layout, SymbolLayout::Dil);
+    assert_eq!(session.editor.circuit.nodes[4].pin_number, Some(7));
+    let carry = layout["pins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pin| pin["name"] == "CARRY")
+        .unwrap();
+    assert_eq!(carry["number"], 6);
+    assert_eq!(carry["direction"], "output");
+
+    let clash = session.error(
+        "set_chip_layout",
+        json!({"pins": [{"component": 0, "number": 2}]}),
+    );
+    assert!(clash.contains("own pin number"), "{clash}");
+    assert!(
+        session
+            .error(
+                "set_chip_layout",
+                json!({"pins": [{"component": 2, "number": 3}]})
+            )
+            .contains("not an input")
+    );
+    session.call("undo", json!({}));
+    assert_eq!(session.editor.circuit.symbol.layout, SymbolLayout::Default);
+}
+
+#[test]
+fn a_replacement_document_is_one_edit_of_the_same_domain() {
+    let mut session = Session::new();
+    let text = session.call("get_circuit", json!({"document": true}));
+    let mut document: Value = serde_json::from_str(text["document"].as_str().unwrap()).unwrap();
+    document["components"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "not", "at": [200, 300]}));
+    let replaced = session.call("replace_circuit", json!({"document": document}));
+    assert_eq!(replaced["components"], 7);
+    assert_eq!(session.editor.history.undo_len(), 1);
+
+    let analog = json!({"format": "logicraft", "version": 2, "domain": "analog"});
+    assert!(
+        session
+            .error("replace_circuit", json!({"document": analog}))
+            .contains("domain")
+    );
+    let foreign = session.error(
+        "replace_circuit",
+        json!({"document": "{\"format\": \"other\"}"}),
+    );
+    assert!(foreign.contains("not a Logicraft circuit"), "{foreign}");
+    session.call("undo", json!({}));
+    assert_eq!(session.editor.circuit.nodes.len(), 6);
+}
+
+#[test]
+fn typed_text_reaches_a_terminal_and_decodes_from_the_scope() {
+    let mut session = Session::new();
+    session.call(
+        "open_example",
+        json!({"id": "digital:UART keyboard and terminal", "discard_changes": true}),
+    );
+    let scope = session.call(
+        "scope_configure",
+        json!({"open": true, "depth": 512, "add": [{"at": {"component": 0, "pin": "TX"}, "label": "TX"}]}),
+    );
+    let channel = scope["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|channel| channel["label"] == "TX")
+        .expect("the added net is a channel")["channel"]
+        .clone();
+
+    let typed = session.call("type_text", json!({"component": 0, "text": "Ok"}));
+    assert_eq!(typed["bytes_sent"], 2);
+    // Two frames of ten bits at 9600 baud take about 2 ms.
+    let mut now = 0.0;
+    while now < 0.02 {
+        now += 1.0 / 9600.0 / 4.0;
+        session.editor.advance_clocks(now);
+    }
+
+    let screen = session.call("read_display", json!({"component": 1}));
+    assert_eq!(screen["kind"], "terminal");
+    assert_eq!(screen["lines"], json!(["Ok"]));
+    let decoded = session.call(
+        "scope_read",
+        json!({"last": 512, "decode": {"protocol": "uart", "data": channel, "baud": 9600}}),
+    );
+    let bytes: Vec<&str> = decoded["decoded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(bytes.len(), 2, "{decoded}");
+    assert!(
+        bytes[0].contains("4F") && bytes[1].contains("6B"),
+        "{bytes:?}"
+    );
+    assert!(
+        session
+            .error(
+                "scope_read",
+                json!({"decode": {"protocol": "spi", "data": channel}})
+            )
+            .contains("clock")
+    );
+}
+
+#[rstest]
+#[case::ps2("ps2")]
+#[case::matrix("matrix")]
+fn key_presses_reach_keyboards_without_a_serial_port(#[case] mode: &str) {
+    let mut session = Session::new();
+    session.call("new_circuit", json!({"discard_changes": true}));
+    session.call(
+        "add_components",
+        json!({"components": [{"kind": "keyboard", "at": [0, 0], "terminal": {"keyboardMode": mode}}]}),
+    );
+    let typed = session.call("type_text", json!({"component": 0, "text": "aB\n"}));
+    assert_eq!(typed["characters"], 3);
+    // A PS/2 port sends make and break codes; a matrix changes its lines.
+    assert_eq!(typed["bytes_sent"].as_u64().unwrap() > 0, mode == "ps2");
+    assert!(
+        session
+            .error("type_text", json!({"component": 0, "text": "é"}))
+            .contains("no key")
+    );
+    assert!(session.editor.keyboard_capture.is_none());
+}
+
+#[test]
+fn a_matrix_display_reports_its_pixels() {
+    let mut session = Session::new();
+    session.call("new_circuit", json!({"discard_changes": true}));
+    session.call(
+        "add_components",
+        json!({"components": [{"kind": "matrixDisplay", "at": [0, 0], "matrix": {"width": 8, "height": 4}}]}),
+    );
+    let screen = session.call("read_display", json!({"component": 0, "colors": true}));
+    assert_eq!(screen["kind"], "matrix");
+    assert_eq!(
+        (&screen["width"], &screen["height"]),
+        (&json!(8), &json!(4))
+    );
+    assert_eq!(screen["lit_pixels"], 0);
+    assert!(screen["note"].as_str().unwrap().contains("no frame"));
+
+    // The example drives X = 3, Y = 2 and a colour; a clock edge draws the pixel.
+    session.call(
+        "open_example",
+        json!({"id": format!("digital:{}", Example::PixelPainter.title()), "discard_changes": true}),
+    );
+    let listed = session.call("get_circuit", json!({"wires": false}));
+    let find = |key: &str, value: &str| {
+        listed["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|component| component[key] == value)
+            .unwrap_or_else(|| panic!("no component with {key} {value}"))["index"]
+            .clone()
+    };
+    let (display, clock) = (find("kind", "matrixDisplay"), find("label", "CLK"));
+    session.call("press", json!({"component": clock}));
+    let screen = session.call(
+        "read_display",
+        json!({"component": display, "colors": true}),
+    );
+    assert_eq!(
+        (&screen["width"], &screen["height"]),
+        (&json!(8), &json!(6))
+    );
+    assert_eq!(screen["lit_pixels"], 1);
+    assert_eq!(screen["rows"][2], "...#....");
+    assert_eq!(screen["rows"].as_array().unwrap().len(), 6);
+    assert_ne!(screen["rgb"][2 * 8 + 3], "000000");
+    assert_eq!(screen["rgb"][0], "000000");
+}
+
+#[test]
+fn a_route_that_turns_on_another_net_is_reported() {
+    let mut session = Session::new();
+    // The automatic corner of B to the XOR's first input is at (200, 160),
+    // the second input of the AND gate, which B already drives.
+    let same_net = session.call(
+        "connect",
+        json!({"links": [{"from": {"component": 1}, "to": [200, 200]}]}),
+    );
+    assert!(same_net.get("warnings").is_none(), "{same_net}");
+
+    // A corner on the second input of the AND gate, which neither end is on.
+    let shorted = session.call(
+        "connect",
+        json!({"links": [{"from": [200, 300], "to": [300, 160], "bend": "verticalFirst"}]}),
+    );
+    let warning = shorted["warnings"][0]
+        .as_str()
+        .expect("the corner is reported");
+    assert!(
+        warning.contains("[200, 160]") && warning.contains("component 3"),
+        "{warning}"
+    );
+
+    // A corner on the wire to CARRY.
+    let crossed = session.call(
+        "connect",
+        json!({"links": [{"from": [300, -60], "to": [460, 140], "bend": "verticalFirst"}]}),
+    );
+    assert!(
+        crossed["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("an existing wire"),
+        "{crossed}"
+    );
+
+    // A route that starts on a pin lying in the middle of another net's wire
+    // and then turns on that wire. The pin was not connected to the wire.
+    session.call("add_wires", json!({"paths": [[[100, 700], [400, 700]]]}));
+    session.call(
+        "add_components",
+        json!({"components": [{"kind": "input", "at": [200, 700], "label": "MID"}]}),
+    );
+    let overlap = session.call(
+        "connect",
+        json!({"links": [{"from": {"component": 6}, "to": [300, 800]}]}),
+    );
+    assert!(
+        overlap["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("[300, 700]"),
+        "{overlap}"
+    );
+
+    // The second route turns on the wire the first one has just drawn.
+    let batch = session.call(
+        "connect",
+        json!({"links": [
+            {"from": [0, 300], "to": [100, 400], "via": [[40, 300], [40, 400]]},
+            {"from": [-40, 360], "to": [100, 500], "via": [[40, 360], [40, 500]]},
+        ]}),
+    );
+    let warnings = batch["warnings"]
+        .as_array()
+        .expect("the crossing is reported");
+    assert_eq!(warnings.len(), 1, "{batch}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .starts_with("Route 1 turns at [40, 360]")
+    );
+}
+
+#[test]
+fn an_analog_route_that_passes_over_a_pin_is_reported() {
+    let mut session = Session::new();
+    session.call(
+        "new_circuit",
+        json!({"domain": "analog", "discard_changes": true}),
+    );
+    session.call(
+        "add_components",
+        json!({"components": [
+            {"kind": "analog.resistor", "at": [0, 0]},
+            {"kind": "analog.resistor", "at": [200, 0]},
+        ]}),
+    );
+    // From the first resistor past the near pin of the second to its far pin.
+    let passed = session.call(
+        "connect",
+        json!({"links": [{"from": [80, 0], "to": [280, 0]}]}),
+    );
+    let warning = passed["warnings"][0]
+        .as_str()
+        .expect("the contact is reported");
+    assert!(
+        warning.contains("[200, 0]") && warning.contains("pin `A` of component 1"),
+        "{warning}"
+    );
+
+    session.call("undo", json!({}));
+    let around = session.call(
+        "connect",
+        json!({"links": [{"from": [80, 0], "to": [280, 0], "via": [[80, 60], [280, 60]]}]}),
+    );
+    assert!(around.get("warnings").is_none(), "{around}");
+}

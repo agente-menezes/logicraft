@@ -10,6 +10,14 @@ use super::{
 impl eframe::App for Workbench {
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.poll_snapshot(ctx, frame);
+        if let Some(inbox) = self.mcp_inbox.take() {
+            let gpu = frame.wgpu_render_state().map(|state| super::mcp::Gpu {
+                device: state.device.clone(),
+                queue: state.queue.clone(),
+            });
+            inbox.answer(self, ctx, gpu);
+            self.mcp_inbox = Some(inbox);
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {

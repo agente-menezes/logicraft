@@ -1470,6 +1470,7 @@ version = "0.1.0"
 dependencies = [
  "csv",
  "eframe",
+ "getrandom 0.3.4",
  "image",
  "logicraft-analog",
  "logicraft-circuit",
@@ -1478,9 +1479,12 @@ dependencies = [
  "logicraft-runtime",
  "logicraft-test-support",
  "logicraft-trace",
+ "pollster 0.4.0",
+ "proptest",
  "rfd",
  "rstest",
  "serde_json",
+ "solidcraft-mcp-server",
  "tempfile",
  "winit",
 ]
@@ -1526,6 +1530,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "logicraft-probe"
+version = "0.1.0"
+dependencies = [
+ "logicraft-analog",
+ "logicraft-circuit",
+ "logicraft-digital",
+ "logicraft-formats",
+ "serde_json",
 ]
 
 [[package]]
@@ -2810,6 +2825,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "solidcraft-mcp-server"
+version = "0.52.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

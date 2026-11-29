@@ -32,10 +32,38 @@ fn write_png(path: &Path, rgba: &[u8], [width, height]: [u32; 2]) -> Result<(), 
 pub fn render(
     state: &RenderState,
     ctx: &Context,
-    mut output: FullOutput,
+    output: FullOutput,
     window_size: Vec2,
     path: &Path,
 ) -> Result<(), String> {
+    let (rgba, size) = render_rgba(&state.device, &state.queue, ctx, output, window_size)?;
+    write_png(path, &rgba, size)
+}
+
+/// Draws one frame offscreen and returns it as a PNG with its pixel size.
+pub fn render_png(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    ctx: &Context,
+    output: FullOutput,
+    window_size: Vec2,
+) -> Result<(Vec<u8>, [u32; 2]), String> {
+    use image::ImageEncoder as _;
+    let (rgba, [width, height]) = render_rgba(device, queue, ctx, output, window_size)?;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|error| error.to_string())?;
+    Ok((png, [width, height]))
+}
+
+fn render_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    ctx: &Context,
+    mut output: FullOutput,
+    window_size: Vec2,
+) -> Result<(Vec<u8>, [u32; 2]), String> {
     let scale = output.pixels_per_point;
     let width = (window_size.x * scale).round() as u32;
     let height = (window_size.y * scale).round() as u32;
@@ -45,7 +73,6 @@ pub fn render(
         depth_or_array_layers: 1,
     };
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let (device, queue) = (&state.device, &state.queue);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Screenshot target"),
         size,
@@ -133,12 +160,12 @@ pub fn render(
         .get_mapped_range()
         .map_err(|error| error.to_string())?;
     if stride == row_bytes {
-        return write_png(path, &mapped, [width, height]);
+        return Ok((mapped.to_vec(), [width, height]));
     }
     let row_bytes = row_bytes as usize;
     let mut rgba = Vec::with_capacity(row_bytes * height as usize);
     for row in mapped.chunks_exact(stride as usize) {
         rgba.extend_from_slice(&row[..row_bytes]);
     }
-    write_png(path, &rgba, [width, height])
+    Ok((rgba, [width, height]))
 }

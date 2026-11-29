@@ -1,0 +1,37 @@
+{
+  "id": "fix-adder-subtractor",
+  "domain": "digital",
+  "activity": "repair",
+  "tier": 3,
+  "size": 38,
+  "fixture": "faulty-adder-subtractor.logicraft",
+  "prompt": "The circuit in {fixture} should be a 4-bit adder/subtractor with single-bit inputs A3..A0, B3..B0 and SUB and outputs S3..S0 and COUT. When SUB is 0 the outputs give A + B: S3..S0 are the low four bits of the sum and COUT is the carry out. When SUB is 1 they give A - B in two's complement, computed as A + (NOT B) + 1, with COUT the carry out of that addition. A3, B3 and S3 are the high bits. It gives wrong results for some inputs. Open it, find the fault, repair it with the smallest change, and save the repaired circuit to {out}.",
+  "checks": [
+    {
+      "check": "truth_table",
+      "function": "(lambda t: ((t >> 3) & 1, (t >> 2) & 1, (t >> 1) & 1, t & 1, (t >> 4) & 1))((A3 * 8 + A2 * 4 + A1 * 2 + A0) + ((B3 * 8 + B2 * 4 + B1 * 2 + B0) ^ (15 * SUB)) + SUB)",
+      "inputs": [
+        "A3",
+        "A2",
+        "A1",
+        "A0",
+        "B3",
+        "B2",
+        "B1",
+        "B0",
+        "SUB"
+      ],
+      "outputs": [
+        "S3",
+        "S2",
+        "S1",
+        "S0",
+        "COUT"
+      ]
+    },
+    {
+      "check": "size",
+      "max": 38
+    }
+  ]
+}

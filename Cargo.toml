@@ -15,13 +15,22 @@ members = [
     "crates/logicraft-runtime",
     "crates/logicraft-test-support",
     "crates/logicraft-trace",
+    "crates/mcp-server",
+    "evals/probe",
 ]
 resolver = "3"
+
+[workspace.package]
+# Inherited by the vendored SolidCraft MCP crate.
+version = "0.52.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 logicraft-test-support = { path = "crates/logicraft-test-support" }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 rstest = { version = "0.29", default-features = false }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [workspace.lints.rust]
 rust_2024_compatibility = { level = "warn", priority = -1 }
@@ -54,7 +63,11 @@ logicraft-analog = { path = "crates/logicraft-analog" }
 logicraft-digital = { path = "crates/logicraft-digital" }
 logicraft-formats = { path = "crates/logicraft-formats" }
 logicraft-circuit = { path = "crates/logicraft-circuit" }
+solidcraft-mcp-server = { path = "crates/mcp-server" }
+serde_json.workspace = true
 csv = "1.4"
+pollster = "0.4"
+getrandom = "0.3"
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "links", "wgpu", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.17"
@@ -65,6 +78,6 @@ winit = { version = "0.30", default-features = false }
 [dev-dependencies]
 logicraft-runtime = { path = "crates/logicraft-runtime", features = ["manual"] }
 logicraft-test-support.workspace = true
+proptest.workspace = true
 rstest.workspace = true
-serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3"

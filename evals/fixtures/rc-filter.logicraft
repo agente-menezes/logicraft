@@ -1,0 +1,20 @@
+{
+  "format": "logicraft",
+  "version": 2,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.acVoltage", "at": [0, 20], "label": "V1", "rotation": 3 },
+    { "kind": "analog.resistor", "at": [80, 20], "label": "R1" },
+    { "kind": "analog.capacitor", "at": [200, 20], "label": "C1", "rotation": 3 },
+    { "kind": "analog.ground", "at": [200, 140] },
+    { "kind": "analog.probe", "at": [260, 20], "label": "Vout" }
+  ],
+  "wires": [
+    [0, 20, 80, 20],
+    [160, 20, 200, 20],
+    [200, 20, 260, 20],
+    [0, 100, 200, 100],
+    [200, 100, 200, 140]
+  ]
+}

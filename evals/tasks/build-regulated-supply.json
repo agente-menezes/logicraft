@@ -1,0 +1,26 @@
+{
+  "id": "build-regulated-supply",
+  "domain": "analog",
+  "activity": "build",
+  "tier": 3,
+  "size": 11,
+  "prompt": "Create a new analog circuit: a regulated DC supply. A 50 Hz AC voltage source with 12 V amplitude feeds a bridge rectifier of four diodes. The rectified voltage is smoothed by a capacitor and then regulated by a series resistor and a 5.6 V Zener diode, across a 1 kOhm load resistor. Connect the negative side of the DC output to ground and put a voltage probe labelled OUT on the regulated output. From 0.2 s after the start, OUT must stay between 5.2 V and 6.0 V with less than 0.2 V of ripple. Check the output over time, then save the circuit to {out}.",
+  "checks": [
+    {
+      "check": "analog_window",
+      "target": "OUT",
+      "start": 0.2,
+      "end": 0.4,
+      "min": 5.2,
+      "max": 6.0,
+      "ripple": 0.2
+    },
+    {
+      "check": "has_kinds",
+      "kinds": {
+        "analog.diode|analog.configurableDiode": 4,
+        "analog.zener": 1
+      }
+    }
+  ]
+}

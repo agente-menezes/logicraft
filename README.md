@@ -38,6 +38,9 @@ Use **File → Import…** for supported Digital circuits and state machines
 exports. Review import diagnostics and check the converted circuit before
 saving it as a `.logicraft` file. [Import coverage](docs/file-format.md#importers)
 
+AI agents can drive the editor through the Model Context Protocol, with or
+without a window. [MCP server](docs/mcp.md)
+
 Desktop validation focuses on Apple silicon macOS. CI is configured to run
 the workspace tests on macOS, Linux, and Windows. [CI workflow](.github/workflows/ci.yml)
 

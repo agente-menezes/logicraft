@@ -14,13 +14,15 @@ reference](simulation-kernels.md) and the [analog solver reference](analog.md).
 ## Command line
 
 ```text
-cargo run --release --locked -- [FILE] [--screenshot OUT.png] [--screenshot-view VIEW]
+cargo run --release --locked -- [FILE] [--screenshot OUT.png] [--screenshot-view VIEW] [--mcp | --mcp-http[=ADDRESS]]
 ```
 
 | Argument | Effect |
 | --- | --- |
 | `FILE` | Circuit to open at startup. Omit it to open the half-adder. |
 | `--screenshot OUT.png` | Writes a PNG of the startup view and closes the window. Requires a graphical session. |
+| `--mcp` | Serves the [MCP tools](mcp.md) over stdin and stdout without opening a window. |
+| `--mcp-http[=ADDRESS]` | Opens the window and serves the MCP tools for it on a loopback address, by default `127.0.0.1:8347`. Prints the endpoint and bearer token to standard error. |
 | `--screenshot-view VIEW` | Applies comma-separated selectors in order. Use `node=N` or `wire=N` with zero-based indices, `signals` for the Signals tab, and `measure` to open scope measurements. For analog terminal traces, select the node before `measure`. |
 
 ```sh
@@ -106,6 +108,8 @@ The [workspace package map](workspace-architecture.md#dependency-graph) lists li
 | `src/main.rs` | Argument parsing and window setup. |
 | `src/lib.rs` | Declares desktop modules and preserves imports used by the root benchmark harnesses. |
 | `src/workbench/` | Window layout, document state, canvas interaction, and digital and analog inspectors. |
+| `src/mcp/`, `src/workbench/mcp/` | MCP transports and the tools that drive the workbench. |
+| `crates/mcp-server/` | Vendored SolidCraft MCP protocol crate. |
 | `crates/logicraft-circuit/` | Schematic model, component settings and presets, hierarchy expansion, and pin and net connectivity. |
 | `crates/logicraft-formats/` | Native documents, file references, format detection, installed example catalogues, and Digital, Logisim-evolution and CircuitJS1 importers. |
 | `crates/logicraft-digital/` | Digital simulator, three execution kernels, 6502 integration, and digital devices. |

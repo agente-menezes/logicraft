@@ -1,0 +1,23 @@
+{
+  "id": "build-inverting-amplifier",
+  "domain": "analog",
+  "activity": "build",
+  "tier": 2,
+  "size": 7,
+  "prompt": "Create a new analog circuit: an inverting amplifier with a voltage gain of -4.7, built around an op-amp. Drive its input with a 1 V DC source and put a voltage probe labelled OUT on the amplifier's output. Check the output voltage, then save the circuit to {out}.",
+  "checks": [
+    {
+      "check": "analog_reading",
+      "label": "OUT",
+      "steps": 2000,
+      "value": -4.7,
+      "tolerance": 0.03
+    },
+    {
+      "check": "has_kinds",
+      "kinds": {
+        "analog.opAmp|analog.configurableOpAmp|analog.opAmp741": 1
+      }
+    }
+  ]
+}

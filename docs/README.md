@@ -9,6 +9,7 @@
 | [Analog simulation](analog.md) | Integration methods, supported circuit shapes, component behavior, and waveform checks. |
 | [Configurable device models](op-amp-models.md) | Op-amp and semiconductor presets, model libraries, and characteristic curves. |
 | [Digital component reference](../MECHANICS.md) | Gates, chip packages, peripherals, and 6502 behavior. |
+| [MCP server](mcp.md) | Driving the editor from an AI agent: sessions, tools, and their window equivalents. |
 | [File format and import coverage](file-format.md) | Native JSON, compatibility, and limitations of Digital, Logisim-evolution, and CircuitJS1 import. |
 
 ## Develop and verify

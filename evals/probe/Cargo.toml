@@ -1,0 +1,17 @@
+[package]
+name = "logicraft-probe"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Facts about a saved circuit, computed without the editor, for grading agent evaluations"
+
+[lints]
+workspace = true
+
+[dependencies]
+logicraft-circuit = { path = "../../crates/logicraft-circuit" }
+logicraft-formats = { path = "../../crates/logicraft-formats" }
+logicraft-digital = { path = "../../crates/logicraft-digital" }
+logicraft-analog = { path = "../../crates/logicraft-analog" }
+serde_json.workspace = true

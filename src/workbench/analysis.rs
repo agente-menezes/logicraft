@@ -42,7 +42,7 @@ impl Workbench {
         self.analysis = mode;
     }
 
-    fn write_analysis_csv(
+    pub(super) fn write_analysis_csv(
         &self,
         analysis: Analysis,
         output: &mut dyn Write,

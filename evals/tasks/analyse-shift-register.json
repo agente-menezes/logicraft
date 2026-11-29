@@ -1,0 +1,16 @@
+{
+  "id": "analyse-shift-register",
+  "domain": "digital",
+  "activity": "analyse",
+  "tier": 2,
+  "size": 10,
+  "fixture": "shift-register.logicraft",
+  "prompt": "Open the circuit in {fixture}. It is a clocked circuit with single-bit outputs Q3, Q2, Q1 and Q0. Starting from its power-up state, what do the outputs read after exactly 9 rising edges of CLK? End your reply with a line of the form `ANSWER: <four binary digits in the order Q3 Q2 Q1 Q0>`.",
+  "reference_answer": "1001",
+  "checks": [
+    {
+      "check": "answer_text",
+      "value": "1001"
+    }
+  ]
+}

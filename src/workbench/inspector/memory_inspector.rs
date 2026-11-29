@@ -124,7 +124,7 @@ pub(super) fn sd_image_status(
 impl Workbench {
     /// Open the instruction trace of the processor at `index` of the visible
     /// circuit.
-    pub(super) fn trace_instructions(&mut self, index: usize, node: &Node) {
+    pub(in crate::workbench) fn trace_instructions(&mut self, index: usize, node: &Node) {
         let path = self
             .module_view()
             .map_or_else(Vec::new, |view| view.path.clone());

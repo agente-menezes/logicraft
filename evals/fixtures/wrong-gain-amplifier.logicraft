@@ -1,0 +1,29 @@
+{
+  "format": "logicraft",
+  "version": 2,
+  "domain": "analog",
+  "simulation": { "stepNs": 5000, "integration": "trapezoidal" },
+  "components": [
+    { "kind": "analog.dcVoltage", "at": [0, 0], "label": "VIN", "rotation": 3, "value": 1.0 },
+    { "kind": "analog.resistor", "at": [100, 0], "label": "RIN" },
+    { "kind": "analog.opAmp", "at": [300, 20] },
+    { "kind": "analog.resistor", "at": [300, -100], "label": "RF", "value": 47000.0 },
+    { "kind": "analog.ground", "at": [0, 200] },
+    { "kind": "analog.ground", "at": [260, 200] },
+    { "kind": "analog.probe", "at": [480, 20], "label": "OUT" }
+  ],
+  "wires": [
+    [0, 0, 100, 0],
+    [180, 0, 240, 0],
+    [240, 0, 300, 0],
+    [240, 0, 240, -100],
+    [240, -100, 300, -100],
+    [380, 20, 420, 20],
+    [420, 20, 480, 20],
+    [380, -100, 420, -100],
+    [420, -100, 420, 20],
+    [300, 40, 260, 40],
+    [260, 40, 260, 200],
+    [0, 80, 0, 200]
+  ]
+}

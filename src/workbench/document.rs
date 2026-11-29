@@ -506,7 +506,7 @@ impl Workbench {
     }
 }
 
-fn file_title(path: &Path) -> String {
+pub(super) fn file_title(path: &Path) -> String {
     path.file_stem()
         .unwrap_or_default()
         .to_string_lossy()

@@ -1,0 +1,37 @@
+{
+  "id": "build-counter",
+  "domain": "digital",
+  "activity": "build",
+  "tier": 2,
+  "size": 10,
+  "prompt": "Create a new digital circuit: a 3-bit synchronous counter built from D flip-flops and logic gates. It has a clock labelled CLK and single-bit outputs labelled Q2, Q1 and Q0, where Q2 is the high bit. The outputs count 0, 1, 2, ... 7, 0, ... and advance by one on each rising edge of CLK. Do not use a counter or register component. Check that it counts, then save it to {out}.",
+  "checks": [
+    {
+      "check": "clocked",
+      "clock": "CLK",
+      "watch": [
+        "Q2",
+        "Q1",
+        "Q0"
+      ],
+      "edges": 17,
+      "modulus": 8
+    },
+    {
+      "check": "only_kinds",
+      "allowed": [
+        "clock",
+        "output",
+        "dff",
+        "constant",
+        "and",
+        "or",
+        "xor",
+        "xnor",
+        "not",
+        "nand",
+        "nor"
+      ]
+    }
+  ]
+}

@@ -175,6 +175,18 @@ fn tab_widget(
 }
 
 impl Workbench {
+    pub(super) fn tab_len(&self) -> usize {
+        self.tabs.entries.len()
+    }
+
+    pub(super) fn active_tab(&self) -> usize {
+        self.tabs.active
+    }
+
+    pub(super) fn tab_titles(&self) -> Vec<&str> {
+        self.tabs.entries.iter().map(CanvasTab::label).collect()
+    }
+
     pub(super) fn active_view_id(&self) -> usize {
         self.tabs.entries[self.tabs.active].id
     }

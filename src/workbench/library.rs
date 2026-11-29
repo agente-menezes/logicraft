@@ -159,6 +159,18 @@ struct LibraryResults {
     groups: Arc<[LibraryGroup]>,
 }
 
+/// Library categories and their parts, in the order the panel lists them.
+pub(super) fn component_groups(analog: bool) -> Vec<(&'static str, Vec<Kind>)> {
+    if analog {
+        ANALOG_COMPONENT_GROUPS.clone()
+    } else {
+        DIGITAL_COMPONENT_GROUPS
+            .iter()
+            .map(|&(title, kinds, _)| (title, kinds.to_vec()))
+            .collect()
+    }
+}
+
 enum LibraryGroup {
     Parts(&'static str, Library, Vec<Kind>),
     Chips(&'static str, Vec<usize>),

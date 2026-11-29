@@ -1,0 +1,29 @@
+{
+  "id": "build-xor-from-nand",
+  "domain": "digital",
+  "activity": "build",
+  "tier": 1,
+  "size": 7,
+  "prompt": "Create a new digital circuit that computes Y = A XOR B using only 2-input NAND gates. Label the inputs A and B and the output Y. Check that it works, then save it to {out}.",
+  "checks": [
+    {
+      "check": "truth_table",
+      "inputs": [
+        "A",
+        "B"
+      ],
+      "outputs": [
+        "Y"
+      ],
+      "function": "(A ^ B,)"
+    },
+    {
+      "check": "only_kinds",
+      "allowed": [
+        "input",
+        "output",
+        "nand"
+      ]
+    }
+  ]
+}

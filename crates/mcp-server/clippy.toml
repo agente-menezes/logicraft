@@ -1,0 +1,4 @@
+# SolidCraft's test allowances for the lints its source denies.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

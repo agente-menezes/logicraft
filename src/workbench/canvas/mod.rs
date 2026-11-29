@@ -91,6 +91,20 @@ impl RectangleResize {
     }
 }
 
+/// The label a part gets when it is placed among `existing` parts.
+pub(super) fn placement_label<'a>(kind: Kind, existing: impl Iterator<Item = &'a Node>) -> String {
+    let number = || existing.filter(|node| node.kind == kind).count() + 1;
+    match kind {
+        Kind::DipSwitch => "DIP".into(),
+        Kind::LedArray => "LEDs".into(),
+        Kind::Input => format!("I{}", number()),
+        Kind::Output => format!("O{}", number()),
+        Kind::Clock => format!("CLK{}", number()),
+        Kind::Note => "Note".into(),
+        _ => String::new(),
+    }
+}
+
 impl Workbench {
     fn fit_canvas(&mut self, rect: Rect) {
         let bounds = self.visible_scene().bounds;
@@ -350,24 +364,7 @@ impl Workbench {
             }
             Tool::Place(kind) => {
                 let point = view.snap(pointer);
-                let name = match kind {
-                    Kind::DipSwitch => "DIP".into(),
-                    Kind::LedArray => "LEDs".into(),
-                    Kind::Input => format!(
-                        "I{}",
-                        self.circuit.nodes.iter().filter(|n| n.kind == kind).count() + 1
-                    ),
-                    Kind::Output => format!(
-                        "O{}",
-                        self.circuit.nodes.iter().filter(|n| n.kind == kind).count() + 1
-                    ),
-                    Kind::Clock => format!(
-                        "CLK{}",
-                        self.circuit.nodes.iter().filter(|n| n.kind == kind).count() + 1
-                    ),
-                    Kind::Note => "Note".into(),
-                    _ => String::new(),
-                };
+                let name = placement_label(kind, self.circuit.nodes.iter());
                 let mut node = if kind == Kind::Subcircuit {
                     let Some(definition) = self.placing_module.as_ref() else {
                         return;

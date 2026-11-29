@@ -1,0 +1,17 @@
+{
+  "id": "analyse-common-emitter",
+  "domain": "analog",
+  "activity": "analyse",
+  "tier": 3,
+  "size": 13,
+  "fixture": "common-emitter.logicraft",
+  "prompt": "Open the circuit in {fixture}. It is a common-emitter transistor amplifier driven by a sine wave. Once the circuit has settled, what is the average (DC) voltage at the transistor's collector, in volts? End your reply with a line of the form `ANSWER: <number>`.",
+  "reference_answer": "10.25",
+  "checks": [
+    {
+      "check": "answer_number",
+      "value": 10.254,
+      "tolerance": 0.05
+    }
+  ]
+}
