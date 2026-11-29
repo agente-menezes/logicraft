@@ -1335,11 +1335,11 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "image",
- "logic-workbench",
  "logicraft-analog",
  "logicraft-circuit",
  "logicraft-digital",
  "logicraft-formats",
+ "logicraft-runtime",
  "rfd",
  "serde_json",
  "tempfile",
@@ -1376,6 +1376,17 @@ dependencies = [
  "logicraft-circuit",
  "roxmltree",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "logicraft-runtime"
+version = "0.1.0"
+dependencies = [
+ "logicraft-analog",
+ "logicraft-circuit",
+ "logicraft-digital",
+ "logicraft-formats",
  "tempfile",
 ]
 

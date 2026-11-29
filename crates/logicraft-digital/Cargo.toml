@@ -9,3 +9,7 @@ description = "Headless digital circuit simulation for Logicraft"
 [dependencies]
 logicraft-circuit = { path = "../logicraft-circuit" }
 emu198x-mos-6502 = "0.6.0"
+
+[[bench]]
+name = "kernels"
+harness = false

@@ -884,9 +884,17 @@ mod tests {
             .windows(2)
             .filter(|pair| pair[0] <= 0.0 && pair[1] > 0.0)
             .count();
-        assert!((109..=111).contains(&rises), "{rises} cycles in a quarter second");
-        let peak = settled.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
-        assert!((0.4 * OUTPUT_GAIN * 0.9..=0.4 * OUTPUT_GAIN * 1.1).contains(&peak), "{peak}");
+        assert!(
+            (109..=111).contains(&rises),
+            "{rises} cycles in a quarter second"
+        );
+        let peak = settled
+            .iter()
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert!(
+            (0.4 * OUTPUT_GAIN * 0.9..=0.4 * OUTPUT_GAIN * 1.1).contains(&peak),
+            "{peak}"
+        );
         let mean = settled.iter().sum::<f32>() / settled.len() as f32;
         assert!(mean.abs() < 0.01, "{mean}");
     }

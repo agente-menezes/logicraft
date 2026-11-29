@@ -1,0 +1,19 @@
+[package]
+name = "logicraft-runtime"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Real-time circuit execution and host peripherals for Logicraft"
+
+[features]
+manual = []
+
+[dependencies]
+logicraft-analog = { path = "../logicraft-analog" }
+logicraft-circuit = { path = "../logicraft-circuit" }
+logicraft-digital = { path = "../logicraft-digital" }
+
+[dev-dependencies]
+logicraft-formats = { path = "../logicraft-formats" }
+tempfile = "3"

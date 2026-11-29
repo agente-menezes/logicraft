@@ -11,3 +11,7 @@ logicraft-circuit = { path = "../logicraft-circuit" }
 
 [dev-dependencies]
 logicraft-formats = { path = "../logicraft-formats" }
+
+[[bench]]
+name = "transient"
+harness = false

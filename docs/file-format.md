@@ -109,7 +109,7 @@ Saving writes a temporary file in the target folder, syncs it, and renames it ov
 `tests/fixtures/format/defaults-v1.jsonl` lists every property of every kind at its default. The test `defaults_and_kind_identifiers_match_the_pinned_schema` in `crates/logicraft-formats/src/format/tests.rs` compares it with the current build:
 
 - A changed default, a renamed or removed kind, or a renamed or removed property fails. Omitted properties mean "default", so each of these changes the meaning of existing files and needs a `version` bump with a migration.
-- A new kind or property asks for the fixture to be extended: run the tests once with `LOGICRAFT_UPDATE_FIXTURES=1`.
+- For a new kind or property, extend the fixture with `LOGICRAFT_UPDATE_FIXTURES=1 cargo test -p logicraft-formats defaults_and_kind_identifiers_match_the_pinned_schema`.
 
 Version 2 places an inverted input in the same column as the other inputs of its component; version 1 placed it one grid interval (20 units) further out. When a version 1 document is read, each such input that had a wire or another pin at its old position gets a wire from there to its new position. Imports from Digital get the same wire.
 

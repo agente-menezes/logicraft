@@ -21,8 +21,8 @@ const TELNET_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const ANALOG_BATCH_INTERVAL: Duration = Duration::from_millis(8);
 const CLOCK_SLICE: Duration = Duration::from_millis(3);
 const MAX_CLOCK_LAG: Duration = Duration::from_millis(100);
-pub(crate) const HISTORY_LENGTH: usize = 96;
-pub(crate) const MAX_HISTORY_LENGTH: usize = 2048;
+pub const HISTORY_LENGTH: usize = 96;
+pub const MAX_HISTORY_LENGTH: usize = 2048;
 const MAX_ADDED_NET_TRACES: usize = 128;
 
 #[derive(Clone)]
@@ -57,8 +57,8 @@ impl TraceChannel {
 
 mod trace_rows;
 mod trigger;
-pub use trace_rows::TraceRows;
 use trace_rows::TraceHistory;
+pub use trace_rows::TraceRows;
 use trigger::Detector;
 pub use trigger::{TriggerSpec, Triggered};
 
@@ -70,7 +70,10 @@ pub struct AnalogFrame {
 
 impl From<analog::Sample> for AnalogFrame {
     fn from(sample: analog::Sample) -> Self {
-        Self { sample, triggered: None }
+        Self {
+            sample,
+            triggered: None,
+        }
     }
 }
 
@@ -128,7 +131,10 @@ pub enum Command {
     UpdateRectangle(usize, Box<Node>),
     Run(bool),
     SetKernel(Kernel),
-    MountSdImage(String),
+    MountSdImage {
+        image: String,
+        open: logicraft_digital::sdcard::ImageFactory,
+    },
     PatchRam {
         scope: usize,
         node: usize,
@@ -174,7 +180,7 @@ pub struct Runtime {
     audio_monitor: Arc<AudioMonitor>,
     revision: u64,
     serial: u64,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "manual"))]
     manual: Option<Engine>,
 }
 
@@ -213,7 +219,7 @@ impl Runtime {
             audio_monitor,
             revision: 0,
             serial: 1,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "manual"))]
             manual: None,
         }
     }
@@ -228,7 +234,7 @@ impl Runtime {
             revision: self.revision,
             serial: self.serial,
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "manual"))]
         if let Some(engine) = &mut self.manual {
             engine.handle(request, engine.now);
             publish(&self.latest, engine.frame());
@@ -258,7 +264,7 @@ impl Runtime {
         frame.revision == self.revision && frame.serial == self.serial
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "manual"))]
     pub fn manual(circuit: Circuit) -> Self {
         let (sender, _) = mpsc::channel();
         let engine = Engine::new(circuit, false);
@@ -274,7 +280,7 @@ impl Runtime {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "manual"))]
     pub fn advance(&mut self, now: f64) -> Option<f64> {
         let engine = self.manual.as_mut().unwrap();
         engine.now = now;
@@ -284,12 +290,12 @@ impl Runtime {
         delay
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "manual"))]
     pub fn set_time(&mut self, now: f64) {
         self.manual.as_mut().unwrap().now = now;
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "manual"))]
     pub fn next_edge(&self) -> f64 {
         self.manual.as_ref().unwrap().clocks.paced[0]
             .deadline
@@ -455,7 +461,7 @@ struct Engine {
     clock_limited: bool,
     revision: u64,
     serial: u64,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "manual"))]
     now: f64,
 }
 
@@ -501,7 +507,7 @@ impl Engine {
             clock_limited: false,
             revision: 0,
             serial: 1,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "manual"))]
             now: 0.0,
         }
     }
@@ -522,8 +528,8 @@ impl Engine {
                 self.sim.patch_ram(scope, node, start, &image);
                 self.settle(now);
             }
-            Command::MountSdImage(image) => {
-                crate::sdcard::mount(&mut self.sim, image);
+            Command::MountSdImage { image, open } => {
+                self.sim.mount_sd_image(image, open);
                 self.settle(now);
             }
             Command::Run(running) => {
@@ -900,7 +906,10 @@ impl Engine {
         if !self.capture_trace || self.timing.is_empty() {
             return;
         }
-        let values = self.trace_readers.iter().map(|&target| self.sim.sample_target(target));
+        let values = self
+            .trace_readers
+            .iter()
+            .map(|&target| self.sim.sample_target(target));
         self.trace.push(now, self.trace_capacity, values);
         let Some(spec) = self.trigger.spec() else {
             return;
@@ -1217,15 +1226,20 @@ fn timing_channels(
         .iter()
         .enumerate()
         .filter(|(_, node)| node.kind.has_automatic_trace())
-        .map(|(index, node)| (TraceChannel::root(index, node), sim.node_target(index, node)))
+        .map(|(index, node)| {
+            (
+                TraceChannel::root(index, node),
+                sim.node_target(index, node),
+            )
+        })
         .unzip()
 }
 
 #[cfg(test)]
 mod tests {
-use crate::format::CircuitDocument as _;
     use super::*;
     use crate::examples::Example;
+    use crate::format::CircuitDocument as _;
 
     #[test]
     fn replacing_a_circuit_recomputes_the_limit_for_manual_net_traces() {
@@ -1287,7 +1301,12 @@ use crate::format::CircuitDocument as _;
         assert_eq!(shortened.trace.len(), HISTORY_LENGTH);
         assert_eq!(shortened.trace_times.len(), HISTORY_LENGTH);
         let start = full.trace.len() - HISTORY_LENGTH;
-        assert!(shortened.trace.iter().eq(full.trace.range(start..full.trace.len())));
+        assert!(
+            shortened
+                .trace
+                .iter()
+                .eq(full.trace.range(start..full.trace.len()))
+        );
         assert_eq!(shortened.trace_times, full.trace_times[start..]);
     }
 
@@ -1307,7 +1326,7 @@ use crate::format::CircuitDocument as _;
 
     #[test]
     fn analog_pacing_follows_the_time_step_across_late_wakes_and_pause() {
-        let example = analog::examples::Example::GROUPS
+        let example = logicraft_formats::analog_examples::Example::GROUPS
             .iter()
             .flat_map(|(_, examples)| *examples)
             .find(|example| example.id == "amp-invert")
@@ -1335,7 +1354,7 @@ use crate::format::CircuitDocument as _;
 
     #[test]
     fn analog_trigger_retains_the_record_around_a_rising_crossing() {
-        let example = analog::examples::Example::GROUPS
+        let example = logicraft_formats::analog_examples::Example::GROUPS
             .iter()
             .flat_map(|(_, examples)| *examples)
             .find(|example| example.id == "amp-invert")
@@ -1354,7 +1373,13 @@ use crate::format::CircuitDocument as _;
             current(runtime)
         };
         let frame = run(&mut runtime, 0.2);
-        let values = frame.analog.as_ref().unwrap().trace.iter().filter_map(|row| row.values[0]);
+        let values = frame
+            .analog
+            .as_ref()
+            .unwrap()
+            .trace
+            .iter()
+            .filter_map(|row| row.values[0]);
         let (low, high) = values.fold((f64::MAX, f64::MIN), |(low, high), value| {
             (low.min(value), high.max(value))
         });
@@ -1418,7 +1443,7 @@ use crate::format::CircuitDocument as _;
 
     #[test]
     fn static_analog_scope_wakes_only_for_changes_and_steps() {
-        let example = analog::examples::Example::GROUPS[0].1[0];
+        let example = logicraft_formats::analog_examples::Example::GROUPS[0].1[0];
         let circuit = example.circuit().unwrap();
         let channel = example.traces(&circuit).pop().unwrap();
         let (wake, events) = mpsc::channel();

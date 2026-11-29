@@ -5,7 +5,7 @@ Logicraft uses one Cargo workspace and lockfile. The root package remains
 responsibility and can be built and tested with `cargo test -p <package>`. Packages can
 share a release cadence while their dependencies and public APIs stay explicit.
 
-## Target dependency graph
+## Dependency graph
 
 | Package | Owns | Workspace dependencies |
 | --- | --- | --- |
@@ -73,10 +73,10 @@ Preserve accepted ranges and defaults during extraction.
    The analog crate owns solver algorithms and numerical samples. The
    formats crate supplies example data for solver tests. The runtime frame
    owns trigger capture metadata.
-4. **Extract the runtime and tighten the interfaces.** Move scheduling,
-   capture, and live I/O with their tests. Build the desktop binary and verify
-   screenshots and live input. Replace the broad `internals` feature as tests
-   and benchmarks become consumers of purpose-built crate interfaces.
+4. **Complete.** The runtime crate owns scheduling, capture, audio, and
+   live terminal I/O. The desktop supplies an SD image factory when mounting
+   a file. The runtime's `manual` feature allows deterministic clock stepping
+   in desktop tests. Root benchmarks use explicit re-exports.
 
 Every extraction runs workspace tests and Clippy. Build each extracted package
 independently and inspect its dependency tree. Use the existing revision

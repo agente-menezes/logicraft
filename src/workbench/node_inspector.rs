@@ -594,7 +594,10 @@ impl Workbench {
             }
             Request::MountSdImage => {
                 let image = self.visible_circuit().nodes[index].sd_card.image.clone();
-                self.command(Command::MountSdImage(image));
+                self.command(Command::MountSdImage {
+                    image,
+                    open: crate::sdcard::image_factory(),
+                });
             }
             Request::PulseClock => self.pulse_clock(index),
         }

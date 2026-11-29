@@ -33,6 +33,6 @@ jobs:
           key: ${{ matrix.os }}-cargo-${{ hashFiles('Cargo.lock') }}
       - run: cargo test --workspace --locked
       # The audio backend exists only on macOS, so other targets report
-      # unused fields in src/audio.rs.
+      # unused fields in crates/logicraft-runtime/src/audio.rs.
       - if: runner.os == 'macOS'
         run: cargo clippy --workspace --locked --all-targets -- -D warnings

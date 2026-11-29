@@ -39,7 +39,14 @@ LOGISIM_EXAMPLES=/path/to/folder/of/circ/files cargo test --workspace --locked
 
 For the CircuitJS1 and Logisim-evolution corpora, set `LOGICRAFT_IMPORT_AUDIT=1` and pass `-- --nocapture` to print omitted items.
 
-Run the headless simulation benchmarks from the repository root.
+Run each solver's focused benchmark without compiling the desktop app.
+
+```sh
+cargo bench --locked -p logicraft-digital --bench kernels
+cargo bench --locked -p logicraft-analog --bench transient
+```
+
+Run the full simulation benchmark suite from the repository root.
 
 ```sh
 cargo bench --locked --bench execution               # digital fixtures
@@ -75,15 +82,15 @@ The [workspace architecture spec](workspace-architecture.md) describes the crate
 | Path | Contents |
 | --- | --- |
 | `src/main.rs` | Argument parsing and window setup. |
-| `src/lib.rs` | Declares the library modules. The desktop binary calls `workbench` and `snapshot`. The `internals` feature exposes additional modules to tests and benchmarks. |
+| `src/lib.rs` | Declares desktop modules and preserves imports used by the root benchmark harnesses. |
 | `src/workbench.rs`, `src/workbench/` | Editor application: menus, canvas interaction, example browser, memory editor. |
 | `crates/logicraft-circuit/` | Schematic model, component settings and presets, hierarchy expansion, and pin and net connectivity. |
 | `crates/logicraft-formats/` | Native documents, file references, format detection, and Digital, Logisim-evolution and CircuitJS1 importers. |
 | `crates/logicraft-digital/` | Digital simulator, three execution kernels, 6502 integration, and digital devices. |
-| `src/runtime.rs` | Clock worker and real-time pacing. |
+| `crates/logicraft-runtime/` | Clock worker, pacing, frame publication, audio, and Telnet. |
 | `crates/logicraft-analog/` | Analog solver, device equations, numerical kernels, and preview calculations. |
 | `src/timing.rs`, `src/timing/` | Scope acquisition, triggers, measurements and protocol decoding. |
-| `src/terminal.rs`, `src/sdcard.rs`, `src/audio.rs` | Host Telnet, file-backed SD storage, and audio. |
+| `src/sdcard.rs` | Desktop file-backed SD storage adapter. |
 | `src/paint.rs`, `src/scene.rs`, `src/ui.rs` | Rendering and shared widgets. |
 | `tests/core.rs` | Integration tests. |
 | `benches/execution.rs` | Benchmark harness. |

@@ -174,6 +174,9 @@ mod tests {
         detector.release();
         assert!(!detector.sample(Some(0.0)));
         assert!(!detector.sample(None));
-        assert!(!detector.sample(Some(2.0)), "an unavailable value breaks the edge");
+        assert!(
+            !detector.sample(Some(2.0)),
+            "an unavailable value breaks the edge"
+        );
     }
 }

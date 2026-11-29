@@ -1,62 +1,25 @@
-//! Logicraft: a schematic editor and simulator for digital and analog circuits.
-//!
-//! The binary needs only [`workbench`] and [`snapshot`]. Every other module
-//! is private in a normal build, so the compiler reports code that the
-//! application no longer uses. The `internals` feature makes them public for
-//! the integration tests and the benchmark; Cargo.toml enables it for those
-//! targets through a development dependency on this crate.
+//! Logicraft desktop application and entry points for workspace benchmarks.
 
-/// Declares modules that are public only with the `internals` feature.
-macro_rules! internal {
-    ($($(#[$attribute:meta])* $name:ident;)*) => {
-        $(
-            $(#[$attribute])*
-            #[cfg(feature = "internals")]
-            pub mod $name;
-            $(#[$attribute])*
-            #[cfg(not(feature = "internals"))]
-            mod $name;
-        )*
-    };
-}
-
-mod atomic_file;
-#[cfg(test)]
-mod format_integration;
-mod bounded_file;
+pub mod analog;
+pub mod scene;
+pub mod sdcard;
 pub mod snapshot;
 pub mod workbench;
 
+mod circuitjs_examples;
+mod digital_examples;
+#[cfg(test)]
+mod format_integration;
+mod keycapture;
+mod model_library;
+mod paint;
+mod timing;
+mod ui;
+
+pub use logicraft_circuit::{bus, chips, circuit, displays, examples, package, rom, subcircuit};
+pub use logicraft_digital::{matrix, sim};
+pub use logicraft_formats::{format, import};
+pub use logicraft_runtime::{audio, keypad, peripherals, runtime, terminal};
+
 use logicraft_circuit::numeric;
-
-internal! {
-    analog;
-    audio;
-    chips;
-    circuit;
-    circuitjs_examples;
-    digital_examples;
-    examples;
-    format;
-    import;
-    keycapture;
-    keypad;
-    matrix;
-    model_library;
-    paint;
-    peripherals;
-    runtime;
-    scene;
-    sdcard;
-    sim;
-    subcircuit;
-    terminal;
-    timing;
-    uart;
-    ui;
-}
-
-#[cfg(feature = "internals")]
-pub use logicraft_circuit::{bus, displays, package, rom};
-#[cfg(not(feature = "internals"))]
-use logicraft_circuit::{bus, displays, package, rom};
+use logicraft_formats::{atomic_file, bounded_file};

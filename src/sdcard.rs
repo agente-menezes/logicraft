@@ -2,14 +2,21 @@
 
 use crate::atomic_file::{self, Operation, Publish};
 pub use logicraft_circuit::sdcard::{MAX_SIZE_MIB, SECTOR_BYTES, Settings};
-use logicraft_digital::{sdcard::SectorStorage, sim::Simulator};
+use logicraft_digital::{
+    sdcard::{ImageFactory, SectorStorage},
+    sim::Simulator,
+};
 use std::fs::{File, OpenOptions, symlink_metadata};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
 
 pub fn mount(simulator: &mut Simulator, image: String) {
-    simulator.mount_sd_image(image, Arc::new(open_storage));
+    simulator.mount_sd_image(image, image_factory());
+}
+
+pub(crate) fn image_factory() -> ImageFactory {
+    Arc::new(open_storage)
 }
 
 fn open_storage(settings: &Settings) -> io::Result<Box<dyn SectorStorage>> {

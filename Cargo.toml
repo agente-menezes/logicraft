@@ -3,16 +3,18 @@ name = "logic-workbench"
 version = "0.1.0"
 edition = "2024"
 description = "Desktop schematic editor and simulator for digital and analog circuits"
-# The source package bundles GPL-covered CircuitJS1 material.
+# The desktop build includes GPL-covered CircuitJS1 material and 6502 code.
 license = "MIT AND GPL-2.0-or-later"
 
 [workspace]
-members = ["crates/logicraft-circuit", "crates/logicraft-formats", "crates/logicraft-digital", "crates/logicraft-analog"]
+members = [
+    "crates/logicraft-analog",
+    "crates/logicraft-circuit",
+    "crates/logicraft-digital",
+    "crates/logicraft-formats",
+    "crates/logicraft-runtime",
+]
 resolver = "3"
-
-[features]
-# Exposes every module to the integration tests and the benchmark.
-internals = []
 
 [[bench]]
 name = "execution"
@@ -23,6 +25,7 @@ name = "release_application"
 harness = false
 
 [dependencies]
+logicraft-runtime = { path = "crates/logicraft-runtime" }
 logicraft-analog = { path = "crates/logicraft-analog" }
 logicraft-digital = { path = "crates/logicraft-digital" }
 logicraft-formats = { path = "crates/logicraft-formats" }
@@ -30,12 +33,11 @@ logicraft-circuit = { path = "crates/logicraft-circuit" }
 eframe = { version = "=0.36.2", default-features = false, features = ["default_fonts", "links", "wgpu", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.17"
-serde_json = { version = "1", features = ["float_roundtrip"] }
-tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = { version = "0.30", default-features = false }
 
 [dev-dependencies]
-# Enables `internals` whenever tests or benchmarks are built.
-logic-workbench = { path = ".", features = ["internals"] }
+logicraft-runtime = { path = "crates/logicraft-runtime", features = ["manual"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tempfile = "3"
