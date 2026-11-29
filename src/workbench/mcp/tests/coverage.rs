@@ -373,23 +373,32 @@ fn a_route_that_turns_on_another_net_is_reported() {
         "{crossed}"
     );
 
-    // A route that starts on a pin lying in the middle of another net's wire
-    // and then turns on that wire. The pin was not connected to the wire.
+    // A part placed with its pin on the middle of a wire joins that wire.
     session.call("add_wires", json!({"paths": [[[100, 700], [400, 700]]]}));
-    session.call(
+    let wires = session.editor.circuit.wires.len();
+    let placed = session.call(
         "add_components",
         json!({"components": [{"kind": "input", "at": [200, 700], "label": "MID"}]}),
     );
-    let overlap = session.call(
+    assert!(placed["note"].as_str().unwrap().contains("now connected"));
+    assert_eq!(session.editor.circuit.wires.len(), wires + 1);
+    let own = session.call(
         "connect",
         json!({"links": [{"from": {"component": 6}, "to": [300, 800]}]}),
     );
+    assert!(own.get("warnings").is_none(), "{own}");
+
+    // A digital route that passes over a pin joins it, as an analog one does.
+    let passed = session.call(
+        "connect",
+        json!({"links": [{"from": [100, 20], "to": [300, 60], "via": [[100, 40], [300, 40]]}]}),
+    );
     assert!(
-        overlap["warnings"][0]
+        passed["warnings"][0]
             .as_str()
             .unwrap()
-            .contains("[300, 700]"),
-        "{overlap}"
+            .contains("[200, 40]"),
+        "{passed}"
     );
 
     // The second route turns on the wire the first one has just drawn.
@@ -403,7 +412,8 @@ fn a_route_that_turns_on_another_net_is_reported() {
     let warnings = batch["warnings"]
         .as_array()
         .expect("the crossing is reported");
-    assert_eq!(warnings.len(), 1, "{batch}");
+    // The corner, and the corner of the first route that it then runs over.
+    assert_eq!(warnings.len(), 2, "{batch}");
     assert!(
         warnings[0]
             .as_str()

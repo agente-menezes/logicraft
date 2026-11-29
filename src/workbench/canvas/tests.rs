@@ -216,3 +216,75 @@ fn canvas_marquee_moves_connected_parts_and_supports_clipboard_edits() {
     assert_eq!(editor.circuit, circuit);
     assert!(!editor.has_selection());
 }
+
+#[test]
+fn a_part_or_wire_that_an_edit_puts_on_a_wire_is_connected_to_it() {
+    use crate::circuit::Wire;
+    for analog in [false, true] {
+        let ctx = Context::default();
+        let mut editor = Workbench::new(&ctx, None, None);
+        let mut circuit = if analog {
+            Circuit::analog_circuit()
+        } else {
+            Circuit::default()
+        };
+        // A wire end already rests on the long wire. It was never connected.
+        circuit.wires = vec![
+            Wire(Point(0, 0), Point(400, 0)),
+            Wire(Point(300, 0), Point(300, 80)),
+        ];
+        editor.load(circuit, "Contacts".into(), None);
+        let view = View {
+            origin: pos2(140.0, 60.0),
+            zoom: 1.0,
+        };
+        let kind = if analog {
+            Kind::Analog(AnalogPart::Probe)
+        } else {
+            Kind::Output
+        };
+
+        // Placing a part with its pin on the wire splits the wire there.
+        editor.change_tool(Tool::Place(kind));
+        editor.canvas_click(&view, view.at(Point(100, 0)), false);
+        assert_eq!(
+            editor.circuit.wires,
+            [
+                Wire(Point(0, 0), Point(100, 0)),
+                Wire(Point(100, 0), Point(400, 0)),
+                Wire(Point(300, 0), Point(300, 80)),
+            ],
+            "the resting wire end stays as it was"
+        );
+        assert_eq!(editor.scene.junctions, [(Point(100, 0), 3)]);
+        assert_eq!(editor.history.undo_len(), 1);
+
+        // Moving a part so that its pin lands on a wire connects it as well.
+        editor.edit(|circuit| circuit.nodes.push(Node::new(kind, Point(200, 200), "")));
+        editor.select(Some(Selected::Node(1)));
+        editor.transform_region(Transform::Translate(Point(0, -200)));
+        assert!(
+            editor
+                .circuit
+                .wires
+                .contains(&Wire(Point(100, 0), Point(200, 0)))
+        );
+
+        // A new wire that passes over the resting end picks it up.
+        editor.edit(|circuit| circuit.wire_path(&[Point(260, 80), Point(340, 80)]));
+        assert!(
+            editor
+                .circuit
+                .wires
+                .contains(&Wire(Point(260, 80), Point(300, 80)))
+        );
+
+        // Each edit, with the junction it made, is one step back.
+        editor.undo(false);
+        editor.undo(false);
+        editor.undo(false);
+        editor.undo(false);
+        assert_eq!(editor.circuit.wires.len(), 2);
+        assert!(!editor.dirty());
+    }
+}

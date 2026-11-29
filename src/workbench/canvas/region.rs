@@ -301,8 +301,8 @@ impl Transform {
 }
 
 pub(in crate::workbench) struct Motion {
-    // Interior contacts on a stretched wire stay connected even if the stored wire
-    // is one long segment. Unaffected wires keep their original representation.
+    // The ends of each wire that is attached to the selection, with whether
+    // each end moves. Unaffected wires keep their original representation.
     attached: HashMap<usize, Vec<(Point, bool)>>,
     bridges: BTreeSet<Point>,
 }
@@ -319,56 +319,22 @@ impl Motion {
                 fixed_pins.extend(pins);
             }
         }
-        let analog = circuit.analog.is_some();
-        let mut fixed = if analog {
-            fixed_pins.clone()
-        } else {
-            BTreeSet::new()
-        };
         for (index, wire) in circuit.wires.iter().enumerate() {
             if region.contains(Selected::Wire(index)) {
                 moving.extend([wire.0, wire.1]);
-            } else if analog {
-                fixed.extend([wire.0, wire.1]);
             }
         }
-        let mut bridges: BTreeSet<_> = moving.intersection(&fixed_pins).copied().collect();
+        let bridges: BTreeSet<_> = moving.intersection(&fixed_pins).copied().collect();
         let mut attached = HashMap::new();
         let moves = |point: Point| moving.contains(&point) && !fixed_pins.contains(&point);
+        // Wires connect at their ends, so a wire follows the selection only
+        // by an end.
         for (index, &wire) in circuit.wires.iter().enumerate() {
-            if !analog {
-                // Digital junctions only exist at segment ends.
-                if !region.contains(Selected::Wire(index)) {
-                    let (move_a, move_b) = (moves(wire.0), moves(wire.1));
-                    if move_a || move_b {
-                        attached.insert(index, vec![(wire.0, move_a), (wire.1, move_b)]);
-                    }
+            if !region.contains(Selected::Wire(index)) {
+                let (move_a, move_b) = (moves(wire.0), moves(wire.1));
+                if move_a || move_b {
+                    attached.insert(index, vec![(wire.0, move_a), (wire.1, move_b)]);
                 }
-                continue;
-            }
-            let range = wire.0.min(wire.1)..=wire.0.max(wire.1);
-            if region.contains(Selected::Wire(index)) {
-                bridges.extend(fixed.range(range).copied().filter(|&point| {
-                    wire.contains(point)
-                        && (!moving.contains(&point) || fixed_pins.contains(&point))
-                }));
-            } else if moving
-                .range(range.clone())
-                .any(|&point| wire.contains(point) && !fixed_pins.contains(&point))
-            {
-                let mut points: Vec<_> = moving
-                    .range(range.clone())
-                    .chain(fixed.range(range))
-                    .copied()
-                    .filter(|&point| wire.contains(point))
-                    .map(|point| (point, moves(point)))
-                    .collect();
-                points.sort_unstable_by_key(|&(point, _)| point);
-                points.dedup_by_key(|(point, _)| *point);
-                if wire.0 > wire.1 {
-                    points.reverse();
-                }
-                attached.insert(index, points);
             }
         }
         Self { attached, bridges }
@@ -460,29 +426,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn moving_a_wire_preserves_implicit_analog_contacts_only() {
-        let original = [
-            Wire(Point(0, 0), Point(120, 0)),
-            Wire(Point(60, 0), Point(60, 40)),
-        ];
+    fn a_wire_follows_a_moved_wire_only_from_a_shared_end() {
         for analog in [false, true] {
-            let mut circuit = if analog {
+            let empty = if analog {
                 Circuit::analog_circuit()
             } else {
                 Circuit::default()
             };
-            circuit.wires.extend(original);
+            // A wire end that rests on the middle of another wire is not connected.
+            let resting = [
+                Wire(Point(0, 0), Point(120, 0)),
+                Wire(Point(60, 0), Point(60, 40)),
+            ];
+            let mut circuit = empty.clone();
+            circuit.wires.extend(resting);
             let region = Region::single(Selected::Wire(0));
             let motion = Motion::new(&circuit, &Scene::new(&circuit), &region);
             let moved = motion.apply(&mut circuit, region, Transform::Translate(Point(0, -80)));
             assert_eq!(moved.wires, [0]);
-            assert_eq!(circuit.wires[0], Wire(Point(0, -80), Point(120, -80)));
-            assert_eq!(circuit.wires[1], original[1]);
-            if analog {
-                assert_eq!(circuit.wires[2..], [Wire(Point(60, 0), Point(60, -80))]);
-            } else {
-                assert_eq!(circuit.wires.len(), 2);
-            }
+            assert_eq!(
+                circuit.wires,
+                [Wire(Point(0, -80), Point(120, -80)), resting[1]]
+            );
+
+            // Split at the junction, the stub stretches to stay connected.
+            let mut circuit = empty;
+            circuit.wires.extend(resting);
+            assert!(circuit.join_contacts());
+            let region = Region {
+                nodes: Vec::new(),
+                wires: vec![0, 1],
+            };
+            let motion = Motion::new(&circuit, &Scene::new(&circuit), &region);
+            motion.apply(&mut circuit, region, Transform::Translate(Point(0, -80)));
+            assert_eq!(
+                circuit.wires,
+                [
+                    Wire(Point(0, -80), Point(60, -80)),
+                    Wire(Point(60, -80), Point(120, -80)),
+                    Wire(Point(60, 40), Point(60, -80)),
+                ]
+            );
         }
     }
 }

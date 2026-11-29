@@ -1,6 +1,6 @@
 {
   "format": "logicraft",
-  "version": 2,
+  "version": 3,
   "domain": "analog",
   "simulation": { "stepNs": 20000, "integration": "trapezoidal" },
   "components": [

@@ -3288,6 +3288,8 @@ mod tests {
             node(Part::Ground, Point(80, 80)),
         ];
         circuit.wires = vec![Wire(A, end)];
+        // The first load's pin lies along the wire and becomes a junction.
+        assert!(circuit.join_contacts());
         for sign in [1.0, -1.0] {
             circuit.nodes[0].analog.set_value(Part::DcRail, sign * 5.0);
             let mut solver = solve(&circuit);
@@ -3328,8 +3330,16 @@ mod tests {
         approx(before.voltage(top).unwrap(), 0.0, 1e-12);
         assert_eq!(before.voltage(junction), None);
 
-        // An imported wire can end at a junction without explicitly splitting either wire.
+        // A wire that ends on the crossing connects nothing until the wires
+        // it touches are split there.
         circuit.wires.push(Wire(Point(80, 0), junction));
+        let mut solver = solve(&circuit);
+        assert!(solver.advance());
+        let touching = solver.sample();
+        approx(touching.voltage(junction).unwrap(), 0.0, 1e-12);
+        approx(touching.voltage(top).unwrap(), 0.0, 1e-12);
+
+        assert!(circuit.join_contacts());
         let mut solver = solve(&circuit);
         assert!(solver.advance());
         let after = solver.sample();

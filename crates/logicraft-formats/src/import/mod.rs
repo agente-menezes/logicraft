@@ -86,13 +86,23 @@ impl Format {
     }
 
     fn read(self, source: &Source) -> Result<(Circuit, Report), String> {
-        match self {
-            Self::Native => Ok((source.native()?, Report::default())),
+        let (mut circuit, report) = match self {
+            Self::Native => return Ok((source.native()?, Report::default())),
             Self::Digital => digital::load_source(source),
             Self::StateMachine => Ok((digital_fsm::compile(&source.text)?, Report::default())),
             Self::CircuitJs => circuitjs::parse(&source.text),
             Self::Logisim => logisim::parse(&source.text),
-        }
+        }?;
+        join_imported_contacts(&mut circuit);
+        Ok((circuit, report))
+    }
+}
+
+/// An analog source connects a part or a wire that touches the middle of a
+/// wire. The circuit model connects only at wire ends, so split those wires.
+pub(crate) fn join_imported_contacts(circuit: &mut Circuit) {
+    if circuit.analog.is_some() {
+        circuit.join_contacts();
     }
 }
 

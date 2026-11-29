@@ -115,10 +115,21 @@ impl Scene {
             })
             .collect();
         endpoints.sort_unstable();
+        let mut pin_points: Vec<Point> = pins.iter().map(|&(_, point)| point).collect();
+        pin_points.sort_unstable();
+        // A junction is where wires meet at their ends. Its count is the wire
+        // ends and pins that share the point, so a pin that taps a wire run
+        // counts as a third branch. A wire that only rests on another wire
+        // shares no end with it and gets no junction.
         let junctions: Vec<_> = endpoints
             .chunk_by(|a, b| a == b)
-            .filter(|group| group.len() >= 2)
-            .map(|group| (group[0], group.len()))
+            .filter_map(|group| {
+                let point = group[0];
+                let pins = pin_points.partition_point(|&pin| pin <= point)
+                    - pin_points.partition_point(|&pin| pin < point);
+                let count = group.len() + pins;
+                (group.len() >= 2 || count >= 3).then_some((point, count))
+            })
             .collect();
         let part_index = BoundsIndex::new(parts.len(), |index| parts[index].extent);
         let wire_index = BoundsIndex::new(wires.len(), |index| wires[index]);
@@ -427,6 +438,21 @@ mod tests {
             scene.junctions,
             [(center, 3), (lower, 2), (Point(20, 20), 2)]
         );
+    }
+
+    #[test]
+    fn a_pin_that_taps_a_wire_run_is_a_junction_only_once_the_wire_is_split() {
+        use crate::circuit::{Kind, Wire};
+
+        let tap = Point(60, 0);
+        let mut circuit = Circuit {
+            nodes: vec![Node::new(Kind::Output, tap, "Y")],
+            wires: vec![Wire(Point(0, 0), Point(120, 0))],
+            ..Default::default()
+        };
+        assert!(Scene::new(&circuit).junctions.is_empty());
+        assert!(circuit.join_contacts());
+        assert_eq!(Scene::new(&circuit).junctions, [(tap, 3)]);
     }
 
     #[test]

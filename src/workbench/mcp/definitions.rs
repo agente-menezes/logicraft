@@ -7,11 +7,11 @@ tools drive it: with its window open the person watches each change, otherwise a
 editor. Every edit is one step in the editor's undo history.\n\n\
 Model: a circuit is digital or analog, never both. Components are addressed by index in `get_circuit`; indices above a \
 removed component shift down. Coordinates are integers on a 20-unit grid, x to the right and y down. A component's `at` is \
-its anchor; each pin has its own position in `pins`. Wires are straight segments between two points. In a \
-digital circuit a connection exists only where a pin or a wire end shares its exact point with another wire end; `connect` \
-and `add_wires` split an existing wire where a new wire starts, turns or ends on it. In an analog circuit a pin or a wire \
-end anywhere along a wire is connected to it. Two wires that cross with no end at the crossing stay separate in both. \
-`connect` and `add_wires` return `warnings` when a route joins a net other than the ones it starts and ends on.\n\n\
+its anchor; each pin has its own position in `pins`. Wires are straight segments between two points and \
+connect only at their ends: to a pin at the same point, or to another wire that ends there. Two wires that cross stay \
+separate. The editor makes every contact a junction: when an edit puts a pin or a wire end on the middle of a wire, it \
+splits that wire there, so a new wire or a part that touches a wire is connected to it. `connect` and `add_wires` return \
+`warnings` when a route joins a net other than the ones it starts and ends on.\n\n\
 Build: `list_components` gives the kinds, `describe_component` every property and pin of one kind. Place parts with \
 `add_components` (the reply gives each pin position), then join pins with `connect`, which accepts \
 {\"component\": index, \"pin\": name} endpoints, or with `add_wires` for an exact route. Component properties use the native file \

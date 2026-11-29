@@ -10,7 +10,7 @@ cargo run --release --locked -- crates/logicraft-formats/examples/analog/fullrec
 
 1. Choose **File → New digital circuit** for gates, memory, and peripherals, or **File → New analog circuit** for voltage and current simulation.
 2. Pick a part from the component library on the left, then click the canvas to place it. Select a placed part to edit its properties in the Inspector.
-3. Choose **Wire** or press **W**, then connect the pins. Use **Select** (**V**) to move components. Open **View options → Keyboard shortcuts** for the rest of the controls.
+3. Choose **Wire** or press **W**, then connect the pins. A part or a wire that touches a wire is connected to it, and a dot marks each junction of three or more branches. Wires that only cross stay separate. Use **Select** (**V**) to move components. Open **View options → Keyboard shortcuts** for the rest of the controls.
 4. Press **Space** to pause or resume. Press **.** to pause and advance one analog time step or one edge on all digital clocks. In a digital circuit, **C** pulses the selected clock or the only clock in the circuit. Save with **File → Save as…**.
 
 ## Configure simulation

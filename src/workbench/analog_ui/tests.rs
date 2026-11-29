@@ -866,6 +866,8 @@ fn wire_tooltip_stays_on_one_line_and_reads_both_sides_of_a_junction() {
         ));
     }
     circuit.wires.push(wire);
+    // The first load's pin lies along the wire and splits it in two.
+    assert!(circuit.join_contacts());
     editor.load(circuit, "Wire tooltip test".into(), None);
     assert!(!editor.electron_display.enabled);
     assert!(editor.sample.analog.as_ref().unwrap().wire_flow.is_empty());
@@ -875,6 +877,12 @@ fn wire_tooltip_stays_on_one_line_and_reads_both_sides_of_a_junction() {
         zoom: 1.0,
     };
     let render = |editor: &Workbench, x| {
+        let wire = *editor
+            .circuit
+            .wires
+            .iter()
+            .find(|wire| wire.contains(Point(x, 0)))
+            .unwrap();
         let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_max_width(45.0);
             editor.wire_tooltip(ui, wire, &view, view.at(Point(x, 2)));

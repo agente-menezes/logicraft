@@ -82,6 +82,8 @@ pub fn parse(text: &str) -> Result<(Circuit, Report), String> {
     }
     reader.join_relays();
     crate::analog::geometry::separate_legacy_leads(&mut reader.circuit);
+    // CircuitJS1 files can rest a part or a wire end on the middle of a wire.
+    reader.circuit.join_contacts();
     Ok((reader.circuit, reader.report))
 }
 

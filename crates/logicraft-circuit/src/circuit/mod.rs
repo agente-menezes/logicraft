@@ -2346,6 +2346,106 @@ impl Circuit {
         }
     }
 
+    /// Makes every contact a junction: a wire is split at each pin and wire
+    /// end that lies along it. Connectivity joins wires only at their ends, so
+    /// this is what connects a part or a wire that touches the middle of
+    /// another wire. Returns whether a wire was split.
+    pub fn join_contacts(&mut self) -> bool {
+        self.join_contacts_where(|_, _| true)
+    }
+
+    /// [`Self::join_contacts`] for the contacts an edit made: those of a pin
+    /// or a wire that `previous` does not have at the same place. A contact
+    /// that was already there stays as it was.
+    pub fn join_new_contacts(&mut self, previous: &Self) -> bool {
+        use std::collections::HashSet;
+        let old_points: HashSet<Point> = previous.contact_points().collect();
+        let old_wires: HashSet<(Point, Point)> = previous
+            .wires
+            .iter()
+            .map(|wire| (wire.0.min(wire.1), wire.0.max(wire.1)))
+            .collect();
+        self.join_contacts_where(|wire, point| {
+            !old_points.contains(&point)
+                || !old_wires.contains(&(wire.0.min(wire.1), wire.0.max(wire.1)))
+        })
+    }
+
+    /// The points that connect: every pin and both ends of every wire.
+    fn contact_points(&self) -> impl Iterator<Item = Point> + '_ {
+        self.nodes
+            .iter()
+            .flat_map(|node| node.positioned_pins().map(|(_, point)| point))
+            .chain(self.wires.iter().flat_map(|wire| [wire.0, wire.1]))
+    }
+
+    fn join_contacts_where(&mut self, joins: impl Fn(Wire, Point) -> bool) -> bool {
+        let mut points: Vec<Point> = self.contact_points().collect();
+        points.sort_unstable();
+        points.dedup();
+        // Most wires are horizontal or vertical, so look their contacts up by
+        // row and column instead of testing every point.
+        let mut rows: HashMap<i32, Vec<i32>> = HashMap::new();
+        let mut columns: HashMap<i32, Vec<i32>> = HashMap::new();
+        for &Point(x, y) in &points {
+            rows.entry(y).or_default().push(x);
+            columns.entry(x).or_default().push(y);
+        }
+        rows.values_mut().for_each(|row| row.sort_unstable());
+        let between = |line: Option<&Vec<i32>>, a: i32, b: i32| -> Vec<i32> {
+            let (low, high) = (a.min(b), a.max(b));
+            line.map_or_else(Vec::new, |line| {
+                let start = line.partition_point(|&value| value <= low);
+                let end = line.partition_point(|&value| value < high);
+                line[start..end.max(start)].to_vec()
+            })
+        };
+        let mut split = false;
+        let mut wires = Vec::with_capacity(self.wires.len());
+        for &wire in &self.wires {
+            let Wire(a, b) = wire;
+            let mut cuts: Vec<Point> = if a.1 == b.1 {
+                between(rows.get(&a.1), a.0, b.0)
+                    .into_iter()
+                    .map(|x| Point(x, a.1))
+                    .collect()
+            } else if a.0 == b.0 {
+                between(columns.get(&a.0), a.1, b.1)
+                    .into_iter()
+                    .map(|y| Point(a.0, y))
+                    .collect()
+            } else {
+                points
+                    .iter()
+                    .copied()
+                    .filter(|&point| point != a && point != b && wire.contains(point))
+                    .collect()
+            };
+            cuts.retain(|&point| joins(wire, point));
+            if cuts.is_empty() {
+                wires.push(wire);
+                continue;
+            }
+            split = true;
+            // Order the cuts from the wire's first end to its second.
+            cuts.sort_unstable_by_key(|&Point(x, y)| {
+                (i64::from(x) - i64::from(a.0)).abs() + (i64::from(y) - i64::from(a.1)).abs()
+            });
+            let mut from = a;
+            for point in cuts.into_iter().chain([b]) {
+                wires.push(Wire(from, point));
+                from = point;
+            }
+        }
+        if split {
+            // Overlapping wires split into equal pieces.
+            let mut seen = std::collections::HashSet::new();
+            wires.retain(|wire| seen.insert((wire.0.min(wire.1), wire.0.max(wire.1))));
+            self.wires = wires;
+        }
+        split
+    }
+
     /// Wires each pin that left its version 1 position to that position when
     /// a wire or another pin was attached there. Subcircuit definitions are
     /// left as they are.
@@ -2620,5 +2720,90 @@ mod inverted_pin_tests {
             circuit.connect_moved_pins();
             assert_eq!(circuit.wires, wires);
         }
+    }
+}
+
+#[cfg(test)]
+mod contact_tests {
+    use super::*;
+
+    fn wire(a: (i32, i32), b: (i32, i32)) -> Wire {
+        Wire(Point(a.0, a.1), Point(b.0, b.1))
+    }
+
+    #[test]
+    fn a_wire_is_split_where_pins_and_wire_ends_lie_along_it() {
+        let mut circuit = Circuit {
+            // The output's pin is at its position.
+            nodes: vec![Node::new(Kind::Output, Point(60, 0), "Y")],
+            wires: vec![
+                wire((100, 0), (0, 0)),
+                wire((20, 0), (20, 40)),
+                wire((80, -40), (80, 40)),
+                wire((0, 100), (40, 140)),
+                wire((20, 120), (20, 200)),
+            ],
+            ..Circuit::default()
+        };
+        assert!(circuit.join_contacts());
+        assert_eq!(
+            circuit.wires,
+            [
+                // Cut in the wire's own direction at the pin and the wire end.
+                wire((100, 0), (60, 0)),
+                wire((60, 0), (20, 0)),
+                wire((20, 0), (0, 0)),
+                wire((20, 0), (20, 40)),
+                // A crossing without an end on it stays whole.
+                wire((80, -40), (80, 40)),
+                wire((0, 100), (20, 120)),
+                wire((20, 120), (40, 140)),
+                wire((20, 120), (20, 200)),
+            ]
+        );
+        assert!(!circuit.join_contacts());
+    }
+
+    #[test]
+    fn overlapping_wires_join_without_duplicate_pieces() {
+        let mut circuit = Circuit {
+            wires: vec![wire((0, 0), (100, 0)), wire((150, 0), (50, 0))],
+            ..Circuit::default()
+        };
+        assert!(circuit.join_contacts());
+        assert_eq!(
+            circuit.wires,
+            [
+                wire((0, 0), (50, 0)),
+                wire((50, 0), (100, 0)),
+                wire((150, 0), (100, 0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_edit_joins_only_the_contacts_it_made() {
+        // A wire end already rests on the first wire without a junction.
+        let before = Circuit {
+            wires: vec![wire((0, 0), (100, 0)), wire((40, 0), (40, 60))],
+            ..Circuit::default()
+        };
+        let mut unchanged = before.clone();
+        assert!(!unchanged.join_new_contacts(&before));
+
+        let mut edited = before.clone();
+        edited.nodes.push(Node::new(Kind::Output, Point(80, 0), "Y"));
+        edited.wires.push(wire((40, 30), (90, 30)));
+        assert!(edited.join_new_contacts(&before));
+        assert_eq!(
+            edited.wires,
+            [
+                wire((0, 0), (80, 0)),
+                wire((80, 0), (100, 0)),
+                wire((40, 0), (40, 30)),
+                wire((40, 30), (40, 60)),
+                wire((40, 30), (90, 30)),
+            ]
+        );
     }
 }

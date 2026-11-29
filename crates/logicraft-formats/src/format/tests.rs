@@ -536,7 +536,7 @@ fn malformed_documents_are_rejected_with_a_reason() {
             "no valid format version",
         ),
         (
-            "{\"format\":\"logicraft\",\"version\":3}".to_owned(),
+            format!("{{\"format\":\"logicraft\",\"version\":{}}}", VERSION + 1),
             "newer file format",
         ),
         (
@@ -640,7 +640,7 @@ fn out_of_range_numbers_are_clamped_and_large_integers_keep_every_bit() {
 fn a_saved_document_has_one_component_per_line() {
     let text = Circuit::half_adder().to_json();
     assert!(text.starts_with(
-        "{\n  \"format\": \"logicraft\",\n  \"version\": 2,\n  \"domain\": \"digital\",\n  \"components\": [\n    { \"kind\": \"input\", \"at\": [0, 0], \"label\": \"A\", \"initial\": 1 },\n"
+        "{\n  \"format\": \"logicraft\",\n  \"version\": 3,\n  \"domain\": \"digital\",\n  \"components\": [\n    { \"kind\": \"input\", \"at\": [0, 0], \"label\": \"A\", \"initial\": 1 },\n"
     ), "{text}");
     assert!(
         text.ends_with("    [260, 140, 380, 140]\n  ]\n}\n"),

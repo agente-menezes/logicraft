@@ -1049,10 +1049,11 @@ mod tests {
         assert_eq!(names(adc), ["D0", "D1", "D2", "D3", "In", "Reference"]);
         assert!(at(adc, "In").0 < at(adc, "D0").0 && at(adc, "D3").1 < at(adc, "D0").1);
         assert!(at(dac, "D3").0 < at(dac, "Out").0 && at(dac, "Out").1 < at(dac, "Reference").1);
-        // Three columns by two rows of LEDs with their row and column wires.
+        // Three columns by two rows of LEDs. Their five row and column wires
+        // are split where the LED pins rest on them.
         assert_eq!(leds.len(), 6);
         assert!(leds.iter().all(|led| led.kind == Kind::Analog(Part::Led)));
-        assert_eq!(circuit.wires.len(), 5);
+        assert_eq!(circuit.wires.len(), 12);
         let reread = Circuit::from_json(&circuit.to_json()).unwrap();
         assert_eq!(reread, circuit);
     }

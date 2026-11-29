@@ -72,26 +72,24 @@ impl Topology {
     }
 }
 
+/// Joins the two ends of every wire. A wire connects only at its ends, so a
+/// pin or another wire that touches its middle is a separate net until the
+/// wire is split there.
 fn join_wires(
     wires: &[Wire],
     ordered: &[(Point, usize)],
     groups: &mut NetGroups,
 ) -> HashSet<(usize, usize)> {
+    let id = |point: Point| {
+        let at = ordered.partition_point(|&(other, _)| other < point);
+        ordered[at].1
+    };
     let mut segments = HashSet::new();
     for wire in wires {
-        let (start, end) = (wire.0.min(wire.1), wire.0.max(wire.1));
-        let low = ordered.partition_point(|&(point, _)| point < start);
-        let high = ordered.partition_point(|&(point, _)| point <= end);
-        let mut previous: Option<usize> = None;
-        // Sorted points follow the segment in order, including vertical wires.
-        for &(point, id) in &ordered[low..high] {
-            if wire.contains(point) {
-                if let Some(a) = previous {
-                    groups.join_lowest(a, id);
-                    segments.insert((a.min(id), a.max(id)));
-                }
-                previous = Some(id);
-            }
+        let (a, b) = (id(wire.0), id(wire.1));
+        if a != b {
+            groups.join_lowest(a, b);
+            segments.insert((a.min(b), a.max(b)));
         }
     }
     segments

@@ -150,15 +150,17 @@ impl Workbench {
             return Err("`components` is empty".into());
         }
         let first = self.circuit.nodes.len();
+        let wires = self.circuit.wires.len();
         self.change_tool(Tool::Select);
         self.edit(|circuit| circuit.nodes.extend(nodes));
+        let joined = self.circuit.wires.len() > wires;
         let added: Vec<usize> = (first..self.circuit.nodes.len()).collect();
         self.select_region(selected_region(added.clone(), Vec::new()));
         if let [index] = added[..] {
             self.select(select_one(index));
         }
         self.settle();
-        Ok(json!({
+        let mut reply = json!({
             "added": added
                 .iter()
                 .map(|&index| {
@@ -171,7 +173,13 @@ impl Workbench {
                     })
                 })
                 .collect::<Vec<_>>(),
-        }))
+        });
+        if joined {
+            reply["note"] = json!(
+                "A pin landed on an existing wire and is now connected to it. Undo if that is not intended."
+            );
+        }
+        Ok(reply)
     }
 
     pub(super) fn tool_update_component(&mut self, a: &Args) -> Reply {
@@ -358,10 +366,8 @@ impl Workbench {
                 else {
                     continue;
                 };
-                let joins_own_net = net.is_some()
-                    && [start, end]
-                        .iter()
-                        .any(|&at| self.net_of_end(&nets, at) == net);
+                let joins_own_net =
+                    net.is_some() && [start, end].iter().any(|&at| nets.at(at) == net);
                 if !joins_own_net {
                     warnings.push(format!(
                         "Route {index} turns at [{}, {}], which lies on {touched}. The route is now \
@@ -371,33 +377,15 @@ impl Workbench {
                     ));
                 }
             }
-            if self.analog() {
-                self.analog_contacts(index, route, &nets, &drawn, &mut warnings);
-            }
+            self.passed_contacts(index, route, &nets, &drawn, &mut warnings);
             drawn.wire_path(route);
         }
         warnings
     }
 
-    /// The wire net that an end of a new route joins. An end joins the wire
-    /// it lies on; a digital pin in the middle of a wire is not on its net
-    /// until a wire ends there, which drawing the route does.
-    fn net_of_end(&self, nets: &WireNets<'_>, at: Point) -> Option<usize> {
-        let on_pin = self
-            .circuit
-            .nodes
-            .iter()
-            .any(|node| node.positioned_pins().any(|(_, pin)| pin == at));
-        if on_pin && !self.analog() {
-            nets.ending_at(at)
-        } else {
-            nets.at(at)
-        }
-    }
-
-    /// In an analog circuit a pin or wire end anywhere along a wire is
-    /// connected to it, so a route also joins what its segments pass over.
-    fn analog_contacts(
+    /// A pin or a wire end that a new wire passes over is connected to it,
+    /// so a route also joins what its segments cross at such a point.
+    fn passed_contacts(
         &self,
         index: usize,
         route: &[Point],
@@ -407,7 +395,7 @@ impl Workbench {
     ) {
         let own: Vec<Option<usize>> = [route[0], route[route.len() - 1]]
             .iter()
-            .map(|&at| self.net_of_end(nets, at))
+            .map(|&at| nets.at(at))
             .collect();
         let pins = self
             .circuit
@@ -435,8 +423,8 @@ impl Workbench {
             let own_net = nets.at(at).is_some() && own.contains(&nets.at(at));
             if passed && !route.contains(&at) && !own_net && seen.insert(at) {
                 warnings.push(format!(
-                    "Route {index} passes over [{}, {}], {touched}. In an analog circuit that \
-                     connects them. Undo and pass `via` if that is not intended.",
+                    "Route {index} passes over [{}, {}], {touched}, and is now connected to it. \
+                     Undo and pass `via` if that is not intended.",
                     at.0, at.1
                 ));
             }
@@ -755,14 +743,9 @@ impl<'a> WireNets<'a> {
         Self { wires, group }
     }
 
-    /// The net of a wire that ends at `point`.
-    fn ending_at(&self, point: Point) -> Option<usize> {
-        self.group.get(&point).copied()
-    }
-
     /// The net of the wire that `point` lies on.
     fn at(&self, point: Point) -> Option<usize> {
-        self.ending_at(point).or_else(|| {
+        self.group.get(&point).copied().or_else(|| {
             let wire = self.wires.iter().find(|wire| wire.contains(point))?;
             self.group.get(&wire.0).copied()
         })

@@ -28,8 +28,8 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 
 - A circuit is digital or analog. Components are addressed by their index in `get_circuit`. Removing a component shifts the indices above it down.
 - Coordinates are integers on a 20-unit grid, with x to the right and y down. A component's `at` is its anchor. Each pin has its own position.
-- In a digital circuit a connection exists only where a pin or a wire end shares its exact point with another wire end. In an analog circuit a pin or a wire end anywhere along a wire is connected to it. Two wires that cross with no end at the crossing stay separate in both.
-- `connect` and `add_wires` split an existing wire where a new wire starts, turns, or ends on it. Their reply carries `warnings` when a route joins a net other than the ones it starts and ends on. A document given to `replace_circuit` has to split digital wires at junctions itself.
+- Wires connect only at their ends: to a pin at the same point, or to another wire that ends there. Two wires that cross stay separate. Digital and analog circuits follow the same rule.
+- An edit that puts a pin or a wire end on the middle of a wire splits that wire there, so a part or a wire that touches a wire is connected to it. `connect` and `add_wires` carry `warnings` when a route joins a net other than the ones it starts and ends on, and `add_components` notes when a pin landed on a wire. A document given to `replace_circuit` has to split wires at junctions itself.
 - An endpoint is a point `[x, y]` or a pin `{"component": index, "pin": name or index}`.
 - Component properties use the names of the [native file format](file-format.md#components). `describe_component` lists every property of a kind with its default.
 - Each editing call is one step of undo.

@@ -50,3 +50,51 @@ fn a_current_document_gets_no_wires_for_inverted_inputs() {
         Signal::Z
     );
 }
+
+/// A source whose resistor pin rests on the middle of the wire to a probe.
+const ANALOG_CONTACT_ALONG_A_WIRE: &str = r#""domain":"analog",
+    "components":[
+        {"kind":"analog.dcRail","at":[0,0],"value":6.0},
+        {"kind":"analog.resistor","at":[80,0],"rotation":3},
+        {"kind":"analog.ground","at":[80,80]},
+        {"kind":"analog.probe","at":[200,0],"label":"OUT"}],
+    "wires":[[0,0,200,0]]"#;
+
+#[test]
+fn an_analog_document_from_before_version_3_keeps_its_contacts_along_wires() {
+    let text = format!(r#"{{"format":"logicraft","version":2,{ANALOG_CONTACT_ALONG_A_WIRE}}}"#);
+    let circuit = Circuit::from_json(&text).unwrap();
+    assert_eq!(
+        circuit.wires,
+        [
+            Wire(Point(0, 0), Point(80, 0)),
+            Wire(Point(80, 0), Point(200, 0)),
+        ]
+    );
+    // The saved copy is a current document that reads back unchanged.
+    let saved = circuit.to_json();
+    assert!(saved.contains(&format!("\"version\": {VERSION},")));
+    assert_eq!(Circuit::from_json(&saved).unwrap(), circuit);
+}
+
+#[test]
+fn current_and_digital_documents_connect_only_at_wire_ends() {
+    let current = format!(
+        r#"{{"format":"logicraft","version":{VERSION},{ANALOG_CONTACT_ALONG_A_WIRE}}}"#
+    );
+    let circuit = Circuit::from_json(&current).unwrap();
+    assert_eq!(circuit.wires, [Wire(Point(0, 0), Point(200, 0))]);
+
+    // A digital document never connected a wire end that rests on a wire.
+    let digital = r#"{"format":"logicraft","version":2,"domain":"digital",
+        "components":[
+            {"kind":"input","at":[0,0],"label":"A","initial":1},
+            {"kind":"output","at":[100,60],"label":"Y"}],
+        "wires":[[0,0,200,0],[100,0,100,60]]}"#;
+    let circuit = Circuit::from_json(digital).unwrap();
+    assert_eq!(circuit.wires.len(), 2);
+    assert_eq!(
+        logic_workbench::sim::Simulator::new(&circuit).at(Point(100, 60)),
+        Signal::Z
+    );
+}

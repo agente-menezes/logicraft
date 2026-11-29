@@ -852,6 +852,10 @@ impl Scope<'_> {
         if self.version <= LAST_OFFSET_INVERTED_PINS {
             circuit.connect_moved_pins();
         }
+        if self.version <= LAST_ANALOG_CONTACTS_ALONG_WIRES && circuit.analog.is_some() {
+            // Keep what was connected: split each wire where something touched it.
+            circuit.join_contacts();
+        }
         for node in &circuit.nodes {
             let analog_part = matches!(node.kind, Kind::Analog(_));
             let shared = matches!(node.kind, Kind::Note | Kind::Rectangle | Kind::Tunnel);

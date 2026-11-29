@@ -10,7 +10,7 @@ Logicraft saves digital and analog circuits as `.logicraft` JSON. Use **File →
 ```json
 {
   "format": "logicraft",
-  "version": 2,
+  "version": 3,
   "domain": "digital",
   "components": [
     { "kind": "input", "at": [0, 0], "label": "A", "initial": 1 },
@@ -44,12 +44,12 @@ inherit the document version and default to the digital domain when omitted.
 | Member | Meaning |
 | --- | --- |
 | `format` | Always `"logicraft"`. |
-| `version` | Schema version, currently `2`. Version `1` is still read. A higher version is rejected. |
+| `version` | Schema version, currently `3`. Versions `1` and `2` are still read. A higher version is rejected. |
 | `domain` | `"digital"` or `"analog"`. Each circuit uses one simulation domain. Mixed-signal circuits are not supported. |
 | `simulation` | Analog only. Stores `stepNs` (1 to 10,000,000 ns, default 5,000 ns) and `integration` (`"trapezoidal"`, `"backwardEuler"`, or `"exactRcRl"` for **Hybrid**). Digital execution kernel selection is a session setting. |
 | `symbol` | How the circuit is drawn as a subcircuit: `generic`, `layout` (`default`, `simple`, `dil`, `custom`), `width`, `pinCount`, `pinSpacing`, and `pins` (label → offset) for the custom layout. |
 | `components` | Array of component objects. The writer emits one object per line. |
-| `wires` | Array of `[x1, y1, x2, y2]` segments. The writer emits one segment per line. |
+| `wires` | Array of `[x1, y1, x2, y2]` segments. A wire connects only at its two ends, to a pin at the same point or to another wire that ends there. The writer emits one segment per line. |
 | `definitions` | Embedded subcircuits by name. Each has `symbol`, `components` and `wires`. Definitions refer to each other by name. |
 
 ### Components
@@ -116,6 +116,8 @@ Saving writes a temporary file in the target folder, syncs it, and renames it ov
 
 - A changed default, a renamed or removed kind, or a renamed or removed property fails. Omitted properties mean "default", so each of these changes the meaning of existing files and needs a `version` bump with a migration.
 - For a new kind or property, extend the fixture with `LOGICRAFT_UPDATE_FIXTURES=1 cargo test -p logicraft-formats defaults_and_kind_identifiers_match_the_pinned_schema`.
+
+Version 3 connects wires only at their ends in both domains. In versions 1 and 2, an analog circuit also connected a pin or a wire end that lay anywhere along a wire. When such an analog document is read, each wire is split at those points, so the same nets stay connected. Digital documents always connected at wire ends only and are read unchanged. Imports from CircuitJS1 and analog circuits in Digital's encoding get the same split.
 
 Version 2 places an inverted input in the same column as the other inputs of its component; version 1 placed it one grid interval (20 units) further out. When a version 1 document is read, each such input that had a wire or another pin at its old position gets a wire from there to its new position. Imports from Digital get the same wire.
 

@@ -27,7 +27,10 @@ use std::{
 };
 
 pub const FORMAT: &str = "logicraft";
-pub const VERSION: u64 = 2;
+pub const VERSION: u64 = 3;
+/// The last version in which a pin or a wire end anywhere along a wire of an
+/// analog circuit is connected to it. Later versions connect only at wire ends.
+const LAST_ANALOG_CONTACTS_ALONG_WIRES: u64 = 2;
 /// The last version whose inverted inputs sit one grid interval further out
 /// than the other inputs.
 const LAST_OFFSET_INVERTED_PINS: u64 = 1;

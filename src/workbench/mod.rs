@@ -455,17 +455,15 @@ impl Workbench {
         self.release_control();
         let previous = self.circuit.clone();
         action(&mut self.circuit);
+        // A pin or a wire end that the edit put on a wire connects to it.
+        self.circuit.join_new_contacts(&previous);
         if let Some(edit) = CircuitEdit::between(previous, &self.circuit) {
             self.finish_edit(edit, preview);
         }
     }
 
     fn edit_node(&mut self, index: usize, replacement: Node) {
-        self.release_keyboard();
-        self.release_control();
-        if let Some(edit) = self.circuit.set_node_recorded(index, replacement) {
-            self.finish_edit(edit, None);
-        }
+        self.edit(|circuit| circuit.set_node(index, replacement));
     }
 
     fn finish_edit(&mut self, edit: CircuitEdit, preview: Option<Arc<SimulationFrame>>) {
