@@ -50,10 +50,10 @@ unknown. A bus transceiver passes the state of each lane on separately.
 
 A splitter outside a loop of splitters is wiring. When the netlist is built,
 each of its output lanes is bound to the lane of the net that drives it,
-through any chain of splitters. The kernels copy changed lanes along these
-bindings in the delta in which the source net changes. A net that only
-splitters drive and no component reads has no stored value. The view computes
-it from the source nets.
+through any chain of splitters. Adjacent source lanes with the same shift
+share one binding. The kernels update affected bindings in the delta in
+which the source net changes. A net that only splitters drive and no component
+reads has no stored value. The view computes it from the source nets.
 
 The Timing view captures settled simulation updates while it is open. Right-click a
 pin or wire and choose **Add to timing view** to capture that instance's net,

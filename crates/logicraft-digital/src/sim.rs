@@ -413,6 +413,20 @@ impl Wiring {
             let outputs = pins[index].outputs().iter().zip(&ports.outputs);
             for (output, (&net, &range)) in outputs.enumerate() {
                 let start = pieces.len() as u32;
+                // Adjacent lanes from the same root with the same shift
+                // can be copied together, even through several splitters.
+                let append = |pieces: &mut Vec<Piece>, piece: Piece| {
+                    if let Some(previous) = pieces[start as usize..].last_mut()
+                        && previous.root == piece.root
+                    {
+                        let width = previous.mask.count_ones() as u8;
+                        if previous.from + width == piece.from && previous.to + width == piece.to {
+                            previous.mask |= piece.mask;
+                            return;
+                        }
+                    }
+                    pieces.push(piece);
+                };
                 for (&input, &lanes) in pins[index].inputs().iter().zip(&ports.inputs) {
                     let low = range.start.max(lanes.start);
                     let high = (range.start + range.width).min(lanes.start + lanes.width);
@@ -424,12 +438,15 @@ impl Wiring {
                     let to = low - range.start;
                     let source = alias[input];
                     if source == NO_ROUTE {
-                        pieces.push(Piece {
-                            root: input as u32,
-                            from: first,
-                            to,
-                            mask: mask(end - first) << first,
-                        });
+                        append(
+                            &mut pieces,
+                            Piece {
+                                root: input as u32,
+                                from: first,
+                                to,
+                                mask: mask(end - first) << first,
+                            },
+                        );
                         continue;
                     }
                     let (source_start, source_end): (u32, u32) = routes[source as usize].pieces;
@@ -439,12 +456,15 @@ impl Wiring {
                         let high = end.min(piece.to + piece.mask.count_ones() as u8);
                         if low < high {
                             let from = piece.from + (low - piece.to);
-                            pieces.push(Piece {
-                                root: piece.root,
-                                from,
-                                to: to + (low - first),
-                                mask: mask(high - low) << from,
-                            });
+                            append(
+                                &mut pieces,
+                                Piece {
+                                    root: piece.root,
+                                    from,
+                                    to: to + (low - first),
+                                    mask: mask(high - low) << from,
+                                },
+                            );
                         }
                     }
                 }

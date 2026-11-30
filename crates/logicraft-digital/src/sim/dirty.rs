@@ -1307,6 +1307,63 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_splitter_lanes_compose_into_one_shifted_range() {
+        use logicraft_circuit::bus::Splitter;
+
+        let pin = |node: &Node, index: usize| node.transform(node.pins()[index].offset);
+        let splitter = |x, inputs: &str, outputs: &str| {
+            let mut node = Node::new(Kind::Splitter, Point(x, 0), "");
+            node.splitter = Some(Box::new(Splitter::new(inputs.into(), outputs.into(), 1)));
+            node
+        };
+        let split = splitter(100, "64", "16,16,16,16");
+        let join = splitter(300, "16,16,16,16", "16-47");
+        let window = splitter(500, "32", "8-23");
+        let mut input = Node::new(Kind::Input, pin(&split, 0), "");
+        input.bits = 64;
+        let mut sink = Node::new(Kind::Not, Point(700, 0), "");
+        sink.bits = 16;
+        let output = pin(&window, 1);
+        let wires = (0..4)
+            .map(|lane| Wire(pin(&split, lane + 1), pin(&join, lane)))
+            .chain([
+                Wire(pin(&join, 4), pin(&window, 0)),
+                Wire(output, pin(&sink, 0)),
+            ])
+            .collect();
+        let circuit = Circuit {
+            nodes: vec![input, split, join, window, sink],
+            wires,
+            ..Circuit::default()
+        };
+        let mut full = Simulator::new(&circuit);
+        let mut dirty = Simulator::with_kernel(&circuit, Kernel::Dirty);
+        let net = dirty.view.connections.topology.pins[3].outputs()[0];
+        let wiring = &dirty.view.wiring;
+        let [piece] = wiring.pieces(&wiring.routes[wiring.alias[net] as usize]) else {
+            panic!("the destination should use one contiguous copy");
+        };
+        assert_eq!((piece.from, piece.to, piece.mask), (24, 0, 0xffff << 24));
+
+        for (value, driven) in [
+            (0x1234_5678_9abc_def0, u64::MAX),
+            (0x1234_5678_9bbc_def0, u64::MAX),
+            (0xfedc_ba98_7654_3210, 0xffff_fff0_ffff_ffff),
+            (0, 0),
+        ] {
+            for sim in [&mut full, &mut dirty] {
+                sim.set_source(0, Signal::from_driven_lanes(value, driven, 64));
+                sim.settle();
+            }
+            assert_same(&full, &dirty, "clipped adjacent splitter lanes");
+            assert_eq!(
+                dirty.at(output),
+                Signal::from_driven_lanes((value >> 24) & 0xffff, (driven >> 24) & 0xffff, 16),
+            );
+        }
+    }
+
+    #[test]
     fn a_bus_transceiver_follows_the_side_its_direction_reads() {
         let mut transceiver = Node::new(Kind::BusTransceiver, Point(200, 0), "");
         transceiver.bits = 1;
