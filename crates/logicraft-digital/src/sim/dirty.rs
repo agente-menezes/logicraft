@@ -219,7 +219,8 @@ struct Fanout {
     joins: Vec<Join>,
     // The alias routes that a component reads, and their nets.
     wired: Vec<(u32, u32)>,
-    // Changed routes after the first word, which the current delta owns.
+    // Word zero summarizes the nonempty words above the delta's local word.
+    // Its low bit signals a change beyond the summary's range.
     changed_wired: Vec<u64>,
     // The routes that share their net with another driver or a pull
     // resistor, in wiring order.
@@ -323,7 +324,12 @@ impl Fanout {
                 if wired < 64 {
                     *wired_changes |= 1 << wired;
                 } else {
-                    self.changed_wired[(wired >> 6) as usize - 1] |= 1 << (wired & 63);
+                    let word = (wired >> 6) as usize;
+                    let previous = self.changed_wired[word];
+                    self.changed_wired[word] = previous | (1 << (wired & 63));
+                    if previous == 0 {
+                        self.changed_wired[0] |= if word < 64 { 1 << word } else { 1 };
+                    }
                 }
             }
         }
@@ -334,10 +340,25 @@ impl Fanout {
 
     #[cold]
     fn schedule_extended_wires(&mut self, sim: &mut Simulator) {
-        let mut word = 0;
-        while let Some(wired) = take_bit(&mut self.changed_wired, &mut word) {
-            let net = self.wired[wired + 64].1 as usize;
-            self.schedule(sim, net, self.fans[net].readers);
+        let mut words = std::mem::take(&mut self.changed_wired[0]);
+        if words & 1 != 0 {
+            let mut word = 1;
+            while let Some(wired) = take_bit(&mut self.changed_wired, &mut word) {
+                let net = self.wired[wired].1 as usize;
+                self.schedule(sim, net, self.fans[net].readers);
+            }
+            return;
+        }
+        while words != 0 {
+            let word = words.trailing_zeros() as usize;
+            words &= words - 1;
+            let mut routes = std::mem::take(&mut self.changed_wired[word]);
+            while routes != 0 {
+                let wired = word * 64 + routes.trailing_zeros() as usize;
+                routes &= routes - 1;
+                let net = self.wired[wired].1 as usize;
+                self.schedule(sim, net, self.fans[net].readers);
+            }
         }
     }
 
@@ -778,7 +799,11 @@ impl DirtyScheduler {
                 readers,
                 taps,
                 joins,
-                changed_wired: vec![0; wired.len().div_ceil(64).saturating_sub(1)],
+                changed_wired: if wired.len() > 64 {
+                    vec![0; wired.len().div_ceil(64)]
+                } else {
+                    Vec::new()
+                },
                 wired,
                 changed_kept: vec![0; kept.len().div_ceil(64)],
                 kept,
@@ -1435,39 +1460,46 @@ mod tests {
     }
 
     #[test]
-    fn splitter_notifications_cross_bitmap_words() {
+    fn splitter_notifications_cross_the_bitmap_summary() {
         use logicraft_circuit::bus::Splitter;
 
         let pin = |node: &Node, index: usize| node.transform(node.pins()[index].offset);
         let mut circuit = Circuit::default();
-        let sources = [0, 1000].map(|x| {
-            let mut splitter = Node::new(Kind::Splitter, Point(x, 0), "");
-            splitter.splitter = Some(Box::new(Splitter::new("64".into(), "1*64".into(), 1)));
-            let mut input = Node::new(Kind::Input, pin(&splitter, 0), "");
-            input.bits = 64;
-            let index = circuit.nodes.len();
-            circuit.nodes.push(input);
-            for lane in 1..=64 {
-                let port = pin(&splitter, lane);
-                let gate = Node::new(Kind::Not, Point(port.0 + 200, port.1), "");
-                circuit.wires.push(Wire(port, pin(&gate, 0)));
-                circuit.nodes.push(gate);
-            }
-            circuit.nodes.push(splitter);
-            index
-        });
+        let sources: Vec<_> = (0..65)
+            .map(|group| {
+                let mut splitter = Node::new(Kind::Splitter, Point(group * 1000, 0), "");
+                splitter.splitter = Some(Box::new(Splitter::new("64".into(), "1*64".into(), 1)));
+                let mut input = Node::new(Kind::Input, pin(&splitter, 0), "");
+                input.bits = 64;
+                let index = circuit.nodes.len();
+                circuit.nodes.push(input);
+                for lane in 1..=64 {
+                    let port = pin(&splitter, lane);
+                    let gate = Node::new(Kind::Not, Point(port.0 + 200, port.1), "");
+                    circuit.wires.push(Wire(port, pin(&gate, 0)));
+                    circuit.nodes.push(gate);
+                }
+                circuit.nodes.push(splitter);
+                index
+            })
+            .collect();
         let mut full = Simulator::new(&circuit);
         let mut dirty = Simulator::with_kernel(&circuit, Kernel::Dirty);
         let Scheduler::Dirty(scheduler) = &dirty.scheduler else {
             unreachable!()
         };
-        assert_eq!(scheduler.fanout.wired.len(), 128);
+        assert_eq!(scheduler.fanout.wired.len(), 65 * 64);
 
+        let sources = [sources[0], sources[1], sources[64]];
         let cases = [
-            [bits(1 << 63, 64), bits(1, 64)],
-            [bits(1 << 63, 64), bits(1 << 63, 64)],
-            [Signal::Z, Signal::from_driven_lanes(1, 1 | (1 << 63), 64)],
-            [bits(0, 64), Signal::Conflict],
+            [bits(1 << 63, 64), bits(1, 64), bits(1, 64)],
+            [bits(1 << 63, 64), bits(1 << 63, 64), bits(1, 64)],
+            [
+                Signal::Z,
+                Signal::from_driven_lanes(1, 1 | (1 << 63), 64),
+                Signal::Z,
+            ],
+            [bits(0, 64), Signal::Conflict, Signal::Z],
         ];
         for (step, signals) in cases.into_iter().enumerate() {
             for sim in [&mut full, &mut dirty] {

@@ -86,7 +86,8 @@ resolve their cached drivers in circuit order. A net
 whose resolved value changes queues its readers for the next delta.
 Alias notifications are drained in route order. The first 64 routes
 use one word local to the delta. Larger circuits use additional words
-for higher route indices.
+for higher route indices. A summary word skips the words that have no
+pending notifications.
 Scheduler initialization seeds the work queues. After reaching the oscillation
 limit, the scheduler also reseeds them for the next update.
 [Dirty scheduler implementation](../crates/logicraft-digital/src/sim/dirty.rs)
