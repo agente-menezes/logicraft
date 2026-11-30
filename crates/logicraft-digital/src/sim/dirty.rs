@@ -204,6 +204,13 @@ struct Join {
     wired: u32,
 }
 
+/// Source lanes used by a splitter route that still needs resolution.
+#[derive(Clone, Copy)]
+struct KeptJoin {
+    mask: u64,
+    route: u32,
+}
+
 /// The work that a changed net schedules.
 struct Fanout {
     // Where the readers of each net are in `readers`.
@@ -217,6 +224,7 @@ struct Fanout {
     readers: Vec<u32>,
     taps: Vec<Tap>,
     joins: Vec<Join>,
+    kept_joins: Vec<KeptJoin>,
     // The alias routes that a component reads, and their nets.
     wired: Vec<(u32, u32)>,
     // Word zero summarizes the nonempty words above the delta's local word.
@@ -333,8 +341,17 @@ impl Fanout {
                 }
             }
         }
-        for &kept in &self.readers[tap.kept.0 as usize..tap.kept.1 as usize] {
-            self.changed_kept[(kept >> 6) as usize] |= 1 << (kept & 63);
+        if tap.kept.0 != tap.kept.1 {
+            self.mark_kept(tap.kept, changed);
+        }
+    }
+
+    #[cold]
+    fn mark_kept(&mut self, (start, end): (u32, u32), changed: u64) {
+        for &KeptJoin { mask, route } in &self.kept_joins[start as usize..end as usize] {
+            if changed & mask != 0 {
+                self.changed_kept[(route >> 6) as usize] |= 1 << (route & 63);
+            }
         }
     }
 
@@ -770,10 +787,18 @@ impl DirtyScheduler {
         for (index, route) in sim.view.wiring.routes.iter().enumerate() {
             let pieces = sim.view.wiring.pieces(route);
             if !route.alias {
+                let route = kept.len() as u32;
                 for piece in pieces {
-                    let positions: &mut Vec<u32> = &mut taken[piece.root as usize].1;
-                    if positions.last() != Some(&(kept.len() as u32)) {
-                        positions.push(kept.len() as u32);
+                    let positions: &mut Vec<KeptJoin> = &mut taken[piece.root as usize].1;
+                    if let Some(join) = positions.last_mut()
+                        && join.route == route
+                    {
+                        join.mask |= piece.mask;
+                    } else {
+                        positions.push(KeptJoin {
+                            mask: piece.mask,
+                            route,
+                        });
                     }
                 }
                 kept.push(index as u32);
@@ -789,18 +814,18 @@ impl DirtyScheduler {
             }
             // Only the view reads any other net, from the nets of its pieces.
         }
-        let (mut taps, mut joins) = (Vec::new(), Vec::new());
+        let (mut taps, mut joins, mut kept_joins) = (Vec::new(), Vec::new(), Vec::new());
         for (fan, (net_joins, net_kept)) in fans.iter_mut().zip(taken) {
             if net_joins.is_empty() && net_kept.is_empty() {
                 continue;
             }
             fan.tap = taps.len() as u32;
-            let starts = (joins.len() as u32, readers.len() as u32);
+            let starts = (joins.len() as u32, kept_joins.len() as u32);
             joins.extend(net_joins);
-            readers.extend(net_kept);
+            kept_joins.extend(net_kept);
             taps.push(Tap {
                 joins: (starts.0, joins.len() as u32),
-                kept: (starts.1, readers.len() as u32),
+                kept: (starts.1, kept_joins.len() as u32),
             });
         }
         let mut scheduler = Self {
@@ -815,6 +840,7 @@ impl DirtyScheduler {
                 readers,
                 taps,
                 joins,
+                kept_joins,
                 changed_wired: if wired.len() > 64 {
                     vec![0; wired.len().div_ceil(64)]
                 } else {
@@ -1472,6 +1498,63 @@ mod tests {
                 dirty.at(output),
                 Signal::from_driven_lanes((value >> 24) & 0xffff, (driven >> 24) & 0xffff, 16),
             );
+        }
+    }
+
+    #[test]
+    fn a_pulled_splitter_output_tracks_disjoint_ranges_from_the_same_source() {
+        use logicraft_circuit::bus::Splitter;
+
+        let pin = |node: &Node, index: usize| node.transform(node.pins()[index].offset);
+        let splitter = |x, inputs: &str, outputs: &str| {
+            let mut node = Node::new(Kind::Splitter, Point(x, 0), "");
+            node.splitter = Some(Box::new(Splitter::new(inputs.into(), outputs.into(), 1)));
+            node
+        };
+        let split = splitter(100, "64", "0-3,60-63");
+        let join = splitter(300, "4,4,4", "12");
+        let output = pin(&join, 3);
+        let mut source = Node::new(Kind::Input, pin(&split, 0), "");
+        source.bits = 64;
+        let mut middle = Node::new(Kind::Input, pin(&join, 1), "");
+        middle.bits = 4;
+        let mut driver = Node::new(Kind::Input, output, "");
+        driver.bits = 12;
+        let mut pull = Node::new(Kind::PullDown, output, "");
+        pull.bits = 12;
+        let mut sink = Node::new(Kind::Not, Point(600, 0), "");
+        sink.bits = 12;
+        let wires = vec![
+            Wire(pin(&split, 1), pin(&join, 0)),
+            Wire(pin(&split, 2), pin(&join, 2)),
+            Wire(output, pin(&sink, 0)),
+        ];
+        let circuit = Circuit {
+            nodes: vec![source, middle, driver, split, join, pull, sink],
+            wires,
+            ..Circuit::default()
+        };
+        let mut full = Simulator::new(&circuit);
+        let mut dirty = Simulator::with_kernel(&circuit, Kernel::Dirty);
+        let known = |source, output| (bits(source, 64), bits(0xa, 4), Signal::Z, bits(output, 12));
+        let partial = Signal::from_driven_lanes(0xc << 60, 0xf << 60, 64);
+        let cases = [
+            known((3 << 60) | 5, 0x3a5),
+            known((3 << 60) | (1 << 20) | 5, 0x3a5),
+            known((7 << 60) | (1 << 20) | 5, 0x7a5),
+            known((7 << 60) | (1 << 20) | 9, 0x7a9),
+            (partial, Signal::Z, Signal::Z, bits(0xc00, 12)),
+            (partial, Signal::Z, bits(1, 12), Signal::Conflict),
+        ];
+        for (step, (source, middle, driver, expected)) in cases.into_iter().enumerate() {
+            for sim in [&mut full, &mut dirty] {
+                sim.set_source(0, source);
+                sim.set_source(1, middle);
+                sim.set_source(2, driver);
+                sim.settle();
+            }
+            assert_same(&full, &dirty, &format!("step {step}"));
+            assert_eq!(dirty.at(output), expected, "step {step}");
         }
     }
 

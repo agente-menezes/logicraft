@@ -88,6 +88,8 @@ Alias notifications are drained in route order. The first 64 routes
 use one word local to the delta. Larger circuits use additional words
 for higher route indices. A summary word skips the words that have no
 pending notifications.
+A source queues resolution for a splitter output with a pull resistor or
+another driver when a changed lane reaches that output.
 Scheduler initialization seeds the work queues. After reaching the oscillation
 limit, the scheduler also reseeds them for the next update.
 [Dirty scheduler implementation](../crates/logicraft-digital/src/sim/dirty.rs)
