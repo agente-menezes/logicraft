@@ -59,6 +59,9 @@ pub(super) struct FeedForward {
     source_indices: Vec<Option<usize>>,
     live_sources: Vec<Source>,
     source_readers: Vec<SourceReader>,
+    // A mask and a bound on the work reachable from each lane in that mask.
+    source_weights: Vec<(u64, usize)>,
+    source_weight_starts: Vec<usize>,
     // Live inputs to check before a sweep that only computes value lanes.
     known_sources: Option<Vec<usize>>,
     readers: Vec<usize>,
@@ -283,12 +286,54 @@ impl FeedForward {
                 }
             }
         }
+        // Each branch includes its own step. Summing branches can count a
+        // shared successor more than once, which is safe for the estimate.
+        let maximum = steps.len();
+        let mut downstream = vec![1usize; maximum];
+        for (index, readers) in step_readers.iter().enumerate().rev() {
+            downstream[index] = readers.iter().fold(1usize, |steps, &reader| {
+                steps.saturating_add(downstream[reader]).min(maximum)
+            });
+        }
+        let mut source_weights: Vec<(u64, usize)> = Vec::new();
+        let mut source_weight_starts = Vec::with_capacity(live_sources.len() + 1);
         let mut source_readers = Vec::new();
         for (source, list) in live_sources.iter_mut().zip(live_readers) {
+            let weight_start = source_weights.len();
+            source_weight_starts.push(weight_start);
+            let mut lane_weights = [0usize; 64];
+            for reader in &list {
+                let mut lanes = reader.lanes & mask(source.output.width);
+                while lanes != 0 {
+                    let lane = lanes.trailing_zeros() as usize;
+                    lanes &= lanes - 1;
+                    lane_weights[lane] = lane_weights[lane]
+                        .saturating_add(downstream[reader.step])
+                        .min(maximum);
+                }
+            }
+            for (lane, &weight) in lane_weights[..usize::from(source.output.width)]
+                .iter()
+                .enumerate()
+            {
+                if weight == 0 {
+                    continue;
+                }
+                let lane = 1u64 << lane;
+                if let Some((mask, _)) = source_weights[weight_start..]
+                    .iter_mut()
+                    .find(|(_, previous)| *previous == weight)
+                {
+                    *mask |= lane;
+                } else {
+                    source_weights.push((lane, weight));
+                }
+            }
             let start = source_readers.len();
             source_readers.extend(list);
             source.readers = (start, source_readers.len());
         }
+        source_weight_starts.push(source_weights.len());
         let mut readers = Vec::new();
         let mut reader_starts = Vec::with_capacity(steps.len() + 1);
         for list in step_readers {
@@ -304,6 +349,8 @@ impl FeedForward {
             source_indices,
             live_sources,
             source_readers,
+            source_weights,
+            source_weight_starts,
             known_sources: known_sweep.then_some(known_sources),
             readers,
             reader_starts,
@@ -322,22 +369,11 @@ impl FeedForward {
         if self.sources.is_empty() && !self.initial {
             return;
         }
+        let sweep = std::mem::take(&mut self.initial)
+            || self.sources.as_slice().len() > 1 && self.covers_plan(sim);
         let sources = self.sources.drain();
         let source_indices = &self.source_indices;
         let live_sources = &self.live_sources;
-        // Several changed input lanes tend to reach much of the graph.
-        let sweep = std::mem::take(&mut self.initial)
-            || sources.len() > 1
-                && sources
-                    .as_slice()
-                    .iter()
-                    .map(|&node| {
-                        let output = live_sources[source_indices[node].unwrap()].output;
-                        let lanes = Lanes::of(sim.view.sources[node], mask(output.width));
-                        lanes.changed(sim.driven[output.slot as usize]).count_ones()
-                    })
-                    .sum::<u32>()
-                    >= 4;
         if sweep {
             if self.known_sources.as_ref().is_some_and(|sources| {
                 sources
@@ -399,6 +435,32 @@ impl FeedForward {
                 word += 1;
             }
         }
+    }
+
+    #[inline(never)]
+    fn covers_plan(&self, sim: &Simulator) -> bool {
+        let mut lanes_changed = 0u32;
+        let mut reachable = 0usize;
+        let threshold = self.steps.len().div_ceil(2);
+        self.sources.as_slice().iter().any(|&node| {
+            let source = self.source_indices[node].unwrap();
+            let output = self.live_sources[source].output;
+            let lanes = Lanes::of(sim.view.sources[node], mask(output.width));
+            let changed = lanes.changed(sim.driven[output.slot as usize]);
+            lanes_changed = lanes_changed.saturating_add(changed.count_ones());
+            if changed != 0 && reachable < threshold {
+                let range =
+                    self.source_weight_starts[source]..self.source_weight_starts[source + 1];
+                for &(mask, weight) in &self.source_weights[range] {
+                    let lanes = (mask & changed).count_ones() as usize;
+                    reachable = reachable.saturating_add(weight.saturating_mul(lanes));
+                    if reachable >= threshold {
+                        break;
+                    }
+                }
+            }
+            lanes_changed >= 4 && reachable >= threshold
+        })
     }
 
     #[inline(always)]
@@ -486,6 +548,51 @@ mod tests {
     use super::super::{Kernel, Scheduler, Simulator, bits};
     use crate::circuit::{Circuit, Kind, Node, Point, Signal, Wire};
     use logicraft_circuit::bus::Splitter;
+
+    #[test]
+    fn sweep_choice_counts_lanes_reaching_independent_branches() {
+        let pin = |node: &Node, index: usize| node.transform(node.pins()[index].offset);
+        let mut circuit = Circuit::default();
+        let mut sources = Vec::new();
+        let mut probes = Vec::new();
+        for group in 0..4 {
+            let mut splitter = Node::new(Kind::Splitter, Point(group * 600, 0), "");
+            splitter.splitter = Some(Box::new(Splitter::new("16".into(), "1*16".into(), 1)));
+            let mut input = Node::new(Kind::Input, pin(&splitter, 0), "");
+            input.bits = 16;
+            sources.push(circuit.nodes.len());
+            circuit.nodes.push(input);
+            for lane in 1..=16 {
+                let port = pin(&splitter, lane);
+                let gate = Node::new(Kind::Not, Point(port.0 + 200, port.1), "");
+                circuit.wires.push(Wire(port, pin(&gate, 0)));
+                probes.push(pin(&gate, 1));
+                circuit.nodes.push(gate);
+            }
+            circuit.nodes.push(splitter);
+        }
+        let mut full = Simulator::new(&circuit);
+        let mut planned = Simulator::with_kernel(&circuit, Kernel::Planned);
+        for (words, sweep) in [
+            ([3, 0, 0x30, 0], false),
+            ([0xff00, 0, 0x0300, 0], false),
+            ([0xffff; 4], true),
+        ] {
+            for (&source, word) in sources.iter().zip(words) {
+                full.set_source(source, bits(word, 16));
+                planned.set_source(source, bits(word, 16));
+            }
+            let Scheduler::FeedForward(plan) = &planned.scheduler else {
+                panic!("expected a feed-forward plan");
+            };
+            assert_eq!(plan.covers_plan(&planned), sweep, "{words:?}");
+            full.settle();
+            planned.settle();
+            for &probe in &probes {
+                assert_eq!(planned.at(probe), full.at(probe), "{words:?} at {probe:?}");
+            }
+        }
+    }
 
     #[test]
     fn sparse_inputs_wake_an_alias_using_two_ranges_from_the_same_source() {

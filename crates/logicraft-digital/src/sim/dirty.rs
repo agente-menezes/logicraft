@@ -25,6 +25,10 @@ impl Pending {
         self.order.is_empty()
     }
 
+    pub(super) fn as_slice(&self) -> &[usize] {
+        &self.order
+    }
+
     #[inline(always)]
     pub(super) fn insert(&mut self, index: usize) {
         if std::mem::replace(&mut self.queued[index], self.generation) != self.generation {
