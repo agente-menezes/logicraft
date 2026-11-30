@@ -2407,15 +2407,17 @@ fn add_or_subtract(
     known: impl Fn(usize) -> Option<u64>,
 ) -> Option<(u64, u64)> {
     let (a, b, carry) = (known(0)?, known(1)?, known(2)?);
-    let value_a = u128::from(a);
-    let value_b = u128::from(b) + u128::from(carry);
+    let all = mask(width);
     let (result, overflow) = if add {
-        let sum = value_a + value_b;
-        (sum, sum >> width != 0)
+        let (sum, first_carry) = a.overflowing_add(b);
+        let (sum, second_carry) = sum.overflowing_add(carry);
+        (sum, first_carry | second_carry | (sum & !all != 0))
     } else {
-        (value_a.wrapping_sub(value_b), value_a < value_b)
+        let (difference, first_borrow) = a.overflowing_sub(b);
+        let (difference, second_borrow) = difference.overflowing_sub(carry);
+        (difference, first_borrow | second_borrow)
     };
-    Some((result as u64 & mask(width), u64::from(overflow)))
+    Some((result & all, u64::from(overflow)))
 }
 
 /// A gate whose inputs in `inverted` pass through an inverter first.
