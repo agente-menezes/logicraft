@@ -248,13 +248,15 @@ impl Lanes {
     /// values put a lane in conflict.
     #[inline(always)]
     fn drive(&mut self, output: Self) {
-        let carried = !(self.floating | self.fault) & !(output.floating | output.fault);
+        let fault = self.fault | output.fault;
+        let carried = !(self.floating | output.floating | fault);
         let clash = carried & (self.value ^ output.value);
-        let conflict = (self.fault & self.value) | (output.fault & output.value) | clash;
-        let fault = self.fault | output.fault | clash;
+        let conflict = (self.fault & self.value) | (output.fault & output.value);
+        // A clash already has a set value bit in one driver; setting the
+        // resulting fault bit turns that value bit into a conflict.
         self.value = ((self.value | output.value) & !fault) | conflict;
         self.floating &= output.floating;
-        self.fault = fault;
+        self.fault = fault | clash;
     }
 
     /// Gives the floating lanes the level of a pull resistor.
