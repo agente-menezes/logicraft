@@ -1,4 +1,4 @@
-use super::{Kernel, Simulator, bits};
+use super::{Kernel, Lanes, NetBias, NetDrivers, Simulator, bits};
 use crate::circuit::{Circuit, Kind, Node, Point, Signal, Wire};
 use crate::rom::RomImage;
 use std::sync::Arc;
@@ -6,6 +6,63 @@ use std::sync::Arc;
 use logicraft_test_support::driven_component;
 use proptest::prelude::*;
 use rstest::rstest;
+
+#[test]
+fn ordered_drivers_match_a_scalar_reference_on_each_lane() {
+    let states = [
+        Signal::Z,
+        bits(0, 1),
+        bits(1, 1),
+        Signal::Unknown,
+        Signal::Conflict,
+    ];
+    let merge = |previous, next| match (previous, next) {
+        (Signal::Conflict, _) | (_, Signal::Conflict) => Signal::Conflict,
+        (Signal::Unknown, _) | (_, Signal::Unknown) => Signal::Unknown,
+        (Signal::Z, driven) | (driven, Signal::Z) => driven,
+        (a, b) if a == b => a,
+        _ => Signal::Conflict,
+    };
+
+    for count in 0..=4 {
+        for pull in [Signal::Z, bits(0, 2), bits(3, 2)] {
+            let bias = NetBias {
+                width_conflict: false,
+                pull,
+            };
+            let slots = NetDrivers::new((0..count).rev(), bias, 3);
+            let mut driven = [Lanes::floating(3); 4];
+            for mut sequence in 0..states.len().pow(count) {
+                let mut expected = [Signal::Z; 2];
+                for slot in (0..count as usize).rev() {
+                    let digit = sequence % states.len();
+                    sequence /= states.len();
+                    let a = states[digit];
+                    let b = states[(digit + slot + 1) % states.len()];
+                    expected = [merge(expected[0], a), merge(expected[1], b)];
+                    let [a, b] = [a, b].map(|signal| Lanes::of(signal, 1));
+                    driven[slot] = Lanes {
+                        value: a.value | b.value << 1,
+                        floating: a.floating | b.floating << 1,
+                        fault: a.fault | b.fault << 1,
+                    };
+                }
+                let actual = slots.resolve(&driven);
+                for (index, expected) in expected.into_iter().enumerate() {
+                    let expected = if expected == Signal::Z {
+                        match pull {
+                            Signal::Bits(value, _) => bits(value >> index, 1),
+                            _ => Signal::Z,
+                        }
+                    } else {
+                        expected
+                    };
+                    assert_eq!(actual.lane(index).signal(1), expected, "{count} drivers");
+                }
+            }
+        }
+    }
+}
 
 fn start(kind: Kind, values: &[u64], kernel: Kernel) -> (Circuit, Simulator, Vec<Point>) {
     let mut node = Node::new(kind, Point(0, 0), "");

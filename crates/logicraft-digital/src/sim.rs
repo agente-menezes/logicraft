@@ -101,9 +101,16 @@ impl NetBias {
 }
 
 /// The outputs that drive one net, in circuit order.
+enum DriverSlots {
+    Empty,
+    Single(u32),
+    Pair(u32, u32),
+    Many(Box<[u32]>),
+}
+
 struct NetDrivers {
     // Positions in the simulator's table of driven lanes.
-    slots: Vec<u32>,
+    slots: DriverSlots,
     mask: u64,
     // Every lane is in conflict, whatever the outputs drive.
     conflict: bool,
@@ -111,7 +118,13 @@ struct NetDrivers {
 }
 
 impl NetDrivers {
-    fn new(slots: Vec<u32>, bias: NetBias, mask: u64) -> Self {
+    fn new(mut slots: impl ExactSizeIterator<Item = u32>, bias: NetBias, mask: u64) -> Self {
+        let slots = match slots.len() {
+            0 => DriverSlots::Empty,
+            1 => DriverSlots::Single(slots.next().unwrap()),
+            2 => DriverSlots::Pair(slots.next().unwrap(), slots.next().unwrap()),
+            _ => DriverSlots::Many(slots.collect()),
+        };
         Self {
             slots,
             mask,
@@ -125,11 +138,23 @@ impl NetDrivers {
         if self.conflict {
             return Lanes::conflict(self.mask);
         }
-        // A fault on a lane hides what later outputs drive on it.
-        let mut net = Lanes::floating(self.mask);
-        for &slot in &self.slots {
-            net.drive(driven[slot as usize]);
-        }
+        // Start with the first driver and preserve circuit order thereafter.
+        let mut net = match &self.slots {
+            DriverSlots::Empty => Lanes::floating(self.mask),
+            DriverSlots::Single(slot) => driven[*slot as usize],
+            DriverSlots::Pair(first, second) => {
+                let mut net = driven[*first as usize];
+                net.drive(driven[*second as usize]);
+                net
+            }
+            DriverSlots::Many(slots) => {
+                let mut net = driven[slots[0] as usize];
+                for &slot in &slots[1..] {
+                    net.drive(driven[slot as usize]);
+                }
+                net
+            }
+        };
         net.pull(self.pull);
         net
     }
@@ -429,7 +454,11 @@ impl Wiring {
                     width: range.width,
                     pieces: (start, pieces.len() as u32),
                     alias: sole,
-                    drivers: NetDrivers::new(slots[net].clone(), bias, connections.masks[net]),
+                    drivers: NetDrivers::new(
+                        slots[net].iter().copied(),
+                        bias,
+                        connections.masks[net],
+                    ),
                 });
             }
         }

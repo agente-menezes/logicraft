@@ -660,7 +660,7 @@ impl DirtyScheduler {
                     }
                 } else {
                     shared.push(NetDrivers::new(
-                        net.drivers.iter().map(slot).collect(),
+                        net.drivers.iter().map(slot),
                         net.bias,
                         connections.masks[index],
                     ));
