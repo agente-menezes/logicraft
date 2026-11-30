@@ -2576,6 +2576,14 @@ fn main() {
         return;
     }
     println!("{} · {SAMPLES} samples per fixture", std::env::consts::ARCH);
+    if std::env::args().any(|arg| arg == "--mos6502") {
+        mos6502_speed();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--digital-cpu") {
+        digital_cpu();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--crazy-small-cpu") {
         crazy_small_cpu();
         return;
@@ -2763,6 +2771,105 @@ fn main() {
         uart_loopback(kernel);
         mos6502_replay(kernel, false);
         mos6502_replay(kernel, true);
+    }
+}
+
+/// Measures the 6502 example in the kernel and on the background worker.
+/// `CPU_CLOCK_HZ` overrides the worker clock frequencies, `CPU_EDGES` the
+/// length of the kernel replay, and `CPU_OBSERVED` records the timing view
+/// and the instruction list on the worker.
+fn mos6502_speed() {
+    cpu_speed("6502-kernel", &Example::Mos6502System.circuit());
+}
+
+/// A processor from Digital's examples, `74xx/CrazySmallCPU.dig` unless
+/// `CPU_FILE` names another file below `DIGITAL_EXAMPLES`.
+fn digital_cpu() {
+    let root = std::env::var_os("DIGITAL_EXAMPLES").expect("set DIGITAL_EXAMPLES");
+    let file = std::env::var("CPU_FILE").unwrap_or_else(|_| "74xx/CrazySmallCPU.dig".to_owned());
+    let circuit = import::load(&std::path::PathBuf::from(root).join(&file)).expect("load CPU_FILE");
+    assert_eq!(circuit.unsupported(), 0);
+    cpu_speed(&file, &circuit);
+}
+
+fn cpu_speed(name: &str, circuit: &Circuit) {
+    let edges = std::env::var("CPU_EDGES").map_or(1 << 20, |value| {
+        value.parse::<usize>().expect("valid CPU_EDGES")
+    });
+    let clock = circuit
+        .nodes
+        .iter()
+        .position(|node| node.kind == Kind::Clock)
+        .unwrap();
+    let frequencies: Vec<u32> = match std::env::var("CPU_CLOCK_HZ") {
+        Ok(value) => vec![value.parse().expect("valid CPU_CLOCK_HZ")],
+        Err(_) => vec![1_000_000, i32::MAX as u32],
+    };
+    // The Timing view and the instruction list record every update.
+    let observed = std::env::var_os("CPU_OBSERVED").is_some();
+    for kernel in [Kernel::Dirty, Kernel::Planned] {
+        println!("\n{kernel:?}");
+        print_columns();
+        measure(
+            name,
+            circuit.nodes.len(),
+            || Simulator::with_kernel(circuit, kernel),
+            |sim| {
+                for step in 0..edges {
+                    sim.set_source(clock, bits((step as u64 + 1) & 1, 1));
+                    sim.settle();
+                }
+                edges
+            },
+        );
+        for &frequency in &frequencies {
+            let mut circuit = circuit.clone();
+            circuit.nodes[clock].frequency = frequency;
+            let mode = if circuit.nodes[clock].clock_unpaced() {
+                "maximum speed".to_owned()
+            } else {
+                format!("{frequency} Hz requested")
+            };
+            let cpu = circuit
+                .nodes
+                .iter()
+                .position(|node| node.kind == Kind::Mos6502);
+            let mut worker = runtime::Runtime::spawn(circuit, false, || {});
+            worker.send(runtime::Command::SetKernel(kernel));
+            if observed {
+                worker.send(runtime::Command::ShowTrace(true));
+                worker.send(runtime::Command::TraceCpu(cpu.map(|cpu| (Vec::new(), cpu))));
+            }
+            let started = Instant::now();
+            let initial = loop {
+                if let Some(frame) = worker.sample().filter(|frame| worker.is_current(frame)) {
+                    break frame;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "worker did not publish a sample"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            let start = Instant::now();
+            let mut previous = Arc::clone(&initial);
+            let mut limited = 0;
+            let mut snapshots = 0;
+            while start.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(runtime::SAMPLE_INTERVAL);
+                if let Some(frame) = worker
+                    .sample()
+                    .filter(|frame| !Arc::ptr_eq(frame, &previous))
+                {
+                    limited += usize::from(frame.clock_limited);
+                    snapshots += 1;
+                    previous = frame;
+                }
+            }
+            let hz =
+                (previous.updates - initial.updates) as f64 / (2.0 * start.elapsed().as_secs_f64());
+            println!("worker: {hz:.0} Hz at {mode}; {limited}/{snapshots} sampled frames flagged");
+        }
     }
 }
 

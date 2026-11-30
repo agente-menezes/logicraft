@@ -167,6 +167,17 @@ fn crazy_small_cpu_runs_its_fibonacci_program() {
     let path = root.join("74xx/CrazySmallCPU.dig");
     let original = logic_workbench::import::load(&path).unwrap();
     assert_eq!(original.unsupported(), 0);
+    let detached = tempfile::tempdir().unwrap();
+    let copied_path = detached.path().join("CrazySmallCPU.dig");
+    std::fs::copy(&path, &copied_path).unwrap();
+    let copied = logic_workbench::import::load(&copied_path).unwrap();
+    assert_eq!(
+        copied.unsupported(),
+        0,
+        "the copy needs Digital's chip library"
+    );
+    assert_eq!(copied.nodes, original.nodes);
+    assert_eq!(copied.wires, original.wires);
     let catalog = Catalog::choose(Library::Digital, root).unwrap();
     let index = catalog
         .entries
@@ -213,7 +224,7 @@ fn crazy_small_cpu_runs_its_fibonacci_program() {
     }
 
     assert!(original.nodes[clock].clock_unpaced());
-    let mut runtime = Runtime::manual(original);
+    let mut runtime = Runtime::manual(copied);
     for edge in 0..(2 * 729) {
         assert_eq!(runtime.advance(f64::from(edge) / 20_000.0), Some(0.0));
     }

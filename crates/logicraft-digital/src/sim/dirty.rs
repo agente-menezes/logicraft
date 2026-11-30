@@ -1,10 +1,14 @@
-use super::{Kernel, NetBias, OSCILLATION_LIMIT, Signal, Simulator, drive, plan::Plan};
-use crate::circuit::{Kind, OSCILLATION_GRACE};
+use super::{
+    Kernel, Lanes, NetBias, NetDrivers, OSCILLATION_LIMIT, Piece, Signal, Simulator, plan::Plan,
+};
+use crate::circuit::{Kind, OSCILLATION_GRACE, mask, ram};
 
 /// Duplicate-free work scheduled for the next simulator pass.
 #[derive(Default)]
 pub(super) struct Pending {
     order: Vec<usize>,
+    // The work of the pass that `begin` started.
+    batch: Vec<usize>,
     queued: Vec<u8>,
     generation: u8,
 }
@@ -13,6 +17,7 @@ impl Pending {
     pub(super) fn new(slots: usize) -> Self {
         Self {
             order: Vec::new(),
+            batch: Vec::new(),
             queued: vec![0; slots],
             generation: 1,
         }
@@ -38,52 +43,361 @@ impl Pending {
 
     #[inline(always)]
     pub(super) fn drain(&mut self) -> std::vec::Drain<'_, usize> {
+        self.advance();
+        self.order.drain(..)
+    }
+
+    /// Moves the queued work into `batch` and starts a new pass.
+    #[inline(always)]
+    fn begin(&mut self) {
+        self.advance();
+        self.batch.clear();
+        std::mem::swap(&mut self.order, &mut self.batch);
+    }
+
+    #[inline(always)]
+    fn advance(&mut self) {
         // All entries belong to the old pass, even when its drain is dropped early.
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
             self.queued.fill(0);
             self.generation = 1;
         }
-        self.order.drain(..)
     }
 }
 
+/// A net while the scheduler is built.
 pub(super) struct Net {
     pub(super) readers: Vec<usize>,
     pub(super) drivers: Vec<(usize, usize)>,
     bias: NetBias,
-    // With no pull or width conflict, the sole driver's value is already resolved.
-    single_driver: Option<(usize, usize)>,
 }
 
 impl Net {
     pub(super) fn direct(&self) -> bool {
         self.bias.direct()
     }
+}
 
-    #[inline(never)]
-    fn resolve_shared(&self, outputs: &[Vec<Signal>]) -> Signal {
-        if self.bias.width_conflict {
-            return Signal::Conflict;
+/// How the value of a net follows from the component outputs.
+#[derive(Clone, Copy)]
+enum Source {
+    /// The sole driver's lanes are the value. No pull or width conflict applies.
+    Output(u32),
+    Shared(u32),
+    /// A splitter output is the sole driver. The wiring writes the lanes.
+    Wired,
+}
+
+/// Where the pins and outputs of a node are in the flat tables.
+#[derive(Clone, Copy)]
+struct Part {
+    output_nets: u32,
+    outputs: u32,
+    inputs: u32,
+    output_count: u16,
+    input_count: u16,
+    op: Op,
+    width: u8,
+    inverted: u64,
+}
+
+/// How the scheduler evaluates a node.
+#[derive(Clone, Copy)]
+enum Op {
+    /// Through the general evaluator.
+    General,
+    Source,
+    Mux,
+    Gate(Kind),
+    Add,
+    Subtract,
+    FlipFlopAsync,
+    Transceiver,
+    Eeprom,
+    Ram(&'static ram::RamLayout),
+}
+
+impl Op {
+    fn of(node: &crate::circuit::Node, outputs: usize) -> Self {
+        if outputs == 0 || node.library_options_unsupported() {
+            return Self::General;
         }
-        let Some((&(node, output), remaining)) = self.drivers.split_first() else {
-            return self.bias.pull;
-        };
-        let mut value = outputs[node][output];
-        for &(node, output) in remaining {
-            drive(&mut value, outputs[node][output]);
+        match node.kind {
+            Kind::Input | Kind::DipSwitch | Kind::Clock => Self::Source,
+            Kind::Mux => Self::Mux,
+            Kind::Add => Self::Add,
+            Kind::Subtract => Self::Subtract,
+            Kind::DffAsync => Self::FlipFlopAsync,
+            Kind::BusTransceiver => Self::Transceiver,
+            Kind::Eeprom => Self::Eeprom,
+            kind if Kind::GATES.contains(&kind) => Self::Gate(kind),
+            kind if let Some(layout) = ram::layout(kind) => Self::Ram(layout),
+            _ => Self::General,
         }
-        self.bias.finish(&mut value);
-        value
+    }
+}
+
+/// Whether a change on this input alone can alter the component's outputs
+/// or state. The other inputs are read only when a reacting input changes.
+fn reacts_to(kind: Kind, pin: usize) -> bool {
+    match kind {
+        // The bus and interrupt inputs are sampled on the falling clock edge.
+        Kind::Mos6502 => pin < 2,
+        // Data and enable are sampled on the rising clock edge.
+        Kind::Dff | Kind::Register => pin == 1,
+        // Set, clock and clear act at once. Data is sampled on the rising edge.
+        Kind::DffAsync => pin != 1,
+        // Data is sampled when chip select or write enable ends a write.
+        Kind::Eeprom => pin != usize::from(ram::layout(kind).unwrap().inputs.data),
+        _ => true,
+    }
+}
+
+/// The readers of one net: components from `start`, positions in the gates
+/// from `gates` and flip-flops that the net clocks from `clocks` to `end`.
+/// `tap` is the position of its wiring, if any.
+#[derive(Clone, Copy)]
+struct Fan {
+    start: u32,
+    gates: u32,
+    clocks: u32,
+    end: u32,
+    tap: u32,
+}
+
+const NO_TAP: u32 = u32::MAX;
+
+/// The splitter outputs that take lanes from one net, as positions in the
+/// joins and the readers.
+#[derive(Clone, Copy, Default)]
+struct Tap {
+    joins: (u32, u32),
+    kept: (u32, u32),
+}
+
+/// Lanes of one net that fill lanes of a net with no other driver.
+#[derive(Clone, Copy)]
+struct Join {
+    piece: Piece,
+    net: u32,
+    // The position of the net's route in the wired routes.
+    wired: u32,
+}
+
+/// The work that a changed net schedules.
+struct Fanout {
+    // Where the readers of each net are in `readers`.
+    fans: Vec<Fan>,
+    // A component, one of its control nets and the value of the control at
+    // which the component reads this net.
+    gates: Vec<(u32, u32, u64)>,
+    // A flip-flop that a net clocks is in the readers as twice its node,
+    // plus the level of the net at which its clock is low.
+    readers: Vec<u32>,
+    taps: Vec<Tap>,
+    joins: Vec<Join>,
+    // The alias routes that a component reads, and their nets.
+    wired: Vec<(u32, u32)>,
+    // One bit for each wired route with a changed piece.
+    changed_wired: Vec<u64>,
+    // The routes that share their net with another driver or a pull
+    // resistor, in wiring order.
+    kept: Vec<u32>,
+    // One bit for each kept route with a changed piece.
+    changed_kept: Vec<u64>,
+    pending: Pending,
+    plan: Option<Plan>,
+}
+
+impl Fanout {
+    /// Schedules the components that read a changed net.
+    #[inline(always)]
+    fn schedule(&mut self, sim: &mut Simulator, net: usize) -> Fan {
+        let fan = self.fans[net];
+        let (gated, clocked) = (fan.gates as usize, fan.clocks as usize);
+        for &node in &self.readers[fan.start as usize..gated] {
+            self.pending.insert(node as usize);
+        }
+        for &gate in &self.readers[gated..clocked] {
+            let (node, control, reading) = self.gates[gate as usize];
+            if sim.view.nets[control as usize].known() == Some(reading) {
+                self.pending.insert(node as usize);
+            }
+        }
+        if clocked < fan.end as usize {
+            let level = sim.view.nets[net].known();
+            for &clock in &self.readers[clocked..fan.end as usize] {
+                let node = (clock >> 1) as usize;
+                if level == Some(u64::from(clock & 1)) {
+                    // The falling edge changes no output.
+                    sim.last_clock[node] = false;
+                } else {
+                    self.pending.insert(node);
+                }
+            }
+        }
+        fan
+    }
+
+    /// Publishes a changed net, schedules the components that read it and
+    /// passes its lanes on through the splitters.
+    #[inline(always)]
+    fn publish(&mut self, sim: &mut Simulator, net: usize, value: Lanes, mask: u64, last: bool) {
+        if last {
+            sim.view.nets[net] = Lanes::unknown(mask);
+            sim.view.oscillating = true;
+            return;
+        }
+        let old = std::mem::replace(&mut sim.view.nets[net], value);
+        if let Some(plan) = &mut self.plan {
+            plan.net_changed(net);
+        }
+        let fan = self.schedule(sim, net);
+        if fan.tap == NO_TAP {
+            return;
+        }
+        let tap = self.taps[fan.tap as usize];
+        let changed = old.changed(value);
+        for join in tap.joins.0 as usize..tap.joins.1 as usize {
+            let Join { piece, net, wired } = self.joins[join];
+            if changed & piece.mask != 0 {
+                sim.view.nets[net as usize].place(piece, value);
+                self.changed_wired[(wired >> 6) as usize] |= 1 << (wired & 63);
+            }
+        }
+        for &kept in &self.readers[tap.kept.0 as usize..tap.kept.1 as usize] {
+            self.changed_kept[(kept >> 6) as usize] |= 1 << (kept & 63);
+        }
+    }
+
+    /// Writes the net of every alias route from the nets as they are.
+    fn rewire(&mut self, sim: &mut Simulator) {
+        for wired in 0..self.wired.len() {
+            let (route, net) = self.wired[wired];
+            let (route, net) = (&sim.view.wiring.routes[route as usize], net as usize);
+            let lanes = sim.view.wiring.lanes(route, &sim.view.nets);
+            if sim.view.nets[net] != lanes {
+                sim.view.nets[net] = lanes;
+                self.schedule(sim, net);
+            }
+        }
+    }
+}
+
+/// Takes the lowest set bit at or after the word `from`, which it advances
+/// past the empty words.
+#[inline(always)]
+fn take_bit(bits: &mut [u64], from: &mut usize) -> Option<usize> {
+    while let Some(word) = bits.get_mut(*from) {
+        if *word != 0 {
+            let bit = word.trailing_zeros() as usize;
+            *word &= *word - 1;
+            return Some(*from * 64 + bit);
+        }
+        *from += 1;
+    }
+    None
+}
+
+/// The output tables of the nodes and the drivers of each net.
+struct Drivers {
+    parts: Vec<Part>,
+    // The net of each output and the lanes of that net.
+    output_nets: Vec<(u32, u64)>,
+    input_nets: Vec<u32>,
+    sources: Vec<Source>,
+    shared: Vec<NetDrivers>,
+    // The lanes of each net.
+    masks: Vec<u64>,
+}
+
+impl Drivers {
+    #[inline(always)]
+    fn resolved(&self, sim: &Simulator, net: usize) -> Lanes {
+        match self.sources[net] {
+            Source::Output(slot) => sim.driven[slot as usize],
+            Source::Shared(shared) => self.shared[shared as usize].resolve(&sim.driven),
+            Source::Wired => sim.view.nets[net],
+        }
+    }
+}
+
+/// Evaluates a part that the scheduler has no direct form of.
+#[inline(never)]
+fn general(
+    evaluator: &mut super::Evaluator<'_>,
+    node: usize,
+    entry: &crate::circuit::topology::ExpandedNode,
+    outputs: &mut [Signal],
+) {
+    evaluator.evaluate(node, entry, outputs);
+}
+
+/// Where an evaluation leaves the lanes that its outputs drive.
+struct Store<'a> {
+    drivers: &'a Drivers,
+    // The net of each output and the lanes of that net.
+    nets: &'a [(u32, u64)],
+    driven: &'a mut [Lanes],
+    commits: &'a mut Vec<(u32, u32)>,
+    resolve: &'a mut Pending,
+}
+
+impl Store<'_> {
+    #[inline(always)]
+    fn signal(&mut self, output: usize, signal: Signal) {
+        self.lanes(output, Lanes::of(signal, self.nets[output].1));
+    }
+
+    /// Stores the state of a one-lane output.
+    #[inline(always)]
+    fn lane(&mut self, output: usize, lane: Lanes) {
+        if self.nets[output].1 == 1 {
+            self.lanes(output, lane);
+        } else {
+            self.signal(output, lane.signal(1));
+        }
+    }
+
+    /// Stores a result that is unknown when it is `None`.
+    #[inline(always)]
+    fn result(&mut self, output: usize, value: Option<u64>) {
+        let mask = self.nets[output].1;
+        self.lanes(
+            output,
+            match value {
+                Some(value) => Lanes::carrying(value & mask),
+                None => Lanes::unknown(mask),
+            },
+        );
+    }
+
+    #[inline(always)]
+    fn lanes(&mut self, output: usize, lanes: Lanes) {
+        if self.driven[output] == lanes {
+            return;
+        }
+        self.driven[output] = lanes;
+        let net = self.nets[output].0;
+        match self.drivers.sources[net as usize] {
+            Source::Output(slot) => self.commits.push((net, slot)),
+            Source::Shared(_) => self.resolve.insert(net as usize),
+            Source::Wired => {}
+        }
     }
 }
 
 pub(super) struct DirtyScheduler {
-    nets: Vec<Net>,
+    drivers: Drivers,
+    fanout: Fanout,
     active_nodes: Vec<usize>,
-    pending: Pending,
     resolve: Pending,
-    plan: Option<Plan>,
+    // The nets and outputs of changed single-driver nets, published after
+    // the evaluations.
+    commits: Vec<(u32, u32)>,
+    // The driven lanes and the nets of the alias routes are out of date.
+    rewire: bool,
 }
 
 impl DirtyScheduler {
@@ -94,13 +408,17 @@ impl DirtyScheduler {
                 readers: Vec::new(),
                 drivers: Vec::new(),
                 bias: NetBias::NONE,
-                single_driver: None,
             })
             .collect();
         for &(net, bias) in &connections.biases {
             nets[net].bias = bias;
         }
         let mut active_nodes = Vec::new();
+        // The nets that a scheduled component reads.
+        let mut read = vec![false; nets.len()];
+        let mut parts = Vec::with_capacity(sim.nodes.len());
+        let mut output_nets = Vec::new();
+        let mut input_nets = Vec::new();
         for (index, pins) in connections.topology.pins.iter().enumerate() {
             let inputs = pins.inputs();
             let outputs = pins.outputs();
@@ -110,38 +428,215 @@ impl DirtyScheduler {
                     Kind::MatrixDisplay | Kind::ParallelTerminal
                 )
             {
-                active_nodes.push(index);
+                if !sim.view.wiring.free(index) {
+                    active_nodes.push(index);
+                }
                 for &net in inputs {
                     nets[net].readers.push(index);
+                    read[net] |= !sim.view.wiring.free(index);
                 }
             }
             // Conflict and Unknown make the existing driver fold order-sensitive.
             for (output, &net) in outputs.iter().enumerate() {
                 nets[net].drivers.push((index, output));
             }
-        }
-        for net in &mut nets {
-            if let [driver] = net.drivers.as_slice()
-                && net.direct()
-            {
-                net.single_driver = Some(*driver);
-            }
+            let node = &sim.nodes[index].node;
+            parts.push(Part {
+                output_nets: output_nets.len() as u32,
+                outputs: sim.output_starts[index] as u32,
+                inputs: input_nets.len() as u32,
+                output_count: outputs.len() as u16,
+                input_count: inputs.len() as u16,
+                op: Op::of(node, outputs.len()),
+                width: node.bits,
+                inverted: node.async_invert,
+            });
+            output_nets.extend(
+                outputs
+                    .iter()
+                    .map(|&net| (net as u32, connections.masks[net])),
+            );
+            input_nets.extend(inputs.iter().map(|&net| net as u32));
         }
         let plan =
             (kernel == Kernel::Planned).then(|| Plan::build(sim, &mut nets, &mut active_nodes));
+        // The plan needs every reader to keep delta timing. Scheduling needs
+        // only the readers that a change of the net can affect.
+        for (index, net) in nets.iter_mut().enumerate() {
+            net.readers.retain(|&node| {
+                let kind = sim.nodes[node].node.kind;
+                let inputs = connections.topology.pins[node].inputs();
+                (inputs.iter().enumerate())
+                    .any(|(pin, &input)| input == index && reacts_to(kind, pin))
+            });
+        }
+        let mut shared = Vec::new();
+        let mut fans = Vec::with_capacity(nets.len());
+        let mut gates = Vec::new();
+        // The control net of a component and the value at which the
+        // component reads `net`. At any other value of the control, a change
+        // of the net alters no output.
+        let gate_of = |node: usize, net: usize| {
+            let entry = &sim.nodes[node].node;
+            let pins = &connections.topology.pins[node];
+            if entry.library_options_unsupported() || pins.outputs().is_empty() {
+                return None;
+            }
+            let inputs = pins.inputs();
+            let on = |pin: usize| inputs[pin] == net;
+            let reading = match entry.kind {
+                // The side that the direction does not read is an output.
+                Kind::BusTransceiver => {
+                    let (bus, lanes) = (on(1), (2..inputs.len()).any(on));
+                    (bus != lanes).then_some(u64::from(bus))
+                }
+                Kind::Mux => {
+                    let mut selected = (1..inputs.len()).filter(|&pin| on(pin));
+                    let first = selected.next();
+                    first
+                        .filter(|_| selected.next().is_none())
+                        .map(|pin| pin as u64 - 1)
+                }
+                _ => None,
+            };
+            reading
+                .filter(|_| !on(0))
+                .map(|reading| (node as u32, inputs[0] as u32, reading))
+        };
+        // A flip-flop that `net` only clocks, with the level of the net at
+        // which its clock is low.
+        let clock_of = |node: usize, net: usize| {
+            let entry = &sim.nodes[node].node;
+            let pins = &connections.topology.pins[node];
+            let op = Op::of(entry, pins.outputs().len());
+            let inputs = pins.inputs();
+            let clocked = matches!(op, Op::FlipFlopAsync)
+                && inputs[2] == net
+                && inputs[0] != net
+                && inputs[3] != net;
+            clocked.then_some((node as u32) << 1 | (entry.async_invert >> 2 & 1) as u32)
+        };
+        let mut readers = Vec::new();
+        let slot = |&(node, output): &(usize, usize)| (sim.output_starts[node] + output) as u32;
+        let sources = nets
+            .iter()
+            .enumerate()
+            .map(|(index, net)| {
+                let start = readers.len() as u32;
+                let delayed = || {
+                    net.readers
+                        .iter()
+                        .filter(|&&node| !sim.view.wiring.free(node))
+                };
+                let plain = delayed().filter(|&&node| {
+                    gate_of(node, index).is_none() && clock_of(node, index).is_none()
+                });
+                readers.extend(plain.map(|&node| node as u32));
+                let gated = readers.len() as u32;
+                for gate in delayed().filter_map(|&node| gate_of(node, index)) {
+                    readers.push(gates.len() as u32);
+                    gates.push(gate);
+                }
+                let clocked = readers.len() as u32;
+                readers.extend(delayed().filter_map(|&node| clock_of(node, index)));
+                fans.push(Fan {
+                    start,
+                    gates: gated,
+                    clocks: clocked,
+                    end: readers.len() as u32,
+                    tap: NO_TAP,
+                });
+                if let [driver] = net.drivers.as_slice()
+                    && net.direct()
+                {
+                    if sim.view.wiring.free(driver.0) {
+                        Source::Wired
+                    } else {
+                        Source::Output(slot(driver))
+                    }
+                } else {
+                    shared.push(NetDrivers::new(
+                        net.drivers.iter().map(slot).collect(),
+                        net.bias,
+                        connections.masks[index],
+                    ));
+                    Source::Shared(shared.len() as u32 - 1)
+                }
+            })
+            .collect();
+        // The splitter outputs that take lanes from each net.
+        let mut taken = vec![(Vec::new(), Vec::new()); nets.len()];
+        let mut wired = Vec::new();
+        let mut kept = Vec::new();
+        for (index, route) in sim.view.wiring.routes.iter().enumerate() {
+            let pieces = sim.view.wiring.pieces(route);
+            if !route.alias {
+                for piece in pieces {
+                    let positions: &mut Vec<u32> = &mut taken[piece.root as usize].1;
+                    if positions.last() != Some(&(kept.len() as u32)) {
+                        positions.push(kept.len() as u32);
+                    }
+                }
+                kept.push(index as u32);
+            } else if read[route.net] {
+                for &piece in pieces {
+                    taken[piece.root as usize].0.push(Join {
+                        piece,
+                        net: route.net as u32,
+                        wired: wired.len() as u32,
+                    });
+                }
+                wired.push((index as u32, route.net as u32));
+            }
+            // Only the view reads any other net, from the nets of its pieces.
+        }
+        let (mut taps, mut joins) = (Vec::new(), Vec::new());
+        for (fan, (net_joins, net_kept)) in fans.iter_mut().zip(taken) {
+            if net_joins.is_empty() && net_kept.is_empty() {
+                continue;
+            }
+            fan.tap = taps.len() as u32;
+            let starts = (joins.len() as u32, readers.len() as u32);
+            joins.extend(net_joins);
+            readers.extend(net_kept);
+            taps.push(Tap {
+                joins: (starts.0, joins.len() as u32),
+                kept: (starts.1, readers.len() as u32),
+            });
+        }
         let mut scheduler = Self {
-            pending: Pending::new(sim.nodes.len()),
             resolve: Pending::new(nets.len()),
-            nets,
+            commits: Vec::new(),
+            fanout: Fanout {
+                pending: Pending::new(sim.nodes.len()),
+                fans,
+                gates,
+                readers,
+                taps,
+                joins,
+                changed_wired: vec![0; wired.len().div_ceil(64)],
+                wired,
+                changed_kept: vec![0; kept.len().div_ceil(64)],
+                kept,
+                plan,
+            },
+            drivers: Drivers {
+                parts,
+                output_nets,
+                input_nets,
+                sources,
+                shared,
+                masks: connections.masks.clone(),
+            },
             active_nodes,
-            plan,
+            rewire: false,
         };
         scheduler.restart();
         scheduler
     }
 
     pub(super) fn kernel(&self) -> Kernel {
-        if self.plan.is_some() {
+        if self.fanout.plan.is_some() {
             Kernel::Planned
         } else {
             Kernel::Dirty
@@ -149,62 +644,178 @@ impl DirtyScheduler {
     }
 
     fn restart(&mut self) {
-        self.pending.reset(self.active_nodes.iter().copied());
-        self.resolve.reset(0..self.nets.len());
+        let fanout = &mut self.fanout;
+        fanout.pending.reset(self.active_nodes.iter().copied());
+        self.resolve.reset(0..self.drivers.sources.len());
+        for kept in 0..fanout.kept.len() {
+            fanout.changed_kept[kept >> 6] |= 1 << (kept & 63);
+        }
+        self.rewire = true;
     }
 
     pub(super) fn queue(&mut self, node: usize) {
-        self.pending.insert(node);
+        self.fanout.pending.insert(node);
     }
 
     pub(super) fn settle(&mut self, sim: &mut Simulator) {
         let limit = OSCILLATION_LIMIT + OSCILLATION_GRACE;
+        let (drivers, fanout) = (&self.drivers, &mut self.fanout);
         for delta in 0..=limit {
-            let (mut evaluator, nodes, outputs) = sim.evaluation();
-            for node in self.pending.drain() {
-                evaluator.evaluate(node, &nodes[node], &mut outputs[node]);
-                let connections = &evaluator.view.connections;
-                let output_nets = connections.topology.pins[node].outputs();
-                for (&net, &value) in output_nets.iter().zip(&outputs[node]) {
-                    if self.nets[net].single_driver.is_none() || evaluator.view.nets[net] != value {
-                        self.resolve.insert(net);
+            let super::Evaluation {
+                mut evaluator,
+                nodes,
+                outputs,
+                driven,
+                ..
+            } = sim.evaluation();
+            fanout.pending.begin();
+            for &node in &fanout.pending.batch {
+                let part = drivers.parts[node];
+                let count = usize::from(part.output_count);
+                let outputs = &mut outputs[part.outputs as usize..][..count];
+                let inputs = &drivers.input_nets[part.inputs as usize..];
+                let inputs = &inputs[..usize::from(part.input_count)];
+                let nets = &evaluator.view.nets;
+                let known = |pin: usize| nets[inputs[pin] as usize].known();
+                let output_nets = &drivers.output_nets[part.output_nets as usize..][..count];
+                let driven = &mut driven[part.outputs as usize..][..count];
+                let (commits, resolve) = (&mut self.commits, &mut self.resolve);
+                let mut store = Store {
+                    drivers,
+                    nets: output_nets,
+                    driven,
+                    commits,
+                    resolve,
+                };
+                let values = match part.op {
+                    Op::General => {
+                        general(&mut evaluator, node, &nodes[node], outputs);
+                        for (output, &value) in outputs.iter().enumerate() {
+                            store.signal(output, value);
+                        }
+                        continue;
                     }
+                    Op::Source => {
+                        store.signal(0, evaluator.view.sources[node]);
+                        continue;
+                    }
+                    Op::Transceiver => {
+                        let terminal = |bit: usize| nets[inputs[2 + bit] as usize];
+                        let bus = nets[inputs[1] as usize];
+                        let (bus, terminals) =
+                            super::bus_transceiver(known(0), part.width, bus, terminal);
+                        // A fault on one lane is the state of the whole output.
+                        store.signal(0, bus.signal(part.width));
+                        for bit in 0..count - 1 {
+                            store.lane(1 + bit, terminals.lane(bit));
+                        }
+                        continue;
+                    }
+                    Op::Eeprom => {
+                        let state = (&mut evaluator.memory[node], &mut evaluator.last_clock[node]);
+                        let slot = evaluator.bank_slots[node] as usize;
+                        let banks = &mut evaluator.view.banks;
+                        let value = super::eeprom(&nodes[node].node, known, state, banks, slot);
+                        store.signal(0, value);
+                        continue;
+                    }
+                    Op::Ram(layout) => {
+                        let state = (&mut evaluator.memory[node], &mut evaluator.last_clock[node]);
+                        let slot = evaluator.bank_slots[node] as usize;
+                        let widths = &evaluator.view.connections.widths;
+                        let read = |pin: usize| {
+                            let net = inputs[pin] as usize;
+                            nets[net].signal(widths[net])
+                        };
+                        let banks = &mut evaluator.view.banks;
+                        let node = &nodes[node].node;
+                        super::ram(node, layout, (known, read), state, banks, slot, outputs);
+                        for (output, &value) in outputs.iter().enumerate() {
+                            store.signal(output, value);
+                        }
+                        continue;
+                    }
+                    Op::Mux => [super::mux(part.width, known), None],
+                    Op::Gate(kind) => {
+                        let inputs = inputs.iter().map(|&net| nets[net as usize].known());
+                        [
+                            super::inverting_gate(kind, part.width, part.inverted, inputs),
+                            None,
+                        ]
+                    }
+                    Op::Add | Op::Subtract => {
+                        let add = matches!(part.op, Op::Add);
+                        let result = super::add_or_subtract(add, part.width, known);
+                        [
+                            result.map(|(value, _)| value),
+                            result.map(|(_, overflow)| overflow),
+                        ]
+                    }
+                    Op::FlipFlopAsync => {
+                        let (memory, last_clock) =
+                            (&mut evaluator.memory[node], &mut evaluator.last_clock[node]);
+                        let q = super::flip_flop_async(
+                            part.inverted,
+                            part.width,
+                            known,
+                            memory,
+                            last_clock,
+                        );
+                        [q, q.map(|value| !value & mask(part.width))]
+                    }
+                };
+                store.result(0, values[0]);
+                if count == 2 {
+                    store.result(1, values[1]);
                 }
             }
             // All evaluations above sampled the previous delta. Net resolution
             // depends only on driver outputs, so publishing here is safe.
-            for index in self.resolve.drain() {
-                let net = &self.nets[index];
-                let value = if let Some((node, output)) = net.single_driver {
-                    sim.outputs[node][output]
-                } else {
-                    net.resolve_shared(&sim.outputs)
-                };
-                if sim.view.nets[index] != value {
-                    if delta == limit {
-                        sim.view.nets[index] = Signal::Unknown;
-                        sim.view.oscillating = true;
-                    } else {
-                        sim.view.nets[index] = value;
-                        if let Some(plan) = &mut self.plan {
-                            plan.net_changed(index);
-                        }
-                        for &node in &net.readers {
-                            self.pending.insert(node);
-                        }
-                    }
+            let last = delta == limit;
+            let masks = &drivers.masks;
+            // A changed sole driver changes its net.
+            for &(net, slot) in &self.commits {
+                let (net, value) = (net as usize, sim.driven[slot as usize]);
+                fanout.publish(sim, net, value, masks[net], last);
+            }
+            self.commits.clear();
+            self.resolve.begin();
+            for &net in &self.resolve.batch {
+                let value = drivers.resolved(sim, net);
+                if sim.view.nets[net] != value {
+                    fanout.publish(sim, net, value, masks[net], last);
                 }
             }
-            if delta < limit {
+            if std::mem::take(&mut self.rewire) {
+                fanout.rewire(sim);
+            }
+            // A kept route only takes lanes from nets that the routes before
+            // it drive.
+            let mut word = 0;
+            while let Some(kept) = take_bit(&mut fanout.changed_kept, &mut word) {
+                let route = &sim.view.wiring.routes[fanout.kept[kept] as usize];
+                let net = route.net;
+                sim.driven[route.slot] = sim.view.wiring.lanes(route, &sim.view.nets);
+                let value = drivers.resolved(sim, net);
+                if sim.view.nets[net] != value {
+                    fanout.publish(sim, net, value, masks[net], last);
+                }
+            }
+            // No splitter takes lanes from the net of a wired route.
+            let mut word = 0;
+            while let Some(wired) = take_bit(&mut fanout.changed_wired, &mut word) {
+                fanout.schedule(sim, fanout.wired[wired].1 as usize);
+            }
+            if delta < limit && !sim.propagation.is_empty() {
                 for &node in sim.propagation.keys() {
-                    self.queue(node);
+                    fanout.pending.insert(node);
                 }
             }
-            if self.pending.is_empty() {
+            if fanout.pending.is_empty() {
                 if sim.view.oscillating {
                     self.restart();
                 }
-                if let Some(plan) = &mut self.plan {
+                if let Some(plan) = &mut self.fanout.plan {
                     plan.run(sim);
                 }
                 return;
@@ -246,8 +857,13 @@ mod tests {
     }
 
     fn assert_same(full: &Simulator, dirty: &Simulator, context: &str) {
-        assert_eq!(full.view.nets, dirty.view.nets, "{context}: nets");
-        assert_eq!(full.outputs, dirty.outputs, "{context}: drivers");
+        let nets = |sim: &Simulator| -> Vec<_> {
+            (0..sim.view.nets.len())
+                .map(|net| sim.view.net(net))
+                .collect()
+        };
+        assert_eq!(nets(full), nets(dirty), "{context}: nets");
+        assert_eq!(full.driven, dirty.driven, "{context}: drivers");
         assert_eq!(full.view.oscillating, dirty.view.oscillating, "{context}");
         assert_eq!(full.memory, dirty.memory, "{context}: memory");
         assert_eq!(full.last_clock, dirty.last_clock, "{context}: clocks");
@@ -266,8 +882,11 @@ mod tests {
             assert_eq!(frame.visible, other.visible, "{context}: matrix visibility");
             assert_eq!(frame.pixels, other.pixels, "{context}: matrix pixels");
         }
-        for (key, bank) in full.view.banks.iter() {
-            let other = &dirty.view.banks[key];
+        assert_eq!(
+            full.view.bank_keys, dirty.view.bank_keys,
+            "{context}: banks"
+        );
+        for (bank, other) in full.view.banks.iter().zip(dirty.view.banks.iter()) {
             assert_eq!(bank.last_write, other.last_write, "{context}: bank write");
             for address in 0..bank.len() {
                 assert_eq!(
@@ -399,6 +1018,273 @@ mod tests {
         assert_same(&full, &planned, "derived clock and independent branch");
         assert_eq!(planned.at(q), bits(1, 1));
         assert_eq!(planned.at(display), bits(0, 1));
+    }
+
+    #[test]
+    fn a_register_is_scheduled_by_its_clock_and_samples_data_on_the_edge() {
+        let mut circuit = Circuit::default();
+        let mut register = Node::new(Kind::Register, Point(200, 0), "");
+        register.bits = 4;
+        let pin = |index: usize| register.transform(register.pins()[index].offset);
+        let (data, clock, enable, q) = (pin(0), pin(1), pin(2), pin(3));
+        let mut input = Node::new(Kind::Input, data, "");
+        input.bits = 4;
+        circuit.nodes = vec![
+            input,
+            Node::new(Kind::Input, clock, ""),
+            Node::new(Kind::Power, enable, ""),
+            register,
+        ];
+        for kernel in [Kernel::Dirty, Kernel::Planned] {
+            let mut full = Simulator::new(&circuit);
+            let mut candidate = Simulator::with_kernel(&circuit, kernel);
+            let Scheduler::Dirty(scheduler) = &candidate.scheduler else {
+                unreachable!();
+            };
+            let readers = |point| {
+                let net = candidate.scoped_net(0, point).unwrap();
+                let fan = scheduler.fanout.fans[net];
+                &scheduler.fanout.readers[fan.start as usize..fan.end as usize]
+            };
+            assert!(readers(data).is_empty());
+            assert!(readers(enable).is_empty());
+            assert_eq!(readers(clock), [3]);
+
+            for (step, (value, level)) in [(5, 0), (5, 1), (9, 1), (9, 0), (12, 0), (12, 1)]
+                .into_iter()
+                .enumerate()
+            {
+                for sim in [&mut full, &mut candidate] {
+                    sim.set_source(0, bits(value, 4));
+                    sim.set_source(1, bits(level, 1));
+                    sim.settle();
+                }
+                assert_same(&full, &candidate, &format!("{kernel:?} step {step}"));
+            }
+            assert_eq!(candidate.at(q), bits(12, 4));
+        }
+    }
+
+    #[test]
+    fn a_splitter_passes_a_clock_edge_on_without_a_delay() {
+        use logicraft_circuit::bus::Splitter;
+        let mut circuit = Circuit::default();
+        let source = Point(0, 0);
+        let mut splitter = Node::new(Kind::Splitter, Point(100, 0), "");
+        splitter.splitter = Some(Box::new(Splitter::new("1".into(), "1".into(), 1)));
+        let inverter = Node::new(Kind::Not, Point(100, 200), "");
+        let flip_flop = Node::new(Kind::Dff, Point(300, 100), "");
+        let pin = |node: &Node, pin: usize| node.transform(node.pins()[pin].offset);
+        circuit.wires = vec![
+            Wire(source, pin(&splitter, 0)),
+            Wire(source, pin(&inverter, 0)),
+            Wire(pin(&inverter, 1), pin(&flip_flop, 0)),
+            Wire(pin(&splitter, 1), pin(&flip_flop, 1)),
+        ];
+        let q = pin(&flip_flop, 2);
+        circuit.nodes = vec![
+            Node::new(Kind::Input, source, ""),
+            splitter,
+            inverter,
+            flip_flop,
+        ];
+        for kernel in [Kernel::FullScan, Kernel::Dirty, Kernel::Planned] {
+            let mut sim = Simulator::with_kernel(&circuit, kernel);
+            sim.set_source(0, bits(1, 1));
+            sim.settle();
+            // The edge arrives while the inverter still shows the old level.
+            assert_eq!(sim.at(q), bits(1, 1), "{kernel:?}");
+        }
+    }
+
+    #[test]
+    fn chained_splitters_pass_each_lane_on_from_the_net_that_drives_it() {
+        use logicraft_circuit::bus::Splitter;
+        let pin = |node: &Node, pin: usize| node.transform(node.pins()[pin].offset);
+        let splitter = |x: i32, inputs: &str, outputs: &str| {
+            let mut node = Node::new(Kind::Splitter, Point(x, 0), "");
+            node.splitter = Some(Box::new(Splitter::new(inputs.into(), outputs.into(), 1)));
+            node
+        };
+        let split = splitter(100, "4", "1,1,1,1");
+        let join = splitter(300, "1,1,1,1", "2,2");
+        let mut source = Node::new(Kind::Input, pin(&split, 0), "");
+        source.bits = 4;
+        let pull = Node::new(Kind::PullUp, Point(200, 300), "");
+        let lane_reader = Node::new(Kind::Not, Point(200, 400), "");
+        let mut bus_reader = Node::new(Kind::Not, Point(500, 400), "");
+        bus_reader.bits = 2;
+        // The last input of the join floats. The pull-up shares lane 1.
+        let wires = vec![
+            Wire(pin(&split, 1), pin(&join, 0)),
+            Wire(pin(&split, 2), pin(&join, 1)),
+            Wire(pin(&split, 3), pin(&join, 2)),
+            Wire(pin(&split, 2), pin(&pull, 0)),
+            Wire(pin(&split, 1), pin(&lane_reader, 0)),
+            Wire(pin(&join, 4), pin(&bus_reader, 0)),
+        ];
+        let (low, high) = (pin(&join, 4), pin(&join, 5));
+        let (lane, inverted) = (pin(&lane_reader, 1), pin(&bus_reader, 1));
+        let circuit = Circuit {
+            nodes: vec![source, split, join, pull, lane_reader, bus_reader],
+            wires,
+            ..Circuit::default()
+        };
+        for kernel in [Kernel::Dirty, Kernel::Planned] {
+            let mut full = Simulator::new(&circuit);
+            let mut candidate = Simulator::with_kernel(&circuit, kernel);
+            let values = [
+                bits(6, 4),
+                bits(5, 4),
+                Signal::Z,
+                bits(11, 4),
+                Signal::Unknown,
+            ];
+            for (step, value) in values.into_iter().enumerate() {
+                for sim in [&mut full, &mut candidate] {
+                    sim.set_source(0, value);
+                    sim.settle();
+                }
+                assert_same(&full, &candidate, &format!("{kernel:?} step {step}"));
+                let expected = match value {
+                    Signal::Bits(value, _) => {
+                        [bits(value & 3, 2), bits(!value & 3, 2), bits(!value & 1, 1)]
+                    }
+                    // Lane 0 floats beside the pulled lane 1.
+                    Signal::Z => [
+                        Signal::PartialBus {
+                            value: 2,
+                            driven: 2,
+                            width: 2,
+                        },
+                        Signal::Unknown,
+                        Signal::Unknown,
+                    ],
+                    _ => [Signal::Unknown; 3],
+                };
+                assert_eq!(
+                    [
+                        candidate.at(low),
+                        candidate.at(inverted),
+                        candidate.at(lane)
+                    ],
+                    expected,
+                    "{kernel:?} step {step}"
+                );
+                // Lane 2 follows the source beside the floating last input.
+                let partial = match value {
+                    Signal::Bits(value, _) => Signal::PartialBus {
+                        value: value >> 2 & 1,
+                        driven: 1,
+                        width: 2,
+                    },
+                    other => other,
+                };
+                assert_eq!(candidate.at(high), partial, "{kernel:?} step {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bus_transceiver_follows_the_side_its_direction_reads() {
+        let mut transceiver = Node::new(Kind::BusTransceiver, Point(200, 0), "");
+        transceiver.bits = 1;
+        let pin = |pin: usize| transceiver.transform(transceiver.pins()[pin].offset);
+        let (direction, bus, lane) = (pin(0), pin(1), pin(2));
+        let nodes = vec![
+            Node::new(Kind::Input, direction, ""),
+            Node::new(Kind::Input, bus, ""),
+            Node::new(Kind::Input, lane, ""),
+            transceiver,
+        ];
+        let circuit = Circuit {
+            nodes,
+            ..Circuit::default()
+        };
+        let (high, low) = (bits(1, 1), bits(0, 1));
+        for kernel in [Kernel::Dirty, Kernel::Planned] {
+            let mut full = Simulator::new(&circuit);
+            let mut candidate = Simulator::with_kernel(&circuit, kernel);
+            let steps = [
+                ([high, high, Signal::Z], (high, high)),
+                ([high, low, Signal::Z], (low, low)),
+                // The lane still holds the level the transceiver drove.
+                ([low, Signal::Z, Signal::Z], (Signal::Z, Signal::Z)),
+                ([low, Signal::Z, high], (high, high)),
+                ([low, Signal::Z, low], (low, low)),
+                ([high, Signal::Z, low], (Signal::Z, low)),
+                ([high, high, Signal::Z], (high, high)),
+                (
+                    [Signal::Z, high, Signal::Z],
+                    (Signal::Unknown, Signal::Unknown),
+                ),
+                ([low, Signal::Z, low], (low, low)),
+            ];
+            for (step, (sources, expected)) in steps.into_iter().enumerate() {
+                for sim in [&mut full, &mut candidate] {
+                    for (index, source) in sources.into_iter().enumerate() {
+                        sim.set_source(index, source);
+                    }
+                    sim.settle();
+                }
+                assert_same(&full, &candidate, &format!("{kernel:?} step {step}"));
+                assert_eq!((full.at(bus), full.at(lane)), expected, "step {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_multiplexer_and_a_flip_flop_are_queued_only_by_changes_that_reach_an_output() {
+        let pin = |node: &Node, pin: usize| node.transform(node.pins()[pin].offset);
+        for inverted_clock in [false, true] {
+            let mux = Node::new(Kind::Mux, Point(200, 0), "");
+            let mut flip_flop = Node::new(Kind::DffAsync, Point(200, 300), "");
+            flip_flop.async_invert = u64::from(inverted_clock) << 2;
+            // The selector and the two data inputs, then set, data, clock and clear.
+            let mut nodes: Vec<_> = (0..3)
+                .map(|index| Node::new(Kind::Input, pin(&mux, index), ""))
+                .chain((0..4).map(|index| Node::new(Kind::Input, pin(&flip_flop, index), "")))
+                .collect();
+            let (second, clock) = (pin(&mux, 2), pin(&flip_flop, 2));
+            nodes.extend([mux, flip_flop]);
+            let circuit = Circuit {
+                nodes,
+                ..Circuit::default()
+            };
+            for kernel in [Kernel::Dirty, Kernel::Planned] {
+                let mut full = Simulator::new(&circuit);
+                let mut candidate = Simulator::with_kernel(&circuit, kernel);
+                let Scheduler::Dirty(scheduler) = &candidate.scheduler else {
+                    unreachable!();
+                };
+                let fan = |point| scheduler.fanout.fans[candidate.scoped_net(0, point).unwrap()];
+                let (data, clocked) = (fan(second), fan(clock));
+                assert_eq!((data.gates - data.start, data.clocks - data.gates), (0, 1));
+                assert_eq!(
+                    (clocked.clocks - clocked.start, clocked.end - clocked.clocks),
+                    (0, 1)
+                );
+
+                let mut random = 1_u64;
+                for step in 0..400 {
+                    for source in 0..7 {
+                        random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        let value = match random >> 60 {
+                            0 => Signal::Unknown,
+                            1 => Signal::Z,
+                            // Most steps change one or two inputs.
+                            2..=9 => continue,
+                            level => bits(level & 1, 1),
+                        };
+                        full.set_source(source, value);
+                        candidate.set_source(source, value);
+                    }
+                    full.settle();
+                    candidate.settle();
+                    assert_same(&full, &candidate, &format!("{kernel:?} step {step}"));
+                }
+            }
+        }
     }
 
     #[test]

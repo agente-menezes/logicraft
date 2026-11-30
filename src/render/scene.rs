@@ -267,8 +267,7 @@ fn map_symbols<'a>(
                 &View::WORLD,
                 node,
                 Signal::Z,
-                false,
-                false,
+                paint::NodeStyle::default(),
                 |_| Signal::Z,
             );
         }

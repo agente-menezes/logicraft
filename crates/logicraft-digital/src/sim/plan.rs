@@ -1,5 +1,5 @@
 use super::{
-    OSCILLATION_LIMIT, Signal, Simulator,
+    Lanes, OSCILLATION_LIMIT, Signal, Simulator,
     dirty::{Net, Pending},
 };
 use crate::circuit::connections::NetGroups;
@@ -40,6 +40,7 @@ impl GateFold {
 
 struct Operation {
     node: usize,
+    slot: usize,
     inputs: [usize; 2],
     output: usize,
     kind: Kind,
@@ -54,18 +55,18 @@ impl Operation {
         &self.inputs[..if self.kind == Kind::Not { 1 } else { 2 }]
     }
 
-    fn evaluate(&self, nets: &[Signal]) -> Signal {
-        let left = nets[self.inputs[0]];
+    fn evaluate(&self, nets: &[Lanes]) -> Signal {
+        let left = nets[self.inputs[0]].known();
         let result = if self.kind == Kind::Not {
-            let Signal::Bits(value, _) = left else {
+            let Some(value) = left else {
                 return Signal::Unknown;
             };
             value
         } else {
-            let right = nets[self.inputs[1]];
+            let right = nets[self.inputs[1]].known();
             match (left, right) {
-                (Signal::Bits(a, _), Signal::Bits(b, _)) => self.fold.combine(a, b),
-                (Signal::Bits(value, _), _) | (_, Signal::Bits(value, _)) => {
+                (Some(a), Some(b)) => self.fold.combine(a, b),
+                (Some(value), None) | (None, Some(value)) => {
                     let Some(result) = self.fold.with_indeterminate_input(value, self.mask) else {
                         return Signal::Unknown;
                     };
@@ -84,8 +85,10 @@ impl Operation {
     }
 
     fn publish(&self, sim: &mut Simulator, value: Signal) {
-        sim.view.nets[self.output] = value;
-        sim.outputs[self.node][0] = value;
+        let lanes = Lanes::of(value, self.mask);
+        sim.view.nets[self.output] = lanes;
+        sim.driven[self.slot] = lanes;
+        sim.outputs[self.slot] = value;
     }
 }
 
@@ -118,7 +121,7 @@ impl Region {
     fn run(&self, sim: &mut Simulator) {
         if let Some(width) = self.inverter_width {
             let input = self.operations[0].inputs[0];
-            if let Signal::Bits(value, _) = sim.view.nets[input] {
+            if let Some(value) = sim.view.nets[input].known() {
                 let mask = mask(width);
                 let mut value = value & mask;
                 for operation in &self.operations {
@@ -177,6 +180,7 @@ impl Plan {
                 };
                 Some(Operation {
                     node: index,
+                    slot: sim.output_starts[index],
                     inputs,
                     output,
                     kind: node.kind,
@@ -343,6 +347,7 @@ mod tests {
             for &kind in Kind::GATES {
                 let op = Operation {
                     node: 0,
+                    slot: 0,
                     inputs: [0, 1],
                     output: 2,
                     kind,
@@ -353,10 +358,11 @@ mod tests {
                 };
                 for left in states {
                     for right in states {
-                        let inputs = [left, right];
+                        let inputs = [left, right].map(|signal| Lanes::of(signal, mask));
+                        let known = op.inputs().iter().map(|&index| inputs[index].known());
                         assert_eq!(
                             op.evaluate(&inputs),
-                            gate(kind, width, op.inputs().iter().map(|&index| inputs[index])),
+                            crate::sim::level(gate(kind, width, known), width),
                             "{kind:?} with {inputs:?} at width {width}"
                         );
                     }

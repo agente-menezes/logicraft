@@ -20,6 +20,9 @@ members = [
 ]
 resolver = "3"
 
+[profile.release]
+lto = "thin"
+
 [workspace.package]
 # Inherited by the vendored SolidCraft MCP crate.
 version = "0.52.0"

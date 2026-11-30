@@ -4,10 +4,12 @@ use super::Report;
 use crate::analog::{Integration, Part as AnalogPart, Settings as AnalogSettings};
 use crate::bus::Splitter;
 use crate::circuit::{
-    BUTTON_CYCLES, ButtonMode, Circuit, DEFAULT_SPEAKER_BUFFER_MS, Kind, MAX_DELAY_CYCLES,
-    MAX_RECTANGLE_STROKE, MAX_SELECTOR_BITS, Node, NumberFormat, PinLayout, Point, RECTANGLE_SIZE,
-    SPEAKER_BUFFER_MS, ShiftMode, Symbol, SymbolLayout, Wire, number, parse_rgba,
+    BUTTON_CYCLES, ButtonMode, Circuit, DEFAULT_SPEAKER_BUFFER_MS, DIGITAL_MAX_PACED_CLOCK_HZ,
+    Kind, MAX_DELAY_CYCLES, MAX_RECTANGLE_STROKE, MAX_SELECTOR_BITS, Node, NumberFormat, PinLayout,
+    Point, RECTANGLE_SIZE, SPEAKER_BUFFER_MS, ShiftMode, Symbol, SymbolLayout, Wire, number,
+    parse_rgba,
 };
+use crate::example_catalog::Library;
 use crate::format::{NativeChoice, Source, paths};
 use crate::keypad::KeypadMode;
 use crate::matrix::{MAX_MATRIX_SIZE, MatrixProtocol, MatrixSettings};
@@ -547,7 +549,14 @@ fn apply_attribute(
             node.avoid_active_low = value_text == "true"
         }
         "Frequency" if node.kind == Kind::Clock => {
-            node.frequency = value_text.parse::<i32>().unwrap_or(1).max(1) as u32
+            let frequency = value_text.parse::<i32>().unwrap_or(1).max(1) as u32;
+            // Digital runs these clocks at maximum speed. Logicraft paces
+            // native clocks beyond this frequency.
+            node.frequency = if frequency > DIGITAL_MAX_PACED_CLOCK_HZ {
+                i32::MAX as u32
+            } else {
+                frequency
+            };
         }
         "logicraftDuty" if node.kind == Kind::Clock => {
             node.duty = value_text.parse::<u8>().unwrap_or(50).clamp(1, 99);
@@ -818,7 +827,18 @@ impl Loader {
         }) {
             return Self::for_examples(examples);
         }
-        Self::with_library(parent, None)
+        // A copied .dig can still refer to standard chips from Digital's
+        // installation. Keep its own sibling files ahead of that library.
+        let installed_library = Library::Digital.locations().find_map(|folder| {
+            let folder = folder.canonicalize().ok()?;
+            let library = if folder.join("examples").is_dir() {
+                folder.join("lib")
+            } else {
+                folder.parent()?.join("lib")
+            };
+            library.is_dir().then_some(library)
+        });
+        Self::with_library(parent, installed_library)
     }
 
     fn with_library(library: &Path, installed_library: Option<PathBuf>) -> Self {

@@ -75,6 +75,8 @@ Run the full simulation benchmark suite from the repository root.
 ```sh
 cargo bench --locked --bench execution               # digital fixtures
 cargo bench --locked --bench execution -- --analog   # analog fixtures
+cargo bench --locked --bench execution -- --mos6502  # 6502 kernel and worker speed
+DIGITAL_EXAMPLES=... cargo bench --locked --bench execution -- --digital-cpu  # Crazy Small CPU, or CPU_FILE
 ```
 
 [`benches/baseline.txt`](../benches/baseline.txt) records a reference run and the conditions for comparing results across engines.
