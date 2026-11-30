@@ -160,6 +160,8 @@ use logic_workbench::{
 
 #[test]
 fn crazy_small_cpu_runs_its_fibonacci_program() {
+    use logicraft_circuit::circuit::topology::{Connectivity, ExpandedCircuit};
+
     let Some(root) = std::env::var_os("DIGITAL_EXAMPLES") else {
         return;
     };
@@ -201,15 +203,34 @@ fn crazy_small_cpu_runs_its_fibonacci_program() {
         .iter()
         .position(|node| node.kind == Kind::ParallelTerminal)
         .unwrap();
-    for kernel in [Kernel::FullScan, Kernel::Dirty, Kernel::Planned] {
-        let mut sim = Simulator::with_kernel(&circuit, kernel);
-        for step in 0..729 {
-            for level in [1, 0] {
+    let connectivity = Connectivity::new(&ExpandedCircuit::new(&circuit));
+    let mut probes = vec![None; connectivity.width_masks.len()];
+    for (point, net) in connectivity.points {
+        probes[net] = Some(point);
+    }
+    let kernels = [Kernel::FullScan, Kernel::Dirty, Kernel::Planned];
+    let mut simulators = kernels.map(|kernel| Simulator::with_kernel(&circuit, kernel));
+    for cycle in 0..729 {
+        for level in [1, 0] {
+            for (kernel, sim) in kernels.iter().zip(&mut simulators) {
                 sim.set_source(clock, Signal::Bits(level, 1));
                 sim.settle();
+                assert!(!sim.oscillating, "{kernel:?} cycle {cycle} level {level}");
             }
-            assert!(!sim.oscillating, "{kernel:?} cycle {step}");
+            let [reference, dirty, planned] = &simulators;
+            for &(scope, point) in probes.iter().flatten() {
+                let expected = reference.scoped_at(scope, point);
+                for (kernel, sim) in [(Kernel::Dirty, dirty), (Kernel::Planned, planned)] {
+                    assert_eq!(
+                        sim.scoped_at(scope, point),
+                        expected,
+                        "{kernel:?} cycle {cycle} level {level} scope {scope} point {point:?}",
+                    );
+                }
+            }
         }
+    }
+    for (kernel, sim) in kernels.into_iter().zip(&simulators) {
         let screen = &sim.terminal(0, terminal).unwrap().screen;
         let bytes: Vec<_> = screen.cells.iter().map(|cell| cell.byte).collect();
         let transcript: Vec<_> = bytes

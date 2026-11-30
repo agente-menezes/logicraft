@@ -8,8 +8,6 @@ use crate::circuit::{Kind, OSCILLATION_GRACE, mask, ram};
 #[derive(Default)]
 pub(super) struct Pending {
     order: Vec<usize>,
-    // The work of the pass that `begin` started.
-    batch: Vec<usize>,
     queued: Vec<u8>,
     generation: u8,
 }
@@ -18,7 +16,6 @@ impl Pending {
     pub(super) fn new(slots: usize) -> Self {
         Self {
             order: Vec::new(),
-            batch: Vec::new(),
             queued: vec![0; slots],
             generation: 1,
         }
@@ -36,7 +33,7 @@ impl Pending {
     }
 
     pub(super) fn reset(&mut self, indices: impl IntoIterator<Item = usize>) {
-        drop(self.drain());
+        self.clear();
         for index in indices {
             self.insert(index);
         }
@@ -48,12 +45,10 @@ impl Pending {
         self.order.drain(..)
     }
 
-    /// Moves the queued work into `batch` and starts a new pass.
     #[inline(always)]
-    fn begin(&mut self) {
+    fn clear(&mut self) {
         self.advance();
-        self.batch.clear();
-        std::mem::swap(&mut self.order, &mut self.batch);
+        self.order.clear();
     }
 
     #[inline(always)]
@@ -704,8 +699,7 @@ impl DirtyScheduler {
         let limit = OSCILLATION_LIMIT + OSCILLATION_GRACE;
         let (drivers, fanout) = (&self.drivers, &mut self.fanout);
         for delta in 0..=limit {
-            fanout.pending.begin();
-            for &node in &fanout.pending.batch {
+            for &node in &fanout.pending.order {
                 let part = drivers.parts[node];
                 let count = usize::from(part.output_count);
                 let inputs =
@@ -815,7 +809,8 @@ impl DirtyScheduler {
                 }
             }
             // All evaluations above sampled the previous delta. Net resolution
-            // depends only on driver outputs, so publishing here is safe.
+            // seeds the same worklist for the next delta.
+            fanout.pending.clear();
             let last = delta == limit;
             let masks = &drivers.masks;
             // A changed sole driver changes its net.
@@ -824,12 +819,14 @@ impl DirtyScheduler {
                 fanout.publish(sim, net, value, masks[net], last);
             }
             self.commits.clear();
-            self.resolve.begin();
-            for &net in &self.resolve.batch {
-                let value = drivers.resolved(sim, net);
-                if sim.view.nets[net] != value {
-                    fanout.publish(sim, net, value, masks[net], last);
+            if !self.resolve.is_empty() {
+                for &net in &self.resolve.order {
+                    let value = drivers.resolved(sim, net);
+                    if sim.view.nets[net] != value {
+                        fanout.publish(sim, net, value, masks[net], last);
+                    }
                 }
+                self.resolve.clear();
             }
             if std::mem::take(&mut self.rewire) {
                 fanout.rewire(sim);
