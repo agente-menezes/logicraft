@@ -61,11 +61,6 @@ struct RegionTable {
 
 impl RegionTable {
     fn build(operations: &[Operation]) -> Option<Self> {
-        if !(4..=u64::BITS as usize).contains(&operations.len())
-            || operations.iter().any(|op| op.width != 1)
-        {
-            return None;
-        }
         // Column i holds bit i of each Boolean input combination.
         const INPUT_COLUMNS: [u64; 6] = [
             0xaaaa_aaaa_aaaa_aaaa,
@@ -75,6 +70,11 @@ impl RegionTable {
             0xffff_0000_ffff_0000,
             0xffff_ffff_0000_0000,
         ];
+        if !(4..=u64::BITS as usize).contains(&operations.len())
+            || operations.iter().any(|op| op.width != 1)
+        {
+            return None;
+        }
         let mut inputs = Vec::new();
         for &net in operations.iter().flat_map(Operation::inputs) {
             if !operations.iter().any(|op| op.output == net) && !inputs.contains(&net) {

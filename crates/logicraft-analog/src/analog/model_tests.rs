@@ -4578,11 +4578,11 @@ fn crt_raster_shows_the_vga_ghost_from_the_solved_circuit() {
     {
         let frame = sample.raster(component).expect("complete frame");
         assert_eq!(frame.size, [24, 12]);
-        for row in frame.pixels.chunks_exact(24) {
+        for row in frame.pixels.as_chunks::<24>().0 {
             let mut expected = [0; 24];
             expected[7] = video;
             expected[10] = ghost;
-            assert_eq!(row, expected, "component {component}");
+            assert_eq!(row, &expected, "component {component}");
         }
     }
 }
