@@ -110,14 +110,14 @@ enum Op {
     Add,
     Subtract,
     FlipFlopAsync,
-    Transceiver,
+    Transceiver(u32),
     Eeprom,
     Rom,
     Ram(&'static ram::RamLayout),
 }
 
 impl Op {
-    fn of(node: &crate::circuit::Node, inputs: usize, outputs: usize) -> Self {
+    fn of(node: &crate::circuit::Node, inputs: usize, outputs: usize, transceiver: u32) -> Self {
         if outputs == 0 || node.library_options_unsupported() {
             return Self::General;
         }
@@ -127,7 +127,7 @@ impl Op {
             Kind::Add => Self::Add,
             Kind::Subtract => Self::Subtract,
             Kind::DffAsync => Self::FlipFlopAsync,
-            Kind::BusTransceiver => Self::Transceiver,
+            Kind::BusTransceiver => Self::Transceiver(transceiver),
             Kind::Eeprom => Self::Eeprom,
             Kind::Rom | Kind::RomDual => Self::Rom,
             kind if Kind::GATES.contains(&kind) => {
@@ -451,6 +451,19 @@ impl Store<'_> {
         }
     }
 
+    /// Stages a scalar terminal selected by the changed lane mask.
+    #[inline(always)]
+    fn changed_lane(&mut self, output: usize, lane: Lanes) {
+        let mask = self.nets[output].1;
+        let lanes = if mask == 1 {
+            lane
+        } else {
+            Lanes::of(lane.signal(1), mask)
+        };
+        debug_assert_ne!(self.driven[output], lanes);
+        self.stage(output, lanes);
+    }
+
     /// Stores a result that is unknown when it is `None`.
     #[inline(always)]
     fn result(&mut self, output: usize, value: Option<u64>) {
@@ -469,6 +482,11 @@ impl Store<'_> {
         if self.driven[output] == lanes {
             return;
         }
+        self.stage(output, lanes);
+    }
+
+    #[inline(always)]
+    fn stage(&mut self, output: usize, lanes: Lanes) {
         self.driven[output] = lanes;
         let net = self.nets[output].0;
         self.drivers.note_output(net, self.commits, self.resolve);
@@ -480,6 +498,8 @@ pub(super) struct DirtyScheduler {
     fanout: Fanout,
     active_nodes: Vec<usize>,
     resolve: Pending,
+    // The last lanes driven on each transceiver's scalar terminals.
+    terminal_outputs: Vec<Lanes>,
     // The nets and outputs of changed single-driver nets, published after
     // the evaluations.
     commits: Vec<(u32, u32)>,
@@ -504,6 +524,7 @@ impl DirtyScheduler {
         // The nets that a scheduled component reads.
         let mut read = vec![false; nets.len()];
         let mut parts = Vec::with_capacity(sim.nodes.len());
+        let mut terminal_outputs = Vec::new();
         let mut output_nets = Vec::new();
         let mut input_nets = Vec::new();
         for (index, pins) in connections.topology.pins.iter().enumerate() {
@@ -528,13 +549,24 @@ impl DirtyScheduler {
                 nets[net].drivers.push((index, output));
             }
             let node = &sim.nodes[index].node;
+            let op = Op::of(
+                node,
+                inputs.len(),
+                outputs.len(),
+                terminal_outputs.len() as u32,
+            );
+            if matches!(op, Op::Transceiver(_)) {
+                // Kernel switches start with the drivers already on the nets.
+                let start = sim.output_starts[index] + 1;
+                terminal_outputs.push(Lanes::gather(node.bits, |bit| sim.driven[start + bit]));
+            }
             debug_assert_eq!(output_nets.len(), sim.output_starts[index]);
             parts.push(Part {
                 outputs: sim.output_starts[index] as u32,
                 inputs: input_nets.len() as u32,
                 output_count: outputs.len() as u16,
                 input_count: inputs.len() as u16,
-                op: Op::of(node, inputs.len(), outputs.len()),
+                op,
                 width: node.bits,
                 inverted: node.async_invert,
             });
@@ -715,6 +747,7 @@ impl DirtyScheduler {
         }
         let mut scheduler = Self {
             resolve: Pending::new(nets.len()),
+            terminal_outputs,
             commits: Vec::new(),
             fanout: Fanout {
                 pending: Pending::new(sim.nodes.len()),
@@ -802,15 +835,27 @@ impl DirtyScheduler {
                         continue;
                     }
                     Op::Source => unreachable!(),
-                    Op::Transceiver => {
+                    Op::Transceiver(index) => {
                         let terminal = |bit: usize| nets[inputs[2 + bit] as usize];
                         let bus = nets[inputs[1] as usize];
                         let (bus, terminals) =
                             super::bus_transceiver(known(0), part.width, bus, terminal);
                         // A fault on one lane is the state of the whole output.
                         store.signal(0, bus.signal(part.width));
-                        for bit in 0..count - 1 {
-                            store.lane(1 + bit, terminals.lane(bit));
+                        let cached = &mut self.terminal_outputs[index as usize];
+                        let mut changed = cached.changed(terminals);
+                        *cached = terminals;
+                        // A linear scan is cheaper when most terminals change.
+                        if changed.count_ones() > u32::from(part.width) / 2 {
+                            for bit in 0..count - 1 {
+                                store.lane(1 + bit, terminals.lane(bit));
+                            }
+                            continue;
+                        }
+                        while changed != 0 {
+                            let bit = changed.trailing_zeros() as usize;
+                            store.changed_lane(1 + bit, terminals.lane(bit));
+                            changed &= changed - 1;
                         }
                         continue;
                     }

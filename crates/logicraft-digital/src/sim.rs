@@ -289,6 +289,19 @@ impl Lanes {
         }
     }
 
+    /// Gathers the low lane of each terminal into a bus.
+    #[inline(always)]
+    fn gather(width: u8, read: impl Fn(usize) -> Self) -> Self {
+        let mut bus = Self::carrying(0);
+        for bit in 0..usize::from(width) {
+            let lane = read(bit).lane(0);
+            bus.value |= lane.value << bit;
+            bus.floating |= lane.floating << bit;
+            bus.fault |= lane.fault << bit;
+        }
+        bus
+    }
+
     /// The lanes in `mask`.
     #[inline(always)]
     fn within(self, mask: u64) -> Self {
@@ -2441,16 +2454,7 @@ fn bus_transceiver(
     let all = mask(width);
     match direction {
         Some(1) => (Lanes::floating(all), bus.within(all)),
-        Some(0) => {
-            let mut bus = Lanes::carrying(0);
-            for bit in 0..usize::from(width) {
-                let lane = terminal(bit).lane(0);
-                bus.value |= lane.value << bit;
-                bus.floating |= lane.floating << bit;
-                bus.fault |= lane.fault << bit;
-            }
-            (bus, Lanes::floating(all))
-        }
+        Some(0) => (Lanes::gather(width, terminal), Lanes::floating(all)),
         _ => (Lanes::unknown(all), Lanes::unknown(all)),
     }
 }

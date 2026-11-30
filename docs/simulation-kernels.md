@@ -93,6 +93,9 @@ register is queued by its clock and samples data on the edge. A flip-flop with
 asynchronous set and clear is not evaluated on the falling edge of its clock.
 A multiplexer is queued by a data input only while the selector points at it,
 and a bus transceiver by a side only while the direction reads that side.
+The transceiver compares its terminal lanes together. A sparse change
+stages the affected terminals directly, while a dense change scans the
+terminals in order.
 
 The scheduler skips work on stable branches while retaining the same
 propagation steps. This is why a derived clock pulse can still reach a
