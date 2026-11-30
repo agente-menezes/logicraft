@@ -1016,18 +1016,23 @@ impl Engine {
         self.peripherals.arm(now);
         self.clocks.arm(&self.sim, now);
         let unpaced = !self.clocks.unpaced.is_empty();
+        let timed = self.peripherals.timed();
+        // With one paced clock and no timed peripherals its deadline is
+        // the only candidate.
+        let single_paced = self.clocks.paced.len() == 1 && !timed;
         let started = (unpaced && stop.is_some()).then(Instant::now);
-        // Trace rows, sound and serial receivers use the time of each edge.
-        // Other circuits read the wall clock once per group of edges.
-        let precise = self.capture_trace
-            || self.peripherals.timed()
-            || self.audio.as_ref().is_some_and(SpeakerOutput::producing);
+        // Paced transitions already have an exact scheduled time. Only
+        // unpaced transitions need a wall-clock timestamp on every edge.
+        let poll_each_edge = unpaced
+            && (self.capture_trace
+                || timed
+                || self.audio.as_ref().is_some_and(SpeakerOutput::producing));
         let mut elapsed = 0.0;
         let mut expired = false;
         let mut paced_update = false;
         for batch in 0..=EDGE_BUDGET {
             if let Some(deadline) = stop
-                && (precise || batch % CLOCK_POLL_EDGES == 0)
+                && (poll_each_edge || batch % CLOCK_POLL_EDGES == 0)
             {
                 let instant = Instant::now();
                 if let Some(start) = started {
@@ -1036,13 +1041,16 @@ impl Engine {
                 expired = instant >= deadline;
             }
             let current = now + elapsed;
-            let next = self
-                .clocks
-                .paced
-                .iter()
-                .filter_map(|clock| clock.deadline)
-                .chain(self.peripherals.deadline())
-                .min_by(f64::total_cmp);
+            let next = if single_paced {
+                self.clocks.paced[0].deadline
+            } else {
+                self.clocks
+                    .paced
+                    .iter()
+                    .filter_map(|clock| clock.deadline)
+                    .chain(self.peripherals.deadline())
+                    .min_by(f64::total_cmp)
+            };
             let due = next.filter(|&deadline| deadline <= current);
             if due.is_none() {
                 if paced_update {
@@ -1072,11 +1080,14 @@ impl Engine {
             }
             if due.is_some() {
                 paced_update = true;
-                self.peripherals.tick(&mut self.sim, next);
+                if timed {
+                    self.peripherals.tick(&mut self.sim, next);
+                }
                 for clock in &mut self.clocks.paced {
-                    if clock
-                        .deadline
-                        .is_some_and(|deadline| (deadline - next).abs() < 1e-9)
+                    if single_paced
+                        || clock
+                            .deadline
+                            .is_some_and(|deadline| (deadline - next).abs() < 1e-9)
                     {
                         let value = self.circuit.nodes[clock.index]
                             .next_single_bit_value(self.sim.source_value(clock.index));
@@ -1941,16 +1952,30 @@ mod tests {
         clock.frequency = 10_000;
         let mut circuit = Circuit::default();
         circuit.nodes.push(clock);
-        let mut engine = Engine::new(circuit, false);
-        assert_eq!(engine.advance(0.0, None), Some(0.00005));
-        let now = 0.001025;
-        assert_eq!(engine.advance(now, Some(Instant::now())), Some(0.0));
-        assert_eq!(engine.updates, 1);
-        assert!(!engine.clock_limited);
+        for traced in [false, true] {
+            let mut engine = Engine::new(circuit.clone(), false);
+            engine.capture_trace = traced;
+            engine.reset_trace(0.0);
+            assert_eq!(engine.advance(0.0, None), Some(0.00005));
+            let now = 0.001025;
+            assert_eq!(engine.advance(now, Some(Instant::now())), Some(0.0));
+            assert_eq!(engine.updates, 1);
+            assert!(!engine.clock_limited);
 
-        assert!(engine.advance(now, None).unwrap() > 0.0);
-        assert!(!engine.clock_limited);
-        assert_eq!(engine.updates, 20);
+            assert!(engine.advance(now, None).unwrap() > 0.0);
+            assert!(!engine.clock_limited);
+            assert_eq!(engine.updates, 20);
+            let (times, rows) = engine.trace.snapshot();
+            if traced {
+                assert_eq!(times.len(), 21);
+                for (edge, (time, row)) in times.into_iter().zip(rows.iter()).enumerate() {
+                    assert!((time - edge as f64 * 0.00005).abs() < 1e-15);
+                    assert_eq!(row, [Signal::Bits((edge & 1) as u64, 1)]);
+                }
+            } else {
+                assert!(times.is_empty());
+            }
+        }
     }
 
     #[test]
