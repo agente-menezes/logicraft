@@ -117,11 +117,17 @@ enum Op {
     Transceiver(u32),
     Eeprom,
     Rom,
-    Ram(&'static ram::RamLayout),
+    Ram(u32),
 }
 
 impl Op {
-    fn of(node: &crate::circuit::Node, inputs: usize, outputs: usize, transceiver: u32) -> Self {
+    fn of(
+        node: &crate::circuit::Node,
+        inputs: usize,
+        outputs: usize,
+        transceiver: u32,
+        ram_layouts: &mut Vec<&'static ram::RamLayout>,
+    ) -> Self {
         if outputs == 0 || node.library_options_unsupported() {
             return Self::General;
         }
@@ -141,7 +147,11 @@ impl Op {
                     Self::Gate(kind)
                 }
             }
-            kind if let Some(layout) = ram::layout(kind) => Self::Ram(layout),
+            kind if let Some(layout) = ram::layout(kind) => {
+                let index = ram_layouts.len() as u32;
+                ram_layouts.push(layout);
+                Self::Ram(index)
+            }
             _ => Self::General,
         }
     }
@@ -415,6 +425,8 @@ pub(super) fn take_bit(bits: &mut [u64], from: &mut usize) -> Option<usize> {
 /// The output tables of the nodes and the drivers of each net.
 struct Drivers {
     parts: Vec<Part>,
+    // Only RAM parts carry a layout index.
+    ram_layouts: Vec<&'static ram::RamLayout>,
     // The net of each output and the lanes of that net.
     output_nets: Vec<(u32, u64)>,
     input_nets: Vec<u32>,
@@ -588,6 +600,7 @@ impl DirtyScheduler {
         let mut read = vec![false; nets.len()];
         let mut parts = Vec::with_capacity(sim.nodes.len());
         let mut terminal_outputs = Vec::new();
+        let mut ram_layouts = Vec::new();
         let mut output_nets = Vec::new();
         let mut input_nets = Vec::new();
         for (index, pins) in connections.topology.pins.iter().enumerate() {
@@ -617,6 +630,7 @@ impl DirtyScheduler {
                 inputs.len(),
                 outputs.len(),
                 terminal_outputs.len() as u32,
+                &mut ram_layouts,
             );
             if matches!(op, Op::Transceiver(_)) {
                 // Kernel switches start with the drivers already on the nets.
@@ -857,6 +871,7 @@ impl DirtyScheduler {
             },
             drivers: Drivers {
                 parts,
+                ram_layouts,
                 output_nets,
                 input_nets,
                 sources,
@@ -966,7 +981,8 @@ impl DirtyScheduler {
                         }
                         continue;
                     }
-                    Op::Ram(layout) => {
+                    Op::Ram(index) => {
+                        let layout = drivers.ram_layouts[index as usize];
                         let state = (&mut sim.memory[node], &mut sim.last_clock[node]);
                         let slot = sim.bank_slots[node] as usize;
                         let widths = &sim.view.connections.widths;
