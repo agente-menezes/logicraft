@@ -34,10 +34,26 @@ components on the dirty scheduler so they receive the same ordered signal
 transitions as under full scan.
 [MOS 6502](../MECHANICS.md#mos-6502) · [SD card](../MECHANICS.md#sd-card-and-serial-interfaces)
 
-The resolver handles known bit vectors, high impedance, unknown values, and
-conflicts. It seeds width mismatches as conflicts, folds drivers in circuit
-order, then applies pulls. Driver order matters. Folding `0, 1, Unknown`
-produces `Conflict`, while folding `Unknown, 0, 1` produces `Unknown`.
+Each net and each driver output is stored as three bit planes: the value of
+each lane, the lanes that float, and the lanes in fault. A lane in fault is
+unknown, or in conflict when its value bit is set. The resolver folds the
+drivers of a net lane by lane in circuit order, then gives the floating lanes
+the level of a pull resistor. Two drivers with different values put a lane in
+conflict. A net whose pins have different widths is in conflict on every lane.
+Driver order matters on a lane. Folding `0, 1, Unknown` produces a conflict,
+while folding `Unknown, 0, 1` produces an unknown lane.
+
+A reading of a whole net as one signal reports a conflict if any lane is in
+conflict, then unknown if any lane is unknown, then a partial bus if some lanes
+float. A component input that needs a whole word reads each of these as
+unknown. A bus transceiver passes the state of each lane on separately.
+
+A splitter outside a loop of splitters is wiring. When the netlist is built,
+each of its output lanes is bound to the lane of the net that drives it,
+through any chain of splitters. Adjacent source lanes with the same shift
+share one binding. The kernels update affected bindings in the delta in
+which the source net changes. A net that only splitters drive and no component
+reads has no stored value. The view computes it from the source nets.
 
 The Timing view captures settled simulation updates while it is open. Right-click a
 pin or wire and choose **Add to timing view** to capture that instance's net,
@@ -62,15 +78,33 @@ explicit.
 ## Dirty scheduling
 
 The dirty scheduler stores reverse dependencies for each net and caches the
-last output of each driver. An external source change queues its component.
+lanes that each driver last drove. An external source change queues its component.
 A delta evaluates the queued components and gathers the nets they drive. A
 single-driver net with matching widths and no pulls takes that driver’s value
 directly. An unchanged direct net skips the resolution queue. Other nets
 resolve their cached drivers in circuit order. A net
 whose resolved value changes queues its readers for the next delta.
+Alias notifications are drained in route order. The first 64 routes
+use one word local to the delta. Larger circuits use additional words
+for higher route indices. A summary word skips the words that have no
+pending notifications.
+A source queues resolution for a splitter output with a pull resistor or
+another driver when a changed lane reaches that output.
 Scheduler initialization seeds the work queues. After reaching the oscillation
 limit, the scheduler also reseeds them for the next update.
 [Dirty scheduler implementation](../crates/logicraft-digital/src/sim/dirty.rs)
+
+A reader is queued only by a change that can alter its outputs or state. A
+register is queued by its clock and samples data on the edge. A flip-flop with
+asynchronous set and clear is not evaluated on the falling edge of its clock.
+A multiplexer is queued by a data input only while the selector points at it,
+and a bus transceiver by a side only while the direction reads that side.
+A chip-select RAM is queued by an address change while selected and by a
+change on its shared data bus while write is enabled. Its control inputs
+always queue it.
+The transceiver compares its terminal lanes together. A sparse change
+stages the affected terminals directly, while a dense change scans the
+terminals in order.
 
 The scheduler skips work on stable branches while retaining the same
 propagation steps. This is why a derived clock pulse can still reach a
@@ -78,22 +112,44 @@ flip-flop even when the pulse disappears before the circuit settles.
 
 ## Combinational plan
 
-The planned kernel builds ordered regions of eligible unary and binary Boolean
-gates. Each operation stores its kind, width, and net offsets. The planner
-checks drivers, pulls, and width conflicts, then walks candidates in
-topological order and checks their depth against the propagation limit. A
-backward pass keeps gates on the dirty scheduler when their outputs feed an
-active component outside the plan. In particular, a path to a flip-flop clock
-retains its delta timing.
+On larger stateless circuits with single-driver nets and no feedback, the
+planner can order the whole graph through the wire aliases created by splitters.
+When a few lanes change, an ordered worklist visits only steps reached by
+changed nets. Each live input queues only the splitter slices that use its
+changed lanes. The worklist scans its queued span and processes one bitmap
+word at a time. The plan bounds the work reachable from each input lane. It
+can sweep the ordered graph if the changed lanes can reach much of it. Both paths
+publish each evaluated net, including intermediate values available to probes.
+The plan copies splitter outputs that take a single contiguous slice directly.
+It also compiles inverters and scalar binary gates, using a packed truth
+table for the scalar gates. Either kind of gate can read a dedicated splitter
+slice from its source in the same step. Probe reads still follow the wiring,
+and changing kernels restores stored alias values for the next pass.
+When every input lane has a driver and the live sources carry known words,
+the dense sweep can evaluate gates and splitters using just the value plane.
+[Feed-forward executor](../crates/logicraft-digital/src/sim/feed.rs)
+
+For other circuits, the planned kernel builds ordered regions of eligible
+unary and binary Boolean gates. Each operation stores its kind, width, and
+net offsets. The planner checks drivers, pulls, and width conflicts, then
+walks candidates in topological order and checks their depth against the
+propagation limit. A backward pass keeps gates on the dirty scheduler when
+their outputs feed an active component outside the plan. In particular, a
+path to a flip-flop clock retains its delta timing.
 [Plan builder and executor](../crates/logicraft-digital/src/sim/plan.rs)
 
 When a boundary net changes, the dirty scheduler queues the region. After
 delta propagation finishes, the region runs once in topological order, writing
-each result directly to its single-driver net and updating its cached output.
-A later gate can read that result in the same pass. The planner also specializes
-same-width inverter chains. It retains their intermediate net values for
-inspection. The proposed whole-subcircuit design defines observability at
-the box boundary.
+each result directly to its single-driver net and updating the driver's lanes.
+A later gate can read that result in the same pass. Independent single gates
+with the same boundary nets share one region and one queue entry. The planner
+also specializes same-width inverter chains and builds truth tables for scalar
+regions of 4 to 64 gates with up to six boundary nets. A table row packs every
+intermediate gate value, so those values remain available for inspection. If
+any boundary net is floating, unknown, or in conflict, the region evaluates
+its gates in order. Each table stores at most 64 rows.
+
+The proposed whole-subcircuit design defines observability at the box boundary.
 [Subcircuit execution design](execute-mode.md)
 
 ## Verification
@@ -123,17 +179,17 @@ observed without running continuously at full CPU speed.
 DIGITAL_EXAMPLES=/Applications/Digital/examples cargo bench --locked --bench execution -- --crazy-small-cpu
 ```
 
-| Kernel | Median time per settled edge | Worker at maximum speed | Worker at 10 kHz target |
-| --- | ---: | ---: | ---: |
-| Full scan | 25.97 µs | 18.13 kHz | 9.92 kHz |
-| Dirty scheduling | 1.53 µs | 298.21 kHz | 9.99 kHz |
-| Combinational plan | 1.54 µs | 294.09 kHz | 9.92 kHz |
+| Alpha 5 kernel | Median time per settled boot edge |
+| --- | ---: |
+| Changed signals | 326 ns |
+| Combinational plan | 331 ns |
+| Full scan | 17.14 µs |
 
-These historical optimized-build measurements were taken on Apple silicon on macOS. Later measurements include the direct-net optimization and an external Digital comparison. [Solver performance](performance.md#head-to-head-development-measurements)
-The macOS sampling profiler placed the busy worker stacks in gate evaluation
-and net resolution. Dirty scheduling visits only affected components and nets.
-At 10 kHz the background worker processed edges without reporting a clock
-backlog in the sampled frames.
+These M1 Pro measurements time only the 1,458 edges of each boot. The
+Changed signals worker reached 1.45 MHz unpaced and about 1 MHz at a 1 MHz
+target with trace capture. The published comparison includes hardware
+counters, requested versus achieved clock rates, and replay instructions.
+[Digital kernel measurements](performance.md#digital-kernel-changes-since-the-bit-plane-merge)
 
 ### Native window idle and clock profile
 

@@ -169,6 +169,10 @@ fn analog_symbol(
         lead(1, (80., 0.), (58., 0.));
     }
     match part {
+        AnalogPart::PhysicalWire => {
+            let body = [(22., -3.), (58., -3.), (58., 3.), (22., 3.), (22., -3.)];
+            line(&body);
+        }
         AnalogPart::Resistor
         | AnalogPart::Photoresistor
         | AnalogPart::Thermistor
@@ -476,6 +480,28 @@ pub(crate) fn analog_node(
         leads: &leads,
     };
     match symbol {
+        AnalogPart::CrtDisplay => {
+            painter.rect(bounds, 7.0, SURFACE, stroke, StrokeKind::Inside);
+            painter.rect_filled(
+                view.component_rect(node, Point(80, 12), Point(328, 208)),
+                4.0,
+                Color32::BLACK,
+            );
+            for (index, (pin, lead)) in pins.iter().zip(&leads).enumerate() {
+                let end = bounds.clamp(*pin);
+                lead.draw(painter, [*pin, end]);
+                if view.zoom >= 0.45 {
+                    let caption = ["R", "G", "B", "H", "V", "RET"][index];
+                    let anchor = end.lerp(bounds.center(), 0.08);
+                    label(painter, anchor, Align2::CENTER_CENTER, caption, (view.zoom * 11.0).clamp(7.0, 15.0), TEXT);
+                }
+            }
+        }
+        AnalogPart::TransmissionLine | AnalogPart::Cable | AnalogPart::DistributedCable
+            if line_body(&pins).is_some() =>
+        {
+            terminals.line_symbol(symbol, bounds);
+        }
         _ if part.terminals() == 2 => {
             if matches!(part, AnalogPart::Led | AnalogPart::Lamp)
                 && let Some(current) = measurement.filter(|current| *current > 0.0001)
@@ -563,6 +589,59 @@ pub(crate) fn analog_node(
     );
 }
 
+/// The housing of a line with rectangular port geometry, inset along the
+/// conductors and extended across them so each lead meets a straight side.
+pub(super) fn line_body(pins: &[Pos2]) -> Option<Rect> {
+    let &[signal_in, return_in, signal_out, return_out] = pins else {
+        return None;
+    };
+    let along = signal_out - signal_in;
+    let across = return_in - signal_in;
+    let axis_aligned = if along.x.abs() > along.y.abs() {
+        along.y.abs() < 0.01 && across.x.abs() < 0.01 && across.y.abs() >= 0.01
+    } else {
+        along.x.abs() < 0.01 && across.y.abs() < 0.01 && across.x.abs() >= 0.01
+    };
+    if !axis_aligned
+        || along.length_sq() < 0.0001
+        || (return_out - signal_out - across).length_sq() >= 0.0001
+    {
+        return None;
+    }
+    Some(Rect::from_two_pos(
+        signal_in + along * 0.20 - across * 0.15,
+        return_out - along * 0.20 + across * 0.15,
+    ))
+}
+
+pub(crate) fn crt_screen(
+    painter: &Painter,
+    view: &View,
+    node: &Node,
+    texture: egui::TextureId,
+    [width, height]: [usize; 2],
+) {
+    let scale = (248.0 / width as f32).min(196.0 / height as f32);
+    let x = (width as f32 * scale * 0.5).round() as i32;
+    let y = (height as f32 * scale * 0.5).round() as i32;
+    let mut mesh = egui::Mesh::with_texture(texture);
+    for (dx, dy, u, v) in [
+        (-x, -y, 0.0, 0.0),
+        (x, -y, 1.0, 0.0),
+        (x, y, 1.0, 1.0),
+        (-x, y, 0.0, 1.0),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: view.at(node.transform(Point(204 + dx, 110 + dy))),
+            uv: pos2(u, v),
+            color: Color32::WHITE,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+}
+
 /// Whether the caption of this part can include a value or reading.
 pub(crate) fn captions_value(node: &Node) -> bool {
     let Kind::Analog(part) = node.kind else {
@@ -579,8 +658,15 @@ fn caption_value(
     position: u64,
     measurement: Option<f64>,
 ) -> Option<String> {
+    if part == AnalogPart::PhysicalWire {
+        return Some(format_quantity(
+            node.analog.value() * node.analog.extra(0),
+            "Ω",
+        ));
+    }
     let units = match part {
         AnalogPart::Resistor | AnalogPart::Potentiometer => ("Ω", 1.0),
+        AnalogPart::Cable | AnalogPart::DistributedCable => ("m", 1.0),
         AnalogPart::Capacitor | AnalogPart::PolarCapacitor => ("F", 1e-6),
         AnalogPart::Inductor => ("H", 1.0),
         AnalogPart::Battery | AnalogPart::Antenna => ("", 0.0),
@@ -770,6 +856,23 @@ struct Terminals<'a> {
 }
 
 impl Terminals<'_> {
+    fn line_symbol(&self, part: AnalogPart, bounds: Rect) {
+        self.painter.rect(bounds, 3.0, SURFACE, self.stroke, StrokeKind::Inside);
+        for (&pin, lead) in self.pins.iter().zip(self.leads) {
+            lead.draw(self.painter, [pin, bounds.clamp(pin)]);
+        }
+        if self.zoom >= 0.55 {
+            label(
+                self.painter,
+                bounds.center(),
+                Align2::CENTER_CENTER,
+                part.symbol(),
+                (self.zoom * 9.0).clamp(7.0, 16.0),
+                self.stroke.color,
+            );
+        }
+    }
+
     /// Draws the lead from terminal `index` to `contact`.
     fn lead(&self, index: usize, contact: Pos2) {
         self.leads[index].draw(self.painter, [self.pins[index], contact]);
@@ -1242,6 +1345,42 @@ impl Terminals<'_> {
 mod tests {
     use super::super::ORANGE;
     use super::*;
+
+    #[test]
+    fn cable_leads_stay_aligned_with_their_terminal_rows() {
+        let ctx = egui::Context::default();
+        for part in [
+            AnalogPart::TransmissionLine,
+            AnalogPart::Cable,
+            AnalogPart::DistributedCable,
+        ] {
+            for rotation in 0..4 {
+                let mut node = Node::new(Kind::Analog(part), Point(100, 100), "");
+                node.rotation = rotation;
+                let body = node_rect(&View::WORLD, &node);
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    analog_node(ui.painter(), &View::WORLD, &node, false, 0, None, |_, _| {
+                        (BLUE, None)
+                    });
+                });
+                output.textures_delta.clear();
+                for (_, point) in node.positioned_pins() {
+                    let pin = View::WORLD.at(point);
+                    let end = body.clamp(pin);
+                    assert_ne!(pin, end);
+                    if rotation % 2 == 0 {
+                        assert_eq!(pin.y, end.y);
+                    } else {
+                        assert_eq!(pin.x, end.x);
+                    }
+                    assert!(output.shapes.iter().any(|entry| matches!(
+                        &entry.shape, Shape::LineSegment { points, stroke }
+                        if *points == [pin, end] && stroke.color == BLUE
+                    )));
+                }
+            }
+        }
+    }
 
     #[test]
     fn caption_follows_the_chosen_side_and_can_omit_the_value() {

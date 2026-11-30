@@ -11,7 +11,11 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-pub const SAMPLE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 120);
+/// The fastest rate at which the worker publishes frames to the window.
+pub const MAX_SAMPLE_RATE_HZ: u32 = 120;
+pub const SAMPLE_RATES_HZ: [u32; 4] = [15, 30, 60, MAX_SAMPLE_RATE_HZ];
+pub const SAMPLE_INTERVAL: Duration =
+    Duration::from_nanos(1_000_000_000 / MAX_SAMPLE_RATE_HZ as u64);
 pub const DEFAULT_DIGITAL_KERNEL: Kernel = Kernel::Dirty;
 const CLOCK_RETRY_INTERVAL: Duration = Duration::from_millis(1);
 // Group closely spaced edges into one worker wake. Commands, publishing and
@@ -130,6 +134,8 @@ pub enum Command {
     UpdateRectangle(usize, Box<Node>),
     Run(bool),
     SetKernel(Kernel),
+    /// Frames published per second while the simulation changes.
+    SampleRate(u32),
     MountSdImage {
         image: String,
         open: logicraft_digital::sdcard::ImageFactory,
@@ -458,6 +464,7 @@ struct Engine {
     running: bool,
     paused_at: Option<f64>,
     clock_limited: bool,
+    sample_interval: Duration,
     revision: u64,
     serial: u64,
     #[cfg(any(test, feature = "manual"))]
@@ -504,6 +511,7 @@ impl Engine {
             running: true,
             paused_at: None,
             clock_limited: false,
+            sample_interval: SAMPLE_INTERVAL,
             revision: 0,
             serial: 1,
             #[cfg(any(test, feature = "manual"))]
@@ -517,6 +525,9 @@ impl Engine {
         match request.command {
             Command::Replace { circuit, preserve } => self.replace(circuit, preserve, now),
             Command::SetKernel(kernel) => self.sim.set_kernel(kernel),
+            Command::SampleRate(hz) => {
+                self.sample_interval = Duration::from_secs(1) / hz.clamp(1, MAX_SAMPLE_RATE_HZ);
+            }
             Command::TraceCpu(target) => self.sim.trace_cpu(target),
             Command::PatchRam {
                 scope,
@@ -937,6 +948,7 @@ impl Engine {
 
     fn advance(&mut self, now: f64, stop: Option<Instant>) -> Option<f64> {
         const EDGE_BUDGET: usize = 512;
+        const CLOCK_POLL_EDGES: usize = 16;
         if !self.running {
             return None;
         }
@@ -1004,17 +1016,41 @@ impl Engine {
         self.peripherals.arm(now);
         self.clocks.arm(&self.sim, now);
         let unpaced = !self.clocks.unpaced.is_empty();
+        let timed = self.peripherals.timed();
+        // With one paced clock and no timed peripherals its deadline is
+        // the only candidate.
+        let single_paced = self.clocks.paced.len() == 1 && !timed;
         let started = (unpaced && stop.is_some()).then(Instant::now);
+        // Paced transitions already have an exact scheduled time. Only
+        // unpaced transitions need a wall-clock timestamp on every edge.
+        let poll_each_edge = unpaced
+            && (self.capture_trace
+                || timed
+                || self.audio.as_ref().is_some_and(SpeakerOutput::producing));
+        let mut elapsed = 0.0;
+        let mut expired = false;
         let mut paced_update = false;
         for batch in 0..=EDGE_BUDGET {
-            let current = now + started.map_or(0.0, |start| start.elapsed().as_secs_f64());
-            let next = self
-                .clocks
-                .paced
-                .iter()
-                .filter_map(|clock| clock.deadline)
-                .chain(self.peripherals.deadline())
-                .min_by(f64::total_cmp);
+            if let Some(deadline) = stop
+                && (poll_each_edge || batch % CLOCK_POLL_EDGES == 0)
+            {
+                let instant = Instant::now();
+                if let Some(start) = started {
+                    elapsed = instant.duration_since(start).as_secs_f64();
+                }
+                expired = instant >= deadline;
+            }
+            let current = now + elapsed;
+            let next = if single_paced {
+                self.clocks.paced[0].deadline
+            } else {
+                self.clocks
+                    .paced
+                    .iter()
+                    .filter_map(|clock| clock.deadline)
+                    .chain(self.peripherals.deadline())
+                    .min_by(f64::total_cmp)
+            };
             let due = next.filter(|&deadline| deadline <= current);
             if due.is_none() {
                 if paced_update {
@@ -1024,9 +1060,7 @@ impl Engine {
                     return next.map(|deadline| deadline - now);
                 }
             }
-            let slice_done = batch > 0
-                && (batch == EDGE_BUDGET
-                    || stop.is_some_and(|deadline| Instant::now() >= deadline));
+            let slice_done = batch > 0 && (batch == EDGE_BUDGET || expired);
             if slice_done {
                 if let Some(next) =
                     due.filter(|&next| current - next >= MAX_CLOCK_LAG.as_secs_f64())
@@ -1046,11 +1080,14 @@ impl Engine {
             }
             if due.is_some() {
                 paced_update = true;
-                self.peripherals.tick(&mut self.sim, next);
+                if timed {
+                    self.peripherals.tick(&mut self.sim, next);
+                }
                 for clock in &mut self.clocks.paced {
-                    if clock
-                        .deadline
-                        .is_some_and(|deadline| (deadline - next).abs() < 1e-9)
+                    if single_paced
+                        || clock
+                            .deadline
+                            .is_some_and(|deadline| (deadline - next).abs() < 1e-9)
                     {
                         let value = self.circuit.nodes[clock.index]
                             .next_single_bit_value(self.sim.source_value(clock.index));
@@ -1164,7 +1201,7 @@ fn run_worker(
         let mut changed = network_changed
             || engine.updates != published_updates
             || engine.clock_limited != published_limited;
-        if changed && published_at.elapsed() >= SAMPLE_INTERVAL {
+        if changed && published_at.elapsed() >= engine.sample_interval {
             publish_frame(&mut engine);
             published_at = Instant::now();
             published_updates = engine.updates;
@@ -1182,7 +1219,9 @@ fn run_worker(
             }
         });
         if changed {
-            let until_sample = SAMPLE_INTERVAL.saturating_sub(published_at.elapsed());
+            let until_sample = engine
+                .sample_interval
+                .saturating_sub(published_at.elapsed());
             delay = Some(delay.map_or(until_sample, |delay| delay.min(until_sample)));
         }
         if audio_active {
@@ -1913,16 +1952,65 @@ mod tests {
         clock.frequency = 10_000;
         let mut circuit = Circuit::default();
         circuit.nodes.push(clock);
-        let mut engine = Engine::new(circuit, false);
-        assert_eq!(engine.advance(0.0, None), Some(0.00005));
-        let now = 0.001025;
-        assert_eq!(engine.advance(now, Some(Instant::now())), Some(0.0));
-        assert_eq!(engine.updates, 1);
-        assert!(!engine.clock_limited);
+        for traced in [false, true] {
+            let mut engine = Engine::new(circuit.clone(), false);
+            engine.capture_trace = traced;
+            engine.reset_trace(0.0);
+            assert_eq!(engine.advance(0.0, None), Some(0.00005));
+            let now = 0.001025;
+            assert_eq!(engine.advance(now, Some(Instant::now())), Some(0.0));
+            assert_eq!(engine.updates, 1);
+            assert!(!engine.clock_limited);
 
-        assert!(engine.advance(now, None).unwrap() > 0.0);
+            assert!(engine.advance(now, None).unwrap() > 0.0);
+            assert!(!engine.clock_limited);
+            assert_eq!(engine.updates, 20);
+            let (times, rows) = engine.trace.snapshot();
+            if traced {
+                assert_eq!(times.len(), 21);
+                for (edge, (time, row)) in times.into_iter().zip(rows.iter()).enumerate() {
+                    assert!((time - edge as f64 * 0.00005).abs() < 1e-15);
+                    assert_eq!(row, [Signal::Bits((edge & 1) as u64, 1)]);
+                }
+            } else {
+                assert!(times.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn one_megahertz_clock_follows_wall_time() {
+        let mut circuit = Example::Mos6502System.circuit();
+        let clock = circuit
+            .nodes
+            .iter_mut()
+            .find(|node| node.kind == Kind::Clock)
+            .unwrap();
+        clock.frequency = 1_000_000;
+        let mut engine = Engine::new(circuit, false);
+        assert_eq!(engine.advance(0.0, None), Some(5e-7));
+        // One millisecond holds 2,000 edges. Each call settles one budget of them.
+        let now = 0.001_000_1;
+        let mut calls = 0;
+        while engine.advance(now, None) == Some(0.0) {
+            calls += 1;
+        }
+        assert_eq!(engine.updates, 2_000);
+        assert_eq!(calls, 3);
         assert!(!engine.clock_limited);
-        assert_eq!(engine.updates, 20);
+    }
+
+    #[test]
+    fn sample_rate_is_limited_to_the_fastest_display_rate() {
+        let mut runtime = Runtime::manual(Circuit::default());
+        let interval = |runtime: &Runtime| runtime.manual.as_ref().unwrap().sample_interval;
+        assert_eq!(interval(&runtime), SAMPLE_INTERVAL);
+        runtime.send(Command::SampleRate(30));
+        assert_eq!(interval(&runtime), Duration::from_secs(1) / 30);
+        runtime.send(Command::SampleRate(1_000));
+        assert_eq!(interval(&runtime), SAMPLE_INTERVAL);
+        runtime.send(Command::SampleRate(0));
+        assert_eq!(interval(&runtime), Duration::from_secs(1));
     }
 
     #[test]

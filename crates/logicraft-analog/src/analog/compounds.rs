@@ -150,9 +150,24 @@ pub(super) fn expand(
             continue;
         };
         let Some(current_pin) = current_pin(kind, node.analog) else {
+            let mut analog = node.analog;
+            let kind = match kind {
+                Part::PhysicalWire => {
+                    analog.set_internal_value(analog.value() * analog.extra(0));
+                    Part::Resistor
+                }
+                Part::DistributedCable => {
+                    let length = analog.value();
+                    analog.set_internal_value(analog.extra(0));
+                    analog.set_internal_extra(0, length * analog.extra(1) * 1e-3);
+                    analog.set_internal_extra(1, length * analog.extra(2));
+                    Part::TransmissionLine
+                }
+                _ => kind,
+            };
             parts.push(Some(Primitive {
                 kind,
-                analog: node.analog,
+                analog,
                 initial: node.initial,
                 pins,
                 optical_transfer: false,
@@ -187,6 +202,38 @@ pub(super) fn expand(
             expansion.nets[id] = Some(pin);
         }
         match kind {
+            Part::CrtDisplay => {
+                if node.analog.value() > 0.0 {
+                    for channel in 1..=3 {
+                        expansion.value(
+                            Part::Resistor,
+                            &[channel, 6],
+                            node.analog.value().max(1e-6),
+                        );
+                    }
+                }
+            }
+            Part::Cable => {
+                let length = node.analog.value();
+                let conductor = length * node.analog.extra(0);
+                let return_resistance = length * node.analog.extra(1);
+                let inductance = length * node.analog.extra(2) * 1e-6;
+                // Capacitor values are expressed in microfarads.
+                let end_capacitance = length * node.analog.extra(3) * 0.5e-6;
+                if inductance > 0.0 {
+                    expansion.add(Part::Inductor, &[1, 3], |parameters| {
+                        parameters.set_internal_value(inductance);
+                        parameters.set_series_resistance(conductor);
+                    });
+                } else {
+                    expansion.value(Part::Resistor, &[1, 3], conductor);
+                }
+                expansion.value(Part::Resistor, &[2, 4], return_resistance);
+                if end_capacitance > 0.0 {
+                    expansion.value(Part::Capacitor, &[1, 2], end_capacitance);
+                    expansion.value(Part::Capacitor, &[3, 4], end_capacitance);
+                }
+            }
             Part::Ndarlington | Part::Pdarlington => {
                 let transistor = if kind == Part::Ndarlington {
                     Part::Npn

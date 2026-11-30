@@ -1,15 +1,141 @@
 # Logicraft performance
 
-The head-to-head comparisons below were rerun from committed Logicraft
-revision `526fda6dc9d0` on Apple silicon, macOS 27.2.1, and Rust 1.99.0.
-The CPU replay, gate workloads and analog fixtures each have their own
-measurement conditions. Waveform accuracy is measured separately against
-analytical responses. [CircuitJS1 waveform fidelity](circuitjs-fidelity.md)
+Alpha 5 results use an Apple M1 Pro, macOS 27.2.1, and Rust 1.99.0.
+Each section identifies its baseline and measurement conditions. Waveform
+accuracy is checked against analytical responses. [CircuitJS1 waveform fidelity](circuitjs-fidelity.md)
 
 For current benchmark entry points, see [Development](development.md#tests-and-benchmarks).
 The figures here are measurements at the stated checkpoints. The
 [release comparison record](../benches/release-performance.md) tracks the
 application workloads and their revisions.
+
+## Alpha 5 versus Alpha 4
+
+The release comparison uses published Alpha 4 (`7ab098c`) and the Alpha 5
+development snapshot (`658eea2`). Each revision uses its release profile.
+Alpha 5 adds ThinLTO. The figures are medians of three alternating pairs
+of runs on separate Cargo target directories. Each application and direct
+solver run takes nine timing samples per fixture.
+
+| Application fixture | Alpha 4 | Alpha 5 | Time change |
+| --- | ---: | ---: | ---: |
+| Canvas wire and component candidates | 302 ns | 218 ns | −27.8% |
+| Patch 16,384 RAM words | 22.95 µs | 17.05 µs | −25.7% |
+| Encode native document | 290.7 µs | 275.7 µs | −5.2% |
+| Build canvas scene with 256 wire joins | 151.4 µs | 149.9 µs | −1.0% |
+| Import CircuitJS1 ladder | 623.1 µs | 624.2 µs | +0.2% |
+| Rebuild a flat circuit after an edit | 313.7 µs | 329.3 µs | +5.0% |
+| Rebuild a nested circuit after an edit | 557.9 µs | 593.1 µs | +6.3% |
+| Import legacy native fixture | 76.2 µs | 84.0 µs | +10.2% |
+
+| Analog fixture | Alpha 4 | Alpha 5 |
+| --- | ---: | ---: |
+| Inverting amplifier, solver only | 579 ns/step | 571 ns/step |
+| Inverting amplifier, worker at a 200,000 steps/s target | 198,543 steps/s | 198,307 steps/s |
+| AC source, worker at a 200,000 steps/s target | 199,648 steps/s | 198,520 steps/s |
+| MOSFET/Zener, 24 stages, reduced Newton | 4.15 µs/step | 3.84 µs/step |
+| MOSFET/Zener, 384 stages, full Newton | 2.392 ms/step | 2.483 ms/step |
+
+| Digital fixture | Kernel | Alpha 4 | Alpha 5 |
+| --- | --- | ---: | ---: |
+| 16 inverter chains, all inputs change | Combinational plan | 1.449 µs/update | 1.106 µs/update |
+| 16 inverter chains, one input changes | Combinational plan | 568 ns/update | 460 ns/update |
+| Shared ROM bus | Changed signals | 109 ns/update | 74 ns/update |
+| Clocked display | Changed signals | 87 ns/update | 63 ns/update |
+| UART loopback | Changed signals | 37 ns/update | 41 ns/update |
+| UART loopback | Full scan | 47 ns/update | 61 ns/update |
+
+Nine of ten Changed signals fixtures took less time. Full scan took longer
+on seven fixtures, including the UART loopback, wide logic, and clocked
+counter. The [benchmark archive](https://github.com/hugoferreira/logicraft/releases/download/v0.1.0-alpha.5/logicraft-0.1.0-alpha.5-benchmarks.tar.gz)
+contains each run’s timing ranges, worker rates, and fixture results.
+
+Using the Digital v0.31 Crazy Small CPU fixture on both Logicraft builds,
+Changed signals went from 1,075 to 322 ns per boot edge. The maximum-speed
+worker went from 415 kHz to 1.40 MHz. These results use the same harness as
+the external Digital comparison below.
+
+The canvas-join fixture places each join away from component pins so both
+revisions count the same wire branches. Replay from a Git clone containing
+both release tags. [Application harness](../benches/release_application.rs) · [Analog throughput and pacing](analog.md#solver-throughput-and-runtime-pacing)
+
+```sh
+python3 benches/compare.py --baseline v0.1.0-alpha.4 --candidate v0.1.0-alpha.5 \
+  --isolated-targets --rounds 3 --json
+```
+
+## Digital kernel changes since the bit-plane merge
+
+This comparison uses the same installed Digital fixtures (build `5e3e6e4`)
+at the bit-plane merge `53eef07` and the optimized revision `190d5ac`.
+Both are ThinLTO release builds with Rust 1.99.0 on an Apple M1 Pro running
+macOS 27.2.1, built in separate Cargo target directories. Results are
+medians from eight alternating revision pairs after a warmup pair.
+Hardware cycles and retired instructions come from the macOS process
+counters (`RUSAGE_INFO_V4`).
+
+The performance archive includes the macOS probes and raw samples. To
+repeat this comparison, extract the archive, fetch the public `developer`
+branch into a Logicraft clone, install Digital build `5e3e6e4` under
+`/Applications/Digital`, and run `python3 /path/to/digital-pmu/reproduce.py`
+from the repository root. [Alpha 5 benchmark data and probes](https://github.com/hugoferreira/logicraft/releases/download/v0.1.0-alpha.5/logicraft-0.1.0-alpha.5-benchmarks.tar.gz)
+
+| Direct simulation | Time per edge or update, merge → optimized | Hardware cycles, merge → optimized | Retired instructions, merge → optimized |
+| --- | ---: | ---: | ---: |
+| Crazy Small CPU boot, Changed signals | 414 → 326 ns | 1,316 → 1,039 | 7,527 → 6,023 |
+| Crazy Small CPU boot, Combinational plan | 420 → 331 ns | 1,337 → 1,054 | 7,673 → 6,168 |
+| Crazy Small CPU boot, Full scan | 18.28 → 17.14 µs | 58,108 → 54,486 | 315,521 → 292,954 |
+| Crazy Small CPU after boot, Changed signals | 428 → 336 ns | 1,363 → 1,070 | 8,462 → 6,743 |
+| Dadda multiplier, both operands changing, Combinational plan | 4.817 → 0.631 µs | 15,358 → 2,025 | 68,021 → 14,055 |
+| Dadda multiplier, one lane changing, Combinational plan | 1.805 → 0.473 µs | 5,743 → 1,523 | 36,895 → 8,584 |
+| 4,352 splitter routes, four lanes changing, Combinational plan | 279 → 121 ns | 908 → 396 | 4,693 → 2,146 |
+| 256 splitter routes with output pulls, one lane changing, Changed signals | 914 → 85 ns | 2,938 → 273 | 13,787 → 1,271 |
+| Read 32 asynchronous RAM banks, Changed signals | 615 → 582 ns | 1,956 → 1,844 | 13,747 → 13,098 |
+
+Each Crazy Small CPU boot replay starts from a fresh simulator and settles
+1,458 clock edges. Timing excludes setup and the check for `6765` on the
+terminal. The post-boot probe checks the same output before timing another
+600,000 edges. The Dadda timings include checking each product. Both
+revisions passed all 65,536 unsigned 8-bit operand pairs and agreed with
+Full scan on observable nets in 2,048 cases covering known, unknown,
+floating and conflicting inputs. At the optimized revision, the workspace
+suite passed 689 tests, including comparison of all three kernels at every
+boot edge of Crazy Small CPU.
+The separate 6502 integration test exercises a CPU implemented as a component.
+[Replay and component tests](simulation-kernels.md#verification)
+
+Eligible small Boolean regions use precomputed truth tables and publish
+intermediate values. The feed-forward executor skips unreachable work, reads
+dedicated splitter slices in compiled gates, and can sweep only the value
+plane for known inputs. Stateful circuits such as Crazy Small CPU benefit
+primarily from cheaper dirty scheduling and net publication. Sampling
+revision `415a7b5` found the dirty scheduler on 4,616 of 7,735 recorded
+stacks. The final scheduler layout change moved RAM-specific references into
+a separate table. Shrinking the common component record from 40 to 32 bytes
+saved about 2.7 KiB of scheduler storage on Crazy Small CPU. The generated
+ARM64 scheduler indexes those records with a shifted add in place of a multiply-add.
+[Dirty scheduling](simulation-kernels.md#dirty-scheduling) · [Combinational plan](simulation-kernels.md#combinational-plan)
+
+### Crazy Small CPU background worker
+
+The Changed signals worker ran continuously with snapshot sampling and no
+window. Each measurement covered at least 1.25 seconds after a 175 ms
+warmup. Clock rates count full cycles. The hardware cycles and instructions
+per edge include worker pacing, trace capture when enabled, and snapshot
+publication and sampling.
+
+| Clock mode | Achieved kHz, merge → optimized | Hardware cycles per edge, merge → optimized | Retired instructions per edge, merge → optimized |
+| --- | ---: | ---: | ---: |
+| Maximum speed, trace off | 1,140.5 → 1,452.7 | 1,396 → 1,097 | 8,604 → 6,900 |
+| 1 MHz requested, trace off | 1,000.6 → 1,001.8 | 1,411 → 1,094 | 8,704 → 6,910 |
+| 1 MHz requested, trace on | 895.4 → 1,001.3 | 1,789 → 1,310 | 10,711 → 8,099 |
+| 10 kHz requested, trace on | 10.04 → 10.00 | 5,720 → 4,709 | 11,195 → 8,592 |
+
+At a 1 MHz target with tracing on, the worker flagged a clock backlog in
+334 of 816 sampled frames at the merge and in zero of 816 at the optimized
+revision. The other modes had no flagged samples in either revision. In the
+runtime regression test, the traced clock retained every scheduled timestamp
+and level across a worker yield. [Runtime and tests](../crates/logicraft-runtime/src/runtime/mod.rs)
 
 ## Head-to-head development measurements
 
@@ -17,38 +143,37 @@ application workloads and their revisions.
 
 | Crazy Small CPU | Median time per settled edge |
 | --- | ---: |
-| Digital v0.31 | 1.164 µs |
-| Logicraft Changed signals | 1.077 µs |
-| Logicraft Combinational plan | 1.112 µs |
-| Logicraft Full scan | 23.302 µs |
+| Digital v0.31 | 1.154 µs |
+| Logicraft Alpha 5 Changed signals | 0.322 µs |
+| Logicraft Alpha 5 Combinational plan | 0.330 µs |
+| Logicraft Alpha 5 Full scan | 17.017 µs |
 
 Both engines replayed the Crazy Small CPU example distributed with Digital
 v0.31 and checked that the terminal printed `6765` after 729 clock cycles.
 Digital ran on OpenJDK 27.0.1.1. Each result is the median of three run
-medians, with nine timed replays per run. Changed signals had a 7.5% lower
-median per edge on this circuit. The observed nine-sample ranges overlapped
-in all three pairs. In the separate maximum-speed worker run, Changed
-signals reached a median of 409 kHz with snapshot sampling.
+medians, with nine timed replays per run. Logicraft ran revision
+`658eea2`. The Changed signals replay was 3.6× as fast on this circuit.
+The separate Changed signals worker median was 1.40 MHz with snapshot
+sampling.
 [Digital v0.31](https://github.com/hneemann/Digital/releases/tag/v0.31) · [Benchmark harness](../benches/execution.rs)
 
 The gate fixtures use 4,096 updates per timed replay and verify all outputs.
 Digital reads prebound output values. Logicraft reads each output by
-schematic coordinate, so the timings include its lookup cost. These are
-medians of nine samples from one run per engine.
+schematic coordinate, so the timings include its lookup cost. Digital’s
+medians use nine samples in one run. Logicraft uses the medians from three
+runs of nine samples each.
 
 | Inverter workload | Digital v0.31 | Logicraft Combinational plan |
 | --- | ---: | ---: |
-| 16 chains of 31, all inputs toggle | 8.941 µs | 3.084 µs |
-| 16 chains of 31, one input toggles | 0.723 µs | 0.679 µs |
-| 176 independent inverters, all inputs toggle | 2.696 µs | 16.351 µs |
+| 16 chains of 31, all inputs toggle | 8.663 µs | 1.106 µs |
+| 16 chains of 31, one input toggles | 0.709 µs | 0.460 µs |
+| 176 independent inverters, all inputs toggle | 2.592 µs | 7.894 µs |
 
-The ranges overlap for the single-input case. The all-input cases retain
-their ordering across the observed samples, with Logicraft ahead on the
-chains and Digital ahead on the independent inverters.
+Logicraft was faster on the chains. Digital was faster when all 176
+independent inverters changed.
 [Digital runner](../benches/DigitalGateBench.java) · [Kernel selection](user-guide.md#configure-simulation)
 
-Run the commands below from the repository root. To replay the benchmark
-at the same Logicraft revision, use `526fda6dc9d0`.
+Run the commands below from the Alpha 5 source.
 
 ```sh
 digital_root=/path/to/Digital-v0.31
@@ -70,13 +195,10 @@ Each fixture uses an original CircuitJS1 example and its shipped Logicraft port.
 
 | Matched circuit | CircuitJS1 | Logicraft Trapezoidal | Logicraft Hybrid | CircuitJS1 time / Hybrid time |
 | --- | ---: | ---: | ---: | ---: |
-| Inverting amplifier | 2,847 ns/step | 584 ns/step | 583 ns/step | 4.9× |
-| Half-wave rectifier | 969 ns/step | 515 ns/step | 321 ns/step | 3.0× |
-| Bridge rectifier with filter | 3,322 ns/step | 991 ns/step | 992 ns/step | 3.3× |
-| RLC band-pass filter | 1,239 ns/step | 156 ns/step | 110 ns/step | 11.3× |
-
-The CircuitJS1 amplifier samples ranged from 2,011 to 3,384 ns/step in
-this run. The prior checkpoint below recorded a lower median.
+| Inverting amplifier | 1,586 ns/step | 581 ns/step | 579 ns/step | 2.7× |
+| Half-wave rectifier | 926 ns/step | 494 ns/step | 317 ns/step | 2.9× |
+| Bridge rectifier with filter | 3,409 ns/step | 945 ns/step | 948 ns/step | 3.6× |
+| RLC band-pass filter | 1,180 ns/step | 160 ns/step | 112 ns/step | 10.6× |
 
 Use a writable CircuitJS1 checkout at `602b43ac2c3b17ca7afcd6a2649ead84bec6054f`.
 
@@ -109,15 +231,15 @@ checkpoint. Analog worker runs stayed above 198,000 steps/s against a
 ## Hybrid solver benchmarks
 
 Both modes ran the same 384-feed-resistor fixtures at the same timestep.
-The timings are medians of nine optimized runs of revision `526fda6dc9d0`.
+The timings are medians of nine optimized runs of revision `658eea2`.
 Error is the maximum voltage difference from each fixture's analytical
 or independently solved reference. [Reference equations and fixtures](#analog)
 
 | Circuit | Trapezoidal | Hybrid | Speedup | Peak voltage error, Trapezoidal → Hybrid |
 | --- | ---: | ---: | ---: | ---: |
-| Spark-gap switching | 766.69 µs/step | 4.30 µs/step | 178.5× | 3.261 V → 0.879 pV |
-| Varactor under AC drive | 1,965.40 µs/step | 11.06 µs/step | 177.6× | 1.349 nV → 0.801 pV |
-| First-order RC response | 10.55 µs/step | 2.53 µs/step | 4.18× | 1.395 V → 2.363 pV |
+| Spark-gap switching | 766.36 µs/step | 4.30 µs/step | 178.2× | 3.261 V → 0.879 pV |
+| Varactor under AC drive | 1,968.02 µs/step | 11.13 µs/step | 176.8× | 1.349 nV → 0.801 pV |
+| First-order RC response | 10.45 µs/step | 2.48 µs/step | 4.21× | 1.395 V → 2.363 pV |
 
 ```sh
 cargo bench --locked --bench execution -- --analog-protection

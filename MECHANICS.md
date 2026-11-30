@@ -34,7 +34,7 @@ This reference compares Logicraft's circuit behavior with Digital build `5e3e6e4
 | Default clock frequency | `Keys.<clinit> PC 0x02df–0x02e5 (class code starts at 0x4936)` | Turning on real time uses 1 Hz by default. |
 | Minimum real-time clock frequency | `Clock.<init> PC 0x0037–0x003f (class code starts at 0xaf9)` | Clock frequencies below 1 Hz are clamped to 1 Hz. |
 | Clock edge period numerator | `RealTimeClock.handleEvent PC 0x002b–0x004c (class code starts at 0xcb8); RealTimeClock$RealTimeRunner.lambda$new$0 entry (class code starts at 0xd4c)` | For ordinary real-time scheduling, the clock alternates every floor(500,000 / frequency) microseconds at 50% duty. Logicraft's duty setting divides the same period between the low and high intervals. |
-| Maximum-speed clock threshold | `RealTimeClock.handleEvent PC 0x0024–0x003d; RealTimeClock$ThreadRunner.lambda$new$1 PC 0x002d–0x004c and lambda$new$0 PC 0x0000–0x0016` | If the computed half-period is zero (frequency above 500,000 Hz), run without a real-time target, toggling once per settled update. |
+| Maximum-speed clock threshold | `RealTimeClock.handleEvent PC 0x0024–0x003d; RealTimeClock$ThreadRunner.lambda$new$1 PC 0x002d–0x004c and lambda$new$0 PC 0x0000–0x0016` | If the computed half-period is zero (frequency above 500,000 Hz), run without a real-time target, toggling once per settled update. The Digital importer keeps this rule. A native clock above 500,000 Hz is paced at its exact period up to 10 MHz and runs without a target beyond that. |
 | Quarter-turn rotation | `TransformRotate.<init> entry (class code starts at 0x504); TransformRotate.transform entry (class code starts at 0x5f8)` | Each rotation advances a quarter-turn and transforms pin coordinates around the component anchor. |
 | Rectangle default size | `Keys.<clinit> PC 0x0c36–0x0c59 (class code starts at 0x4936); RectShape.drawTo entry (class code starts at 0xfd0)` | Rectangles start with three intervals to a side and have no pins. |
 | Circuit encoding | `Circuit.save PC 0x0000–0x0020 (class code starts at 0x4a4f); Circuit.getxStream entry (class code starts at 0x44b7)` | The importer reads .dig documents in the version-1 and version-2 XML structures with visual elements, attributes, and wire endpoints. Circuits are saved in the native format described in [docs/file-format.md](docs/file-format.md). |
@@ -49,7 +49,7 @@ This reference compares Logicraft's circuit behavior with Digital build `5e3e6e4
 | Coincident pins | `NetList.<init> PC 0x008c–0x00f3 (class code starts at 0x1428)` | Two pins at the same coordinate connect without a wire segment. |
 | Driven net disagreement | `AbstractBusHandler.recalculate PC 0x004e–0x00a8 (class code starts at 0xaf2)` | Equal-width drivers can agree on a value. Floating drivers do not drive a level. |
 
-Digital reads random bits from floating positions when a gate evaluates an observable value. Its bus resolver represents impedance per bit and reports short or pull-resistor errors. The port handles whole-signal Z, marks conflicting nets, and uses deterministic unknown propagation. See `ObservableValue.getValue PC 0x0023–0x002b (class code starts at 0x121c)` and `AbstractBusHandler.recalculate PC 0x004e–0x00a8 (class code starts at 0xaf2)`.
+Digital reads random bits from floating positions when a gate evaluates an observable value. Its bus resolver represents impedance per bit and reports short or pull-resistor errors. The port also keeps the floating, unknown and conflict state of each bit of a net, marks conflicting nets, and uses deterministic unknown propagation. A component input that needs a whole word reads a partly driven or partly unknown bus as unknown. See `ObservableValue.getValue PC 0x0023–0x002b (class code starts at 0x121c)` and `AbstractBusHandler.recalculate PC 0x004e–0x00a8 (class code starts at 0xaf2)`.
 
 Digital’s shuffled propagation mode, test execution, some component-specific settings, and hardware export are outside this version. The port runs automatic clocks on a dedicated worker. Pausing freezes the current clock level and retains the time remaining before each scheduled edge. The worker processes due edges in order, yields between batches to handle controls, and delays pending edges when it exceeds its catch-up budget. The editor samples the latest settled state at a target of 120 frames per second. When the digital scope is open, it records settled updates, including updates between UI snapshots. **Scope → History depth** defaults to 96 updates and supports up to 2,048. A frozen capture stays available while simulation continues. The horizontal axis can show simulation time or update order. VCD exports elapsed simulation time in nanoseconds when the capture includes timestamps. [Oscilloscope guide](docs/oscilloscope.md) A separate background calculation enumerates truth tables with up to 10 input bits.
 
@@ -83,9 +83,10 @@ Boxed components have a **Pin layout** setting in the inspector. Choose **Defaul
 | Splitter group syntax | `Splitter$Ports.<init>(String) PC 0x001f–0x00ea` | Widths follow the highest bit already named. Explicit ranges may be reordered or reused on the output side. |
 | Splitter input validation | `Splitter$Ports.checkInputConsistency; Splitter.setInputs PC 0x0005–0x001a` | Inputs cover a continuous range starting at bit zero. Outputs may select a subset. |
 | Splitter output mapping | `Splitter.fillOutput, ev_244357373b32b4aa25f504416dae242d8dba2616f1d601bc2955ba43aa6fd0be` | Bit groups can be combined, sliced, or reordered. Groups independent of floating inputs keep their values. |
+| Splitter delay | `Splitter implements Element; Splitter.registerNodes` | A splitter is wiring. It adds no model node, so its outputs follow its inputs within the same delta. Each lane follows the net that drives it through any chain of splitters, so an unknown lane of an intermediate bus leaves the other lanes known. A splitter in a loop made only of splitters keeps one delta of delay. |
 | Splitter pin column spacing | `SplitterShape.getPins, ev_43bc175b67278a0ea44f3702767d4f1118a5f091096f1c734dbf7176a9ed3f37` | Inputs are at x=0 and outputs at x=20 relative to the component anchor. Rows follow the configured spacing. |
 
-A port containing both driven and floating bits reports an unresolved value, because the port represents floating state for an entire signal. The splitter keeps fully driven output groups separate from floating groups.
+A net keeps the state of each bit, so a splitter output with driven and floating bits is a partial bus. A component input that needs the whole word reads it as unknown. Fully driven output groups keep their values.
 
 ## Tunnels, segment displays, and subcircuits
 
@@ -174,6 +175,9 @@ The **74HC595** has separate rising-edge shift and storage clocks. Active-low
 | Bit selector control offset | `BitSelShape.getPins PC 0x0017–0x0028 (class code starts at 0xa2b)` | The select pin is one grid step right and one step down, or one step up when flipped. |
 | Barrel shifter control width | `BarrelShifter.<init> PC 0x0042–0x0057 (class code starts at 0xd39); Bits.binLn2 (class code starts at 0x8d8)` | A negative signed shift amount reverses the configured direction. |
 | Barrel shifter modes | `BarrelShifter.readInputs PC 0x0024–0x00d9 (class code starts at 0xe35)` | Logical shifts fill with zeros. Arithmetic right shifts extend the sign bit. Rotates wrap and reduce the distance modulo the data width. |
+
+Worker throughput reports full clock cycles per second. Settled-edge benchmarks
+report the cost of one transition. [Digital performance measurements](docs/performance.md#digital-kernel-changes-since-the-bit-plane-merge)
 
 ## Signal formats and switch banks
 
@@ -353,7 +357,7 @@ The importer can read the installed circuits and state-machine documents in plac
 
 | Rule | Original source | Port behavior |
 | --- | --- | --- |
-| Bidirectional splitter direction | `BusSplitter.writeOutputs PC 0x0000–0x0083 (class code starts at 0x11c3)` | Preserve the driven mask when splitting or joining a word and leave the inactive side high impedance. |
+| Bidirectional splitter direction | `BusSplitter.writeOutputs PC 0x0000–0x0083 (class code starts at 0x11c3)` | Preserve the driven mask when splitting or joining a word and leave the inactive side high impedance. Each lane passes its own floating, unknown or conflict state on. |
 | Bidirectional splitter lane spacing | `BusSplitterShape.getPins PC 0x0068–0x007f (class code starts at 0xd77)` | Use the original lane positions, including the stored spacing multiplier. |
 | Parallel EEPROM write pulse | `EEPROM.readInputs PC 0x0034–0x0084 (class code starts at 0x1963)` | Latch the address when chip select and write enable become active. Commit a valid byte at the end of the pulse. |
 | Legacy circuit ROM image key | `ROMManager.getRom entry (class code starts at 0x512); CrazySmallCPU.dig attributes/romContent` | Load the three program and ALU images for their named instances. Keep the images separate when multiple chips share the same definition. |

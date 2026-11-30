@@ -117,6 +117,11 @@ impl Peripherals {
         }
     }
 
+    /// Whether any port or tone generator depends on the time of an update.
+    pub fn timed(&self) -> bool {
+        !self.ports.is_empty() || !self.tones.is_empty()
+    }
+
     pub fn arm(&mut self, now: f64) {
         for port in &mut self.ports {
             port.tx.arm(now);

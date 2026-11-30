@@ -40,28 +40,37 @@ impl DelayState {
 pub(super) struct Line {
     waves: Vec<[f64; 2]>,
     cursor: usize,
+    fraction: f64,
+    gain: f64,
 }
 
 impl Line {
     pub(super) fn new(
-        delay: f64,
+        delay_us: f64,
+        loss_db: f64,
         settings: Settings,
         remaining: &mut usize,
     ) -> Result<Self, &'static str> {
-        let steps = delay * 1e-6 / settings.step();
+        let steps = delay_us * 1e-6 / settings.step();
         let nearest = steps.round();
         let steps = if (steps - nearest).abs() < 1e-9 {
             nearest
         } else {
-            steps.floor()
-        } as usize;
-        if !(1..=100_000).contains(&steps) || steps > *remaining {
+            steps
+        };
+        let samples = steps.ceil() as usize;
+        if samples == 0 || steps < 1.0 {
+            return Err("Set the analog time step at or below the transmission line delay.");
+        }
+        if samples > 100_000 || samples > *remaining {
             return Err("Transmission line delay is outside the solver's range at this time step.");
         }
-        *remaining -= steps;
+        *remaining -= samples;
         Ok(Self {
-            waves: vec![[0.0; 2]; steps],
+            waves: vec![[0.0; 2]; samples],
             cursor: 0,
+            fraction: steps.fract(),
+            gain: 10.0_f64.powf(-loss_db / 20.0),
         })
     }
 
@@ -69,9 +78,24 @@ impl Line {
         Self::stamp_incident(branch, rhs, self.incident());
     }
 
+    pub(super) fn scope_stride(&self) -> u32 {
+        // Keep roughly 64 scope samples per transit when the step permits.
+        (self.waves.len() as u32 / 64).max(1)
+    }
+
     pub(super) fn incident(&self) -> [f64; 2] {
-        let [from_left, from_right] = self.waves[self.cursor];
-        [from_right, from_left]
+        let oldest = self.waves[self.cursor];
+        // The cursor holds the sample at ceil(delay) steps ago. An off-grid
+        // arrival is bracketed by that sample and its newer neighbour.
+        let [from_left, from_right] = if self.fraction == 0.0 {
+            oldest
+        } else {
+            let newer = self.waves[(self.cursor + 1) % self.waves.len()];
+            std::array::from_fn(|port| {
+                oldest[port] * self.fraction + newer[port] * (1.0 - self.fraction)
+            })
+        };
+        [from_right * self.gain, from_left * self.gain]
     }
 
     pub(super) fn stamp_incident(branch: &Branch, rhs: &mut [f64], [left, right]: [f64; 2]) {
@@ -79,30 +103,20 @@ impl Line {
         stamp_current(rhs, branch.controls, -right / branch.value);
     }
 
-    pub(super) fn finish(
-        &mut self,
-        branch: &mut Branch,
-        left: f64,
-        solution: &[f64],
-    ) -> Result<f64, &'static str> {
-        for return_pin in [branch.terminals[1], branch.controls[1]]
-            .into_iter()
-            .flatten()
-        {
-            if solution[return_pin].abs() > 1e-5 {
-                return Err("Ground both return terminals of the transmission line.");
-            }
-        }
+    pub(super) fn finish(&mut self, branch: &mut Branch, left: f64, solution: &[f64]) -> f64 {
         let right = difference(branch.controls, solution);
-        let [previous_left, previous_right] = self.waves[self.cursor];
-        branch.state[0] = (right - previous_left) / branch.value;
-        self.waves[self.cursor] = [2.0 * left - previous_right, 2.0 * right - previous_left];
+        let [incident_left, incident_right] = self.incident();
+        branch.state[0] = (right - incident_right) / branch.value;
+        self.waves[self.cursor] = [2.0 * left - incident_left, 2.0 * right - incident_right];
         self.cursor = (self.cursor + 1) % self.waves.len();
-        Ok((left - previous_right) / branch.value)
+        (left - incident_left) / branch.value
     }
 
     pub(super) fn preserve(&mut self, previous: &Self) {
-        if self.waves.len() == previous.waves.len() {
+        if self.waves.len() == previous.waves.len()
+            && self.fraction == previous.fraction
+            && self.gain == previous.gain
+        {
             self.waves.copy_from_slice(&previous.waves);
             self.cursor = previous.cursor;
         }

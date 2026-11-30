@@ -305,10 +305,14 @@ pub(crate) fn node(
     view: &View,
     node: &Node,
     signal: Signal,
-    selected: bool,
-    ghost: bool,
+    style: NodeStyle,
     pin_signal: impl Fn(Point) -> Signal,
 ) {
+    let NodeStyle {
+        selected,
+        ghost,
+        show_symbol_labels,
+    } = style;
     if matches!(node.kind, Kind::Analog(_)) {
         let lead_color = if selected { MINT } else { TEXT };
         analog_node(painter, view, node, selected, node.initial, None, |_, _| {
@@ -331,6 +335,7 @@ pub(crate) fn node(
         pin_signal: &pin_signal,
         selected,
         ghost,
+        show_symbol_labels,
         bbox: node_rect(view, node),
         color,
         outline: Stroke::new((1.45 * view.zoom).clamp(1.0, 2.7), color),
@@ -349,6 +354,22 @@ pub(crate) fn node(
     component.pin_markers();
 }
 
+pub(crate) struct NodeStyle {
+    pub(crate) selected: bool,
+    pub(crate) ghost: bool,
+    pub(crate) show_symbol_labels: bool,
+}
+
+impl Default for NodeStyle {
+    fn default() -> Self {
+        Self {
+            selected: false,
+            ghost: false,
+            show_symbol_labels: true,
+        }
+    }
+}
+
 /// One digital component being painted, with the strokes and fills shared by
 /// its parts.
 struct Component<'a> {
@@ -359,6 +380,7 @@ struct Component<'a> {
     pin_signal: &'a dyn Fn(Point) -> Signal,
     selected: bool,
     ghost: bool,
+    show_symbol_labels: bool,
     bbox: Rect,
     color: Color32,
     outline: Stroke,
@@ -437,6 +459,13 @@ impl Component<'_> {
             self.font(size),
             color,
         );
+    }
+
+    /// Names a distinctive symbol when automatic labels are enabled or it has a custom label.
+    fn symbol_caption(&self, gap: f32, size: f32) {
+        if self.show_symbol_labels || !self.node.label.is_empty() {
+            self.caption_above(self.node.display_label(), gap, size, TEXT);
+        }
     }
 
     /// The component's own label above the body, when it has one.
@@ -522,7 +551,7 @@ impl Component<'_> {
         }
     }
 
-    /// Connection markers: a diamond on selector pins, a ring elsewhere.
+    /// Connection markers: a diamond on selector pins, a small solid dot elsewhere.
     fn pin_markers(&self) {
         let (painter, view, node) = (self.painter, self.view, self.node);
         let kind = node.kind;
@@ -549,13 +578,14 @@ impl Component<'_> {
                 ));
                 continue;
             }
-            let (radius, stroke_width) = if pin.inverted || pin.output && kind.inverted() {
+            let radius = (2.0 * z).min(3.5);
+            let radius = if pin.inverted || pin.output && kind.inverted() {
                 // Keep the connection marker clear of the inversion bubble when zoomed out.
-                ((3.0 * z).min(6.0), (1.45 * z).min(1.45))
+                radius
             } else {
-                ((3.0 * z).clamp(2.5, 6.0), 1.45)
+                radius.max(1.25)
             };
-            painter.circle(view.at(point), radius, BG, Stroke::new(stroke_width, tint));
+            painter.circle_filled(view.at(point), radius, tint);
         }
     }
 }
@@ -949,7 +979,7 @@ impl Component<'_> {
             Icon::Speaker,
         );
         if z >= 0.45 {
-            self.caption_above(node.display_label(), 3.0, 10.5, TEXT);
+            self.symbol_caption(3.0, 10.5);
         }
     }
 
@@ -1157,7 +1187,7 @@ impl Component<'_> {
             (-11, -5),
         ];
         self.polyline(&wave, outline);
-        self.caption_above(self.node.display_label(), 4.0, 10.5, TEXT);
+        self.symbol_caption(4.0, 10.5);
     }
 
     fn button(&self) {
@@ -1221,14 +1251,8 @@ impl Component<'_> {
 
     /// A logic gate in its distinctive shape, with bubbles on inverted pins.
     fn gate(&self) {
-        let (painter, view, node, bbox, outline, fill) = (
-            self.painter,
-            self.view,
-            self.node,
-            self.bbox,
-            self.outline,
-            self.fill,
-        );
+        let (painter, view, node, outline, fill) =
+            (self.painter, self.view, self.node, self.outline, self.fill);
         let kind = node.kind;
         let z = view.zoom;
         let (Point(x1, y1), Point(x2, y2)) = local_bounds(node);
@@ -1310,19 +1334,7 @@ impl Component<'_> {
                 Stroke::new(outline.width.min(1.45 * z), outline.color),
             );
         }
-        let name = if node.label.is_empty() {
-            kind.name()
-        } else {
-            &node.label
-        };
-        label(
-            painter,
-            pos2(bbox.center().x, bbox.top() - 8.0 * z),
-            Align2::CENTER_BOTTOM,
-            name,
-            self.font(11.0),
-            TEXT,
-        );
+        self.symbol_caption(8.0 * z, 11.0);
     }
 
     fn splitter(&self) {
@@ -1753,8 +1765,7 @@ mod tests {
                             &view,
                             &keyboard,
                             Signal::Bits(255, 8),
-                            false,
-                            false,
+                            NodeStyle::default(),
                             |_| Signal::Bits(255, 8),
                         );
                     });
@@ -1821,8 +1832,7 @@ mod tests {
                             &view,
                             &component,
                             Signal::Z,
-                            false,
-                            false,
+                            NodeStyle::default(),
                             |_| Signal::Z,
                         );
                     });
@@ -1871,6 +1881,47 @@ mod tests {
     }
 
     #[test]
+    fn hiding_automatic_symbol_labels_keeps_custom_labels_and_port_names() {
+        let ctx = egui::Context::default();
+        let view = View {
+            origin: pos2(100.0, 100.0),
+            zoom: 1.0,
+        };
+        let gate = Node::new(Kind::Xor, Point(0, 0), "");
+        let labelled_gate = Node::new(Kind::And, Point(0, 80), "Carry");
+        let port = Node::new(Kind::Output, Point(0, 160), "COUT");
+        for show_symbol_labels in [true, false] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                for component in [&gate, &labelled_gate, &port] {
+                    node(
+                        ui.painter(),
+                        &view,
+                        component,
+                        Signal::Bits(0, 1),
+                        NodeStyle {
+                            show_symbol_labels,
+                            ..NodeStyle::default()
+                        },
+                        |_| Signal::Bits(0, 1),
+                    );
+                }
+            });
+            output.textures_delta.clear();
+            let captions: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(captions.contains(&"XOR"), show_symbol_labels);
+            assert!(captions.contains(&"Carry"));
+            assert!(captions.contains(&"COUT"));
+        }
+    }
+
+    #[test]
     fn inverted_gate_bubbles_clear_the_output_connection_marker() {
         let ctx = egui::Context::default();
         for kind in [Kind::Nand, Kind::Nor, Kind::Xnor, Kind::Not] {
@@ -1887,8 +1938,7 @@ mod tests {
                         &view,
                         &gate,
                         Signal::Bits(1, 1),
-                        false,
-                        false,
+                        NodeStyle::default(),
                         |_| Signal::Bits(1, 1),
                     );
                 });
@@ -1906,6 +1956,8 @@ mod tests {
                 let bubble = circles[0];
                 let pin = circles.last().unwrap();
                 assert_eq!(pin.center, terminal);
+                assert_eq!(pin.stroke, Stroke::NONE);
+                assert!(pin.radius < bubble.radius);
                 assert!(
                     bubble.center.distance(pin.center)
                         > bubble.radius
@@ -1925,8 +1977,7 @@ mod tests {
                 view,
                 component,
                 Signal::Z,
-                false,
-                false,
+                NodeStyle::default(),
                 |_| Signal::Z,
             );
         });
@@ -2110,8 +2161,7 @@ mod tests {
                         &view,
                         &resistor,
                         Signal::Bits(0, 1),
-                        false,
-                        false,
+                        NodeStyle::default(),
                         |_| Signal::Bits(0, 1),
                     );
                 });
@@ -2180,9 +2230,14 @@ mod tests {
                         let mut output = Node::new(Kind::Output, Point(0, row as i32 * 60), label);
                         output.bits = bits;
                         output.number_format = format;
-                        node(ui.painter(), &view, &output, signal, false, false, |_| {
-                            signal
-                        });
+                        node(
+                            ui.painter(),
+                            &view,
+                            &output,
+                            signal,
+                            NodeStyle::default(),
+                            |_| signal,
+                        );
                     }
                 },
             );

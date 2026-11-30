@@ -1,6 +1,6 @@
 [package]
 name = "logic-workbench"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 edition = "2024"
 description = "Desktop schematic editor and simulator for digital and analog circuits"
 # The desktop build includes GPL-covered CircuitJS1 material and 6502 code.
@@ -19,6 +19,9 @@ members = [
     "evals/probe",
 ]
 resolver = "3"
+
+[profile.release]
+lto = "thin"
 
 [workspace.package]
 # Inherited by the vendored SolidCraft MCP crate.

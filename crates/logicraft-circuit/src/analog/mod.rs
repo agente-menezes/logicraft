@@ -6,6 +6,7 @@ pub mod op_amp;
 pub mod parts;
 pub mod semiconductor;
 mod trace;
+pub mod wiring;
 
 pub use trace::{TraceChannel, TraceTarget, VoltageKey, VoltageNodes};
 
@@ -97,6 +98,13 @@ impl Parameters {
 
     pub fn extra(self, index: usize) -> f64 {
         f64::from_bits(self.extra[index])
+    }
+
+    pub fn crt_size(self) -> [usize; 2] {
+        [
+            self.extra(0).round() as usize,
+            self.extra(1).round() as usize,
+        ]
     }
 
     pub fn set_extra(&mut self, part: Part, index: usize, value: f64) {

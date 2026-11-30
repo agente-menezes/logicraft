@@ -1,3 +1,4 @@
 /target/
 .DS_Store
 /evals/results/
+/evals/replay/__pycache__/

@@ -20,7 +20,11 @@ use crate::subcircuit::Module;
 use crate::terminal::{KeyboardMode, TerminalSettings};
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-pub const MAX_PACED_CLOCK_HZ: u32 = 500_000;
+/// The fastest clock that follows wall time. A higher setting runs unpaced.
+pub const MAX_PACED_CLOCK_HZ: u32 = 10_000_000;
+/// Digital alternates a clock every floor(500,000 / frequency) microseconds
+/// and runs it at maximum speed once that half-period reaches zero.
+pub const DIGITAL_MAX_PACED_CLOCK_HZ: u32 = 500_000;
 pub const RECTANGLE_SIZE: std::ops::RangeInclusive<i32> = 2..=50_000;
 pub const MAX_RECTANGLE_STROKE: u8 = 16;
 pub const MAX_SELECTOR_BITS: u8 = 8;
@@ -1165,7 +1169,7 @@ impl Node {
 
     pub fn clock_durations(&self) -> [f64; 2] {
         let frequency = self.frequency.max(1);
-        let micros = MAX_PACED_CLOCK_HZ / frequency;
+        let micros = DIGITAL_MAX_PACED_CLOCK_HZ / frequency;
         let half_period = if micros == 0 {
             0.5 / f64::from(frequency)
         } else {
@@ -2611,6 +2615,32 @@ impl Circuit {
         }
         self.nodes.iter().any(|node| node.kind == Kind::Clock)
             || has_storage(self, &mut std::collections::HashSet::new())
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    fn clock(frequency: u32) -> Node {
+        let mut clock = Node::new(Kind::Clock, Point(0, 0), "");
+        clock.frequency = frequency;
+        clock
+    }
+
+    #[test]
+    fn clocks_up_to_the_digital_limit_keep_whole_microsecond_half_periods() {
+        assert_eq!(clock(200_000).clock_durations(), [2e-6, 2e-6]);
+        assert_eq!(clock(300_000).clock_durations(), [1e-6, 1e-6]);
+        assert_eq!(clock(500_000).clock_durations(), [1e-6, 1e-6]);
+    }
+
+    #[test]
+    fn faster_clocks_are_paced_at_their_exact_period_up_to_the_limit() {
+        assert_eq!(clock(1_000_000).clock_durations(), [5e-7, 5e-7]);
+        assert!(!clock(1_000_000).clock_unpaced());
+        assert!(!clock(MAX_PACED_CLOCK_HZ).clock_unpaced());
+        assert!(clock(MAX_PACED_CLOCK_HZ + 1).clock_unpaced());
     }
 }
 

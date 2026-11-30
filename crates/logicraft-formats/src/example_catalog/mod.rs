@@ -49,6 +49,14 @@ impl Library {
     pub fn folder_hint(self) -> &'static str {
         self.installation().folder_hint
     }
+
+    pub(crate) fn locations(self) -> impl Iterator<Item = PathBuf> {
+        let installation = self.installation();
+        std::env::var_os(installation.environment)
+            .map(PathBuf::from)
+            .into_iter()
+            .chain(cfg!(target_os = "macos").then(|| PathBuf::from(installation.default_path)))
+    }
 }
 
 pub struct Catalog {
@@ -84,11 +92,8 @@ impl Entry {
 impl Catalog {
     /// Checks the configured location, followed by the platform default.
     pub fn discover(library: Library) -> Option<Self> {
-        let installation = library.installation();
-        std::env::var_os(installation.environment)
-            .map(PathBuf::from)
-            .into_iter()
-            .chain(cfg!(target_os = "macos").then(|| PathBuf::from(installation.default_path)))
+        library
+            .locations()
             .find_map(|path| Self::choose(library, &path).ok())
     }
 

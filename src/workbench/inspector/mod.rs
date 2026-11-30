@@ -314,7 +314,7 @@ impl Workbench {
     }
 
     /// The Inspector of a selected wire in either domain and in a subcircuit
-    /// view: end points, the delete action, then the live reading.
+    /// view: end points, edit actions, then the live reading.
     pub(super) fn wire_inspector(&mut self, ui: &mut Ui, index: usize) {
         let wire = self.visible_circuit().wires[index];
         section(ui, SELECTED_WIRE);
@@ -325,6 +325,13 @@ impl Workbench {
         });
         if self.module_view().is_none() {
             ui.add_space(5.0);
+            if self.circuit.analog.is_some() && ui.button("Convert to physical wire").clicked() {
+                if !self.convert_physical_wire(index) {
+                    self.notice =
+                        Some("Split this segment before converting it to a physical wire.".into());
+                }
+                return;
+            }
             if ui.button(DELETE_WIRE).clicked() {
                 self.delete();
                 return;
@@ -361,6 +368,27 @@ impl Workbench {
                 format!("{width} bit{}", if width == 1 { "" } else { "s" }),
             );
         }
+    }
+
+    fn convert_physical_wire(&mut self, index: usize) -> bool {
+        let wire = self.circuit.wires[index];
+        let Point(dx, dy) = wire.1 - wire.0;
+        let grid = crate::circuit::GRID;
+        let anchor = wire.0 + Point(dx / (2 * grid) * grid, dy / (2 * grid) * grid);
+        let part = crate::analog::Part::PhysicalWire;
+        let mut node = Node::new(Kind::Analog(part), anchor, "");
+        node.analog
+            .set_geometry(part, &[wire.0 - anchor, wire.1 - anchor]);
+        if node.analog.geometry().is_none() {
+            return false;
+        }
+        let component = self.circuit.nodes.len();
+        self.edit(|circuit| {
+            circuit.wires.remove(index);
+            circuit.nodes.push(node);
+        });
+        self.select(Some(Selected::Node(component)));
+        true
     }
 
     /// One live digital value. Hovering the row marks `point` on the canvas.

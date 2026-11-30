@@ -4,6 +4,7 @@ use super::{
     settings_window, text, toolbar_button, vec2,
 };
 use crate::analog::{Integration, Settings};
+use crate::runtime::SAMPLE_RATES_HZ;
 use crate::widgets::{Form, Property, settings_group};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -141,6 +142,22 @@ impl Workbench {
                 self.kernel = kernel;
                 self.command(Command::SetKernel(kernel));
             }
+        }
+        let mut rate = self.sample_rate;
+        settings_group(ui, "Display refresh", |ui| {
+            ui.horizontal(|ui| {
+                for hz in SAMPLE_RATES_HZ {
+                    ui.radio_value(&mut rate, hz, format!("{hz} Hz"))
+                        .on_hover_text(
+                            "Show simulation results up to this many times per second. \
+                             The simulation speed stays the same.",
+                        );
+                }
+            });
+        });
+        if rate != self.sample_rate {
+            self.sample_rate = rate;
+            self.command(Command::SampleRate(rate));
         }
     }
 
@@ -364,6 +381,9 @@ mod tests {
                 click(&mut editor, locate(&solver, "Full scan"));
                 assert_eq!(editor.kernel, Kernel::FullScan);
             }
+            locate(&solver, "Display refresh");
+            click(&mut editor, locate(&solver, "30 Hz"));
+            assert_eq!(editor.sample_rate, 30);
             let solver = render(&mut editor, Vec::new());
             click(&mut editor, locate(&solver, "Clocks & sources"));
             let clocks = render(&mut editor, Vec::new());

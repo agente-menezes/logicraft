@@ -4,6 +4,8 @@ Logicraft is written in Rust, with an egui interface rendered through wgpu. [Bui
 
 Linux builds require ALSA development files for CPAL. Install `libasound2-dev`
 on Debian or Ubuntu, or `alsa-lib-devel` on Fedora.
+Optimized Cargo release builds use cross-crate ThinLTO. Benchmark reports
+state the build profile and Git revision for each side.
 
 ## Simulation kernels
 
@@ -75,19 +77,23 @@ Run the full simulation benchmark suite from the repository root.
 ```sh
 cargo bench --locked --bench execution               # digital fixtures
 cargo bench --locked --bench execution -- --analog   # analog fixtures
+cargo bench --locked --bench execution -- --mos6502  # 6502 kernel and worker speed
+DIGITAL_EXAMPLES=... cargo bench --locked --bench execution -- --digital-cpu  # Crazy Small CPU, or CPU_FILE
 ```
 
 [`benches/baseline.txt`](../benches/baseline.txt) records a reference run and the conditions for comparing results across engines.
 
-From a Git checkout with a local `release` branch, compare that branch with `HEAD`. Both names resolve to their current commits. Use the exact revisions in the linked checkpoint record to replay a historical comparison.
+Compare a tagged release with another committed revision. The checkpoint
+record uses exact commit IDs so it stays reproducible after a branch moves.
 
 ```sh
-python3 benches/compare.py --offline --json > /tmp/logicraft-performance.json
-python3 benches/compare.py --offline --suite analog-speed --rounds 1
+python3 benches/compare.py --baseline v0.1.0-alpha.4 --candidate v0.1.0-alpha.5 \
+  --isolated-targets --rounds 3 --json > /tmp/logicraft-performance.json
 ```
 
-The comparison builds committed snapshots and alternates their run order over
-two rounds. It covers digital kernels, analog solver and worker throughput,
+The comparison builds committed snapshots and alternates their run order. An
+isolated target directory keeps each revision’s Cargo artifacts separate.
+It covers digital kernels, analog solver and worker throughput,
 full and reduced Newton solves, and application workloads by default. The
 application suite runs the same harness against both revisions for document
 encoding and decoding, legacy imports, canvas geometry, and RAM patches.

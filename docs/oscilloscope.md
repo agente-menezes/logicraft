@@ -17,8 +17,9 @@ Pause from the main toolbar to stop advancing circuit time.
    their measurement units. Record length, pre-trigger position, and holdoff
    control what surrounds the trigger and when the next sweep can start.
 3. Compare sweeps at the orange **T** marker. Analog uses recorded simulation
-   time, and digital can use simulation time or update order. Digital time
-   view anchors the first complete record's time scale until the trigger is
+   time, and digital can use simulation time or update order. Paced digital
+   edges retain their scheduled timestamps between window refreshes. Digital
+   time view anchors the first complete record's time scale until the trigger is
    reconfigured. Digital traces grow to use the available height when only a
    few channels are visible. Ruler ticks align across the channels, and a
    guide follows the pointer to help compare edges. Scroll or pinch over a waveform to zoom around the pointer.

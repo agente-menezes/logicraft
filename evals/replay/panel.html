@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Logicraft Benchmark Replay</title>
+<style>
+:root {
+  color-scheme: dark;
+  --background: #0d131d;
+  --panel: #141c29;
+  --border: #2b394c;
+  --ink: #eaf0fa;
+  --muted: #aabdd6;
+  --mint: #5de5be;
+  --red: #f37d8c;
+  font: 15px/1.45 system-ui, sans-serif;
+}
+* { box-sizing: border-box }
+body { margin: 0; background: var(--background); color: var(--ink) }
+main { width: min(100%, 760px); margin: auto; padding: 26px 22px 40px }
+h1, h2, p { margin: 0 }
+h1 { font-size: clamp(23px, 6vw, 32px); letter-spacing: -.025em }
+h2 { font-size: 16px }
+header p, .subtle, legend { color: var(--muted) }
+header { margin-bottom: 20px }
+section, fieldset {
+  min-width: 0; margin: 0 0 16px; border: 1px solid var(--border);
+  border-radius: 10px; padding: 14px; background: var(--panel)
+}
+section > h2 { margin-bottom: 10px }
+button, select, a[download] { font: inherit }
+button, select, a[download] {
+  background: #1c2a3a; color: var(--ink); border: 1px solid #374961;
+  border-radius: 6px; padding: 6px 10px; min-height: 36px
+}
+a[download] { text-decoration: none; display: inline-block }
+button, a[download] { cursor: pointer }
+button:hover:not(:disabled), a[download]:hover { border-color: var(--mint) }
+button:disabled { opacity: .48; cursor: default }
+:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px }
+.primary { background: var(--mint); color: #102421; border-color: var(--mint); font-weight: 700 }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+#trial { width: 100%; margin-bottom: 10px }
+.options { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 10px }
+label { display: inline-flex; align-items: center; gap: 5px }
+input[type=checkbox], progress { accent-color: var(--mint) }
+#notice { color: var(--red); margin-bottom: 12px; overflow-wrap: anywhere }
+#progress { width: 100%; height: 7px; margin: 12px 0 7px }
+#task-title { margin-bottom: 3px }
+#task-meta { margin-bottom: 12px; overflow-wrap: anywhere }
+#asset { margin-left: auto }
+ol { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow: auto }
+li button {
+  display: grid; width: 100%; grid-template-columns: 3ch minmax(0, 1fr) auto;
+  align-items: center; text-align: left; gap: 10px;
+  border: 0; border-radius: 4px; background: transparent
+}
+li button:hover, li button[aria-current=true] { background: #213247 }
+li code { overflow: hidden; text-overflow: ellipsis }
+li .done { color: var(--mint) }
+li .issue, #capture-error { color: var(--red) }
+#details { margin-top: 12px }
+summary { cursor: pointer }
+pre {
+  font: 12px/1.5 ui-monospace, monospace; overflow: auto; max-height: 200px;
+  padding: 10px; border-radius: 6px; background: var(--background); margin-bottom: 0
+}
+#latest { width: 100%; height: auto; border-radius: 6px; margin-top: 10px; display: block }
+#empty { padding: 14px }
+[hidden] { display: none !important }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Logicraft Benchmark Replay</h1>
+    <p>Play recorded tool calls in a live Logicraft window.</p>
+  </header>
+
+  <fieldset>
+    <legend>Recorded trial</legend>
+    <select id="trial" aria-label="Recorded trial"></select>
+    <div class="options">
+      <label><input id="capture" type="checkbox" checked> Capture GIF frames</label>
+      <label><input id="clean" type="checkbox"> Simplify canvas</label>
+    </div>
+    <button id="load" disabled>Open trial</button>
+  </fieldset>
+  <p id="notice" role="alert" hidden></p>
+  <p id="empty" class="subtle">Open a recorded trial to start.</p>
+
+  <section id="transport" aria-label="Replay controls" hidden>
+    <h2 id="task-title"></h2>
+    <p id="task-meta" class="subtle"></p>
+    <div class="row">
+      <button id="play" class="primary">Play</button>
+      <button id="step">Step</button>
+      <button id="restart">Restart</button>
+      <label>Speed
+        <select id="speed">
+          <option value="850">0.5×</option>
+          <option value="425" selected>1×</option>
+          <option value="210">2×</option>
+        </select>
+      </label>
+      <button id="capture-now">Capture frame</button>
+      <a id="asset" href="export.gif" download hidden>Download GIF</a>
+    </div>
+    <progress id="progress" value="0" max="1" aria-label="Replay progress"></progress>
+    <p id="position" class="subtle" aria-live="polite"></p>
+    <p id="capture-error" hidden></p>
+  </section>
+
+  <section id="activity" hidden>
+    <h2>Tool calls</h2>
+    <ol id="calls" aria-label="Recorded tool calls"></ol>
+    <details id="details">
+      <summary id="call-heading">Call details</summary>
+      <pre id="call-data"></pre>
+    </details>
+  </section>
+
+  <section id="preview-panel" hidden>
+    <details id="preview">
+      <summary>Latest Logicraft capture</summary>
+      <img id="latest" width="960" height="720" alt="Screenshot from the Logicraft renderer">
+    </details>
+  </section>
+</main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+let state, busy = false, playing = false, timer, inspected = null, listedGeneration = null;
+let pendingCall;
+let previewKey, detailRequest = 0;
+const rows = [];
+
+async function api(path, data) {
+  const options = data ? {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data)
+  } : {};
+  const response = await fetch(path, options);
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error || "The replay companion is unavailable.");
+  return payload;
+}
+
+function notice(text = "") {
+  byId("notice").textContent = text;
+  byId("notice").hidden = !text;
+}
+
+function stop() {
+  playing = false;
+  clearTimeout(timer);
+}
+
+function controls() {
+  const replay = state?.replay;
+  const done = !replay || replay.position === replay.total || replay.interrupted;
+  byId("play").textContent = playing ? "Pause" : "Play";
+  byId("play").disabled = !playing && (busy || done);
+  byId("step").disabled = busy || playing || done;
+  byId("load").disabled = busy || playing || byId("trial").value === "";
+  byId("restart").disabled = busy || playing;
+  byId("capture-now").disabled = busy || playing || !replay || replay.interrupted;
+  byId("trial").disabled = busy || playing;
+  byId("asset").hidden = !replay?.frames || busy || playing;
+}
+
+function rebuildCalls(replay) {
+  rows.length = 0;
+  byId("calls").replaceChildren();
+  for (const [index, call] of replay.calls.entries()) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    const number = document.createElement("span");
+    number.textContent = index + 1;
+    number.className = "subtle";
+    const name = document.createElement("code");
+    name.textContent = call.name;
+    const status = document.createElement("span");
+    button.append(number, name, status);
+    button.addEventListener("click", () => {
+      byId("details").open = true;
+      showCall(index);
+    });
+    item.append(button);
+    byId("calls").append(item);
+    rows.push({ button, status });
+  }
+}
+
+async function showCall(index) {
+  inspected = index;
+  const generation = state.generation;
+  const request = ++detailRequest;
+  const call = state.replay.calls[index];
+  byId("call-heading").textContent = `Call ${index + 1} · ${call.name}`;
+  try {
+    const item = await api(`call/${index}`);
+    if (request !== detailRequest || generation !== state.generation) return;
+    const result = state.replay.outcomes[index];
+    byId("call-data").textContent = JSON.stringify({
+      arguments: item.arguments,
+      recorded: item.recorded,
+      ...(item.recorded_reply && { recorded_reply: item.recorded_reply }),
+      ...(result && { replay: result.actual, replay_reply: item.replay_reply }),
+    }, null, 2);
+  } catch (error) {
+    if (request === detailRequest) notice(error.message);
+  }
+}
+
+function updatePreview() {
+  if (!byId("preview").open || !state?.replay?.frames) return;
+  const key = `${state.generation}-${state.replay.frames}`;
+  if (key !== previewKey) {
+    byId("latest").src = `preview?frame=${key}`;
+    previewKey = key;
+  }
+}
+
+function render() {
+  const replay = state.replay;
+  byId("empty").hidden = !!replay;
+  for (const id of ["transport", "activity"]) byId(id).hidden = !replay;
+  byId("preview-panel").hidden = !replay?.frames;
+  controls();
+  if (!replay) return;
+
+  if (state.generation !== listedGeneration) {
+    listedGeneration = state.generation;
+    inspected = null;
+    byId("details").open = false;
+    byId("call-heading").textContent = "Call details";
+    byId("call-data").textContent = "";
+    rebuildCalls(replay);
+  }
+  const meta = replay.metadata;
+  byId("task-title").textContent = meta.title;
+  byId("task-meta").textContent = [meta.model, meta.domain, meta.tier && `Tier ${meta.tier}`,
+    meta.passed === true ? "Original benchmark passed" :
+      meta.passed === false ? "Original benchmark failed" : null].filter(Boolean).join(" · ");
+  byId("progress").value = replay.position;
+  byId("progress").max = replay.total;
+  const changes = replay.outcomes.filter(result => result.diverged).length;
+  byId("position").textContent = (pendingCall ? `Running ${pendingCall} · ` : "") +
+    `${replay.position} of ${replay.total} calls replayed` +
+    (changes ? ` · ${changes} changed outcome${changes === 1 ? "" : "s"}` : "") +
+    (replay.interrupted ? " · Restart required after a connection failure" : "");
+  byId("capture-error").hidden = !replay.capture_error;
+  byId("capture-error").textContent = replay.capture_error ? `Capture stopped. ${replay.capture_error}` : "";
+
+  for (const [index, row] of rows.entries()) {
+    const result = replay.outcomes[index];
+    row.button.setAttribute("aria-current", index === replay.position - 1 ? "true" : "false");
+    row.status.textContent = result?.diverged ? "Changed" : result?.actual === "error" ? "Error" :
+      result ? "Done" : "";
+    row.status.className = result?.diverged || result?.actual === "error" ? "issue" : "done";
+  }
+  if (replay.position) {
+    rows[replay.position - 1].button.scrollIntoView({ block: "nearest", container: "nearest" });
+  }
+  if (byId("details").open && inspected !== null) showCall(inspected);
+  updatePreview();
+}
+
+async function act(data) {
+  busy = true;
+  notice();
+  pendingCall = data.type === "step" ? state.replay.calls[data.position]?.name : null;
+  render();
+  try {
+    state = await api("action", { ...data, generation: state.generation });
+    const result = state.replay?.outcomes.at(-1);
+    if (data.type === "step" && result?.diverged) {
+      stop();
+      notice(result.message || "This tool outcome changed from the recording.");
+    }
+    return true;
+  } catch (error) {
+    stop();
+    notice(error.message);
+    state = await api("state").catch(() => state);
+    return false;
+  } finally {
+    busy = false;
+    pendingCall = null;
+    render();
+  }
+}
+
+async function step() {
+  if (busy || !state?.replay) return;
+  await act({ type: "step", position: state.replay.position });
+  if (state.replay.position === state.replay.total) {
+    stop();
+    controls();
+  }
+  if (playing) timer = setTimeout(step, Number(byId("speed").value));
+}
+
+function load(trial) {
+  if (state.replay && !confirm(
+    "Open a fresh Logicraft window? Unsaved edits in the current replay window will be discarded."
+  )) return;
+  act({ type: "load", trial, capture: byId("capture").checked,
+    clean_canvas: byId("clean").checked });
+}
+
+async function download(event) {
+  event.preventDefault();
+  if (busy || playing) return;
+  busy = true;
+  notice();
+  controls();
+  try {
+    const response = await fetch(event.currentTarget.href);
+    if (!response.ok) throw new Error((await response.json()).error || "GIF export failed.");
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(await response.blob());
+    link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1]
+      ?? "logicraft-replay.gif";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    busy = false;
+    controls();
+  }
+}
+
+byId("load").addEventListener("click", () => load(Number(byId("trial").value)));
+byId("restart").addEventListener("click", () => load(state.selected));
+byId("trial").addEventListener("change", controls);
+byId("step").addEventListener("click", step);
+byId("capture-now").addEventListener("click", () => act({ type: "capture" }));
+byId("asset").addEventListener("click", download);
+byId("play").addEventListener("click", () => {
+  if (playing) stop();
+  else {
+    playing = true;
+    step();
+  }
+  controls();
+});
+byId("preview").addEventListener("toggle", updatePreview);
+
+api("state").then(initial => {
+  state = initial;
+  byId("trial").append(new Option("Choose a trial", ""));
+  for (const [index, label] of state.trials.entries()) {
+    byId("trial").append(new Option(label, index));
+  }
+  byId("trial").value = state.selected ?? "";
+  if (!state.trials.length) byId("empty").textContent = "No recorded trials found. Run an eval or pass a trial path.";
+  if (state.replay) {
+    byId("capture").checked = state.replay.capture;
+    byId("clean").checked = state.replay.clean_canvas;
+  }
+  render();
+}).catch(error => notice(error.message));
+</script>
+</body>
+</html>

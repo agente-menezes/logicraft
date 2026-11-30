@@ -1,7 +1,14 @@
-# Performance since the public release
+# Release performance checkpoints
 
-The current baseline is the `release` branch at `482bca089a7e`
-(`v0.1.0-alpha.2`). The earlier checkpoints retain their original baseline,
+# Alpha 5
+
+The Alpha 5 report compares both the shipped Alpha 4 profile and the
+ThinLTO bit-plane checkpoint. [Current release comparison](../docs/performance.md#alpha-5-versus-alpha-4)
+
+## Earlier releases
+
+The comparisons below use `482bca089a7e` (`v0.1.0-alpha.2`).
+The earlier checkpoints retain their original baseline,
 `0ec0866745ef`. Measurements were collected on Apple silicon with macOS
 27.2.1 and Rust 1.99.0. The tables report the median of the run medians.
 Negative elapsed-time changes indicate faster execution.
@@ -581,13 +588,8 @@ measurements remained within 0.1% of the pre-change rates.
 ## Reproduce the release comparisons
 
 ```sh
-# The current baseline is the local release branch.
-python3 benches/compare.py --offline --baseline release --candidate HEAD \
-  --suite application --rounds 3 --json
-python3 benches/compare.py --offline --baseline release --candidate HEAD \
-  --suite digital --suite analog-newton --json
-python3 benches/compare.py --offline --baseline release --candidate HEAD \
-  --suite analog-speed --rounds 3 --json
+python3 benches/compare.py --baseline v0.1.0-alpha.4 --candidate v0.1.0-alpha.5 \
+  --isolated-targets --rounds 3 --json
 ```
 
 The revision IDs above reproduce each saved checkpoint after either branch

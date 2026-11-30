@@ -21,6 +21,15 @@ Desktop canvas, inspector, and scope tests drive egui input and observed output.
 [Kernel property sources](../crates/logicraft-digital/tests/kernel_properties.rs) ·
 [Analog property sources](../crates/logicraft-analog/src/analog/kernel_properties.rs)
 
+The installed Digital corpus includes a 1,458-edge Crazy Small CPU boot
+and a Dadda multiplier. The CPU test compares observable nets after each
+edge in all three kernels and checks the terminal result. The multiplier
+test checks splitter lanes and kernel changes. [Performance fixtures](performance.md#digital-kernel-changes-since-the-bit-plane-merge)
+
+```sh
+DIGITAL_EXAMPLES=/Applications/Digital/examples cargo test --locked --test formats corpus::catalog
+```
+
 ## Cases, fixtures, and properties
 
 - Use ordinary tests for a single scenario that reads naturally as a sequence.

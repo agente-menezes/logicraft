@@ -1,45 +1,13 @@
 use super::{
-    OSCILLATION_LIMIT, Signal, Simulator,
+    GateFold, Lanes, OSCILLATION_LIMIT, Signal, Simulator,
     dirty::{Net, Pending},
 };
 use crate::circuit::connections::NetGroups;
 use crate::circuit::{Kind, OSCILLATION_GRACE, mask};
 
-#[derive(Clone, Copy)]
-enum GateFold {
-    And,
-    Or,
-    Xor,
-}
-
-impl GateFold {
-    fn of(kind: Kind) -> Self {
-        match kind {
-            Kind::And | Kind::Nand => Self::And,
-            Kind::Or | Kind::Nor => Self::Or,
-            _ => Self::Xor,
-        }
-    }
-
-    fn combine(self, left: u64, right: u64) -> u64 {
-        match self {
-            Self::And => left & right,
-            Self::Or => left | right,
-            Self::Xor => left ^ right,
-        }
-    }
-
-    fn with_indeterminate_input(self, known: u64, mask: u64) -> Option<u64> {
-        match self {
-            Self::And if known & mask == 0 => Some(0),
-            Self::Or if known == mask => Some(mask),
-            _ => None,
-        }
-    }
-}
-
 struct Operation {
     node: usize,
+    slot: usize,
     inputs: [usize; 2],
     output: usize,
     kind: Kind,
@@ -54,25 +22,19 @@ impl Operation {
         &self.inputs[..if self.kind == Kind::Not { 1 } else { 2 }]
     }
 
-    fn evaluate(&self, nets: &[Signal]) -> Signal {
-        let left = nets[self.inputs[0]];
+    fn evaluate(&self, nets: &[Lanes]) -> Signal {
+        let left = nets[self.inputs[0]].known();
         let result = if self.kind == Kind::Not {
-            let Signal::Bits(value, _) = left else {
+            let Some(value) = left else {
                 return Signal::Unknown;
             };
             value
         } else {
-            let right = nets[self.inputs[1]];
-            match (left, right) {
-                (Signal::Bits(a, _), Signal::Bits(b, _)) => self.fold.combine(a, b),
-                (Signal::Bits(value, _), _) | (_, Signal::Bits(value, _)) => {
-                    let Some(result) = self.fold.with_indeterminate_input(value, self.mask) else {
-                        return Signal::Unknown;
-                    };
-                    result
-                }
-                _ => return Signal::Unknown,
-            }
+            let right = nets[self.inputs[1]].known();
+            let Some(value) = self.fold.binary(left, right, self.mask) else {
+                return Signal::Unknown;
+            };
+            value
         };
         let result = if self.inverted { !result } else { result };
         Signal::Bits(result & self.mask, self.width)
@@ -84,14 +46,93 @@ impl Operation {
     }
 
     fn publish(&self, sim: &mut Simulator, value: Signal) {
-        sim.view.nets[self.output] = value;
-        sim.outputs[self.node][0] = value;
+        let lanes = Lanes::of(value, self.mask);
+        sim.view.nets[self.output] = lanes;
+        sim.driven[self.slot] = lanes;
+    }
+}
+
+/// Truth table for a small stateless region with scalar inputs and outputs.
+/// Each row packs the values of all the region's gates in evaluation order.
+struct RegionTable {
+    inputs: Vec<usize>,
+    rows: Vec<u64>,
+}
+
+impl RegionTable {
+    fn build(operations: &[Operation]) -> Option<Self> {
+        // Column i holds bit i of each Boolean input combination.
+        const INPUT_COLUMNS: [u64; 6] = [
+            0xaaaa_aaaa_aaaa_aaaa,
+            0xcccc_cccc_cccc_cccc,
+            0xf0f0_f0f0_f0f0_f0f0,
+            0xff00_ff00_ff00_ff00,
+            0xffff_0000_ffff_0000,
+            0xffff_ffff_0000_0000,
+        ];
+        if !(4..=u64::BITS as usize).contains(&operations.len())
+            || operations.iter().any(|op| op.width != 1)
+        {
+            return None;
+        }
+        let mut inputs = Vec::new();
+        for &net in operations.iter().flat_map(Operation::inputs) {
+            if !operations.iter().any(|op| op.output == net) && !inputs.contains(&net) {
+                if inputs.len() == INPUT_COLUMNS.len() {
+                    return None;
+                }
+                inputs.push(net);
+            }
+        }
+
+        let mut columns = Vec::with_capacity(operations.len());
+        for (index, op) in operations.iter().enumerate() {
+            let column = |net| {
+                if let Some(index) = inputs.iter().position(|&input| input == net) {
+                    INPUT_COLUMNS[index]
+                } else {
+                    let earlier = operations[..index]
+                        .iter()
+                        .position(|op| op.output == net)
+                        .unwrap();
+                    columns[earlier]
+                }
+            };
+            let mut result = column(op.inputs[0]);
+            if op.kind != Kind::Not {
+                result = op.fold.combine(result, column(op.inputs[1]));
+            }
+            columns.push(if op.inverted { !result } else { result });
+        }
+
+        let rows = (0..(1 << inputs.len()))
+            .map(|row| {
+                columns.iter().enumerate().fold(0, |packed, (bit, column)| {
+                    packed | ((column >> row) & 1) << bit
+                })
+            })
+            .collect();
+        Some(Self { inputs, rows })
+    }
+
+    fn row(&self, nets: &[Lanes]) -> Option<u64> {
+        let index = self
+            .inputs
+            .iter()
+            .enumerate()
+            .try_fold(0, |index, (bit, &net)| {
+                nets[net]
+                    .known()
+                    .map(|value| index | ((value as usize & 1) << bit))
+            })?;
+        Some(self.rows[index])
     }
 }
 
 struct Region {
     operations: Vec<Operation>,
     inverter_width: Option<u8>,
+    table: Option<RegionTable>,
 }
 
 impl Region {
@@ -109,16 +150,22 @@ impl Region {
                     })
             })
             .map(|first| first.width);
+        let table = if inverter_width.is_none() {
+            RegionTable::build(&operations)
+        } else {
+            None
+        };
         Self {
             operations,
             inverter_width,
+            table,
         }
     }
 
     fn run(&self, sim: &mut Simulator) {
         if let Some(width) = self.inverter_width {
             let input = self.operations[0].inputs[0];
-            if let Signal::Bits(value, _) = sim.view.nets[input] {
+            if let Some(value) = sim.view.nets[input].known() {
                 let mask = mask(width);
                 let mut value = value & mask;
                 for operation in &self.operations {
@@ -129,6 +176,15 @@ impl Region {
                 for operation in &self.operations {
                     operation.publish(sim, Signal::Unknown);
                 }
+            }
+        } else if let Some(mut row) = self
+            .table
+            .as_ref()
+            .and_then(|table| table.row(&sim.view.nets))
+        {
+            for operation in &self.operations {
+                operation.publish(sim, Signal::Bits(row & 1, 1));
+                row >>= 1;
             }
         } else {
             for operation in &self.operations {
@@ -177,6 +233,7 @@ impl Plan {
                 };
                 Some(Operation {
                     node: index,
+                    slot: sim.output_starts[index],
                     inputs,
                     output,
                     kind: node.kind,
@@ -265,7 +322,6 @@ impl Plan {
         }
 
         let mut regions = Vec::new();
-        let mut readers = vec![Vec::new(); nets.len()];
         let mut region_for_root = vec![None; count];
         for index in ordered.into_iter().filter(|&index| compiled[index]) {
             let root = groups.root(index);
@@ -273,27 +329,45 @@ impl Plan {
                 regions.push(Vec::new());
                 regions.len() - 1
             });
-            let op = operations[index].take().unwrap();
-            for &input in op.inputs() {
-                if !matches!(nets[input].drivers.as_slice(), [(driver, _)] if compiled[*driver]) {
-                    readers[input].push(region);
+            regions[region].push(operations[index].take().unwrap());
+        }
+
+        // Singleton regions with the same input nets always run together.
+        // Keep larger regions intact so their existing specializations survive.
+        let mut single_gates = std::collections::HashMap::<_, usize>::new();
+        let mut merged = Vec::<Vec<Operation>>::new();
+        let mut readers = vec![Vec::new(); nets.len()];
+        for operations in regions {
+            let region = merged.len();
+            if let [operation] = operations.as_slice() {
+                let mut inputs = operation.inputs;
+                inputs.sort_unstable();
+                let previous = *single_gates.entry(inputs).or_insert(region);
+                if previous != region {
+                    merged[previous].extend(operations);
+                    continue;
                 }
             }
-            regions[region].push(op);
+            for op in &operations {
+                for &input in op.inputs() {
+                    if !matches!(nets[input].drivers.as_slice(), [(driver, _)] if compiled[*driver])
+                        && readers[input].last() != Some(&region)
+                    {
+                        readers[input].push(region);
+                    }
+                }
+            }
+            merged.push(operations);
         }
         for net in nets.iter_mut() {
             net.readers.retain(|&node| !compiled[node]);
         }
-        for regions in &mut readers {
-            regions.sort_unstable();
-            regions.dedup();
-        }
         active_nodes.retain(|&node| !compiled[node]);
-        let mut pending = Pending::new(regions.len());
-        pending.reset(0..regions.len());
+        let mut pending = Pending::new(merged.len());
+        pending.reset(0..merged.len());
         Self {
             pending,
-            regions: regions.into_iter().map(Region::new).collect(),
+            regions: merged.into_iter().map(Region::new).collect(),
             readers,
         }
     }
@@ -324,6 +398,49 @@ mod tests {
     use crate::sim::gate;
 
     #[test]
+    fn scalar_region_table_keeps_every_gate_and_rejects_non_boolean_inputs() {
+        let operations = [
+            (Kind::Xor, [0, 1]),
+            (Kind::Xor, [3, 2]),
+            (Kind::And, [0, 1]),
+            (Kind::And, [3, 2]),
+            (Kind::Or, [5, 6]),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (kind, inputs))| Operation {
+            node: index,
+            slot: index,
+            inputs,
+            output: index + 3,
+            kind,
+            width: 1,
+            fold: GateFold::of(kind),
+            inverted: kind.inverted(),
+            mask: 1,
+        })
+        .collect();
+        let region = Region::new(operations);
+        let table = region.table.unwrap();
+        for word in 0..8 {
+            let [a, b, c] = [word & 1, (word >> 1) & 1, word >> 2];
+            let nets = [a, b, c].map(Lanes::carrying);
+            let carry = a + b + c;
+            let expected = (a ^ b)
+                | ((carry & 1) << 1)
+                | ((a & b) << 2)
+                | (((a ^ b) & c) << 3)
+                | ((carry >> 1) << 4);
+            assert_eq!(table.row(&nets), Some(expected));
+        }
+        for input in [Signal::Z, Signal::Unknown, Signal::Conflict] {
+            let mut nets = [Lanes::carrying(0); 3];
+            nets[2] = Lanes::of(input, 1);
+            assert_eq!(table.row(&nets), None);
+        }
+    }
+
+    #[test]
     fn planned_gate_matches_the_reference_for_known_and_indeterminate_inputs() {
         for width in [1, 8, 64] {
             let mask = mask(width);
@@ -343,6 +460,7 @@ mod tests {
             for &kind in Kind::GATES {
                 let op = Operation {
                     node: 0,
+                    slot: 0,
                     inputs: [0, 1],
                     output: 2,
                     kind,
@@ -353,10 +471,11 @@ mod tests {
                 };
                 for left in states {
                     for right in states {
-                        let inputs = [left, right];
+                        let inputs = [left, right].map(|signal| Lanes::of(signal, mask));
+                        let known = op.inputs().iter().map(|&index| inputs[index].known());
                         assert_eq!(
                             op.evaluate(&inputs),
-                            gate(kind, width, op.inputs().iter().map(|&index| inputs[index])),
+                            crate::sim::level(gate(kind, width, known), width),
                             "{kind:?} with {inputs:?} at width {width}"
                         );
                     }

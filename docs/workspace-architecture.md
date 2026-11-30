@@ -35,6 +35,9 @@ dependency of the suites that use it. [Testing workflows](testing.md)
   model. The digital engine adds width-conflict and pull-bias behavior to the
   shared pin and net topology. Preserve scope ordering, net representatives,
   tunnel locality, and pin numbering.
+- The digital engine compiles splitter routes, net readers, and eligible
+  feed-forward schedules. Stateful devices retain their delta order. The clock
+  worker supplies scheduled timestamps to the trace path. [Digital execution](simulation-kernels.md)
 - The formats crate owns `encode`, `decode`, `load`, and `save`. Preserve
   native JSON versions, defaults, stable IDs, and external versus embedded
   module semantics. Preserve file-relative lookup, cycle and depth checks,

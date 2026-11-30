@@ -631,8 +631,11 @@ series resonance.
 Hybrid holds each incoming transmission-line wave constant during a step
 and integrates the attached linear storage from that drive. It evaluates
 terminal voltages and currents at the end of the step before writing the
-outgoing waves to the existing delay buffer. The buffer retains the same
-delay quantization, reflection timing, and history across switch events.
+outgoing waves to the delay buffer. Fractional delays use linear interpolation
+between the two surrounding history samples. Choose a step no larger than
+the one-way delay. A smaller step resolves sharper edges. The buffer keeps
+its history across switch events. The scope shortens its sampling interval
+for transmission lines to show arrivals and echoes.
 
 Hybrid holds each noise, FM, sweep and antenna voltage sample constant
 during the step. It preserves the numerical integrator's source sequence
@@ -1083,7 +1086,44 @@ The library includes the following CircuitJS1-derived model families. These part
 | DPDT, crossover, make-before-break and voltage-controlled SPDT switches, SPDT relay, both Schmitt triggers, analog delay buffer, and tri-state buffer | `DPDTSwitchElm`, `CrossSwitchElm`, `MBBSwitchElm`, `AnalogSwitch2Elm`, `RelayElm`, `SchmittElm`, `InvertingSchmittElm`, `DelayBufferElm`, `TriStateElm` |
 | Analog output indicator and live ohmmeter | `OutputElm`, `OhmMeterElm` |
 
-The battery uses the lithium-ion charge curve; its capacity and equivalent-circuit values are editable. The controlled sources have one linear sense pair. A new relay has one pole and supports up to four. The tri-state buffer has one lane. The clocked models use the configured analog time step. Noise is reproducible per source and simulation time. The analog delay buffer rejects input changes shorter than its configured delay. The transmission line uses a bounded travelling-wave buffer and expects grounded return terminals.
+The battery uses the lithium-ion charge curve; its capacity and equivalent-circuit values are editable. The controlled sources have one linear sense pair. A new relay has one pole and supports up to four. The tri-state buffer has one lane. The clocked models use the configured analog time step. Noise is reproducible per source and simulation time. The analog delay buffer rejects input changes shorter than its configured delay. The transmission line uses a bounded travelling-wave buffer and supports independent return potentials.
+
+## Physical wire and cable
+
+Select an analog connection and choose **Convert to physical wire** to replace that segment with an editable two-terminal component at the same endpoints. Enter its length in metres. The Inspector offers copper and aluminium AWG presets at 20 °C and shows the total DC resistance. A wire with length \(\ell\) and resistance per metre \(R'\) stamps \(R = R'\ell\). Schematic geometry has no length scale. [Copper Wire Tables](https://nvlpubs.nist.gov/nistpubs/Legacy/circ/nbscircular31e4.pdf) · [Aluminum Wire Tables](https://nvlpubs.nist.gov/nistpubs/Legacy/hb/nbshandbook109.pdf)
+
+**Lumped cable** uses separate signal and return paths. It places the cable's total loop inductance in series with the signal conductor and half of its signal-to-return capacitance at each end. The signal and return resistances are calculated separately from length. This model includes DC drop along both conductors and is intended for cables whose delay is small compared with the signal rise time. [Keysight transmission-line guidance](https://www.keysight.com/sn/en/assets/9018-04650/user-manuals/9018-04650.pdf)
+
+**Distributed cable** uses separate signal and return pins at each end. It takes characteristic impedance, propagation delay per metre and one-way loss per metre. Each differential mode wave travels for \(\ell\tau'\) and its voltage is multiplied by \(10^{-\ell a'/20}\), where \(a'\) is the positive loss in dB/m. Each port is referenced to its own return. This is a single-mode model with frequency-independent loss. Use the lumped model when galvanic return continuity or DC drop in the shield matters. Distributed simulation covers differential propagation and reflections. [Reflection equations](https://www.keysight.com/content/dam/keysight/en/doc/gate/application-notes/5992-0190.pdf)
+
+Both cable types offer Belden 1505A (RG-59) and 9201 (RG-58) presets. The Inspector copies editable nominal values and keeps the entered length. Distributed presets use the attenuation specified at 1 MHz as a constant. The 9201 delay is calculated from its 66% velocity factor, and the lumped loop inductance is estimated from \(Z_0^2C'\). [1505A datasheet](https://catalog.belden.com/techdatam/1505A.pdf) · [9201 datasheet](https://catalog.belden.com/techdata/en/9201_techdata.pdf)
+
+### VGA RGB termination example
+
+Open [VGA termination](../examples/vga-termination.logicraft) and add the four receiver probes to the scope. The circuit sends a 40 ns bright pulse through 10 m of cable with a 1 ns solver step. Each source has a 1.4 V high level before its 75 Ω source resistor, producing the standard 700 mV RGB level into a matched 75 Ω display input. The fixture uses the datasheet impedances and delays with loss set to zero to isolate reflections. [Analog Devices RGB video termination](https://www.analog.com/en/resources/app-notes/an-2543.html)
+
+| Cable and load | First received level | Later behavior |
+| --- | ---: | --- |
+| 75 Ω cable, 75 Ω load | 700 mV | Matched pulse |
+| 75 Ω cable, 50 Ω load | 560 mV | Lower brightness |
+| 75 Ω cable, open load | 1,400 mV | The incident voltage doubles at the open end |
+| 52 Ω cable, 75 Ω load | 677 mV | A roughly 22 mV echo follows 101 ns later |
+
+![Logicraft scope samples for four VGA terminations, with the 22.21 mV echo enlarged](figures/vga-termination.png)
+
+The load reflection coefficient is \(\Gamma_L=(Z_L-Z_0)/(Z_L+Z_0)\). The first arrival is the launched voltage multiplied by \(1+\Gamma_L\). A round trip scales that arrival by \(\Gamma_L\Gamma_S\). The 75 Ω source absorbs return waves on the 75 Ω cable, while both ends reflect on the 52 Ω cable. Regression tests check arrivals, levels, port current conservation, and the delayed bright-pulse echo. [Analytical regression tests](../crates/logicraft-analog/src/analog/model_tests.rs)
+
+### CRT display
+
+The **CRT display** takes analog red, green and blue, separate active-low HSync and VSync, and a return. Each color input has its own editable termination to the return. The default is 75 Ω, and 0 selects an open input. A color voltage of 0.7 V relative to the return maps to channel value 255. HSync and VSync are sensed at 1.4 V relative to the same return. [VGA signal levels and termination](https://www.analog.com/en/resources/app-notes/an-2543.html) · [VGA RGB and sync connections](https://www.analog.com/media/en/technical-documentation/data-sheets/AD724.pdf)
+
+The width, height, pixel rate, and offsets are editable. Each rising HSync edge ends the negative pulse. The first pixel center is sampled half a pixel after the horizontal offset. After rising VSync, the display skips the configured number of HSync edges before scanning row zero. The defaults are 640 × 480 at 25.175 MHz, with a horizontal offset of 48 pixels and 32 skipped HSync edges for a source that changes VSync at the start of its scan line. The analog step must be at or below the pixel period. A smaller step resolves the shape of a color transition more accurately. The display publishes complete frames at VSync and holds the last complete frame through incomplete scans. [VGA timing table](https://www.ibm.com/docs/en/power10/0000-REF?topic=POWER10_REF%2Fp10egb%2Fp10egb_supportedresolution.html)
+
+Open [VGA CRT ghosting](../examples/vga-crt-ghosting.logicraft) and run the simulation. It uses two 24 × 12 displays at a 25 MHz pixel rate so the result is quick to see. Each RGB input has its own 75 Ω termination, source resistor, and cable path. A white pulse produces one bright column with the matched cables. The 52 Ω cables produce an additional faint gray column three sampled pixels to its right. The display renders the solver’s sampled RGB values directly. The [VGA scope capture](figures/vga-termination.png) shows the underlying echo in volts.
+
+![Logicraft displaying one white line with matched VGA cables and a faint gray second line with the 52 Ω cables](screenshots/vga-crt-ghosting.png)
+
+At 37 µs, the matched display reads RGB `ffffff` at column 7. The mismatched display reads `f7f7f7` at column 7 and `080808` at column 10. Use MCP `read_display` with `colors: true` to inspect the small demo frames, or also supply a zero-based `row` for larger screens.
 
 For the full part list and Inspector parameters, see the [analog part
 definitions](../crates/logicraft-circuit/src/analog/parts.rs). See the
@@ -1176,35 +1216,33 @@ Sound is correct only while the simulation keeps up with real time. A circuit th
 ## Solver throughput and runtime pacing
 
 Run `cargo bench --locked --bench execution -- --analog-speed` from the app
-directory. Each raw result is the median of nine runs of 131,072 steps in a
-release build on Apple silicon. Setup, window drawing, and worker sleep are
-outside the timed loop. The benchmark checks the circuits' voltages and
-currents before measuring them. The LED has a 1 kΩ series resistor.
+directory. The Alpha 5 results use three run medians on an Apple M1 Pro,
+each from nine samples of 131,072 steps. Setup, window drawing, and worker
+sleep are outside the timed loop. The benchmark checks the circuits' voltages
+and currents before measuring them. The LED has a 1 kΩ series resistor.
+[Release comparison](performance.md#alpha-5-versus-alpha-4)
 
 | Circuit | Solver only (ns/step) | With trace recording (ns/step) | With scope snapshots (ns/step) | With current flow (ns/step) | Solver-only steps/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 5 V DC source | 47.6 | 58.2 | 92.1 | 93.4 | 21.0 million |
-| 5 V DC source and 1 kΩ resistor | 54.7 | 66.0 | 98.8 | 101.4 | 18.3 million |
-| 5 V DC source, resistor and LED | 411.4 | 420.1 | 455.7 | 459.2 | 2.43 million |
-| AC source | 56.6 | 60.4 | 92.5 | 93.2 | 17.7 million |
-| Inverting amplifier example | 552.7 | 567.6 | 601.6 | 605.3 | 1.81 million |
+| 5 V DC source | 51.5 | 54.9 | 88.9 | 91.4 | 19.4 million |
+| 5 V DC source and 1 kΩ resistor | 60.6 | 62.7 | 96.9 | 98.6 | 16.5 million |
+| 5 V DC source, resistor and LED | 425.3 | 427.2 | 463.4 | 467.0 | 2.35 million |
+| AC source | 59.0 | 59.8 | 92.0 | 94.3 | 16.9 million |
+| Inverting amplifier example | 570.6 | 572.2 | 608.6 | 615.5 | 1.75 million |
 
 Trace recording uses the configured simulation-time sampling interval and
 the example's scope channels for the amplifier. The snapshot columns also
 include a snapshot every 128 steps, with current flow calculated in the final
-mode. The amplifier's raw solver accounts for about 92% of the measured
+mode. The amplifier's raw solver accounts for about 94% of the measured
 per-step work with scope snapshots. A 128-step batch with snapshots takes
-about 77 µs in this benchmark.
+about 78 µs in this benchmark.
 
 A second run uses the app's actual worker with trace channels enabled.
-The old 128-steps-per-display-interval schedule capped the worker at 15,360
-steps per second and measured about 12,300 on both the AC source and the
-inverting amplifier. The worker now schedules analog batches independently
-of display publication. It uses elapsed wall time to work out how many
-fixed-size integration steps are due, so the default 5 µs time step targets
-200,000 steps per second. The AC source measured 199,722 steps per second
-and the inverting amplifier measured 198,639. The DC LED circuit still took
-zero recurring steps.
+The worker schedules analog batches independently of display publication.
+It uses elapsed wall time to work out how many fixed-size integration steps
+are due, so the default 5 µs time step targets 200,000 steps per second.
+Alpha 5 measured 198,520 steps per second on the AC source and 198,307 on
+the inverting amplifier. The DC LED circuit took zero recurring steps.
 
 The worker publishes snapshots at up to 120 Hz and checks its work budget
 after each integration step. If a circuit needs more time, it falls behind

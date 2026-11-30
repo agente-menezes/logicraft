@@ -120,6 +120,36 @@ proptest! {
     }
 
     #[test]
+    fn add_and_subtract_preserve_the_word_and_carry_or_borrow(
+        width in width(),
+        a in prop_oneof![Just(0), Just(u64::MAX), any::<u64>()],
+        b in prop_oneof![Just(0), Just(u64::MAX), any::<u64>()],
+        carry in any::<bool>(),
+    ) {
+        let a = a & word_mask(width);
+        let b = b & word_mask(width);
+        let carry = u64::from(carry);
+        let modulus = 1_i128 << width;
+        let a_exact = i128::from(a);
+        let rhs = i128::from(b) + i128::from(carry);
+        for (kind, exact) in [(Kind::Add, a_exact + rhs), (Kind::Subtract, a_exact - rhs)] {
+            let mut node = Node::new(kind, Point(0, 0), "");
+            node.bits = width;
+            let outputs: Vec<_> = node.positioned_pins()
+                .filter_map(|(pin, point)| pin.output.then_some(point))
+                .collect();
+            let circuit = driven_component(node, &[a, b, carry]);
+            let expected_word = Signal::Bits(exact.rem_euclid(modulus) as u64, width);
+            let expected_flag = Signal::Bits(u64::from(!(0..modulus).contains(&exact)), 1);
+            for kernel in KERNELS {
+                let sim = Simulator::with_kernel(&circuit, kernel);
+                prop_assert_eq!(sim.at(outputs[0]), expected_word, "{:?}, {:?}", kernel, kind);
+                prop_assert_eq!(sim.at(outputs[1]), expected_flag, "{:?}, {:?}", kernel, kind);
+            }
+        }
+    }
+
+    #[test]
     fn signed_division_obeys_the_remainder_law_at_the_bus_width(
         width in width(),
         dividend in prop_oneof![Just(0), Just(u64::MAX), any::<u64>()],

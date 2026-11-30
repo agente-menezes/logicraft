@@ -453,7 +453,8 @@ pub fn definitions() -> Vec<Value> {
             object(
                 json!({
                     "component": integer("Component index"),
-                    "colors": boolean("Include every pixel's RGB colour"),
+                    "colors": boolean("Include pixel RGB colours. For a large CRT frame, give a row."),
+                    "row": integer("CRT row to read, zero based"),
                 }),
                 &["component"],
             ),
@@ -607,6 +608,7 @@ pub fn definitions() -> Vec<Value> {
                     "open_subcircuit": integer("Component whose definition opens in a tab"),
                     "close_tab": boolean("Close the active tab"),
                     "fit": boolean("Fit the circuit in the canvas"),
+                    "show_symbol_labels": boolean("Show automatic names on digital gates, clocks and speakers"),
                     "zoom": json!({"type": "number", "description": "Zoom factor, 1 is actual size"}),
                     "center": json!({"type": "array", "description": "Circuit point [x, y] to centre on"}),
                     "analysis": choice("Analysis panel", &["scope", "truth", "none"]),

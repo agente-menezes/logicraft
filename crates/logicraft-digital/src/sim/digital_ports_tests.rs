@@ -1,4 +1,4 @@
-use super::{Kernel, Simulator, bits};
+use super::{Kernel, Lanes, NetBias, NetDrivers, Simulator, bits};
 use crate::circuit::{Circuit, Kind, Node, Point, Signal, Wire};
 use crate::rom::RomImage;
 use std::sync::Arc;
@@ -6,6 +6,63 @@ use std::sync::Arc;
 use logicraft_test_support::driven_component;
 use proptest::prelude::*;
 use rstest::rstest;
+
+#[test]
+fn ordered_drivers_match_a_scalar_reference_on_each_lane() {
+    let states = [
+        Signal::Z,
+        bits(0, 1),
+        bits(1, 1),
+        Signal::Unknown,
+        Signal::Conflict,
+    ];
+    let merge = |previous, next| match (previous, next) {
+        (Signal::Conflict, _) | (_, Signal::Conflict) => Signal::Conflict,
+        (Signal::Unknown, _) | (_, Signal::Unknown) => Signal::Unknown,
+        (Signal::Z, driven) | (driven, Signal::Z) => driven,
+        (a, b) if a == b => a,
+        _ => Signal::Conflict,
+    };
+
+    for count in 0..=4 {
+        for pull in [Signal::Z, bits(0, 2), bits(3, 2)] {
+            let bias = NetBias {
+                width_conflict: false,
+                pull,
+            };
+            let slots = NetDrivers::new((0..count).rev(), bias, 3);
+            let mut driven = [Lanes::floating(3); 4];
+            for mut sequence in 0..states.len().pow(count) {
+                let mut expected = [Signal::Z; 2];
+                for slot in (0..count as usize).rev() {
+                    let digit = sequence % states.len();
+                    sequence /= states.len();
+                    let a = states[digit];
+                    let b = states[(digit + slot + 1) % states.len()];
+                    expected = [merge(expected[0], a), merge(expected[1], b)];
+                    let [a, b] = [a, b].map(|signal| Lanes::of(signal, 1));
+                    driven[slot] = Lanes {
+                        value: a.value | b.value << 1,
+                        floating: a.floating | b.floating << 1,
+                        fault: a.fault | b.fault << 1,
+                    };
+                }
+                let actual = slots.resolve(&driven);
+                for (index, expected) in expected.into_iter().enumerate() {
+                    let expected = if expected == Signal::Z {
+                        match pull {
+                            Signal::Bits(value, _) => bits(value >> index, 1),
+                            _ => Signal::Z,
+                        }
+                    } else {
+                        expected
+                    };
+                    assert_eq!(actual.lane(index).signal(1), expected, "{count} drivers");
+                }
+            }
+        }
+    }
+}
 
 fn start(kind: Kind, values: &[u64], kernel: Kernel) -> (Circuit, Simulator, Vec<Point>) {
     let mut node = Node::new(kind, Point(0, 0), "");
@@ -129,6 +186,60 @@ fn shared_ram_bus_can_write_then_read_on_the_same_terminal(
 }
 
 #[rstest]
+fn selected_ram_samples_inverted_controls_and_bus_changes(
+    #[values(Kernel::FullScan, Kernel::Dirty, Kernel::Planned)] kernel: Kernel,
+) {
+    let mut node = Node::new(Kind::RamSelected, Point(0, 0), "");
+    node.bits = 8;
+    node.address_bits = 2;
+    let pins = crate::circuit::ram::layout(node.kind).unwrap().inputs;
+    node.async_invert = 1 << pins.select.unwrap() | 1 << pins.write_enable;
+    let data = node.positioned_pins().last().unwrap().1;
+    let mut circuit = driven_component(node, &[0, 1, 1, 0]);
+    let mut driver = Node::new(Kind::Input, Point(180, 0), "");
+    driver.bits = 8;
+    circuit.wires.push(Wire(driver.pos, data));
+    circuit.nodes.push(driver);
+    let mut sim = Simulator::with_kernel(&circuit, kernel);
+    let bus = 5;
+    let cell = |sim: &Simulator| sim.register_words(0, 4).unwrap().get(2);
+
+    sim.set_source(0, bits(2, 2));
+    sim.set_source(bus, bits(0x5a, 8));
+    sim.settle();
+    assert_eq!(cell(&sim), bits(0, 8));
+
+    // Inverted select and write enable both go active. Read enable stays low.
+    sim.set_source(1, bits(0, 1));
+    sim.set_source(2, bits(0, 1));
+    sim.settle();
+    assert_eq!(cell(&sim), bits(0x5a, 8));
+
+    // Only the bus changed. The active write must still sample its driven lanes.
+    sim.set_source(bus, Signal::from_driven_lanes(0xa0, 0xf0, 8));
+    sim.settle();
+    assert_eq!(cell(&sim), bits(0xa0, 8));
+
+    sim.set_source(2, Signal::Unknown);
+    sim.set_source(bus, bits(0xff, 8));
+    sim.settle();
+    assert_eq!(cell(&sim), bits(0xa0, 8));
+
+    sim.set_source(2, bits(1, 1));
+    sim.set_source(3, bits(1, 1));
+    sim.set_source(bus, Signal::Z);
+    sim.settle();
+    assert_eq!(sim.at(data), bits(0xa0, 8));
+
+    sim.set_source(0, bits(1, 2));
+    sim.settle();
+    assert_eq!(sim.at(data), bits(0, 8));
+    sim.set_source(1, bits(1, 1));
+    sim.settle();
+    assert_eq!(sim.at(data), Signal::Z);
+}
+
+#[rstest]
 fn eeprom_inverted_controls_write_to_the_address_latched_on_entry(
     #[values(Kernel::FullScan, Kernel::Dirty, Kernel::Planned)] kernel: Kernel,
 ) {
@@ -178,9 +289,10 @@ fn eeprom_inverted_controls_write_to_the_address_latched_on_entry(
 #[rstest]
 fn bus_transceiver_preserves_floating_lanes_in_both_directions(
     #[values(Kernel::FullScan, Kernel::Dirty, Kernel::Planned)] kernel: Kernel,
+    #[values(4, 64)] width: u8,
 ) {
     let mut node = Node::new(Kind::BusTransceiver, Point(0, 0), "");
-    node.bits = 4;
+    node.bits = width;
     let terminals: Vec<_> = node
         .positioned_pins()
         .filter_map(|(pin, point)| pin.output.then_some((point, pin.bits.unwrap())))
@@ -192,28 +304,38 @@ fn bus_transceiver_preserves_floating_lanes_in_both_directions(
         source.high_z = true;
         circuit.nodes.push(source);
     }
-    let [bus, bit0, bit1, bit2, bit3] = std::array::from_fn(|index| terminals[index].0);
+    let last = usize::from(width);
+    let [bus, bit0, bit1, bit2, last_bit] = [0, 1, 2, 3, last].map(|index| terminals[index].0);
+    let driven = 1 | (1 << (width - 1));
     let mut sim = Simulator::with_kernel(&circuit, kernel);
-    let partial = Signal::PartialBus {
-        value: 1,
-        driven: 0b1001,
-        width: 4,
-    };
+    let partial = Signal::from_driven_lanes(1, driven, width);
     sim.set_source(2, partial);
     sim.settle();
     assert_eq!(
-        [sim.at(bit0), sim.at(bit1), sim.at(bit2), sim.at(bit3)],
+        [sim.at(bit0), sim.at(bit1), sim.at(bit2), sim.at(last_bit)],
         [bits(1, 1), Signal::Z, Signal::Z, bits(0, 1)]
     );
+
+    sim.set_source(2, Signal::from_driven_lanes(driven, driven, width));
+    sim.settle();
+    assert_eq!(sim.at(bit0), bits(1, 1));
+    assert_eq!(sim.at(bit1), Signal::Z);
+    assert_eq!(sim.at(last_bit), bits(1, 1));
+
+    sim.set_kernel(Kernel::FullScan);
+    sim.settle();
+    sim.set_kernel(kernel);
+    sim.settle();
+    assert_eq!(sim.at(last_bit), bits(1, 1));
 
     sim.set_source(0, bits(0, 1));
     sim.set_source(2, Signal::Z);
     sim.set_source(3, bits(1, 1));
-    sim.set_source(6, bits(0, 1));
+    sim.set_source(2 + last, bits(0, 1));
     sim.settle();
     assert_eq!(sim.at(bus), partial);
     sim.set_source(3, Signal::Unknown);
-    sim.set_source(6, Signal::Conflict);
+    sim.set_source(2 + last, Signal::Conflict);
     sim.settle();
     assert_eq!(sim.at(bus), Signal::Conflict);
 }

@@ -160,6 +160,8 @@ use logic_workbench::{
 
 #[test]
 fn crazy_small_cpu_runs_its_fibonacci_program() {
+    use logicraft_circuit::circuit::topology::{Connectivity, ExpandedCircuit};
+
     let Some(root) = std::env::var_os("DIGITAL_EXAMPLES") else {
         return;
     };
@@ -167,6 +169,17 @@ fn crazy_small_cpu_runs_its_fibonacci_program() {
     let path = root.join("74xx/CrazySmallCPU.dig");
     let original = logic_workbench::import::load(&path).unwrap();
     assert_eq!(original.unsupported(), 0);
+    let detached = tempfile::tempdir().unwrap();
+    let copied_path = detached.path().join("CrazySmallCPU.dig");
+    std::fs::copy(&path, &copied_path).unwrap();
+    let copied = logic_workbench::import::load(&copied_path).unwrap();
+    assert_eq!(
+        copied.unsupported(),
+        0,
+        "the copy needs Digital's chip library"
+    );
+    assert_eq!(copied.nodes, original.nodes);
+    assert_eq!(copied.wires, original.wires);
     let catalog = Catalog::choose(Library::Digital, root).unwrap();
     let index = catalog
         .entries
@@ -190,15 +203,34 @@ fn crazy_small_cpu_runs_its_fibonacci_program() {
         .iter()
         .position(|node| node.kind == Kind::ParallelTerminal)
         .unwrap();
-    for kernel in [Kernel::FullScan, Kernel::Dirty, Kernel::Planned] {
-        let mut sim = Simulator::with_kernel(&circuit, kernel);
-        for step in 0..729 {
-            for level in [1, 0] {
+    let connectivity = Connectivity::new(&ExpandedCircuit::new(&circuit));
+    let mut probes = vec![None; connectivity.width_masks.len()];
+    for (point, net) in connectivity.points {
+        probes[net] = Some(point);
+    }
+    let kernels = [Kernel::FullScan, Kernel::Dirty, Kernel::Planned];
+    let mut simulators = kernels.map(|kernel| Simulator::with_kernel(&circuit, kernel));
+    for cycle in 0..729 {
+        for level in [1, 0] {
+            for (kernel, sim) in kernels.iter().zip(&mut simulators) {
                 sim.set_source(clock, Signal::Bits(level, 1));
                 sim.settle();
+                assert!(!sim.oscillating, "{kernel:?} cycle {cycle} level {level}");
             }
-            assert!(!sim.oscillating, "{kernel:?} cycle {step}");
+            let [reference, dirty, planned] = &simulators;
+            for &(scope, point) in probes.iter().flatten() {
+                let expected = reference.scoped_at(scope, point);
+                for (kernel, sim) in [(Kernel::Dirty, dirty), (Kernel::Planned, planned)] {
+                    assert_eq!(
+                        sim.scoped_at(scope, point),
+                        expected,
+                        "{kernel:?} cycle {cycle} level {level} scope {scope} point {point:?}",
+                    );
+                }
+            }
         }
+    }
+    for (kernel, sim) in kernels.into_iter().zip(&simulators) {
         let screen = &sim.terminal(0, terminal).unwrap().screen;
         let bytes: Vec<_> = screen.cells.iter().map(|cell| cell.byte).collect();
         let transcript: Vec<_> = bytes
@@ -213,7 +245,7 @@ fn crazy_small_cpu_runs_its_fibonacci_program() {
     }
 
     assert!(original.nodes[clock].clock_unpaced());
-    let mut runtime = Runtime::manual(original);
+    let mut runtime = Runtime::manual(copied);
     for edge in 0..(2 * 729) {
         assert_eq!(runtime.advance(f64::from(edge) / 20_000.0), Some(0.0));
     }
@@ -227,6 +259,85 @@ fn crazy_small_cpu_runs_its_fibonacci_program() {
             .map(|cell| cell.byte)
             .eq(b"6765".iter().copied())
     }));
+}
+
+#[test]
+fn dadda_multiplier_preserves_splitter_lanes_across_kernel_changes() {
+    use logicraft_circuit::circuit::topology::{Connectivity, ExpandedCircuit};
+
+    let Some(root) = std::env::var_os("DIGITAL_EXAMPLES") else {
+        return;
+    };
+    let path = Path::new(&root).join("combinatorial/DaddaMultiplier.dig");
+    let circuit = logic_workbench::import::load(&path).unwrap();
+    assert_eq!(circuit.unsupported(), 0);
+    let [a, b, y] = ["A", "B", "Y"].map(|label| {
+        circuit
+            .nodes
+            .iter()
+            .position(|node| node.label == label)
+            .unwrap()
+    });
+    let connectivity = Connectivity::new(&ExpandedCircuit::new(&circuit));
+    let mut probes = vec![None; connectivity.width_masks.len()];
+    for (point, net) in connectivity.points {
+        probes[net] = Some(point);
+    }
+    let mut reference = Simulator::with_kernel(&circuit, Kernel::FullScan);
+    let mut planned = Simulator::with_kernel(&circuit, Kernel::Planned);
+    for step in 0..256 {
+        let (av, bv) = if step % 32 < 16 {
+            (0x7e | (step & 1), 0xff)
+        } else {
+            let word = (step * 32749 + 65535) & 65535;
+            (word & 255, word >> 8)
+        };
+        let a_signal = match step % 17 {
+            1 => Signal::Unknown,
+            2 => Signal::Z,
+            3 => Signal::Conflict,
+            4 => Signal::from_driven_lanes(av, 0x7f, 8),
+            _ => Signal::Bits(av, 8),
+        };
+        for sim in [&mut reference, &mut planned] {
+            sim.set_source(a, a_signal);
+            sim.set_source(b, Signal::Bits(bv, 8));
+        }
+        match step {
+            64 => planned.set_kernel(Kernel::Dirty),
+            65 => planned.set_kernel(Kernel::Planned),
+            128 => planned.set_kernel(Kernel::FullScan),
+            129 => planned.set_kernel(Kernel::Planned),
+            _ => {}
+        }
+        reference.settle();
+        planned.settle();
+        assert!(!planned.oscillating, "step {step}");
+        if let Signal::Bits(..) = a_signal {
+            assert_eq!(
+                planned.read_node(y, &circuit.nodes[y]),
+                Signal::Bits(av * bv, 16)
+            );
+        }
+        for &(scope, point) in probes.iter().flatten() {
+            assert_eq!(
+                planned.scoped_at(scope, point),
+                reference.scoped_at(scope, point),
+                "step {step}, scope {scope}, point {point:?}"
+            );
+        }
+    }
+
+    // A missing driver must remain floating even with a known live source.
+    let mut disconnected = circuit.clone();
+    disconnected.nodes[b].initial = 0xff;
+    disconnected.nodes.remove(a);
+    let y = y - usize::from(a < y);
+    let reference = Simulator::with_kernel(&disconnected, Kernel::FullScan);
+    let planned = Simulator::with_kernel(&disconnected, Kernel::Planned);
+    let expected = reference.read_node(y, &disconnected.nodes[y]);
+    assert_eq!(expected, Signal::Unknown);
+    assert_eq!(planned.read_node(y, &disconnected.nodes[y]), expected);
 }
 
 #[test]

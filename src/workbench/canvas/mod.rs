@@ -936,7 +936,18 @@ impl Workbench {
                     _ => Node::new(kind, point, ""),
                 };
                 node.rotation = self.placement_rotation;
-                paint::node(&painter, &view, &node, Signal::Z, true, true, |_| Signal::Z);
+                paint::node(
+                    &painter,
+                    &view,
+                    &node,
+                    Signal::Z,
+                    paint::NodeStyle {
+                        selected: true,
+                        ghost: true,
+                        show_symbol_labels: self.panels.show_symbol_labels,
+                    },
+                    |_| Signal::Z,
+                );
             } else if self.tool == Tool::Wire {
                 let (aim, attached) = self.aim_wire(&view, pos);
                 if let Some(start) = self.wire_start {
@@ -1130,7 +1141,14 @@ impl Workbench {
             let (node, part) = (&circuit.nodes[index], &scene.parts[index]);
             if node.kind == Kind::Rectangle {
                 if let Some((_, draft)) = rectangle_preview.filter(|(active, _)| *active == index) {
-                    paint::node(painter, view, draft, Signal::Z, false, false, |_| Signal::Z);
+                    paint::node(
+                        painter,
+                        view,
+                        draft,
+                        Signal::Z,
+                        paint::NodeStyle::default(),
+                        |_| Signal::Z,
+                    );
                 } else {
                     let offset = world_pos(delta_for(index)).to_vec2();
                     if part.visible(view, clip, offset, true) {
@@ -1138,9 +1156,14 @@ impl Workbench {
                             origin: view.origin + offset * view.zoom,
                             zoom: view.zoom,
                         };
-                        paint::node(painter, &shifted, node, Signal::Z, false, false, |_| {
-                            Signal::Z
-                        });
+                        paint::node(
+                            painter,
+                            &shifted,
+                            node,
+                            Signal::Z,
+                            paint::NodeStyle::default(),
+                            |_| Signal::Z,
+                        );
                     }
                 }
             }
@@ -1278,6 +1301,11 @@ impl Workbench {
             } else {
                 part.primary_pin.map_or(Signal::Z, at)
             };
+            let style = paint::NodeStyle {
+                selected,
+                ghost: false,
+                show_symbol_labels: self.panels.show_symbol_labels,
+            };
             if overview {
                 let body = view.project_rect(part.body.translate(offset));
                 let fill = if node.kind.source() || node.kind.sink() {
@@ -1318,10 +1346,16 @@ impl Workbench {
                         (wire_color(point, Signal::Z), phase)
                     },
                 );
+                if node.kind == Kind::Analog(crate::analog::Part::CrtDisplay)
+                    && let Some(frame) = sample.and_then(|sample| sample.raster(index))
+                {
+                    let texture = self.pixel_texture(painter, (0, index), frame.size, &frame.pixels);
+                    paint::crt_screen(painter, &shifted, node, texture, frame.size);
+                }
             } else if delta != Point::default() {
                 let mut moved = node.clone();
                 moved.pos = moved.pos + delta;
-                paint::node(painter, view, &moved, signal, selected, false, |point| {
+                paint::node(painter, view, &moved, signal, style, |point| {
                     at(point - delta)
                 });
                 if node.kind == Kind::MatrixDisplay
@@ -1330,7 +1364,7 @@ impl Workbench {
                     self.paint_matrix(painter, view, &moved, scope, index);
                 }
             } else {
-                paint::node(painter, view, node, signal, selected, false, at);
+                paint::node(painter, view, node, signal, style, at);
                 if matches!(node.kind, Kind::Terminal | Kind::ParallelTerminal)
                     && let Some(terminal) =
                         scope.and_then(|scope| self.sample.signals.terminal(scope, index))
@@ -1382,6 +1416,17 @@ impl Workbench {
         if pixels.len() != size[0] * size[1] {
             return;
         }
+        let texture = self.pixel_texture(painter, (scope, index), size, pixels);
+        paint::matrix_screen(painter, view, node, texture);
+    }
+
+    fn pixel_texture(
+        &self,
+        painter: &Painter,
+        key: (usize, usize),
+        size: [usize; 2],
+        pixels: &Arc<Vec<u32>>,
+    ) -> egui::TextureId {
         let image = || {
             egui::ColorImage::new(
                 size,
@@ -1396,11 +1441,11 @@ impl Workbench {
         };
         let mut textures = self.matrix_textures.borrow_mut();
         let texture = textures
-            .entry((scope, index))
+            .entry(key)
             .or_insert_with(|| MatrixTexture {
                 pixels: Arc::downgrade(pixels),
                 handle: painter.ctx().load_texture(
-                    "LCD pixels",
+                    "Display pixels",
                     image(),
                     egui::TextureOptions::NEAREST,
                 ),
@@ -1409,7 +1454,7 @@ impl Workbench {
             texture.handle.set(image(), egui::TextureOptions::NEAREST);
             texture.pixels = Arc::downgrade(pixels);
         }
-        paint::matrix_screen(painter, view, node, texture.handle.id());
+        texture.handle.id()
     }
 
     fn navigation_map(&mut self, ui: &mut Ui, painter: &Painter, canvas: Rect, map: Rect) {
