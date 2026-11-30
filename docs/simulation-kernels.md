@@ -120,6 +120,9 @@ changed lanes. The worklist scans its queued span and processes one bitmap
 word at a time. The plan bounds the work reachable from each input lane. It
 can sweep the ordered graph if the changed lanes can reach much of it. Both paths
 publish each evaluated net, including intermediate values available to probes.
+The plan copies splitter outputs that take a single contiguous slice directly.
+It also compiles inverters and scalar binary gates, using a packed truth
+table for the scalar gates.
 When every input lane has a driver and the live sources carry known words,
 the dense sweep can evaluate gates and splitters using just the value plane.
 [Feed-forward executor](../crates/logicraft-digital/src/sim/feed.rs)

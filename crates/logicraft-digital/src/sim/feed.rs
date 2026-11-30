@@ -7,9 +7,26 @@ use crate::circuit::{Kind, OSCILLATION_GRACE, mask};
 #[derive(Clone, Copy)]
 enum Step {
     Alias(usize),
+    Slice {
+        root: u32,
+        net: u32,
+        from: u8,
+        mask: u64,
+    },
     Source {
         node: usize,
         output: Output,
+    },
+    Unary {
+        input: u32,
+        output: Output,
+        invert: bool,
+    },
+    Scalar {
+        inputs: [u32; 2],
+        slot: u32,
+        net: u32,
+        gate: ScalarGate,
     },
     Binary {
         inputs: [u32; 2],
@@ -18,6 +35,46 @@ enum Step {
         inverted: bool,
     },
     Device(usize),
+}
+
+/// A binary gate over scalar lanes. Input codes 0 and 1 are known and
+/// codes 2 and 3 are indeterminate. The lower half gives the output value
+/// and the upper half marks unknown results.
+#[derive(Clone, Copy)]
+struct ScalarGate(u32);
+
+impl ScalarGate {
+    fn new(kind: Kind, inverted_inputs: u64) -> Self {
+        let fold = GateFold::of(kind);
+        let input = |state: u32, pin: u32| {
+            (state < 2).then(|| u64::from(state) ^ (inverted_inputs >> pin & 1))
+        };
+        let mut table = 0;
+        for index in 0..16 {
+            table |= match fold.binary(input(index & 3, 0), input(index >> 2, 1), 1) {
+                Some(value) => ((value as u32) ^ u32::from(kind.inverted())) << index,
+                None => 1 << (16 + index),
+            };
+        }
+        Self(table)
+    }
+
+    #[inline(always)]
+    fn evaluate<const KNOWN: bool>(self, left: Lanes, right: Lanes) -> Lanes {
+        let input = |lanes: Lanes| {
+            if KNOWN {
+                lanes.value
+            } else {
+                lanes.value | ((lanes.floating | lanes.fault) << 1)
+            }
+        };
+        let result = self.0 >> (input(left) | input(right) << 2);
+        Lanes {
+            value: u64::from(result & 1),
+            floating: 0,
+            fault: u64::from(result >> 16 & 1),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -29,10 +86,9 @@ struct Output {
 
 impl Output {
     #[inline(always)]
-    fn store<const CHECK: bool>(self, sim: &mut Simulator, signal: Signal) -> bool {
+    fn store<const CHECK: bool>(self, sim: &mut Simulator, lanes: Lanes) -> bool {
         let slot = self.slot as usize;
         let net = self.net as usize;
-        let lanes = Lanes::of(signal, mask(self.width));
         let changed = CHECK && sim.view.nets[net] != lanes;
         sim.driven[slot] = lanes;
         sim.view.nets[net] = lanes;
@@ -161,7 +217,21 @@ impl FeedForward {
                 if let Some(seen) = seen_routes.get_mut(route)
                     && !std::mem::replace(seen, true)
                 {
-                    steps.push(Step::Alias(route));
+                    let alias = &wiring.routes[route];
+                    let step = match wiring.pieces(alias) {
+                        [piece]
+                            if piece.to == 0 && piece.mask >> piece.from == mask(alias.width) =>
+                        {
+                            Step::Slice {
+                                root: piece.root,
+                                net: alias.net as u32,
+                                from: piece.from,
+                                mask: piece.mask >> piece.from,
+                            }
+                        }
+                        _ => Step::Alias(route),
+                    };
+                    steps.push(step);
                 }
             }
             let entry = &sim.nodes[node].node;
@@ -177,6 +247,28 @@ impl FeedForward {
                     output: output(net),
                 },
                 (Kind::Input | Kind::Clock | Kind::DipSwitch, _, _) => return None,
+                (Kind::Not, &[input], &[net]) if entry.bits == connections.widths[net] => {
+                    Step::Unary {
+                        input: input as u32,
+                        output: output(net),
+                        invert: entry.async_invert & 1 == 0,
+                    }
+                }
+                (kind, &[left, right], &[net])
+                    if Kind::GATES.contains(&kind)
+                        && kind != Kind::Not
+                        && entry.bits == 1
+                        && connections.widths[net] == 1
+                        && connections.widths[left] == 1
+                        && connections.widths[right] == 1 =>
+                {
+                    Step::Scalar {
+                        inputs: [left as u32, right as u32],
+                        slot: sim.output_starts[node] as u32,
+                        net: net as u32,
+                        gate: ScalarGate::new(kind, entry.async_invert),
+                    }
+                }
                 (kind, &[left, right], &[net])
                     if Kind::GATES.contains(&kind)
                         && kind != Kind::Not
@@ -238,6 +330,15 @@ impl FeedForward {
                 true
             };
             match step {
+                Step::Slice {
+                    root,
+                    net,
+                    from,
+                    mask,
+                } => {
+                    known_sweep &= reads(root as usize, mask << from);
+                    producers[net as usize] = Some(index);
+                }
                 Step::Alias(route) => {
                     let route = &wiring.routes[route];
                     let mut covered = 0;
@@ -250,11 +351,20 @@ impl FeedForward {
                     known_sweep &= covered == mask(route.width);
                     producers[route.net] = Some(index);
                 }
-                Step::Binary { inputs, output, .. } => {
-                    for net in inputs {
-                        known_sweep &= reads(net as usize, u64::MAX);
-                    }
+                Step::Unary { input, output, .. } => {
+                    known_sweep &= reads(input as usize, u64::MAX);
                     producers[output.net as usize] = Some(index);
+                }
+                Step::Binary {
+                    inputs,
+                    output: Output { net, .. },
+                    ..
+                }
+                | Step::Scalar { inputs, net, .. } => {
+                    for input in inputs {
+                        known_sweep &= reads(input as usize, u64::MAX);
+                    }
+                    producers[net as usize] = Some(index);
                 }
                 Step::Source { node, output } => {
                     source_indices[node] = Some(live_sources.len());
@@ -466,6 +576,23 @@ impl FeedForward {
     #[inline(always)]
     fn step<const CHECK: bool, const KNOWN: bool>(sim: &mut Simulator, step: Step) -> bool {
         match step {
+            Step::Slice {
+                root,
+                net,
+                from,
+                mask,
+            } => {
+                let input = sim.view.nets[root as usize];
+                let mut lanes = Lanes::carrying((input.value >> from) & mask);
+                if !KNOWN {
+                    lanes.floating = (input.floating >> from) & mask;
+                    lanes.fault = (input.fault >> from) & mask;
+                }
+                let output = &mut sim.view.nets[net as usize];
+                let changed = CHECK && *output != lanes;
+                *output = lanes;
+                changed
+            }
             Step::Alias(index) => {
                 let wiring = &sim.view.wiring;
                 let route = &wiring.routes[index];
@@ -481,7 +608,43 @@ impl FeedForward {
                 sim.view.nets[route.net] = lanes;
                 changed
             }
-            Step::Source { node, output } => output.store::<CHECK>(sim, sim.view.sources[node]),
+            Step::Source { node, output } => {
+                let lanes = Lanes::of(sim.view.sources[node], mask(output.width));
+                output.store::<CHECK>(sim, lanes)
+            }
+            Step::Unary {
+                input,
+                output,
+                invert,
+            } => {
+                let input = sim.view.nets[input as usize];
+                let all = mask(output.width);
+                let value = if KNOWN {
+                    Some(input.value)
+                } else {
+                    input.known()
+                };
+                let lanes = match value {
+                    Some(value) => Lanes::carrying((if invert { !value } else { value }) & all),
+                    None => Lanes::unknown(all),
+                };
+                output.store::<CHECK>(sim, lanes)
+            }
+            Step::Scalar {
+                inputs,
+                slot,
+                net,
+                gate,
+            } => {
+                let [left, right] = inputs.map(|net| sim.view.nets[net as usize]);
+                let lanes = gate.evaluate::<KNOWN>(left, right);
+                Output {
+                    slot,
+                    net,
+                    width: 1,
+                }
+                .store::<CHECK>(sim, lanes)
+            }
             Step::Binary {
                 inputs,
                 output,
@@ -495,11 +658,12 @@ impl FeedForward {
                 } else {
                     fold.binary(left.known(), right.known(), mask(output.width))
                 };
-                let result = level(
-                    value.map(|value| if inverted { !value } else { value }),
-                    output.width,
-                );
-                output.store::<CHECK>(sim, result)
+                let mask = mask(output.width);
+                let lanes = match value {
+                    Some(value) => Lanes::carrying((if inverted { !value } else { value }) & mask),
+                    None => Lanes::unknown(mask),
+                };
+                output.store::<CHECK>(sim, lanes)
             }
             Step::Device(node) => Self::evaluate_device(sim, node, CHECK),
         }
@@ -546,8 +710,43 @@ impl FeedForward {
 #[cfg(test)]
 mod tests {
     use super::super::{Kernel, Scheduler, Simulator, bits};
+    use super::{Lanes, ScalarGate, inverting_gate, level};
     use crate::circuit::{Circuit, Kind, Node, Point, Signal, Wire};
     use logicraft_circuit::bus::Splitter;
+
+    #[test]
+    fn scalar_tables_match_the_general_gate_with_inverted_and_indeterminate_inputs() {
+        let states = [
+            Lanes::carrying(0),
+            Lanes::carrying(1),
+            Lanes::floating(1),
+            Lanes::unknown(1),
+            Lanes::conflict(1),
+        ];
+        for &kind in Kind::GATES {
+            if kind == Kind::Not {
+                continue;
+            }
+            for inverted in 0..4 {
+                let gate = ScalarGate::new(kind, inverted);
+                for left in states {
+                    for right in states {
+                        let inputs = [left.known(), right.known()];
+                        let expected = inverting_gate(kind, 1, inverted, inputs.into_iter());
+                        let expected = Lanes::of(level(expected, 1), 1);
+                        assert_eq!(
+                            gate.evaluate::<false>(left, right),
+                            expected,
+                            "{kind:?} inverted inputs {inverted:#b}, {left:?}, {right:?}"
+                        );
+                        if inputs.iter().all(Option::is_some) {
+                            assert_eq!(gate.evaluate::<true>(left, right), expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn sweep_choice_counts_lanes_reaching_independent_branches() {
@@ -604,6 +803,7 @@ mod tests {
         let pin = |node: &Node, index: usize| node.transform(node.pins()[index].offset);
         let split = splitter(100, "64", "32,32");
         let join = splitter(300, "32,32", "64");
+        let upper = pin(&split, 2);
         let output = pin(&join, 2);
         let mut input = Node::new(Kind::Input, pin(&split, 0), "");
         input.bits = 64;
@@ -622,6 +822,12 @@ mod tests {
             circuit.wires.push(Wire(output, pin(&gate, 0)));
             circuit.nodes.push(gate);
         }
+        let mut upper_gate = Node::new(Kind::Not, Point(600, -80), "");
+        upper_gate.bits = 32;
+        upper_gate.async_invert = 1;
+        let upper_probe = pin(&upper_gate, 1);
+        circuit.wires.push(Wire(upper, pin(&upper_gate, 0)));
+        circuit.nodes.push(upper_gate);
         let mut full = Simulator::new(&circuit);
         let mut planned = Simulator::with_kernel(&circuit, Kernel::Planned);
         assert!(matches!(planned.scheduler, Scheduler::FeedForward(_)));
@@ -645,6 +851,7 @@ mod tests {
             }
             if let Signal::Bits(value, _) = input {
                 assert_eq!(planned.at(output), bits(value.rotate_left(32), 64));
+                assert_eq!(planned.at(upper_probe), bits(value >> 32, 32));
             }
         }
     }
