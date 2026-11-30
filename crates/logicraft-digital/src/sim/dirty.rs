@@ -219,7 +219,7 @@ struct Fanout {
     joins: Vec<Join>,
     // The alias routes that a component reads, and their nets.
     wired: Vec<(u32, u32)>,
-    // One bit for each wired route with a changed piece.
+    // Changed routes after the first word, which the current delta owns.
     changed_wired: Vec<u64>,
     // The routes that share their net with another driver or a pull
     // resistor, in wiring order.
@@ -289,7 +289,15 @@ impl Fanout {
     /// Publishes a changed net, schedules the components that read it and
     /// passes its lanes on through the splitters.
     #[inline(always)]
-    fn publish(&mut self, sim: &mut Simulator, net: usize, value: Lanes, mask: u64, last: bool) {
+    fn publish(
+        &mut self,
+        sim: &mut Simulator,
+        net: usize,
+        value: Lanes,
+        mask: u64,
+        last: bool,
+        wired_changes: &mut u64,
+    ) {
         if last {
             sim.view.nets[net] = Lanes::unknown(mask);
             sim.view.oscillating = true;
@@ -312,11 +320,24 @@ impl Fanout {
             let Join { piece, net, wired } = self.joins[join];
             if changed & piece.mask != 0 {
                 sim.view.nets[net as usize].place(piece, value);
-                self.changed_wired[(wired >> 6) as usize] |= 1 << (wired & 63);
+                if wired < 64 {
+                    *wired_changes |= 1 << wired;
+                } else {
+                    self.changed_wired[(wired >> 6) as usize - 1] |= 1 << (wired & 63);
+                }
             }
         }
         for &kept in &self.readers[tap.kept.0 as usize..tap.kept.1 as usize] {
             self.changed_kept[(kept >> 6) as usize] |= 1 << (kept & 63);
+        }
+    }
+
+    #[cold]
+    fn schedule_extended_wires(&mut self, sim: &mut Simulator) {
+        let mut word = 0;
+        while let Some(wired) = take_bit(&mut self.changed_wired, &mut word) {
+            let net = self.wired[wired + 64].1 as usize;
+            self.schedule(sim, net, self.fans[net].readers);
         }
     }
 
@@ -757,7 +778,7 @@ impl DirtyScheduler {
                 readers,
                 taps,
                 joins,
-                changed_wired: vec![0; wired.len().div_ceil(64)],
+                changed_wired: vec![0; wired.len().div_ceil(64).saturating_sub(1)],
                 wired,
                 changed_kept: vec![0; kept.len().div_ceil(64)],
                 kept,
@@ -936,18 +957,19 @@ impl DirtyScheduler {
             // seeds the same worklist for the next delta.
             fanout.pending.clear();
             let last = delta == limit;
+            let mut wired_changes = 0;
             let masks = &drivers.masks;
             // A changed sole driver changes its net.
             for &(net, slot) in &self.commits {
                 let (net, value) = (net as usize, sim.driven[slot as usize]);
-                fanout.publish(sim, net, value, masks[net], last);
+                fanout.publish(sim, net, value, masks[net], last, &mut wired_changes);
             }
             self.commits.clear();
             if !self.resolve.is_empty() {
                 for &net in &self.resolve.order {
                     let value = drivers.resolved(sim, net);
                     if sim.view.nets[net] != value {
-                        fanout.publish(sim, net, value, masks[net], last);
+                        fanout.publish(sim, net, value, masks[net], last, &mut wired_changes);
                     }
                 }
                 self.resolve.clear();
@@ -964,14 +986,18 @@ impl DirtyScheduler {
                 sim.driven[route.slot] = sim.view.wiring.lanes(route, &sim.view.nets);
                 let value = drivers.resolved(sim, net);
                 if sim.view.nets[net] != value {
-                    fanout.publish(sim, net, value, masks[net], last);
+                    fanout.publish(sim, net, value, masks[net], last, &mut wired_changes);
                 }
             }
             // No splitter takes lanes from the net of a wired route.
-            let mut word = 0;
-            while let Some(wired) = take_bit(&mut fanout.changed_wired, &mut word) {
+            while wired_changes != 0 {
+                let wired = wired_changes.trailing_zeros() as usize;
                 let net = fanout.wired[wired].1 as usize;
                 fanout.schedule(sim, net, fanout.fans[net].readers);
+                wired_changes &= wired_changes - 1;
+            }
+            if !fanout.changed_wired.is_empty() {
+                fanout.schedule_extended_wires(sim);
             }
             if delta < limit && !sim.propagation.is_empty() {
                 for &node in sim.propagation.keys() {
@@ -1405,6 +1431,52 @@ mod tests {
                 dirty.at(output),
                 Signal::from_driven_lanes((value >> 24) & 0xffff, (driven >> 24) & 0xffff, 16),
             );
+        }
+    }
+
+    #[test]
+    fn splitter_notifications_cross_bitmap_words() {
+        use logicraft_circuit::bus::Splitter;
+
+        let pin = |node: &Node, index: usize| node.transform(node.pins()[index].offset);
+        let mut circuit = Circuit::default();
+        let sources = [0, 1000].map(|x| {
+            let mut splitter = Node::new(Kind::Splitter, Point(x, 0), "");
+            splitter.splitter = Some(Box::new(Splitter::new("64".into(), "1*64".into(), 1)));
+            let mut input = Node::new(Kind::Input, pin(&splitter, 0), "");
+            input.bits = 64;
+            let index = circuit.nodes.len();
+            circuit.nodes.push(input);
+            for lane in 1..=64 {
+                let port = pin(&splitter, lane);
+                let gate = Node::new(Kind::Not, Point(port.0 + 200, port.1), "");
+                circuit.wires.push(Wire(port, pin(&gate, 0)));
+                circuit.nodes.push(gate);
+            }
+            circuit.nodes.push(splitter);
+            index
+        });
+        let mut full = Simulator::new(&circuit);
+        let mut dirty = Simulator::with_kernel(&circuit, Kernel::Dirty);
+        let Scheduler::Dirty(scheduler) = &dirty.scheduler else {
+            unreachable!()
+        };
+        assert_eq!(scheduler.fanout.wired.len(), 128);
+
+        let cases = [
+            [bits(1 << 63, 64), bits(1, 64)],
+            [bits(1 << 63, 64), bits(1 << 63, 64)],
+            [Signal::Z, Signal::from_driven_lanes(1, 1 | (1 << 63), 64)],
+            [bits(0, 64), Signal::Conflict],
+        ];
+        for (step, signals) in cases.into_iter().enumerate() {
+            for sim in [&mut full, &mut dirty] {
+                for (source, signal) in sources.into_iter().zip(signals) {
+                    sim.set_source(source, signal);
+                }
+                sim.settle();
+            }
+            assert_same(&full, &dirty, &format!("step {step}"));
         }
     }
 
