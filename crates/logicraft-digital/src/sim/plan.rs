@@ -49,7 +49,6 @@ impl Operation {
         let lanes = Lanes::of(value, self.mask);
         sim.view.nets[self.output] = lanes;
         sim.driven[self.slot] = lanes;
-        sim.outputs[self.slot] = value;
     }
 }
 

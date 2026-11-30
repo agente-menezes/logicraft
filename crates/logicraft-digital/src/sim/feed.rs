@@ -35,7 +35,6 @@ impl Output {
         let net = self.net as usize;
         let lanes = Lanes::of(signal, mask(self.width));
         let changed = CHECK && sim.view.nets[net] != lanes;
-        sim.outputs[slot] = signal;
         sim.driven[slot] = lanes;
         sim.view.nets[net] = lanes;
         changed
@@ -350,7 +349,6 @@ impl FeedForward {
         let mut changed = false;
         for (offset, (&net, value)) in pins.outputs().iter().zip(values).enumerate() {
             let lanes = Lanes::of(value, connections.masks[net]);
-            sim.outputs[start + offset] = value;
             sim.driven[start + offset] = lanes;
             changed |= check && nets[net] != lanes;
             nets[net] = lanes;

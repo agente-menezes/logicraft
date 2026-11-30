@@ -699,7 +699,8 @@ pub struct Simulator {
     view: SignalView,
     nodes: Vec<ExpandedNode>,
     scope_starts: Vec<usize>,
-    // The outputs of node `i` are `outputs[output_starts[i]..output_starts[i + 1]]`.
+    // Scratch signals for the general evaluator. Stateful devices can retain
+    // previous outputs. Node `i` uses `outputs[output_starts[i]..output_starts[i + 1]]`.
     outputs: Vec<Signal>,
     output_starts: Vec<usize>,
     // The lanes that each output drives on its net. The output of an alias

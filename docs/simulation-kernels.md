@@ -121,7 +121,7 @@ path to a flip-flop clock retains its delta timing.
 
 When a boundary net changes, the dirty scheduler queues the region. After
 delta propagation finishes, the region runs once in topological order, writing
-each result directly to its single-driver net and updating its cached output.
+each result directly to its single-driver net and updating the driver's lanes.
 A later gate can read that result in the same pass. Independent single gates
 with the same boundary nets share one region and one queue entry. The planner
 also specializes same-width inverter chains and builds truth tables for scalar
