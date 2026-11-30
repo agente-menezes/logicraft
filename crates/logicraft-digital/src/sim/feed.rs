@@ -22,11 +22,24 @@ enum Step {
         output: Output,
         invert: bool,
     },
+    UnarySlice {
+        input: u32,
+        output: Output,
+        from: u8,
+        invert: bool,
+    },
     Scalar {
         inputs: [u32; 2],
         slot: u32,
         net: u32,
         gate: ScalarGate,
+    },
+    ScalarSlice {
+        inputs: [u32; 2],
+        slot: u32,
+        net: u32,
+        gate: ScalarGate,
+        from: [u8; 2],
     },
     Binary {
         inputs: [u32; 2],
@@ -180,6 +193,7 @@ impl FeedForward {
         // Splitters are wire aliases. Follow their roots for device ordering.
         let mut waiting = vec![0; sim.nodes.len()];
         let mut children = vec![Vec::new(); sim.nodes.len()];
+        let mut route_uses = vec![0u8; wiring.routes.len()];
         for &node in &active {
             for &input in pins[node].inputs() {
                 let mut add_dependency = |net: usize| {
@@ -192,6 +206,8 @@ impl FeedForward {
                 if route == NO_ROUTE {
                     add_dependency(input);
                 } else {
+                    let uses = &mut route_uses[route as usize];
+                    *uses = uses.saturating_add(1);
                     for piece in wiring.pieces(&wiring.routes[route as usize]) {
                         add_dependency(piece.root as usize);
                     }
@@ -205,34 +221,27 @@ impl FeedForward {
             .collect();
         let mut depths = vec![1; sim.nodes.len()];
         let mut seen_routes = vec![false; wiring.routes.len()];
+        let complete_slice = |route: &super::Route| {
+            let [piece] = wiring.pieces(route) else {
+                return None;
+            };
+            (piece.to == 0 && piece.mask >> piece.from == mask(route.width)).then_some(*piece)
+        };
+        let inline_slice = |net: usize| {
+            let route = wiring.alias[net] as usize;
+            // Multiple consumers share a stored copy of the alias.
+            if route_uses.get(route) == Some(&1) {
+                complete_slice(&wiring.routes[route])
+            } else {
+                None
+            }
+        };
         let mut steps = Vec::with_capacity(active.len());
         let mut visited = 0;
         while let Some(node) = ready.pop() {
             visited += 1;
             if depths[node] > OSCILLATION_LIMIT + OSCILLATION_GRACE {
                 return None;
-            }
-            for &input in pins[node].inputs() {
-                let route = wiring.alias[input] as usize;
-                if let Some(seen) = seen_routes.get_mut(route)
-                    && !std::mem::replace(seen, true)
-                {
-                    let alias = &wiring.routes[route];
-                    let step = match wiring.pieces(alias) {
-                        [piece]
-                            if piece.to == 0 && piece.mask >> piece.from == mask(alias.width) =>
-                        {
-                            Step::Slice {
-                                root: piece.root,
-                                net: alias.net as u32,
-                                from: piece.from,
-                                mask: piece.mask >> piece.from,
-                            }
-                        }
-                        _ => Step::Alias(route),
-                    };
-                    steps.push(step);
-                }
             }
             let entry = &sim.nodes[node].node;
             let kind = entry.kind;
@@ -241,6 +250,7 @@ impl FeedForward {
                 net: net as u32,
                 width: connections.widths[net],
             };
+            let mut fused = 0u8;
             let step = match (kind, pins[node].inputs(), pins[node].outputs()) {
                 (Kind::Input | Kind::Clock | Kind::DipSwitch, &[], &[net]) => Step::Source {
                     node,
@@ -248,10 +258,23 @@ impl FeedForward {
                 },
                 (Kind::Input | Kind::Clock | Kind::DipSwitch, _, _) => return None,
                 (Kind::Not, &[input], &[net]) if entry.bits == connections.widths[net] => {
-                    Step::Unary {
-                        input: input as u32,
-                        output: output(net),
-                        invert: entry.async_invert & 1 == 0,
+                    let invert = entry.async_invert & 1 == 0;
+                    if let Some(piece) = inline_slice(input)
+                        && connections.widths[input] == entry.bits
+                    {
+                        fused = 1;
+                        Step::UnarySlice {
+                            input: piece.root,
+                            output: output(net),
+                            from: piece.from,
+                            invert,
+                        }
+                    } else {
+                        Step::Unary {
+                            input: input as u32,
+                            output: output(net),
+                            invert,
+                        }
                     }
                 }
                 (kind, &[left, right], &[net])
@@ -262,11 +285,32 @@ impl FeedForward {
                         && connections.widths[left] == 1
                         && connections.widths[right] == 1 =>
                 {
-                    Step::Scalar {
-                        inputs: [left as u32, right as u32],
-                        slot: sim.output_starts[node] as u32,
-                        net: net as u32,
-                        gate: ScalarGate::new(kind, entry.async_invert),
+                    let mut inputs = [left as u32, right as u32];
+                    let mut from = [0; 2];
+                    for (pin, input) in inputs.iter_mut().enumerate() {
+                        if let Some(piece) = inline_slice(*input as usize) {
+                            *input = piece.root;
+                            from[pin] = piece.from;
+                            fused |= 1 << pin;
+                        }
+                    }
+                    let slot = sim.output_starts[node] as u32;
+                    let gate = ScalarGate::new(kind, entry.async_invert);
+                    if fused != 0 {
+                        Step::ScalarSlice {
+                            inputs,
+                            slot,
+                            net: net as u32,
+                            gate,
+                            from,
+                        }
+                    } else {
+                        Step::Scalar {
+                            inputs,
+                            slot,
+                            net: net as u32,
+                            gate,
+                        }
                     }
                 }
                 (kind, &[left, right], &[net])
@@ -284,6 +328,26 @@ impl FeedForward {
                 }
                 _ => Step::Device(node),
             };
+            for (pin, &input) in pins[node].inputs().iter().enumerate() {
+                let route = wiring.alias[input] as usize;
+                let Some(seen) = seen_routes.get_mut(route) else {
+                    continue;
+                };
+                if (pin >= 2 || fused & (1 << pin) == 0) && !std::mem::replace(seen, true) {
+                    let alias = &wiring.routes[route];
+                    let step = if let Some(piece) = complete_slice(alias) {
+                        Step::Slice {
+                            root: piece.root,
+                            net: alias.net as u32,
+                            from: piece.from,
+                            mask: piece.mask >> piece.from,
+                        }
+                    } else {
+                        Step::Alias(route)
+                    };
+                    steps.push(step);
+                }
+            }
             steps.push(step);
             for &child in &children[node] {
                 waiting[child] -= 1;
@@ -294,7 +358,7 @@ impl FeedForward {
             }
         }
         // An alias used only for observation needs no scheduled step.
-        if visited != active.len() || !seen_routes.contains(&true) {
+        if visited != active.len() || !route_uses.iter().any(|&uses| uses != 0) {
             return None;
         }
 
@@ -351,9 +415,26 @@ impl FeedForward {
                     known_sweep &= covered == mask(route.width);
                     producers[route.net] = Some(index);
                 }
+                Step::UnarySlice {
+                    input,
+                    output,
+                    from,
+                    ..
+                } => {
+                    known_sweep &= reads(input as usize, mask(output.width) << from);
+                    producers[output.net as usize] = Some(index);
+                }
                 Step::Unary { input, output, .. } => {
                     known_sweep &= reads(input as usize, u64::MAX);
                     producers[output.net as usize] = Some(index);
+                }
+                Step::ScalarSlice {
+                    inputs, net, from, ..
+                } => {
+                    for (input, bit) in inputs.into_iter().zip(from) {
+                        known_sweep &= reads(input as usize, 1 << bit);
+                    }
+                    producers[net as usize] = Some(index);
                 }
                 Step::Binary {
                     inputs,
@@ -612,6 +693,23 @@ impl FeedForward {
                 let lanes = Lanes::of(sim.view.sources[node], mask(output.width));
                 output.store::<CHECK>(sim, lanes)
             }
+            Step::UnarySlice {
+                input,
+                output,
+                from,
+                invert,
+            } => {
+                let input = sim.view.nets[input as usize];
+                let all = mask(output.width);
+                let value = (input.value >> from) ^ if invert { all } else { 0 };
+                let uncertain = !KNOWN && ((input.floating | input.fault) >> from) & all != 0;
+                let lanes = if uncertain {
+                    Lanes::unknown(all)
+                } else {
+                    Lanes::carrying(value & all)
+                };
+                output.store::<CHECK>(sim, lanes)
+            }
             Step::Unary {
                 input,
                 output,
@@ -629,6 +727,23 @@ impl FeedForward {
                     None => Lanes::unknown(all),
                 };
                 output.store::<CHECK>(sim, lanes)
+            }
+            Step::ScalarSlice {
+                inputs,
+                slot,
+                net,
+                gate,
+                from,
+            } => {
+                let [left, right] = inputs.map(|net| sim.view.nets[net as usize]);
+                let lanes = gate
+                    .evaluate::<KNOWN>(left.lane(from[0] as usize), right.lane(from[1] as usize));
+                Output {
+                    slot,
+                    net,
+                    width: 1,
+                }
+                .store::<CHECK>(sim, lanes)
             }
             Step::Scalar {
                 inputs,
@@ -803,6 +918,7 @@ mod tests {
         let pin = |node: &Node, index: usize| node.transform(node.pins()[index].offset);
         let split = splitter(100, "64", "32,32");
         let join = splitter(300, "32,32", "64");
+        let lower = pin(&split, 1);
         let upper = pin(&split, 2);
         let output = pin(&join, 2);
         let mut input = Node::new(Kind::Input, pin(&split, 0), "");
@@ -828,9 +944,17 @@ mod tests {
         let upper_probe = pin(&upper_gate, 1);
         circuit.wires.push(Wire(upper, pin(&upper_gate, 0)));
         circuit.nodes.push(upper_gate);
+        for y in [-160, -240] {
+            let mut gate = Node::new(Kind::Not, Point(600, y), "");
+            gate.bits = 32;
+            circuit.wires.push(Wire(lower, pin(&gate, 0)));
+            circuit.nodes.push(gate);
+        }
         let mut full = Simulator::new(&circuit);
         let mut planned = Simulator::with_kernel(&circuit, Kernel::Planned);
         assert!(matches!(planned.scheduler, Scheduler::FeedForward(_)));
+        let lower_net = planned.scoped_net(0, lower).unwrap();
+        let upper_net = planned.scoped_net(0, upper).unwrap();
         for input in [
             bits(1, 64),
             bits(1 | 1 << 63, 64),
@@ -852,7 +976,29 @@ mod tests {
             if let Signal::Bits(value, _) = input {
                 assert_eq!(planned.at(output), bits(value.rotate_left(32), 64));
                 assert_eq!(planned.at(upper_probe), bits(value >> 32, 32));
+                assert_eq!(
+                    planned.view.nets[lower_net].signal(32),
+                    bits(value, 32),
+                    "shared slice"
+                );
             }
+        }
+        assert_eq!(planned.view.nets[upper_net], Lanes::floating(0xffff_ffff));
+        for (kernel, value) in [(Kernel::FullScan, 0xab), (Kernel::Dirty, 0xcd)] {
+            let stored = planned.view.nets[upper_net];
+            let expected = bits(value, 32);
+            planned.set_source(0, bits(value << 32, 64));
+            planned.settle();
+            assert_eq!(planned.view.nets[upper_net], stored);
+            assert_eq!(planned.at(upper), expected);
+            assert_eq!(planned.at(upper_probe), expected);
+
+            planned.set_kernel(kernel);
+            assert_eq!(planned.view.nets[upper_net].signal(32), expected);
+            planned.settle();
+            assert_eq!(planned.at(upper_probe), expected);
+            planned.set_kernel(Kernel::Planned);
+            planned.settle();
         }
     }
 }

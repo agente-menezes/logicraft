@@ -122,7 +122,9 @@ can sweep the ordered graph if the changed lanes can reach much of it. Both path
 publish each evaluated net, including intermediate values available to probes.
 The plan copies splitter outputs that take a single contiguous slice directly.
 It also compiles inverters and scalar binary gates, using a packed truth
-table for the scalar gates.
+table for the scalar gates. Either kind of gate can read a dedicated splitter
+slice from its source in the same step. Probe reads still follow the wiring,
+and changing kernels restores stored alias values for the next pass.
 When every input lane has a driver and the live sources carry known words,
 the dense sweep can evaluate gates and splitters using just the value plane.
 [Feed-forward executor](../crates/logicraft-digital/src/sim/feed.rs)

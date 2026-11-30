@@ -1038,6 +1038,15 @@ impl Simulator {
     }
 
     pub fn set_kernel(&mut self, kernel: Kernel) {
+        if kernel != Kernel::Planned && matches!(self.scheduler, Scheduler::FeedForward(_)) {
+            // The feed-forward plan reads some slices directly. The next
+            // kernel needs their stored values for its first pass.
+            let wiring = &self.view.wiring;
+            for route in wiring.routes.iter().filter(|route| route.alias) {
+                let lanes = wiring.lanes(route, &self.view.nets);
+                self.view.nets[route.net] = lanes;
+            }
+        }
         match kernel {
             Kernel::FullScan => {
                 self.next_nets.clone_from(&self.view.nets);
