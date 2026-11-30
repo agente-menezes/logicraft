@@ -159,15 +159,29 @@ fn reacts_to(kind: Kind, pin: usize) -> bool {
     }
 }
 
-/// The readers of one net: components from `start`, positions in the gates
-/// from `gates` and flip-flops that the net clocks from `clocks` to `end`.
-/// `tap` is the position of its wiring, if any.
+/// A publication's readers in the shape chosen at topology build time.
 #[derive(Clone, Copy)]
-struct Fan {
+enum Readers {
+    None,
+    Plain(u32),
+    PlainRange { start: u32, end: u32 },
+    Gated(u32),
+    Clocked(u32),
+    Mixed(u32),
+}
+
+/// Consecutive plain, gated, and clocked readers in the shared reader table.
+#[derive(Clone, Copy)]
+struct ReaderRange {
     start: u32,
     gates: u32,
     clocks: u32,
     end: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Fan {
+    readers: Readers,
     tap: u32,
 }
 
@@ -194,6 +208,7 @@ struct Join {
 struct Fanout {
     // Where the readers of each net are in `readers`.
     fans: Vec<Fan>,
+    ranges: Vec<ReaderRange>,
     // A component, one of its control nets and the value of the control at
     // which the component reads this net.
     gates: Vec<(u32, u32, u64)>,
@@ -218,31 +233,57 @@ struct Fanout {
 impl Fanout {
     /// Schedules the components that read a changed net.
     #[inline(always)]
-    fn schedule(&mut self, sim: &mut Simulator, net: usize) -> Fan {
-        let fan = self.fans[net];
-        let (gated, clocked) = (fan.gates as usize, fan.clocks as usize);
-        for &node in &self.readers[fan.start as usize..gated] {
-            self.pending.insert(node as usize);
-        }
-        for &gate in &self.readers[gated..clocked] {
+    fn schedule(&mut self, sim: &mut Simulator, net: usize, readers: Readers) {
+        let gate = |gate: u32, pending: &mut Pending, sim: &Simulator| {
             let (node, control, reading) = self.gates[gate as usize];
             if sim.view.nets[control as usize].known() == Some(reading) {
-                self.pending.insert(node as usize);
+                pending.insert(node as usize);
             }
-        }
-        if clocked < fan.end as usize {
-            let level = sim.view.nets[net].known();
-            for &clock in &self.readers[clocked..fan.end as usize] {
+        };
+        let clock =
+            |clock: u32, level: Option<u64>, pending: &mut Pending, last_clock: &mut [bool]| {
                 let node = (clock >> 1) as usize;
                 if level == Some(u64::from(clock & 1)) {
                     // The falling edge changes no output.
-                    sim.last_clock[node] = false;
+                    last_clock[node] = false;
                 } else {
-                    self.pending.insert(node);
+                    pending.insert(node);
+                }
+            };
+        match readers {
+            Readers::None => {}
+            Readers::Plain(node) => self.pending.insert(node as usize),
+            Readers::PlainRange { start, end } => {
+                for &node in &self.readers[start as usize..end as usize] {
+                    self.pending.insert(node as usize);
+                }
+            }
+            Readers::Gated(index) => gate(index, &mut self.pending, sim),
+            Readers::Clocked(index) => {
+                clock(
+                    index,
+                    sim.view.nets[net].known(),
+                    &mut self.pending,
+                    &mut sim.last_clock,
+                );
+            }
+            Readers::Mixed(index) => {
+                let range = self.ranges[index as usize];
+                let (gated, clocked) = (range.gates as usize, range.clocks as usize);
+                for &node in &self.readers[range.start as usize..gated] {
+                    self.pending.insert(node as usize);
+                }
+                for &index in &self.readers[gated..clocked] {
+                    gate(index, &mut self.pending, sim);
+                }
+                if clocked < range.end as usize {
+                    let level = sim.view.nets[net].known();
+                    for &index in &self.readers[clocked..range.end as usize] {
+                        clock(index, level, &mut self.pending, &mut sim.last_clock);
+                    }
                 }
             }
         }
-        fan
     }
 
     /// Publishes a changed net, schedules the components that read it and
@@ -258,7 +299,10 @@ impl Fanout {
         if let Some(plan) = &mut self.plan {
             plan.net_changed(net);
         }
-        let fan = self.schedule(sim, net);
+        let fan = self.fans[net];
+        if !matches!(fan.readers, Readers::None) {
+            self.schedule(sim, net, fan.readers);
+        }
         if fan.tap == NO_TAP {
             return;
         }
@@ -284,7 +328,7 @@ impl Fanout {
             let lanes = sim.view.wiring.lanes(route, &sim.view.nets);
             if sim.view.nets[net] != lanes {
                 sim.view.nets[net] = lanes;
-                self.schedule(sim, net);
+                self.schedule(sim, net, self.fans[net].readers);
             }
         }
     }
@@ -510,6 +554,7 @@ impl DirtyScheduler {
         }
         let mut shared = Vec::new();
         let mut fans = Vec::with_capacity(nets.len());
+        let mut ranges = Vec::new();
         let mut gates = Vec::new();
         // The control net of a component and the value at which the
         // component reads `net`. At any other value of the control, a change
@@ -577,11 +622,32 @@ impl DirtyScheduler {
                 }
                 let clocked = readers.len() as u32;
                 readers.extend(delayed().filter_map(|&node| clock_of(node, index)));
+                let end = readers.len() as u32;
+                let schedule = if start == end {
+                    Readers::None
+                } else if end - start == 1 {
+                    let reader = readers.pop().unwrap();
+                    if end == gated {
+                        Readers::Plain(reader)
+                    } else if end == clocked {
+                        Readers::Gated(reader)
+                    } else {
+                        Readers::Clocked(reader)
+                    }
+                } else if end == gated {
+                    Readers::PlainRange { start, end }
+                } else {
+                    let index = ranges.len() as u32;
+                    ranges.push(ReaderRange {
+                        start,
+                        gates: gated,
+                        clocks: clocked,
+                        end,
+                    });
+                    Readers::Mixed(index)
+                };
                 fans.push(Fan {
-                    start,
-                    gates: gated,
-                    clocks: clocked,
-                    end: readers.len() as u32,
+                    readers: schedule,
                     tap: NO_TAP,
                 });
                 if let [driver] = net.drivers.as_slice()
@@ -648,6 +714,7 @@ impl DirtyScheduler {
             fanout: Fanout {
                 pending: Pending::new(sim.nodes.len()),
                 fans,
+                ranges,
                 gates,
                 readers,
                 taps,
@@ -846,7 +913,8 @@ impl DirtyScheduler {
             // No splitter takes lanes from the net of a wired route.
             let mut word = 0;
             while let Some(wired) = take_bit(&mut fanout.changed_wired, &mut word) {
-                fanout.schedule(sim, fanout.wired[wired].1 as usize);
+                let net = fanout.wired[wired].1 as usize;
+                fanout.schedule(sim, net, fanout.fans[net].readers);
             }
             if delta < limit && !sim.propagation.is_empty() {
                 for &node in sim.propagation.keys() {
@@ -1085,12 +1153,11 @@ mod tests {
             };
             let readers = |point| {
                 let net = candidate.scoped_net(0, point).unwrap();
-                let fan = scheduler.fanout.fans[net];
-                &scheduler.fanout.readers[fan.start as usize..fan.end as usize]
+                scheduler.fanout.fans[net].readers
             };
-            assert!(readers(data).is_empty());
-            assert!(readers(enable).is_empty());
-            assert_eq!(readers(clock), [3]);
+            assert!(matches!(readers(data), Readers::None));
+            assert!(matches!(readers(enable), Readers::None));
+            assert!(matches!(readers(clock), Readers::Plain(3)));
 
             for (step, (value, level)) in [(5, 0), (5, 1), (9, 1), (9, 0), (12, 0), (12, 1)]
                 .into_iter()
@@ -1301,11 +1368,8 @@ mod tests {
                 };
                 let fan = |point| scheduler.fanout.fans[candidate.scoped_net(0, point).unwrap()];
                 let (data, clocked) = (fan(second), fan(clock));
-                assert_eq!((data.gates - data.start, data.clocks - data.gates), (0, 1));
-                assert_eq!(
-                    (clocked.clocks - clocked.start, clocked.end - clocked.clocks),
-                    (0, 1)
-                );
+                assert!(matches!(data.readers, Readers::Gated(_)));
+                assert!(matches!(clocked.readers, Readers::Clocked(_)));
 
                 let mut random = 1_u64;
                 for step in 0..400 {

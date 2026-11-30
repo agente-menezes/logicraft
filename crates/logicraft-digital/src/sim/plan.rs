@@ -323,7 +323,6 @@ impl Plan {
         }
 
         let mut regions = Vec::new();
-        let mut readers = vec![Vec::new(); nets.len()];
         let mut region_for_root = vec![None; count];
         for index in ordered.into_iter().filter(|&index| compiled[index]) {
             let root = groups.root(index);
@@ -331,27 +330,45 @@ impl Plan {
                 regions.push(Vec::new());
                 regions.len() - 1
             });
-            let op = operations[index].take().unwrap();
-            for &input in op.inputs() {
-                if !matches!(nets[input].drivers.as_slice(), [(driver, _)] if compiled[*driver]) {
-                    readers[input].push(region);
+            regions[region].push(operations[index].take().unwrap());
+        }
+
+        // Singleton regions with the same input nets always run together.
+        // Keep larger regions intact so their existing specializations survive.
+        let mut single_gates = std::collections::HashMap::<_, usize>::new();
+        let mut merged = Vec::<Vec<Operation>>::new();
+        let mut readers = vec![Vec::new(); nets.len()];
+        for operations in regions {
+            let region = merged.len();
+            if let [operation] = operations.as_slice() {
+                let mut inputs = operation.inputs;
+                inputs.sort_unstable();
+                let previous = *single_gates.entry(inputs).or_insert(region);
+                if previous != region {
+                    merged[previous].extend(operations);
+                    continue;
                 }
             }
-            regions[region].push(op);
+            for op in &operations {
+                for &input in op.inputs() {
+                    if !matches!(nets[input].drivers.as_slice(), [(driver, _)] if compiled[*driver])
+                        && readers[input].last() != Some(&region)
+                    {
+                        readers[input].push(region);
+                    }
+                }
+            }
+            merged.push(operations);
         }
         for net in nets.iter_mut() {
             net.readers.retain(|&node| !compiled[node]);
         }
-        for regions in &mut readers {
-            regions.sort_unstable();
-            regions.dedup();
-        }
         active_nodes.retain(|&node| !compiled[node]);
-        let mut pending = Pending::new(regions.len());
-        pending.reset(0..regions.len());
+        let mut pending = Pending::new(merged.len());
+        pending.reset(0..merged.len());
         Self {
             pending,
-            regions: regions.into_iter().map(Region::new).collect(),
+            regions: merged.into_iter().map(Region::new).collect(),
             readers,
         }
     }

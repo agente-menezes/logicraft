@@ -112,12 +112,13 @@ retains its delta timing.
 When a boundary net changes, the dirty scheduler queues the region. After
 delta propagation finishes, the region runs once in topological order, writing
 each result directly to its single-driver net and updating its cached output.
-A later gate can read that result in the same pass. The planner also specializes
-same-width inverter chains and builds truth tables for scalar regions of 4 to
-64 gates with up to six boundary nets. A table row packs every intermediate
-gate value, so those values remain available for inspection. If any boundary net
-is floating, unknown, or in conflict, the region evaluates its gates in order.
-Each table stores at most 64 rows.
+A later gate can read that result in the same pass. Independent single gates
+with the same boundary nets share one region and one queue entry. The planner
+also specializes same-width inverter chains and builds truth tables for scalar
+regions of 4 to 64 gates with up to six boundary nets. A table row packs every
+intermediate gate value, so those values remain available for inspection. If
+any boundary net is floating, unknown, or in conflict, the region evaluates
+its gates in order. Each table stores at most 64 rows.
 
 The proposed whole-subcircuit design defines observability at the box boundary.
 [Subcircuit execution design](execute-mode.md)
