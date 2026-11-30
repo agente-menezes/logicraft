@@ -1,5 +1,6 @@
 use super::{
-    Kernel, Lanes, NetBias, NetDrivers, OSCILLATION_LIMIT, Piece, Signal, Simulator, plan::Plan,
+    GateFold, Kernel, Lanes, NetBias, NetDrivers, OSCILLATION_LIMIT, Piece, Signal, Simulator,
+    plan::Plan,
 };
 use crate::circuit::{Kind, OSCILLATION_GRACE, mask, ram};
 
@@ -110,6 +111,7 @@ enum Op {
     Source,
     Mux,
     Gate(Kind),
+    BinaryGate(GateFold, bool),
     Add,
     Subtract,
     FlipFlopAsync,
@@ -120,7 +122,7 @@ enum Op {
 }
 
 impl Op {
-    fn of(node: &crate::circuit::Node, outputs: usize) -> Self {
+    fn of(node: &crate::circuit::Node, inputs: usize, outputs: usize) -> Self {
         if outputs == 0 || node.library_options_unsupported() {
             return Self::General;
         }
@@ -133,7 +135,13 @@ impl Op {
             Kind::BusTransceiver => Self::Transceiver,
             Kind::Eeprom => Self::Eeprom,
             Kind::Rom | Kind::RomDual => Self::Rom,
-            kind if Kind::GATES.contains(&kind) => Self::Gate(kind),
+            kind if Kind::GATES.contains(&kind) => {
+                if inputs == 2 && node.async_invert == 0 && kind != Kind::Not {
+                    Self::BinaryGate(GateFold::of(kind), kind.inverted())
+                } else {
+                    Self::Gate(kind)
+                }
+            }
             kind if let Some(layout) = ram::layout(kind) => Self::Ram(layout),
             _ => Self::General,
         }
@@ -482,7 +490,7 @@ impl DirtyScheduler {
                 inputs: input_nets.len() as u32,
                 output_count: outputs.len() as u16,
                 input_count: inputs.len() as u16,
-                op: Op::of(node, outputs.len()),
+                op: Op::of(node, inputs.len(), outputs.len()),
                 width: node.bits,
                 inverted: node.async_invert,
             });
@@ -543,7 +551,7 @@ impl DirtyScheduler {
         let clock_of = |node: usize, net: usize| {
             let entry = &sim.nodes[node].node;
             let pins = &connections.topology.pins[node];
-            let op = Op::of(entry, pins.outputs().len());
+            let op = parts[node].op;
             let inputs = pins.inputs();
             let clocked = matches!(op, Op::FlipFlopAsync)
                 && inputs[2] == net
@@ -766,6 +774,13 @@ impl DirtyScheduler {
                         continue;
                     }
                     Op::Mux => [super::mux(part.width, known), None],
+                    Op::BinaryGate(fold, inverted) => {
+                        let all = mask(part.width);
+                        let value = fold
+                            .binary(known(0), known(1), all)
+                            .map(|value| if inverted { !value } else { value } & all);
+                        [value, None]
+                    }
                     Op::Gate(kind) => {
                         let inputs = inputs.iter().map(|&net| nets[net as usize].known());
                         [

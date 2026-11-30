@@ -2602,6 +2602,48 @@ fn drive(net: &mut Signal, value: Signal) {
     };
 }
 
+#[derive(Clone, Copy)]
+enum GateFold {
+    And,
+    Or,
+    Xor,
+}
+
+impl GateFold {
+    fn of(kind: Kind) -> Self {
+        match kind {
+            Kind::And | Kind::Nand => Self::And,
+            Kind::Or | Kind::Nor => Self::Or,
+            _ => Self::Xor,
+        }
+    }
+
+    fn combine(self, left: u64, right: u64) -> u64 {
+        match self {
+            Self::And => left & right,
+            Self::Or => left | right,
+            Self::Xor => left ^ right,
+        }
+    }
+
+    fn with_indeterminate_input(self, known: u64, mask: u64) -> Option<u64> {
+        match self {
+            Self::And if known & mask == 0 => Some(0),
+            Self::Or if known == mask => Some(mask),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn binary(self, left: Option<u64>, right: Option<u64>, mask: u64) -> Option<u64> {
+        match (left, right) {
+            (Some(left), Some(right)) => Some(self.combine(left, right)),
+            (Some(known), None) | (None, Some(known)) => self.with_indeterminate_input(known, mask),
+            (None, None) => None,
+        }
+    }
+}
+
 /// A gate over inputs that are `None` unless every lane carries a value.
 fn gate(kind: Kind, width: u8, values: impl Iterator<Item = Option<u64>>) -> Option<u64> {
     let all = mask(width);

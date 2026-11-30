@@ -1,42 +1,9 @@
 use super::{
-    Lanes, OSCILLATION_LIMIT, Signal, Simulator,
+    GateFold, Lanes, OSCILLATION_LIMIT, Signal, Simulator,
     dirty::{Net, Pending},
 };
 use crate::circuit::connections::NetGroups;
 use crate::circuit::{Kind, OSCILLATION_GRACE, mask};
-
-#[derive(Clone, Copy)]
-enum GateFold {
-    And,
-    Or,
-    Xor,
-}
-
-impl GateFold {
-    fn of(kind: Kind) -> Self {
-        match kind {
-            Kind::And | Kind::Nand => Self::And,
-            Kind::Or | Kind::Nor => Self::Or,
-            _ => Self::Xor,
-        }
-    }
-
-    fn combine(self, left: u64, right: u64) -> u64 {
-        match self {
-            Self::And => left & right,
-            Self::Or => left | right,
-            Self::Xor => left ^ right,
-        }
-    }
-
-    fn with_indeterminate_input(self, known: u64, mask: u64) -> Option<u64> {
-        match self {
-            Self::And if known & mask == 0 => Some(0),
-            Self::Or if known == mask => Some(mask),
-            _ => None,
-        }
-    }
-}
 
 struct Operation {
     node: usize,
@@ -64,16 +31,10 @@ impl Operation {
             value
         } else {
             let right = nets[self.inputs[1]].known();
-            match (left, right) {
-                (Some(a), Some(b)) => self.fold.combine(a, b),
-                (Some(value), None) | (None, Some(value)) => {
-                    let Some(result) = self.fold.with_indeterminate_input(value, self.mask) else {
-                        return Signal::Unknown;
-                    };
-                    result
-                }
-                _ => return Signal::Unknown,
-            }
+            let Some(value) = self.fold.binary(left, right, self.mask) else {
+                return Signal::Unknown;
+            };
+            value
         };
         let result = if self.inverted { !result } else { result };
         Signal::Bits(result & self.mask, self.width)
