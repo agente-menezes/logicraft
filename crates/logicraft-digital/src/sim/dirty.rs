@@ -646,24 +646,40 @@ impl DirtyScheduler {
             }
             let inputs = pins.inputs();
             let on = |pin: usize| inputs[pin] == net;
-            let reading = match entry.kind {
+            let (control, reading) = match entry.kind {
                 // The side that the direction does not read is an output.
                 Kind::BusTransceiver => {
                     let (bus, lanes) = (on(1), (2..inputs.len()).any(on));
-                    (bus != lanes).then_some(u64::from(bus))
+                    (bus != lanes).then_some((0, u64::from(bus)))
                 }
                 Kind::Mux => {
                     let mut selected = (1..inputs.len()).filter(|&pin| on(pin));
                     let first = selected.next();
                     first
                         .filter(|_| selected.next().is_none())
-                        .map(|pin| pin as u64 - 1)
+                        .map(|pin| (0, pin as u64 - 1))
+                }
+                Kind::RamSelected => {
+                    let pins = ram::layout(entry.kind).unwrap().inputs;
+                    let select = pins.select.unwrap();
+                    let write = pins.write_enable;
+                    let read = pins.read_enable.unwrap();
+                    // A net that doubles as a control must always queue the RAM.
+                    if [select, write, read].into_iter().any(|pin| on(usize::from(pin))) {
+                        return None;
+                    }
+                    let control = if on(usize::from(pins.address)) {
+                        select
+                    } else if on(usize::from(pins.data)) {
+                        write
+                    } else {
+                        return None;
+                    };
+                    Some((usize::from(control), 1 ^ (entry.async_invert >> control & 1)))
                 }
                 _ => None,
-            };
-            reading
-                .filter(|_| !on(0))
-                .map(|reading| (node as u32, inputs[0] as u32, reading))
+            }?;
+            (!on(control)).then_some((node as u32, inputs[control] as u32, reading))
         };
         // A flip-flop that `net` only clocks, with the level of the net at
         // which its clock is low.

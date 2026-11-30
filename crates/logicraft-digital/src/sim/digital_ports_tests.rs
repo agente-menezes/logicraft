@@ -186,6 +186,60 @@ fn shared_ram_bus_can_write_then_read_on_the_same_terminal(
 }
 
 #[rstest]
+fn selected_ram_samples_inverted_controls_and_bus_changes(
+    #[values(Kernel::FullScan, Kernel::Dirty, Kernel::Planned)] kernel: Kernel,
+) {
+    let mut node = Node::new(Kind::RamSelected, Point(0, 0), "");
+    node.bits = 8;
+    node.address_bits = 2;
+    let pins = crate::circuit::ram::layout(node.kind).unwrap().inputs;
+    node.async_invert = 1 << pins.select.unwrap() | 1 << pins.write_enable;
+    let data = node.positioned_pins().last().unwrap().1;
+    let mut circuit = driven_component(node, &[0, 1, 1, 0]);
+    let mut driver = Node::new(Kind::Input, Point(180, 0), "");
+    driver.bits = 8;
+    circuit.wires.push(Wire(driver.pos, data));
+    circuit.nodes.push(driver);
+    let mut sim = Simulator::with_kernel(&circuit, kernel);
+    let bus = 5;
+    let cell = |sim: &Simulator| sim.register_words(0, 4).unwrap().get(2);
+
+    sim.set_source(0, bits(2, 2));
+    sim.set_source(bus, bits(0x5a, 8));
+    sim.settle();
+    assert_eq!(cell(&sim), bits(0, 8));
+
+    // Inverted select and write enable both go active. Read enable stays low.
+    sim.set_source(1, bits(0, 1));
+    sim.set_source(2, bits(0, 1));
+    sim.settle();
+    assert_eq!(cell(&sim), bits(0x5a, 8));
+
+    // Only the bus changed. The active write must still sample its driven lanes.
+    sim.set_source(bus, Signal::from_driven_lanes(0xa0, 0xf0, 8));
+    sim.settle();
+    assert_eq!(cell(&sim), bits(0xa0, 8));
+
+    sim.set_source(2, Signal::Unknown);
+    sim.set_source(bus, bits(0xff, 8));
+    sim.settle();
+    assert_eq!(cell(&sim), bits(0xa0, 8));
+
+    sim.set_source(2, bits(1, 1));
+    sim.set_source(3, bits(1, 1));
+    sim.set_source(bus, Signal::Z);
+    sim.settle();
+    assert_eq!(sim.at(data), bits(0xa0, 8));
+
+    sim.set_source(0, bits(1, 2));
+    sim.settle();
+    assert_eq!(sim.at(data), bits(0, 8));
+    sim.set_source(1, bits(1, 1));
+    sim.settle();
+    assert_eq!(sim.at(data), Signal::Z);
+}
+
+#[rstest]
 fn eeprom_inverted_controls_write_to_the_address_latched_on_entry(
     #[values(Kernel::FullScan, Kernel::Dirty, Kernel::Planned)] kernel: Kernel,
 ) {
