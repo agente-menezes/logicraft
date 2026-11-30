@@ -10,10 +10,10 @@ cargo run --release --locked -- crates/logicraft-formats/examples/analog/fullrec
 
 1. Choose **File → New digital circuit** for gates, memory, and peripherals, or **File → New analog circuit** for voltage and current simulation.
 2. Pick a part from the component library on the left, then click the canvas to place it. Select a placed part to edit its properties in the Inspector.
-3. Choose **Wire** or press **W**, then connect the pins. A part or a wire that touches a wire is connected to it, and a dot marks each junction of three or more branches. Wires that only cross stay separate. Use **Select** (**V**) to move components. Open **View options → Keyboard shortcuts** for the rest of the controls.
+3. Choose **Wire** or press **W**, then connect the pins. End a wire on a pin or another wire to connect it. A dot marks a junction of three or more branches. Use **Select** (**V**) to move components. Open **View options → Keyboard shortcuts** for the rest of the controls.
+4. Press **Space** to pause or resume. Press **.** to pause and advance one analog time step or one edge on all digital clocks. In a digital circuit, **C** pulses the selected clock or the only clock in the circuit. Save with **File → Save as…**.
 
 Turn off **Automatic symbol labels** in **View options** to hide the generated names on digital logic gates, clocks and speakers. Custom labels stay visible.
-4. Press **Space** to pause or resume. Press **.** to pause and advance one analog time step or one edge on all digital clocks. In a digital circuit, **C** pulses the selected clock or the only clock in the circuit. Save with **File → Save as…**.
 
 ## Configure simulation
 
@@ -39,7 +39,7 @@ For a clocked example, open **File → Browse examples → Digital → Memory & 
 ### Run a 6502 system
 
 1. Open **File → Browse examples → Digital → Processors → MOS 6502 with RAM and ROM**. The firmware runs from ROM and increments a counter in RAM.
-2. Select **32 KiB RAM** and click **Browse memory…**. Watch address `$0200` change as the clock runs. The clock runs at 1 MHz. Lower its **Frequency** in the Inspector to follow single bus cycles.
+2. Select **32 KiB RAM** and click **Browse memory…**. Watch address `$0200` change as the clock runs. The example clock requests 1 MHz. Lower its **Frequency** in the Inspector to follow single bus cycles.
 3. Select the CPU and click **Instruction trace…** in the Inspector. Observe the loop's subroutine calls, memory operations, and returns. Pause to inspect the trace.
 
 The [6502 reference](../MECHANICS.md#mos-6502) describes the memory map, bus timing, and a smaller ROM-only circuit.
@@ -55,6 +55,10 @@ Open **File → Browse examples → Digital → Displays → UART keyboard and t
 3. Pause the simulation or use the scope’s **Freeze** control to examine a capture while simulation continues. Open **More (…) → Trigger settings…** to configure a trigger, or click **Measure** for statistics. Use **More (…) → Export CSV…** to save the recording.
 
 For solver settings, analog signal display, and model coverage, see [Analog simulation](analog.md). For configurable device presets and their measurement conditions, see [Op-amp and semiconductor models](op-amp-models.md).
+
+Open the [VGA ghosting example](../examples/vga-crt-ghosting.logicraft) to see
+a delayed reflection on the analog CRT raster. The [VGA termination fixture](../examples/vga-termination.logicraft)
+compares matched and mismatched cable loads on the scope.
 
 ## Bring in an existing design
 

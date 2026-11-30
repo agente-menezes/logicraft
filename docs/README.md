@@ -1,5 +1,7 @@
 # Logicraft documentation
 
+[Alpha 5 source and release notes](https://github.com/hugoferreira/logicraft/releases/tag/v0.1.0-alpha.5) · [Circuit labs](https://hugosereno.com/logicraft/)
+
 ## Use the workbench
 
 | Guide | Covers |
@@ -23,7 +25,7 @@
 
 ## Measurements and design notes
 
-- [Performance](performance.md) records dated solver and application benchmarks and their reproduction commands.
+- [Performance](performance.md) records Alpha 5 solver and application benchmarks, matched baselines, and reproduction commands.
 - [CircuitJS1 waveform fidelity](circuitjs-fidelity.md) reproduces the switched RC and RL accuracy comparison.
 - [Paused editor profile](editor-performance.md) records native-window CPU and memory measurements.
 - [Logisim-evolution 5.1.0 review](logisim-5.1-review.md) records the changes prompted by that release.

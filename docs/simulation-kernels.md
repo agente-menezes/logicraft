@@ -179,19 +179,17 @@ observed without running continuously at full CPU speed.
 DIGITAL_EXAMPLES=/Applications/Digital/examples cargo bench --locked --bench execution -- --crazy-small-cpu
 ```
 
-| Kernel | Median time per settled edge | Worker at maximum speed | Worker at 10 kHz target |
-| --- | ---: | ---: | ---: |
-| Full scan | 25.97 µs | 18.13 kHz | 9.92 kHz |
-| Dirty scheduling | 1.53 µs | 298.21 kHz | 9.99 kHz |
-| Combinational plan | 1.54 µs | 294.09 kHz | 9.92 kHz |
+| Alpha 5 kernel | Median time per settled boot edge |
+| --- | ---: |
+| Changed signals | 326 ns |
+| Combinational plan | 331 ns |
+| Full scan | 17.14 µs |
 
-These historical optimized-build measurements were taken on Apple silicon on macOS. Later measurements include the direct-net optimization and an external Digital comparison. [Solver performance](performance.md#head-to-head-development-measurements)
-The matched bit-plane comparison includes hardware counters and background
-worker runs with trace capture. [Digital kernel measurements](performance.md#digital-kernel-changes-since-the-bit-plane-merge)
-The macOS sampling profiler placed the busy worker stacks in gate evaluation
-and net resolution. Dirty scheduling visits only affected components and nets.
-At 10 kHz the background worker processed edges without reporting a clock
-backlog in the sampled frames.
+These M1 Pro measurements time only the 1,458 edges of each boot. The
+Changed signals worker reached 1.45 MHz unpaced and about 1 MHz at a 1 MHz
+target with trace capture. The published comparison includes hardware
+counters, requested versus achieved clock rates, and replay instructions.
+[Digital kernel measurements](performance.md#digital-kernel-changes-since-the-bit-plane-merge)
 
 ### Native window idle and clock profile
 

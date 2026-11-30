@@ -1216,35 +1216,33 @@ Sound is correct only while the simulation keeps up with real time. A circuit th
 ## Solver throughput and runtime pacing
 
 Run `cargo bench --locked --bench execution -- --analog-speed` from the app
-directory. Each raw result is the median of nine runs of 131,072 steps in a
-release build on Apple silicon. Setup, window drawing, and worker sleep are
-outside the timed loop. The benchmark checks the circuits' voltages and
-currents before measuring them. The LED has a 1 kΩ series resistor.
+directory. The Alpha 5 results use three run medians on an Apple M1 Pro,
+each from nine samples of 131,072 steps. Setup, window drawing, and worker
+sleep are outside the timed loop. The benchmark checks the circuits' voltages
+and currents before measuring them. The LED has a 1 kΩ series resistor.
+[Release comparison](performance.md#alpha-5-versus-alpha-4)
 
 | Circuit | Solver only (ns/step) | With trace recording (ns/step) | With scope snapshots (ns/step) | With current flow (ns/step) | Solver-only steps/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 5 V DC source | 47.6 | 58.2 | 92.1 | 93.4 | 21.0 million |
-| 5 V DC source and 1 kΩ resistor | 54.7 | 66.0 | 98.8 | 101.4 | 18.3 million |
-| 5 V DC source, resistor and LED | 411.4 | 420.1 | 455.7 | 459.2 | 2.43 million |
-| AC source | 56.6 | 60.4 | 92.5 | 93.2 | 17.7 million |
-| Inverting amplifier example | 552.7 | 567.6 | 601.6 | 605.3 | 1.81 million |
+| 5 V DC source | 51.5 | 54.9 | 88.9 | 91.4 | 19.4 million |
+| 5 V DC source and 1 kΩ resistor | 60.6 | 62.7 | 96.9 | 98.6 | 16.5 million |
+| 5 V DC source, resistor and LED | 425.3 | 427.2 | 463.4 | 467.0 | 2.35 million |
+| AC source | 59.0 | 59.8 | 92.0 | 94.3 | 16.9 million |
+| Inverting amplifier example | 570.6 | 572.2 | 608.6 | 615.5 | 1.75 million |
 
 Trace recording uses the configured simulation-time sampling interval and
 the example's scope channels for the amplifier. The snapshot columns also
 include a snapshot every 128 steps, with current flow calculated in the final
-mode. The amplifier's raw solver accounts for about 92% of the measured
+mode. The amplifier's raw solver accounts for about 94% of the measured
 per-step work with scope snapshots. A 128-step batch with snapshots takes
-about 77 µs in this benchmark.
+about 78 µs in this benchmark.
 
 A second run uses the app's actual worker with trace channels enabled.
-The old 128-steps-per-display-interval schedule capped the worker at 15,360
-steps per second and measured about 12,300 on both the AC source and the
-inverting amplifier. The worker now schedules analog batches independently
-of display publication. It uses elapsed wall time to work out how many
-fixed-size integration steps are due, so the default 5 µs time step targets
-200,000 steps per second. The AC source measured 199,722 steps per second
-and the inverting amplifier measured 198,639. The DC LED circuit still took
-zero recurring steps.
+The worker schedules analog batches independently of display publication.
+It uses elapsed wall time to work out how many fixed-size integration steps
+are due, so the default 5 µs time step targets 200,000 steps per second.
+Alpha 5 measured 198,520 steps per second on the AC source and 198,307 on
+the inverting amplifier. The DC LED circuit took zero recurring steps.
 
 The worker publishes snapshots at up to 120 Hz and checks its work budget
 after each integration step. If a circuit needs more time, it falls behind

@@ -176,6 +176,9 @@ The **74HC595** has separate rising-edge shift and storage clocks. Active-low
 | Barrel shifter control width | `BarrelShifter.<init> PC 0x0042–0x0057 (class code starts at 0xd39); Bits.binLn2 (class code starts at 0x8d8)` | A negative signed shift amount reverses the configured direction. |
 | Barrel shifter modes | `BarrelShifter.readInputs PC 0x0024–0x00d9 (class code starts at 0xe35)` | Logical shifts fill with zeros. Arithmetic right shifts extend the sign bit. Rotates wrap and reduce the distance modulo the data width. |
 
+Worker throughput reports full clock cycles per second. Settled-edge benchmarks
+report the cost of one transition. [Digital performance measurements](docs/performance.md#digital-kernel-changes-since-the-bit-plane-merge)
+
 ## Signal formats and switch banks
 
 | Rule | Original source | Port behavior |

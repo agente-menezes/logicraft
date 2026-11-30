@@ -27,10 +27,10 @@
   <div>
     <h2>Run Logicraft locally</h2>
     <p>Install stable Rust, then build the public release. On Linux, install the ALSA development files before building.</p>
-    <p><a href="@GITHUB@/blob/release/docs/development.md">Platform setup and build guide</a></p>
+    <p><a href="@GITHUB@/releases/tag/@RELEASE_TAG@">Get the @RELEASE_TAG@ source release</a> · <a href="@GITHUB@/blob/@RELEASE_TAG@/docs/development.md">Platform setup and build guide</a></p>
   </div>
   <div>
-    <pre><code>git clone @GITHUB@.git
+    <pre><code>git clone --branch @RELEASE_TAG@ @GITHUB@.git
 cd logicraft
 cargo run --release --locked</code></pre>
     <p>The desktop app opens a half-adder. <kbd>F9</kbd> opens its truth table and <kbd>F6</kbd> opens the scope.</p>
@@ -38,5 +38,6 @@ cargo run --release --locked</code></pre>
 </section>
 <aside class="wrap alpha">
   <p><strong>Public alpha.</strong> Component and import coverage are still growing. Keep the original files when converting a design.</p>
-  <p><strong>Development disclosure.</strong> The maintainer uses AI coding agents to develop Logicraft. <a href="@GITHUB@/blob/release/README.md">Project README</a></p>
+  <p><a href="reference.html#digital-performance">Digital kernel and worker benchmarks</a></p>
+  <p><strong>Development disclosure.</strong> The maintainer uses AI coding agents to develop Logicraft. <a href="@GITHUB@/blob/@RELEASE_TAG@/README.md">Project README</a></p>
 </aside>

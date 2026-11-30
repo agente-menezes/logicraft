@@ -2,7 +2,7 @@
 
 The overview, labs, and reference index are authored here as HTML fragments.
 `build.py` wraps them in the shared layout and copies the workbench captures
-from the local public `release` ref. Use Python 3.10 or later.
+from the version tag at the local public `release` ref. Use Python 3.10 or later.
 
 ```sh
 python3 website/build.py /tmp/logicraft-pages
@@ -11,6 +11,7 @@ python3 -m http.server 8000 --directory /tmp/logicraft-pages
 
 Open http://localhost:8000/. The labs use workbench screenshots and measured data from the public release.
 The desktop instructions and reference links target that release.
+Pass `--screenshot-ref v0.1.0-alpha.5` to build against a specific release tag.
 
 The public repository serves the root of `gh-pages` through GitHub Pages.
 To update it, check out that branch in a separate directory, build into that

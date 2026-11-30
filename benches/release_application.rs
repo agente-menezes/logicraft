@@ -71,7 +71,9 @@ fn measure_circuitjs_import() {
 
 fn measure_canvas_junctions(mut circuit: Circuit) {
     for [first, second] in circuit.wires.as_chunks_mut::<2>().0 {
-        let contact = first.1;
+        // Use a wire-only join so revisions agree on which branches meet.
+        let contact = first.1 + Point(0, 40);
+        first.1 = contact;
         second.0 = contact;
     }
     let scene = Scene::new(&circuit);

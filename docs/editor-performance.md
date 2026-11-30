@@ -1,5 +1,8 @@
 # Paused editor profile
 
+The Alpha 5 report includes headless scene construction, hit testing, and
+edit rebuild measurements. [Alpha 5 application measurements](performance.md#alpha-5-versus-alpha-4)
+
 This historical profile compares two optimized native macOS builds on Apple
 silicon with simulation paused, around the editor changes in `53ed3f9`. A temporary driver panned the canvas or requested frames at the same
 cadence in both builds. The large fixture had 4,096 gates, 4,096 wires, and one

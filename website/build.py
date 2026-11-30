@@ -17,11 +17,18 @@ PAGES = (
 )
 SCREENSHOTS = (
     "half-adder.png", "rc-filter.png", "mos-6502.png", "1n4148-diode.png",
-    "circuitjs-ringing.png",
+    "circuitjs-ringing.png", "vga-crt-ghosting.png",
 )
 
 
 def build(destination: Path, screenshot_ref: str):
+    describe_tag = ["git", "describe", "--tags", "--exact-match", "--match", "v[0-9]*"]
+    tagged_screenshots = subprocess.run(
+        [*describe_tag, screenshot_ref], cwd=ROOT, capture_output=True, text=True
+    )
+    tag = tagged_screenshots.stdout.strip() or subprocess.check_output(
+        [*describe_tag, "release"], cwd=ROOT, text=True
+    ).strip()
     destination.mkdir(parents=True, exist_ok=True)
     layout = Template((ROOT / "layout.html").read_text())
     for filename, _, title in PAGES:
@@ -29,10 +36,15 @@ def build(destination: Path, screenshot_ref: str):
         for href, text, _ in PAGES:
             current = ' aria-current="page"' if href == filename else ""
             nav.append(f'<a href="{href}"{current}>{text}</a>')
-        body = (ROOT / filename).read_text().replace("@GITHUB@", GITHUB)
-        (destination / filename).write_text(
-            layout.substitute(title=title, nav="".join(nav), body=body, github=GITHUB)
+        body = (
+            (ROOT / filename).read_text()
+            .replace("@GITHUB@", GITHUB)
+            .replace("@RELEASE_TAG@", tag)
         )
+        page = layout.substitute(
+            title=title, nav="".join(nav), body=body, github=GITHUB, release_tag=tag
+        )
+        (destination / filename).write_text(page)
     for filename in ("site.css", "icon.svg"):
         (destination / filename).write_bytes((ROOT / filename).read_bytes())
 

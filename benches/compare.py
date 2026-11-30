@@ -31,7 +31,7 @@ def capture(command, cwd, **kwargs):
     return subprocess.check_output(command, cwd=cwd, text=True, **kwargs)
 
 
-def build(root, folder, revision, targets, offline):
+def build(root, folder, revision, targets, offline, isolated_targets=False):
     folder.mkdir()
     archive = folder / "source.tar"
     subprocess.run(
@@ -43,7 +43,7 @@ def build(root, folder, revision, targets, offline):
     subprocess.run(["tar", "-xmf", str(archive), "-C", str(folder)], check=True)
     archive.unlink()
     env = os.environ.copy()
-    target = Path(env.get("CARGO_TARGET_DIR", "target"))
+    target = folder / "target" if isolated_targets else Path(env.get("CARGO_TARGET_DIR", "target"))
     env["CARGO_TARGET_DIR"] = str((root / target).resolve())
     if "release_application" in targets:
         benchmark = "release_application"
@@ -141,6 +141,7 @@ def main():
     parser.add_argument("--suite", choices=SUITES, action="append", help="suite to run, repeatable (default: all)")
     parser.add_argument("--rounds", type=int, default=2, help="alternating pairs per suite (default: 2)")
     parser.add_argument("--offline", action="store_true", help="use cached Cargo dependencies")
+    parser.add_argument("--isolated-targets", action="store_true", help="build each revision in its own temporary Cargo target directory")
     parser.add_argument("--json", action="store_true", help="emit revision metadata and all measurement rows as JSON")
     options = parser.parse_args()
     if options.rounds < 1:
@@ -158,7 +159,10 @@ def main():
             builds = []
             for label, revision in zip(("baseline", "candidate"), revisions):
                 print(f"Building {label} {revision[:12]}", file=sys.stderr)
-                builds.append(build(root, Path(directory) / label, revision, targets, options.offline))
+                builds.append(build(
+                    root, Path(directory) / label, revision, targets, options.offline,
+                    options.isolated_targets,
+                ))
             for suite in suites:
                 runs = [[], []]
                 for index in range(options.rounds):
@@ -170,7 +174,8 @@ def main():
                 results.extend(compare(suite, runs))
         report = {
             "schema": 1, "baseline_revision": revisions[0], "candidate_revision": revisions[1],
-            "rounds": options.rounds, "host": platform.platform(),
+            "rounds": options.rounds, "isolated_targets": options.isolated_targets,
+            "host": platform.platform(),
             "rustc": capture(["rustc", "--version"], root).strip(), "fixtures": results,
         }
         if options.json:

@@ -8,10 +8,10 @@
     <section class="lab" id="install">
       <h2>Build the app</h2>
       <p>Install stable Rust and Git. On Debian or Ubuntu install <code>libasound2-dev</code>. On Fedora install <code>alsa-lib-devel</code>.</p>
-      <pre><code>git clone @GITHUB@.git
+      <pre><code>git clone --branch @RELEASE_TAG@ @GITHUB@.git
 cd logicraft
 cargo run --release --locked</code></pre>
-      <p>Desktop validation focuses on Apple silicon macOS. <a href="@GITHUB@/blob/release/docs/development.md">Platform setup and build guide</a></p>
+      <p>Desktop validation focuses on Apple silicon macOS. <a href="@GITHUB@/releases/tag/@RELEASE_TAG@">Source archives and release notes</a> · <a href="@GITHUB@/blob/@RELEASE_TAG@/docs/development.md">Platform setup and build guide</a></p>
     </section>
     <section class="lab" id="first-run">
       <h2>Open a circuit</h2>

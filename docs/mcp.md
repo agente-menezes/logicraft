@@ -107,6 +107,7 @@ The tables list what a person can do in the window that no tool does, and the li
 | `set_inputs` | Takes inputs and DIP switch banks. A constant changes with `update_component`. |
 | `type_text` | A PS/2 or matrix keyboard accepts letters, digits and the punctuation of an unshifted US layout. A UART keyboard or terminal accepts any ASCII text. |
 | `read_signals` | Component readings come from the main circuit. Inside a subcircuit tab, probe with `points`. |
+| `read_display` | For an analog CRT, set `colors: true` for the RGB values. Supply a zero-based `row` to read part of a large frame. |
 | `memory_write` | Writes the main circuit. `memory_read` and `cpu_trace` also read inside a subcircuit tab. |
 | `memory_read`, `scope_read`, `truth_table` | Return at most 4096 words, samples or rows per call. A CSV or VCD export above 256 KiB needs `path`. |
 | `scope_configure` | The analog scope holds four traces. `remove`, `clear` and `depth` apply to one domain each. |

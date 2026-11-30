@@ -9,6 +9,8 @@ one simulation domain.
 > **Public alpha.** Expect gaps in import and component coverage, and changes
 > to the UI and file format. Keep the original files when converting a design.
 
+[Download Alpha 5 source](https://github.com/hugoferreira/logicraft/releases/tag/v0.1.0-alpha.5) · [Circuit labs](https://hugosereno.com/logicraft/)
+
 > **AI development disclosure.** I use AI coding agents to develop Logicraft. I respect anyone who chooses to avoid software developed this way, and I want you to know how Logicraft was built before you decide whether to use it.
 
 [![Half-adder in the Logicraft workbench, with input A high, Sum high, and the XOR Inspector showing its live pin values](docs/screenshots/half-adder.png)](docs/screenshots/half-adder.png)
@@ -32,6 +34,9 @@ to pause and resume.
 | Watch firmware increment the byte at `$0200` in RAM | **Digital → Processors → MOS 6502 with RAM and ROM** |
 | Type into a simulated serial terminal | **Digital → Displays → UART keyboard and terminal** |
 | Compare an RC filter’s input and output voltages | **Analog → RC filter with live scope** |
+
+The [VGA ghosting example](examples/vga-crt-ghosting.logicraft) shows how cable
+reflections reach the analog CRT input. [Physical wires and termination](docs/analog.md#physical-wire-and-cable)
 
 Use **File → Import…** for supported Digital circuits and state machines
 (`.dig`, `.fsm`), Logisim-evolution projects (`.circ`), and CircuitJS1 text
@@ -92,20 +97,27 @@ also evaluates eligible gate regions in dependency order.
 [Analog solver](docs/analog.md#hybrid-nonlinear-solving) ·
 [Digital kernels](docs/simulation-kernels.md)
 
-The table reports headless measurements at revision `526fda6dc9d0`. Each
+The table reports Alpha 5 headless measurements at revision `658eea2`. Each
 pair used the same circuit and timestep. Peak voltage error is measured
 against the fixture’s analytical or independent numerical reference.
 
 | Analog benchmark | Trapezoidal | Hybrid | Speedup | Peak voltage error, Trapezoidal → Hybrid |
 | --- | ---: | ---: | ---: | ---: |
-| Spark-gap switching circuit | 767 µs/step | 4.30 µs/step | **178.5×** | 3.26 V → 0.88 pV |
-| Varactor under AC drive | 1,965 µs/step | 11.06 µs/step | **177.6×** | 1.35 nV → 0.80 pV |
-| First-order RC response | 10.55 µs/step | 2.53 µs/step | **4.18×** | 1.40 V → 2.36 pV |
+| Spark-gap switching circuit | 766 µs/step | 4.30 µs/step | **178.2×** | 3.26 V → 0.88 pV |
+| Varactor under AC drive | 1,968 µs/step | 11.13 µs/step | **176.8×** | 1.35 nV → 0.80 pV |
+| First-order RC response | 10.45 µs/step | 2.48 µs/step | **4.21×** | 1.40 V → 2.36 pV |
 
-In the separate **Crazy Small CPU** replay, Logicraft’s Changed signals
-kernel took a median **1.077 µs** per settled edge and Digital v0.31 took
-**1.164 µs**, with overlapping sample ranges. The paced worker and editor
-have separate performance measurements. [Methodology and replay commands](docs/performance.md)
+In Alpha 5’s digital kernel measurements, the gate-level **Crazy Small CPU**
+boot took **326 ns per settled edge** with Changed signals, down from
+414 ns at the bit-plane merge. The unpaced background worker rose from
+**1.14 to 1.45 MHz**. The **Dadda multiplier** with both operands changing
+went from **4.817 to 0.631 µs per update** under Combinational plan. Each CPU
+boot replay checked the terminal output and each Dadda update checked the
+product. [Performance data and replay commands](docs/performance.md)
+
+Against the published Alpha 4 build on the Digital v0.31 CPU fixture,
+the Alpha 5 boot replay went from **1,075 to 322 ns per edge**.
+[Release comparison](docs/performance.md#alpha-5-versus-alpha-4)
 
 ## Documentation
 
