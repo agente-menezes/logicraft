@@ -88,7 +88,7 @@ enum Source {
 /// Where the pins and outputs of a node are in the flat tables.
 #[derive(Clone, Copy)]
 struct Part {
-    output_nets: u32,
+    // Both the output destinations and the driven lanes use this offset.
     outputs: u32,
     inputs: u32,
     output_count: u16,
@@ -382,10 +382,19 @@ impl Drivers {
         let count = usize::from(part.output_count);
         Store {
             drivers: self,
-            nets: &self.output_nets[part.output_nets as usize..][..count],
+            nets: &self.output_nets[part.outputs as usize..][..count],
             driven: &mut driven[part.outputs as usize..][..count],
             commits,
             resolve,
+        }
+    }
+
+    #[inline(always)]
+    fn note_output(&self, net: u32, commits: &mut Vec<(u32, u32)>, resolve: &mut Pending) {
+        match self.sources[net as usize] {
+            Source::Output(slot) => commits.push((net, slot)),
+            Source::Shared(_) => resolve.insert(net as usize),
+            Source::Wired => {}
         }
     }
 
@@ -462,11 +471,7 @@ impl Store<'_> {
         }
         self.driven[output] = lanes;
         let net = self.nets[output].0;
-        match self.drivers.sources[net as usize] {
-            Source::Output(slot) => self.commits.push((net, slot)),
-            Source::Shared(_) => self.resolve.insert(net as usize),
-            Source::Wired => {}
-        }
+        self.drivers.note_output(net, self.commits, self.resolve);
     }
 }
 
@@ -523,8 +528,8 @@ impl DirtyScheduler {
                 nets[net].drivers.push((index, output));
             }
             let node = &sim.nodes[index].node;
+            debug_assert_eq!(output_nets.len(), sim.output_starts[index]);
             parts.push(Part {
-                output_nets: output_nets.len() as u32,
                 outputs: sim.output_starts[index] as u32,
                 inputs: input_nets.len() as u32,
                 output_count: outputs.len() as u16,
@@ -768,6 +773,16 @@ impl DirtyScheduler {
         for delta in 0..=limit {
             for &node in &fanout.pending.order {
                 let part = drivers.parts[node];
+                if matches!(part.op, Op::Source) {
+                    let slot = part.outputs as usize;
+                    let (net, mask) = drivers.output_nets[slot];
+                    let lanes = Lanes::of(sim.view.sources[node], mask);
+                    if sim.driven[slot] != lanes {
+                        sim.driven[slot] = lanes;
+                        drivers.note_output(net, &mut self.commits, &mut self.resolve);
+                    }
+                    continue;
+                }
                 let count = usize::from(part.output_count);
                 let inputs =
                     &drivers.input_nets[part.inputs as usize..][..usize::from(part.input_count)];
@@ -786,10 +801,7 @@ impl DirtyScheduler {
                         );
                         continue;
                     }
-                    Op::Source => {
-                        store.signal(0, sim.view.sources[node]);
-                        continue;
-                    }
+                    Op::Source => unreachable!(),
                     Op::Transceiver => {
                         let terminal = |bit: usize| nets[inputs[2 + bit] as usize];
                         let bus = nets[inputs[1] as usize];
