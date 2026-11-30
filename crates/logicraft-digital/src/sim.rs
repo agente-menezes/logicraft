@@ -1969,27 +1969,15 @@ impl Evaluator<'_> {
                     });
             }
             Kind::Rom | Kind::RomDual | Kind::LookupTable => {
-                let word = |address: u64| {
-                    bits(
-                        node.rom
-                            .as_ref()
-                            .map_or(0, |image| image.word(address as u32)),
-                        node.bits,
-                    )
-                };
                 if node.kind == Kind::LookupTable {
                     let address = (0..usize::from(node.address_bits))
                         .try_fold(0, |address, pin| {
                             known(pin).map(|input| address | (input << pin))
                         });
-                    outputs[0] = address.map_or(Signal::Unknown, word);
+                    outputs[0] = address.map_or(Signal::Unknown, |address| rom_word(node, address));
                 } else {
                     for (port, output) in outputs.iter_mut().enumerate() {
-                        *output = match known(2 * port + 1) {
-                            Some(0) => Signal::Z,
-                            Some(1) => known(2 * port).map_or(Signal::Unknown, word),
-                            _ => Signal::Unknown,
-                        };
+                        *output = rom_port(node, |pin| known(2 * port + pin));
                     }
                 }
             }
@@ -2400,8 +2388,25 @@ fn bus_transceiver(
     }
 }
 
+#[inline(always)]
+fn rom_port(node: &Node, input: impl Fn(usize) -> Option<u64>) -> Signal {
+    match input(1) {
+        Some(0) => Signal::Z,
+        Some(1) => input(0).map_or(Signal::Unknown, |address| rom_word(node, address)),
+        _ => Signal::Unknown,
+    }
+}
+
+fn rom_word(node: &Node, address: u64) -> Signal {
+    let word = node
+        .rom
+        .as_ref()
+        .map_or(0, |image| image.word(address as u32));
+    bits(word, node.bits)
+}
+
 /// A RAM with the pins of `layout`. `known` and `read` return the value and
-/// the signal of an input. `state` is the registered output of a block RAM
+/// the signal of an input. The state is the registered output of a block RAM
 /// and the last level of the clock.
 #[inline(always)]
 fn ram(

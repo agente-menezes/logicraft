@@ -115,6 +115,7 @@ enum Op {
     FlipFlopAsync,
     Transceiver,
     Eeprom,
+    Rom,
     Ram(&'static ram::RamLayout),
 }
 
@@ -131,6 +132,7 @@ impl Op {
             Kind::DffAsync => Self::FlipFlopAsync,
             Kind::BusTransceiver => Self::Transceiver,
             Kind::Eeprom => Self::Eeprom,
+            Kind::Rom | Kind::RomDual => Self::Rom,
             kind if Kind::GATES.contains(&kind) => Self::Gate(kind),
             kind if let Some(layout) = ram::layout(kind) => Self::Ram(layout),
             _ => Self::General,
@@ -321,17 +323,50 @@ impl Drivers {
             Source::Wired => sim.view.nets[net],
         }
     }
-}
 
-/// Evaluates a part that the scheduler has no direct form of.
-#[inline(never)]
-fn general(
-    evaluator: &mut super::Evaluator<'_>,
-    node: usize,
-    entry: &crate::circuit::topology::ExpandedNode,
-    outputs: &mut [Signal],
-) {
-    evaluator.evaluate(node, entry, outputs);
+    #[inline(always)]
+    fn store<'a>(
+        &'a self,
+        part: Part,
+        driven: &'a mut [Lanes],
+        commits: &'a mut Vec<(u32, u32)>,
+        resolve: &'a mut Pending,
+    ) -> Store<'a> {
+        let count = usize::from(part.output_count);
+        Store {
+            drivers: self,
+            nets: &self.output_nets[part.output_nets as usize..][..count],
+            driven: &mut driven[part.outputs as usize..][..count],
+            commits,
+            resolve,
+        }
+    }
+
+    /// Only general components need the full evaluator and its state.
+    #[inline(never)]
+    fn evaluate_general(
+        &self,
+        sim: &mut Simulator,
+        node: usize,
+        part: Part,
+        commits: &mut Vec<(u32, u32)>,
+        resolve: &mut Pending,
+    ) {
+        let super::Evaluation {
+            mut evaluator,
+            nodes,
+            outputs,
+            driven,
+            ..
+        } = sim.evaluation();
+        let count = usize::from(part.output_count);
+        let outputs = &mut outputs[part.outputs as usize..][..count];
+        evaluator.evaluate(node, &nodes[node], outputs);
+        let mut store = self.store(part, driven, commits, resolve);
+        for (output, &value) in outputs.iter().enumerate() {
+            store.signal(output, value);
+        }
+    }
 }
 
 /// Where an evaluation leaves the lanes that its outputs drive.
@@ -661,42 +696,29 @@ impl DirtyScheduler {
         let limit = OSCILLATION_LIMIT + OSCILLATION_GRACE;
         let (drivers, fanout) = (&self.drivers, &mut self.fanout);
         for delta in 0..=limit {
-            let super::Evaluation {
-                mut evaluator,
-                nodes,
-                outputs,
-                driven,
-                ..
-            } = sim.evaluation();
             fanout.pending.begin();
             for &node in &fanout.pending.batch {
                 let part = drivers.parts[node];
                 let count = usize::from(part.output_count);
-                let outputs = &mut outputs[part.outputs as usize..][..count];
-                let inputs = &drivers.input_nets[part.inputs as usize..];
-                let inputs = &inputs[..usize::from(part.input_count)];
-                let nets = &evaluator.view.nets;
+                let inputs =
+                    &drivers.input_nets[part.inputs as usize..][..usize::from(part.input_count)];
+                let nets = &sim.view.nets;
                 let known = |pin: usize| nets[inputs[pin] as usize].known();
-                let output_nets = &drivers.output_nets[part.output_nets as usize..][..count];
-                let driven = &mut driven[part.outputs as usize..][..count];
-                let (commits, resolve) = (&mut self.commits, &mut self.resolve);
-                let mut store = Store {
-                    drivers,
-                    nets: output_nets,
-                    driven,
-                    commits,
-                    resolve,
-                };
+                let mut store =
+                    drivers.store(part, &mut sim.driven, &mut self.commits, &mut self.resolve);
                 let values = match part.op {
                     Op::General => {
-                        general(&mut evaluator, node, &nodes[node], outputs);
-                        for (output, &value) in outputs.iter().enumerate() {
-                            store.signal(output, value);
-                        }
+                        drivers.evaluate_general(
+                            sim,
+                            node,
+                            part,
+                            &mut self.commits,
+                            &mut self.resolve,
+                        );
                         continue;
                     }
                     Op::Source => {
-                        store.signal(0, evaluator.view.sources[node]);
+                        store.signal(0, sim.view.sources[node]);
                         continue;
                     }
                     Op::Transceiver => {
@@ -712,23 +734,31 @@ impl DirtyScheduler {
                         continue;
                     }
                     Op::Eeprom => {
-                        let state = (&mut evaluator.memory[node], &mut evaluator.last_clock[node]);
-                        let slot = evaluator.bank_slots[node] as usize;
-                        let banks = &mut evaluator.view.banks;
-                        let value = super::eeprom(&nodes[node].node, known, state, banks, slot);
+                        let state = (&mut sim.memory[node], &mut sim.last_clock[node]);
+                        let slot = sim.bank_slots[node] as usize;
+                        let banks = &mut sim.view.banks;
+                        let value = super::eeprom(&sim.nodes[node].node, known, state, banks, slot);
                         store.signal(0, value);
                         continue;
                     }
+                    Op::Rom => {
+                        let node = &sim.nodes[node].node;
+                        for port in 0..count {
+                            store.signal(port, super::rom_port(node, |pin| known(2 * port + pin)));
+                        }
+                        continue;
+                    }
                     Op::Ram(layout) => {
-                        let state = (&mut evaluator.memory[node], &mut evaluator.last_clock[node]);
-                        let slot = evaluator.bank_slots[node] as usize;
-                        let widths = &evaluator.view.connections.widths;
+                        let state = (&mut sim.memory[node], &mut sim.last_clock[node]);
+                        let slot = sim.bank_slots[node] as usize;
+                        let widths = &sim.view.connections.widths;
                         let read = |pin: usize| {
                             let net = inputs[pin] as usize;
                             nets[net].signal(widths[net])
                         };
-                        let banks = &mut evaluator.view.banks;
-                        let node = &nodes[node].node;
+                        let banks = &mut sim.view.banks;
+                        let node = &sim.nodes[node].node;
+                        let outputs = &mut sim.outputs[part.outputs as usize..][..count];
                         super::ram(node, layout, (known, read), state, banks, slot, outputs);
                         for (output, &value) in outputs.iter().enumerate() {
                             store.signal(output, value);
@@ -753,7 +783,7 @@ impl DirtyScheduler {
                     }
                     Op::FlipFlopAsync => {
                         let (memory, last_clock) =
-                            (&mut evaluator.memory[node], &mut evaluator.last_clock[node]);
+                            (&mut sim.memory[node], &mut sim.last_clock[node]);
                         let q = super::flip_flop_async(
                             part.inverted,
                             part.width,
