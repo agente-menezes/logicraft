@@ -1,7 +1,6 @@
 use super::{
     GateFold, Lanes, NO_ROUTE, OSCILLATION_LIMIT, Signal, Simulator, add_or_subtract,
-    dirty::{Pending, take_bit},
-    inverting_gate, level, mux,
+    dirty::Pending, inverting_gate, level, mux,
 };
 use crate::circuit::{Kind, OSCILLATION_GRACE, mask};
 
@@ -354,6 +353,8 @@ impl FeedForward {
                 }
             }
         } else {
+            let mut word = self.pending.len();
+            let mut end = 0;
             for node in sources {
                 let source = live_sources[source_indices[node].unwrap()];
                 let output = source.output;
@@ -365,19 +366,37 @@ impl FeedForward {
                     sim.view.nets[output.net as usize] = lanes;
                     for reader in &self.source_readers[source.readers.0..source.readers.1] {
                         if changed & reader.lanes != 0 {
-                            self.pending[reader.step / 64] |= 1 << (reader.step % 64);
+                            let slot = reader.step / 64;
+                            word = word.min(slot);
+                            end = end.max(slot + 1);
+                            self.pending[slot] |= 1 << (reader.step % 64);
                         }
                     }
                 }
             }
-            let mut word = 0;
-            while let Some(index) = take_bit(&mut self.pending, &mut word) {
-                if Self::step::<true, false>(sim, self.steps[index]) {
-                    let range = self.reader_starts[index]..self.reader_starts[index + 1];
-                    for &reader in &self.readers[range] {
-                        self.pending[reader / 64] |= 1 << (reader % 64);
+            // Readers are ordered and only point forward. Hold the current
+            // word locally, including work queued for it during evaluation.
+            while word < end {
+                let mut bits = std::mem::take(&mut self.pending[word]);
+                while bits != 0 {
+                    let index = word * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    if Self::step::<true, false>(sim, self.steps[index]) {
+                        let range = self.reader_starts[index]..self.reader_starts[index + 1];
+                        let readers = &self.readers[range];
+                        if let Some(&last) = readers.last() {
+                            end = end.max(last / 64 + 1);
+                        }
+                        for &reader in readers {
+                            if reader / 64 == word {
+                                bits |= 1 << (reader % 64);
+                            } else {
+                                self.pending[reader / 64] |= 1 << (reader % 64);
+                            }
+                        }
                     }
                 }
+                word += 1;
             }
         }
     }
@@ -489,8 +508,8 @@ mod tests {
             nodes: vec![input, split, join],
             ..Circuit::default()
         };
-        // Use enough consumers to select the feed-forward plan.
-        for row in 0..32 {
+        // Select the feed-forward plan and queue consumers across bitmap words.
+        for row in 0..96 {
             let mut gate = Node::new(Kind::Not, Point(600, row * 40), "");
             gate.bits = 64;
             circuit.wires.push(Wire(output, pin(&gate, 0)));
@@ -499,7 +518,6 @@ mod tests {
         let mut full = Simulator::new(&circuit);
         let mut planned = Simulator::with_kernel(&circuit, Kernel::Planned);
         assert!(matches!(planned.scheduler, Scheduler::FeedForward(_)));
-        let probe = pin(&circuit.nodes[3], 1);
         for input in [
             bits(1, 64),
             bits(1 | 1 << 63, 64),
@@ -514,7 +532,10 @@ mod tests {
                 sim.settle();
             }
             assert_eq!(planned.at(output), full.at(output), "{input:?}");
-            assert_eq!(planned.at(probe), full.at(probe), "{input:?}");
+            for gate in &circuit.nodes[3..] {
+                let probe = pin(gate, 1);
+                assert_eq!(planned.at(probe), full.at(probe), "{input:?}");
+            }
             if let Signal::Bits(value, _) = input {
                 assert_eq!(planned.at(output), bits(value.rotate_left(32), 64));
             }
