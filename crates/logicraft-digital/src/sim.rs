@@ -1396,8 +1396,6 @@ impl Simulator {
     }
 
     fn delta(&mut self) {
-        let wiring = Arc::clone(&self.view.wiring);
-        let connections = Arc::clone(&self.view.connections);
         let Evaluation {
             mut evaluator,
             nodes,
@@ -1406,10 +1404,12 @@ impl Simulator {
             ..
         } = self.evaluation();
         for (index, node) in nodes.iter().enumerate() {
-            if !wiring.free(index) {
+            if !evaluator.view.wiring.free(index) {
                 evaluator.evaluate(index, node, &mut outputs[starts[index]..starts[index + 1]]);
             }
         }
+        let wiring = &self.view.wiring;
+        let connections = &self.view.connections;
         for (net, &mask) in self.next_nets.iter_mut().zip(&connections.masks) {
             *net = Lanes::floating(mask);
         }
