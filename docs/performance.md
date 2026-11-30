@@ -1,6 +1,6 @@
 # Logicraft performance
 
-The head-to-head comparisons below were rerun from committed Logicraft
+The external simulator comparisons were rerun from committed Logicraft
 revision `526fda6dc9d0` on Apple silicon, macOS 27.2.1, and Rust 1.99.0.
 The CPU replay, gate workloads and analog fixtures each have their own
 measurement conditions. Waveform accuracy is measured separately against
@@ -10,6 +10,73 @@ For current benchmark entry points, see [Development](development.md#tests-and-b
 The figures here are measurements at the stated checkpoints. The
 [release comparison record](../benches/release-performance.md) tracks the
 application workloads and their revisions.
+
+## Digital kernel changes since the bit-plane merge
+
+This comparison uses the same installed Digital fixtures (build `5e3e6e4`)
+at the bit-plane merge `53eef07` and the optimized revision `190d5ac`.
+Both are ThinLTO release builds with Rust 1.99.0 on an Apple M1 Pro running
+macOS 27.2.1, built in separate Cargo target directories. Results are
+medians from eight alternating revision pairs after a warmup pair.
+Hardware cycles and retired instructions come from the macOS process
+counters (`RUSAGE_INFO_V4`).
+
+| Direct simulation | Time per edge or update, merge → optimized | Hardware cycles, merge → optimized | Retired instructions, merge → optimized |
+| --- | ---: | ---: | ---: |
+| Crazy Small CPU boot, Changed signals | 414 → 326 ns | 1,316 → 1,039 | 7,527 → 6,023 |
+| Crazy Small CPU boot, Combinational plan | 420 → 331 ns | 1,337 → 1,054 | 7,673 → 6,168 |
+| Crazy Small CPU boot, Full scan | 18.28 → 17.14 µs | 58,108 → 54,486 | 315,521 → 292,954 |
+| Crazy Small CPU after boot, Changed signals | 428 → 336 ns | 1,363 → 1,070 | 8,462 → 6,743 |
+| Dadda multiplier, both operands changing, Combinational plan | 4.817 → 0.631 µs | 15,358 → 2,025 | 68,021 → 14,055 |
+| Dadda multiplier, one lane changing, Combinational plan | 1.805 → 0.473 µs | 5,743 → 1,523 | 36,895 → 8,584 |
+| 4,352 splitter routes, four lanes changing, Combinational plan | 279 → 121 ns | 908 → 396 | 4,693 → 2,146 |
+| 256 splitter routes with output pulls, one lane changing, Changed signals | 914 → 85 ns | 2,938 → 273 | 13,787 → 1,271 |
+| Read 32 asynchronous RAM banks, Changed signals | 615 → 582 ns | 1,956 → 1,844 | 13,747 → 13,098 |
+
+Each Crazy Small CPU boot replay starts from a fresh simulator and settles
+1,458 clock edges. Timing excludes setup and the check for `6765` on the
+terminal. The post-boot probe checks the same output before timing another
+600,000 edges. The Dadda timings include checking each product. Both
+revisions passed all 65,536 unsigned 8-bit operand pairs and agreed with
+Full scan on observable nets in 2,048 cases covering known, unknown,
+floating and conflicting inputs. At the optimized revision, the workspace
+suite passed 689 tests, including comparison of all three kernels at every
+boot edge of Crazy Small CPU.
+The separate 6502 integration test exercises a CPU implemented as a component.
+[Replay and component tests](simulation-kernels.md#verification)
+
+Eligible small Boolean regions use precomputed truth tables and publish
+intermediate values. The feed-forward executor skips unreachable work, reads
+dedicated splitter slices in compiled gates, and can sweep only the value
+plane for known inputs. Stateful circuits such as Crazy Small CPU benefit
+primarily from cheaper dirty scheduling and net publication. Sampling
+revision `415a7b5` found the dirty scheduler on 4,616 of 7,735 recorded
+stacks. The final scheduler layout change moved RAM-specific references into
+a separate table. Shrinking the common component record from 40 to 32 bytes
+saved about 2.7 KiB of scheduler storage on Crazy Small CPU. The generated
+ARM64 scheduler indexes those records with a shifted add in place of a multiply-add.
+[Dirty scheduling](simulation-kernels.md#dirty-scheduling) · [Combinational plan](simulation-kernels.md#combinational-plan)
+
+### Crazy Small CPU background worker
+
+The Changed signals worker ran continuously with snapshot sampling and no
+window. Each measurement covered at least 1.25 seconds after a 175 ms
+warmup. Clock rates count full cycles. The hardware cycles and instructions
+per edge include worker pacing, trace capture when enabled, and snapshot
+publication and sampling.
+
+| Clock mode | Achieved kHz, merge → optimized | Hardware cycles per edge, merge → optimized | Retired instructions per edge, merge → optimized |
+| --- | ---: | ---: | ---: |
+| Maximum speed, trace off | 1,140.5 → 1,452.7 | 1,396 → 1,097 | 8,604 → 6,900 |
+| 1 MHz requested, trace off | 1,000.6 → 1,001.8 | 1,411 → 1,094 | 8,704 → 6,910 |
+| 1 MHz requested, trace on | 895.4 → 1,001.3 | 1,789 → 1,310 | 10,711 → 8,099 |
+| 10 kHz requested, trace on | 10.04 → 10.00 | 5,720 → 4,709 | 11,195 → 8,592 |
+
+At a 1 MHz target with tracing on, the worker flagged a clock backlog in
+334 of 816 sampled frames at the merge and in zero of 816 at the optimized
+revision. The other modes had no flagged samples in either revision. In the
+runtime regression test, the traced clock retained every scheduled timestamp
+and level across a worker yield. [Runtime and tests](../crates/logicraft-runtime/src/runtime/mod.rs)
 
 ## Head-to-head development measurements
 

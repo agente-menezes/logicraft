@@ -186,6 +186,8 @@ DIGITAL_EXAMPLES=/Applications/Digital/examples cargo bench --locked --bench exe
 | Combinational plan | 1.54 µs | 294.09 kHz | 9.92 kHz |
 
 These historical optimized-build measurements were taken on Apple silicon on macOS. Later measurements include the direct-net optimization and an external Digital comparison. [Solver performance](performance.md#head-to-head-development-measurements)
+The matched bit-plane comparison includes hardware counters and background
+worker runs with trace capture. [Digital kernel measurements](performance.md#digital-kernel-changes-since-the-bit-plane-merge)
 The macOS sampling profiler placed the busy worker stacks in gate evaluation
 and net resolution. Dirty scheduling visits only affected components and nets.
 At 10 kHz the background worker processed edges without reporting a clock
