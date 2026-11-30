@@ -115,7 +115,8 @@ flip-flop even when the pulse disappears before the circuit settles.
 On larger stateless circuits with single-driver nets and no feedback, the
 planner can order the whole graph through the wire aliases created by splitters.
 When a few lanes change, an ordered worklist visits only steps reached by
-changed nets. A broader update can sweep the ordered graph once. Both paths
+changed nets. Each live input queues only the splitter slices that use its
+changed lanes. A broader update can sweep the ordered graph once. Both paths
 publish each evaluated net, including intermediate values available to probes.
 When every input lane has a driver and the live sources carry known words,
 the dense sweep can evaluate gates and splitters using just the value plane.

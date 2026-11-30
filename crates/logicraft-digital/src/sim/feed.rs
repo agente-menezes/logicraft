@@ -41,10 +41,25 @@ impl Output {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Source {
+    output: Output,
+    readers: (usize, usize),
+}
+
+#[derive(Clone, Copy)]
+struct SourceReader {
+    step: usize,
+    // Gates read the whole input. An alias reads only its pieces.
+    lanes: u64,
+}
+
 /// A dependency-ordered plan for stateless, acyclic, single-driver circuits.
 pub(super) struct FeedForward {
     steps: Vec<Step>,
-    source_steps: Vec<Option<usize>>,
+    source_indices: Vec<Option<usize>>,
+    live_sources: Vec<Source>,
+    source_readers: Vec<SourceReader>,
     // Live inputs to check before a sweep that only computes value lanes.
     known_sources: Option<Vec<usize>>,
     readers: Vec<usize>,
@@ -191,19 +206,32 @@ impl FeedForward {
 
         // Edges between steps always point forward, including edges through aliases.
         let mut producers: Vec<Option<usize>> = vec![None; drivers.len()];
-        let mut source_steps = vec![None; sim.nodes.len()];
+        let mut source_indices: Vec<Option<usize>> = vec![None; sim.nodes.len()];
+        let mut live_sources = Vec::new();
+        let mut live_readers: Vec<Vec<SourceReader>> = Vec::new();
         let mut step_readers = vec![Vec::new(); steps.len()];
         // Prove that known live inputs drive every lane read in the sweep.
         let mut known_sweep = true;
         let mut known_sources = Vec::new();
         for (index, &step) in steps.iter().enumerate() {
-            let mut reads = |net: usize| {
+            let mut reads = |net: usize, lanes: u64| {
                 let Some(earlier) = producers[net] else {
                     return false;
                 };
-                let readers = &mut step_readers[earlier];
-                if readers.last() != Some(&index) {
-                    readers.push(index);
+                if let Step::Source { node, .. } = steps[earlier] {
+                    let readers = &mut live_readers[source_indices[node].unwrap()];
+                    if let Some(reader) = readers.last_mut()
+                        && reader.step == index
+                    {
+                        reader.lanes |= lanes;
+                    } else {
+                        readers.push(SourceReader { step: index, lanes });
+                    }
+                } else {
+                    let readers = &mut step_readers[earlier];
+                    if readers.last() != Some(&index) {
+                        readers.push(index);
+                    }
                 }
                 true
             };
@@ -213,7 +241,8 @@ impl FeedForward {
                     let mut covered = 0;
                     for piece in wiring.pieces(route) {
                         let lanes = piece.project(piece.mask);
-                        known_sweep &= reads(piece.root as usize) && covered & lanes == 0;
+                        known_sweep &=
+                            reads(piece.root as usize, piece.mask) && covered & lanes == 0;
                         covered |= lanes;
                     }
                     known_sweep &= covered == mask(route.width);
@@ -221,12 +250,17 @@ impl FeedForward {
                 }
                 Step::Binary { inputs, output, .. } => {
                     for net in inputs {
-                        known_sweep &= reads(net as usize);
+                        known_sweep &= reads(net as usize, u64::MAX);
                     }
                     producers[output.net as usize] = Some(index);
                 }
                 Step::Source { node, output } => {
-                    source_steps[node] = Some(index);
+                    source_indices[node] = Some(live_sources.len());
+                    live_sources.push(Source {
+                        output,
+                        readers: (0, 0),
+                    });
+                    live_readers.push(Vec::new());
                     known_sources.push(node);
                     producers[output.net as usize] = Some(index);
                 }
@@ -242,13 +276,19 @@ impl FeedForward {
                                 | Kind::Power
                         );
                     for &net in pins[node].inputs() {
-                        known_sweep &= reads(net);
+                        known_sweep &= reads(net, u64::MAX);
                     }
                     for &net in pins[node].outputs() {
                         producers[net] = Some(index);
                     }
                 }
             }
+        }
+        let mut source_readers = Vec::new();
+        for (source, list) in live_sources.iter_mut().zip(live_readers) {
+            let start = source_readers.len();
+            source_readers.extend(list);
+            source.readers = (start, source_readers.len());
         }
         let mut readers = Vec::new();
         let mut reader_starts = Vec::with_capacity(steps.len() + 1);
@@ -262,7 +302,9 @@ impl FeedForward {
             pending: vec![0; steps.len().div_ceil(64)],
             initial: true,
             steps,
-            source_steps,
+            source_indices,
+            live_sources,
+            source_readers,
             known_sources: known_sweep.then_some(known_sources),
             readers,
             reader_starts,
@@ -270,7 +312,7 @@ impl FeedForward {
     }
 
     pub(super) fn queue(&mut self, node: usize) {
-        if self.source_steps[node].is_some() {
+        if self.source_indices[node].is_some() {
             self.sources.insert(node);
         }
     }
@@ -282,19 +324,22 @@ impl FeedForward {
             return;
         }
         let sources = self.sources.drain();
-        let source_count = sources.len();
-        let mut lanes_changed = 0;
-        for node in sources {
-            let index = self.source_steps[node].unwrap();
-            self.pending[index / 64] |= 1 << (index % 64);
-            if let Step::Source { output, .. } = self.steps[index] {
-                let lanes = Lanes::of(sim.view.sources[node], mask(output.width));
-                lanes_changed += lanes.changed(sim.driven[output.slot as usize]).count_ones();
-            }
-        }
+        let source_indices = &self.source_indices;
+        let live_sources = &self.live_sources;
         // Several changed input lanes tend to reach much of the graph.
-        if std::mem::take(&mut self.initial) || (source_count > 1 && lanes_changed >= 4) {
-            self.pending.fill(0);
+        let sweep = std::mem::take(&mut self.initial)
+            || sources.len() > 1
+                && sources
+                    .as_slice()
+                    .iter()
+                    .map(|&node| {
+                        let output = live_sources[source_indices[node].unwrap()].output;
+                        let lanes = Lanes::of(sim.view.sources[node], mask(output.width));
+                        lanes.changed(sim.driven[output.slot as usize]).count_ones()
+                    })
+                    .sum::<u32>()
+                    >= 4;
+        if sweep {
             if self.known_sources.as_ref().is_some_and(|sources| {
                 sources
                     .iter()
@@ -309,6 +354,22 @@ impl FeedForward {
                 }
             }
         } else {
+            for node in sources {
+                let source = live_sources[source_indices[node].unwrap()];
+                let output = source.output;
+                let lanes = Lanes::of(sim.view.sources[node], mask(output.width));
+                let slot = output.slot as usize;
+                let changed = lanes.changed(sim.driven[slot]);
+                if changed != 0 {
+                    sim.driven[slot] = lanes;
+                    sim.view.nets[output.net as usize] = lanes;
+                    for reader in &self.source_readers[source.readers.0..source.readers.1] {
+                        if changed & reader.lanes != 0 {
+                            self.pending[reader.step / 64] |= 1 << (reader.step % 64);
+                        }
+                    }
+                }
+            }
             let mut word = 0;
             while let Some(index) = take_bit(&mut self.pending, &mut word) {
                 if Self::step::<true, false>(sim, self.steps[index]) {
@@ -398,5 +459,65 @@ impl FeedForward {
             nets[net] = lanes;
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Kernel, Scheduler, Simulator, bits};
+    use crate::circuit::{Circuit, Kind, Node, Point, Signal, Wire};
+    use logicraft_circuit::bus::Splitter;
+
+    #[test]
+    fn sparse_inputs_wake_an_alias_using_two_ranges_from_the_same_source() {
+        let splitter = |x, inputs: &str, outputs: &str| {
+            let mut node = Node::new(Kind::Splitter, Point(x, 0), "");
+            node.splitter = Some(Box::new(Splitter::new(inputs.into(), outputs.into(), 1)));
+            node
+        };
+        let pin = |node: &Node, index: usize| node.transform(node.pins()[index].offset);
+        let split = splitter(100, "64", "32,32");
+        let join = splitter(300, "32,32", "64");
+        let output = pin(&join, 2);
+        let mut input = Node::new(Kind::Input, pin(&split, 0), "");
+        input.bits = 64;
+        let mut circuit = Circuit {
+            wires: vec![
+                Wire(pin(&split, 1), pin(&join, 1)),
+                Wire(pin(&split, 2), pin(&join, 0)),
+            ],
+            nodes: vec![input, split, join],
+            ..Circuit::default()
+        };
+        // Use enough consumers to select the feed-forward plan.
+        for row in 0..32 {
+            let mut gate = Node::new(Kind::Not, Point(600, row * 40), "");
+            gate.bits = 64;
+            circuit.wires.push(Wire(output, pin(&gate, 0)));
+            circuit.nodes.push(gate);
+        }
+        let mut full = Simulator::new(&circuit);
+        let mut planned = Simulator::with_kernel(&circuit, Kernel::Planned);
+        assert!(matches!(planned.scheduler, Scheduler::FeedForward(_)));
+        let probe = pin(&circuit.nodes[3], 1);
+        for input in [
+            bits(1, 64),
+            bits(1 | 1 << 63, 64),
+            bits(1 << 63, 64),
+            Signal::from_driven_lanes(1 << 63, u64::MAX << 1, 64),
+            Signal::Conflict,
+            Signal::Z,
+            bits(0, 64),
+        ] {
+            for sim in [&mut full, &mut planned] {
+                sim.set_source(0, input);
+                sim.settle();
+            }
+            assert_eq!(planned.at(output), full.at(output), "{input:?}");
+            assert_eq!(planned.at(probe), full.at(probe), "{input:?}");
+            if let Signal::Bits(value, _) = input {
+                assert_eq!(planned.at(output), bits(value.rotate_left(32), 64));
+            }
+        }
     }
 }
