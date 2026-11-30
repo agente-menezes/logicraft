@@ -1,0 +1,37 @@
+<div class="wrap doc">
+  <aside class="contents"><nav aria-label="Investigation contents">
+    <strong>On this page</strong><a href="#predict">Circuit</a><a href="#compare">Waveforms</a><a href="#explain">What changed</a><a href="#reproduce">Reproduce it</a>
+  </nav></aside>
+  <div class="doc-body">
+    <p class="eyebrow">Analog solver</p>
+    <h1>Why did a 5 V RC circuit show 5.61 V?</h1>
+    <p class="intro">Logicraft’s Solver panel lets you change how the simulator advances time. Use a switched RC circuit to see how that choice affects the recorded waveform.</p>
+    <section class="lab" id="predict">
+      <h2>The circuit</h2>
+      <p>An ideal 5 V supply charges a 1 nF capacitor through a 1 kΩ resistor. The capacitor starts discharged. After the switch closes, its voltage should rise smoothly toward 5 V. The time constant is 1 µs.</p>
+    </section>
+    <section class="lab" id="compare">
+      <h2>Compare recorded waveforms</h2>
+      <figure class="capture">
+        <a href="assets/circuitjs-ringing.png"><img src="assets/circuitjs-ringing.png" alt="Recorded switched RC and RL waveforms. The coarse CircuitJS1 samples alternate above and below the analytical responses. Logicraft Hybrid samples lie on the analytical curves."></a>
+        <figcaption>Logicraft Hybrid follows the analytical curve at the 5 µs sample times. CircuitJS1’s 5 µs samples overshoot the RC voltage and dip below zero on the companion RL fixture. The dashed line connects discrete samples.</figcaption>
+      </figure>
+      <table class="evidence-table">
+        <caption>Highest recorded capacitor voltage in the first 40 µs</caption>
+        <thead><tr><th scope="col">Replay</th><th scope="col">Timestep</th><th scope="col">Maximum</th></tr></thead>
+        <tbody><tr><td>Logicraft Trapezoidal</td><td>5 µs</td><td>5.612 V</td></tr><tr><td>Logicraft Hybrid</td><td>5 µs</td><td>≤ 5 V</td></tr><tr><td>CircuitJS1</td><td>5 µs</td><td>5.612 V</td></tr><tr><td>CircuitJS1</td><td>0.1 µs</td><td>≤ 5 V</td></tr></tbody>
+      </table>
+    </section>
+    <section class="lab" id="explain">
+      <h2>What changed</h2>
+      <p>On this fixture, the coarse trapezoidal update changes the sign of the gap to 5 V on each step. That produces alternating overshoot and undershoot. Hybrid uses the exact exponential update for this circuit. The finer CircuitJS1 timestep also removes the ringing.</p>
+    </section>
+    <section class="lab" id="reproduce">
+      <h2>Try it in Logicraft</h2>
+      <p>Download the fixture and use <strong>File → Import…</strong>. Open <strong>Solver → Integration method</strong> to compare Trapezoidal and Hybrid with the same timestep. Right-click the wire at the capacitor’s ungrounded end and choose <strong>Plot voltage in scope</strong>.</p>
+      <p>At 5 µs, the desktop scope records every four solver steps and can miss the peak. Use the per-step replay to reproduce the reported number.</p>
+      <p class="resource-links"><a href="evidence/rc-step.txt" download>Download the switched circuit</a><a href="evidence/rc-samples.csv" download>Download the recorded samples</a><a href="@GITHUB@/blob/7ab098ccaf24cf942dfb9a791588d3ce0cca3444/docs/circuitjs-fidelity.md#reproduce">Replay commands</a></p>
+      <p class="provenance"><a href="evidence/README.txt">Fixture and measurement provenance</a></p>
+    </section>
+  </div>
+</div>

@@ -1,0 +1,85 @@
+<div class="wrap doc tour">
+  <aside class="contents"><nav aria-label="Workbench tour contents">
+    <strong>On this page</strong>
+    <a href="#half-adder">Editor and Inspector</a>
+    <a href="#rc-filter">Oscilloscope</a>
+    <a href="#mos-6502">6502 trace and memory</a>
+    <a href="#device-models">Device models</a>
+  </nav></aside>
+  <div class="doc-body">
+    <h1>Circuit labs in Logicraft</h1>
+    <p class="intro">Follow a signal through the Logicraft workbench. These captures show the controls you’ll use to inspect a gate, measure a waveform, trace a processor, and explore a component model.</p>
+    <p><a href="start.html">Set up the desktop workbench</a></p>
+
+    <article class="lab" id="half-adder">
+      <h2>See a gate’s inputs and output</h2>
+      <p>Logicraft’s schematic highlights live digital signals. Select a component and the Inspector shows the values at its pins.</p>
+      <figure class="capture">
+        <a href="assets/half-adder.png"><img src="assets/half-adder.png" width="2704" height="1696" alt="Logicraft workbench with A high and B low, the XOR selected, and its input and output values visible in the Inspector."></a>
+        <figcaption>In the startup half-adder, A is high and B is low. The selected XOR drives Sum high. The AND gate keeps Carry low. Select the image for the full-size capture.</figcaption>
+      </figure>
+      <h3 id="open-half-adder">Try it in Logicraft</h3>
+      <p>Toggle B in the startup circuit and watch Sum go low and Carry go high. Press <kbd>F9</kbd> to see the truth table and connect the two output bits to binary <code>10</code>.</p>
+      <p class="resource-links"><a href="evidence/half-adder.logicraft" download>Download the half-adder</a><a href="@GITHUB@/blob/release/docs/user-guide.md#follow-digital-signals">Digital workbench guide</a></p>
+    </article>
+
+    <article class="lab" id="rc-filter">
+      <h2>Measure a signal on the scope</h2>
+      <p>Plot two voltages on the same time axis to see what a circuit does to a signal. Here the output across a 10 µF capacitor has a smaller swing and peaks later than the input.</p>
+      <figure class="capture">
+        <a href="assets/rc-filter.png"><img loading="lazy" src="assets/rc-filter.png" width="2704" height="1696" alt="Logicraft RC filter schematic above the live scope, with the input and output voltage traces and the Measure panel."></a>
+        <figcaption>The schematic stays visible above the scope. Use <strong>Measure</strong> to read each trace’s peak-to-peak voltage. Select the image to inspect the full workbench.</figcaption>
+      </figure>
+      <figure class="capture annotated">
+        <div class="capture-labels"><span>R1 A · input <strong>10.00 Vpp</strong></span><span>R1 B · output <strong>3.70 Vpp at 40 Hz</strong></span></div>
+        <img loading="lazy" src="evidence/rc-scope-detail.png" alt="Cropped workbench scope and Measure panel. The input trace swings 10.00 volts peak to peak. The output peaks later and swings 3.70 volts peak to peak.">
+        <figcaption>The <strong>Pk–pk</strong> rows show the output swing is about 37% of the input. Look at the horizontal gap between corresponding peaks to see the delay.</figcaption>
+      </figure>
+      <h3 id="open-rc-filter">Try it in Logicraft</h3>
+      <p>Choose <strong>File → Browse examples → Analog → RC filter with live scope</strong>. Freeze the capture, then open <strong>Measure</strong>. For the downloaded circuit, right-click the wire at each end of R1 and choose <strong>Plot voltage in scope</strong>.</p>
+      <p class="resource-links"><a href="evidence/rc-filter.logicraft" download>Download the RC filter</a><a href="@GITHUB@/blob/release/docs/oscilloscope.md">Oscilloscope guide</a><a href="investigate.html">Compare solver waveforms</a></p>
+    </article>
+
+    <article class="lab" id="mos-6502">
+      <h2>Trace a processor’s memory write</h2>
+      <p>Logicraft lets you inspect a working MOS 6502 circuit at three levels. The schematic shows the wires between CPU and memory. The instruction trace shows what the CPU is executing. The memory browser shows what was stored.</p>
+      <figure class="capture">
+        <a href="assets/mos-6502.png"><img loading="lazy" src="assets/mos-6502.png" width="2704" height="1696" alt="Logicraft MOS 6502 system with the CPU connected to RAM and ROM. The Inspector shows the selected CPU’s live pin values."></a>
+        <figcaption>The CPU, RAM, and firmware ROM share address and data buses. Select the CPU to inspect its live pin values and open the instruction trace.</figcaption>
+      </figure>
+      <h3 id="open-mos-6502">Try it in Logicraft</h3>
+      <ol class="steps">
+        <li>Choose <strong>File → Browse examples → Digital → Processors → MOS 6502 with RAM and ROM</strong>.</li>
+        <li>Select <strong>32 KiB RAM</strong>, open <strong>Browse memory…</strong>, and watch address <code>$0200</code>. Lower the clock frequency in the Inspector to make the count easier to follow.</li>
+        <li>Select the CPU and open <strong>Instruction trace…</strong>. Find <code>INC $0200</code>, which reads, increments, and writes the byte. The next <code>LDA $0200</code> reads it back.</li>
+      </ol>
+      <details>
+        <summary>See the recorded bus cycles</summary>
+        <p>These rows come from running the bundled circuit. The address identifies the memory location, and the bus data is the byte being read or written. A leading <code>$</code> denotes hexadecimal.</p>
+        <table class="evidence-table">
+          <caption>First execution of <code>INC $0200</code></caption>
+          <thead><tr><th scope="col">Cycle</th><th scope="col">Bus transaction</th><th scope="col">RAM at $0200</th></tr></thead>
+          <tbody>
+            <tr><td>20</td><td>Read $02 at $800B</td><td>$00</td></tr>
+            <tr><td>21</td><td>Read $00 at $0200</td><td>$00</td></tr>
+            <tr><td>22</td><td>Write $00 at $0200</td><td>$00</td></tr>
+            <tr><td>23</td><td>Write $01 at $0200</td><td><strong>$00 → $01</strong></td></tr>
+          </tbody>
+        </table>
+      </details>
+      <p class="resource-links"><a href="evidence/mos-6502.logicraft" download>Download the 6502 circuit</a><a href="evidence/6502-bus.csv" download>Download the recorded bus trace</a><a href="@GITHUB@/blob/release/MECHANICS.md#mos-6502">6502 wiring and firmware</a></p>
+    </article>
+
+    <article class="lab" id="device-models">
+      <h2>Read a device’s characteristic curve</h2>
+      <p>The analog Inspector plots the behavior of configurable components. A preset gives you a starting point, and the plot shows how the model behaves under the selected test conditions.</p>
+      <figure class="capture">
+        <a href="assets/1n4148-diode.png"><img loading="lazy" src="assets/1n4148-diode.png" alt="Logicraft Inspector for a 1N4148 diode, showing model parameters and a forward current versus voltage plot with a Vishay reference overlay."></a>
+        <figcaption>The 1N4148 preset’s forward current plot includes a Vishay reference overlay when the selected conditions match the reference data.</figcaption>
+      </figure>
+      <h3>Try it in Logicraft</h3>
+      <p>Place a <strong>Configurable diode</strong> from the analog library. Choose <strong>1N4148</strong> under <strong>Model preset</strong>, then expand <strong>Characteristic curves</strong>. Read the forward voltage at a chosen current and compare it with the reference overlay.</p>
+      <p class="resource-links"><a href="@GITHUB@/blob/release/docs/op-amp-models.md#implemented-preset-fits">Device models and fit conditions</a><a href="@GITHUB@/blob/release/docs/op-amp-models.md#device-inspector-screenshots">BJT and MOSFET screenshots</a></p>
+    </article>
+  </div>
+</div>
