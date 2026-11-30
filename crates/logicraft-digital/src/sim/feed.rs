@@ -1,0 +1,360 @@
+use super::{
+    GateFold, Lanes, NO_ROUTE, OSCILLATION_LIMIT, Signal, Simulator, add_or_subtract, bits,
+    dirty::{Pending, take_bit},
+    inverting_gate, level, mux,
+};
+use crate::circuit::{Kind, OSCILLATION_GRACE, mask};
+
+#[derive(Clone, Copy)]
+enum Step {
+    Alias(usize),
+    Source {
+        node: usize,
+        output: Output,
+    },
+    Binary {
+        inputs: [u32; 2],
+        output: Output,
+        fold: GateFold,
+        inverted: bool,
+    },
+    Device(usize),
+}
+
+#[derive(Clone, Copy)]
+struct Output {
+    slot: u32,
+    net: u32,
+    width: u8,
+}
+
+impl Output {
+    #[inline(always)]
+    fn store<const CHECK: bool>(self, sim: &mut Simulator, signal: Signal) -> bool {
+        let slot = self.slot as usize;
+        let net = self.net as usize;
+        let lanes = Lanes::of(signal, mask(self.width));
+        let changed = CHECK && sim.view.nets[net] != lanes;
+        sim.outputs[slot] = signal;
+        sim.driven[slot] = lanes;
+        sim.view.nets[net] = lanes;
+        changed
+    }
+}
+
+/// A dependency-ordered plan for stateless, acyclic, single-driver circuits.
+pub(super) struct FeedForward {
+    steps: Vec<Step>,
+    source_steps: Vec<Option<usize>>,
+    readers: Vec<usize>,
+    reader_starts: Vec<usize>,
+    sources: Pending,
+    pending: Vec<u64>,
+    initial: bool,
+}
+
+impl FeedForward {
+    pub(super) fn build(sim: &Simulator) -> Option<Self> {
+        let connections = &sim.view.connections;
+        let pins = &connections.topology.pins;
+        let wiring = &sim.view.wiring;
+        // The region plan already specializes circuits without splitter wiring.
+        if wiring.routes.is_empty() || wiring.routes.iter().any(|route| !route.alias) {
+            return None;
+        }
+        let mut active = Vec::new();
+        for (node, entry) in sim.nodes.iter().enumerate() {
+            let kind = entry.node.kind;
+            if wiring.free(node)
+                || (pins[node].outputs().is_empty()
+                    && !matches!(kind, Kind::MatrixDisplay | Kind::ParallelTerminal))
+            {
+                continue;
+            }
+            if entry.node.library_options_unsupported()
+                || !(Kind::GATES.contains(&kind)
+                    || matches!(
+                        kind,
+                        Kind::Add
+                            | Kind::Subtract
+                            | Kind::Mux
+                            | Kind::Input
+                            | Kind::Clock
+                            | Kind::DipSwitch
+                            | Kind::Constant
+                            | Kind::Ground
+                            | Kind::Power
+                    ))
+            {
+                return None;
+            }
+            active.push(node);
+        }
+        // The existing region plan can use small truth tables on these circuits.
+        if active.len() < 32 || connections.biases.iter().any(|(_, bias)| !bias.direct()) {
+            return None;
+        }
+        let mut drivers = vec![None; connections.widths.len()];
+        for (node, pins) in pins.iter().enumerate() {
+            for &net in pins.outputs() {
+                if drivers[net].replace(node).is_some() {
+                    return None;
+                }
+            }
+        }
+
+        // Splitters are wire aliases. Follow their roots for device ordering.
+        let mut waiting = vec![0; sim.nodes.len()];
+        let mut children = vec![Vec::new(); sim.nodes.len()];
+        for &node in &active {
+            for &input in pins[node].inputs() {
+                let mut add_dependency = |net: usize| {
+                    if let Some(driver) = drivers[net] {
+                        waiting[node] += 1;
+                        children[driver].push(node);
+                    }
+                };
+                let route = wiring.alias[input];
+                if route == NO_ROUTE {
+                    add_dependency(input);
+                } else {
+                    for piece in wiring.pieces(&wiring.routes[route as usize]) {
+                        add_dependency(piece.root as usize);
+                    }
+                }
+            }
+        }
+        let mut ready: Vec<_> = active
+            .iter()
+            .copied()
+            .filter(|&node| waiting[node] == 0)
+            .collect();
+        let mut depths = vec![1; sim.nodes.len()];
+        let mut seen_routes = vec![false; wiring.routes.len()];
+        let mut steps = Vec::with_capacity(active.len());
+        let mut visited = 0;
+        while let Some(node) = ready.pop() {
+            visited += 1;
+            if depths[node] > OSCILLATION_LIMIT + OSCILLATION_GRACE {
+                return None;
+            }
+            for &input in pins[node].inputs() {
+                let route = wiring.alias[input] as usize;
+                if let Some(seen) = seen_routes.get_mut(route)
+                    && !std::mem::replace(seen, true)
+                {
+                    steps.push(Step::Alias(route));
+                }
+            }
+            let entry = &sim.nodes[node].node;
+            let kind = entry.kind;
+            let output = |net: usize| Output {
+                slot: sim.output_starts[node] as u32,
+                net: net as u32,
+                width: connections.widths[net],
+            };
+            let step = match (kind, pins[node].inputs(), pins[node].outputs()) {
+                (Kind::Input | Kind::Clock | Kind::DipSwitch, &[], &[net]) => Step::Source {
+                    node,
+                    output: output(net),
+                },
+                (Kind::Input | Kind::Clock | Kind::DipSwitch, _, _) => return None,
+                (kind, &[left, right], &[net])
+                    if Kind::GATES.contains(&kind)
+                        && kind != Kind::Not
+                        && entry.async_invert == 0
+                        && entry.bits == connections.widths[net] =>
+                {
+                    Step::Binary {
+                        inputs: [left as u32, right as u32],
+                        output: output(net),
+                        fold: GateFold::of(kind),
+                        inverted: kind.inverted(),
+                    }
+                }
+                _ => Step::Device(node),
+            };
+            steps.push(step);
+            for &child in &children[node] {
+                waiting[child] -= 1;
+                depths[child] = depths[child].max(depths[node] + 1);
+                if waiting[child] == 0 {
+                    ready.push(child);
+                }
+            }
+        }
+        // An alias used only for observation needs no scheduled step.
+        if visited != active.len() || !seen_routes.contains(&true) {
+            return None;
+        }
+
+        // Edges between steps always point forward, including edges through aliases.
+        let mut producers: Vec<Option<usize>> = vec![None; drivers.len()];
+        let mut source_steps = vec![None; sim.nodes.len()];
+        let mut step_readers = vec![Vec::new(); steps.len()];
+        for (index, &step) in steps.iter().enumerate() {
+            let mut reads = |net: usize| {
+                if let Some(earlier) = producers[net] {
+                    let readers = &mut step_readers[earlier];
+                    if readers.last() != Some(&index) {
+                        readers.push(index);
+                    }
+                }
+            };
+            match step {
+                Step::Alias(route) => {
+                    let route = &wiring.routes[route];
+                    for piece in wiring.pieces(route) {
+                        reads(piece.root as usize);
+                    }
+                    producers[route.net] = Some(index);
+                }
+                Step::Binary { inputs, output, .. } => {
+                    for net in inputs {
+                        reads(net as usize);
+                    }
+                    producers[output.net as usize] = Some(index);
+                }
+                Step::Source { node, output } => {
+                    source_steps[node] = Some(index);
+                    producers[output.net as usize] = Some(index);
+                }
+                Step::Device(node) => {
+                    for &net in pins[node].inputs() {
+                        reads(net);
+                    }
+                    for &net in pins[node].outputs() {
+                        producers[net] = Some(index);
+                    }
+                }
+            }
+        }
+        let mut readers = Vec::new();
+        let mut reader_starts = Vec::with_capacity(steps.len() + 1);
+        for list in step_readers {
+            reader_starts.push(readers.len());
+            readers.extend(list);
+        }
+        reader_starts.push(readers.len());
+        Some(Self {
+            sources: Pending::new(sim.nodes.len()),
+            pending: vec![0; steps.len().div_ceil(64)],
+            initial: true,
+            steps,
+            source_steps,
+            readers,
+            reader_starts,
+        })
+    }
+
+    pub(super) fn queue(&mut self, node: usize) {
+        if self.source_steps[node].is_some() {
+            self.sources.insert(node);
+        }
+    }
+
+    /// A sweep visits all steps and their pins or alias pieces. A sparse update
+    /// scans the work bitset and visits the queued steps and their readers.
+    pub(super) fn run(&mut self, sim: &mut Simulator) {
+        if self.sources.is_empty() && !self.initial {
+            return;
+        }
+        let sources = self.sources.drain();
+        let source_count = sources.len();
+        let mut lanes_changed = 0;
+        for node in sources {
+            let index = self.source_steps[node].unwrap();
+            self.pending[index / 64] |= 1 << (index % 64);
+            if let Step::Source { output, .. } = self.steps[index] {
+                let lanes = Lanes::of(sim.view.sources[node], mask(output.width));
+                lanes_changed += lanes.changed(sim.driven[output.slot as usize]).count_ones();
+            }
+        }
+        // Several changed input lanes tend to reach much of the graph.
+        if std::mem::take(&mut self.initial) || (source_count > 1 && lanes_changed >= 4) {
+            self.pending.fill(0);
+            for &step in &self.steps {
+                Self::step::<false>(sim, step);
+            }
+        } else {
+            let mut word = 0;
+            while let Some(index) = take_bit(&mut self.pending, &mut word) {
+                if Self::step::<true>(sim, self.steps[index]) {
+                    let range = self.reader_starts[index]..self.reader_starts[index + 1];
+                    for &reader in &self.readers[range] {
+                        self.pending[reader / 64] |= 1 << (reader % 64);
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn step<const CHECK: bool>(sim: &mut Simulator, step: Step) -> bool {
+        match step {
+            Step::Alias(index) => {
+                let wiring = &sim.view.wiring;
+                let route = &wiring.routes[index];
+                let lanes = wiring.lanes(route, &sim.view.nets);
+                let changed = CHECK && sim.view.nets[route.net] != lanes;
+                sim.view.nets[route.net] = lanes;
+                changed
+            }
+            Step::Source { node, output } => output.store::<CHECK>(sim, sim.view.sources[node]),
+            Step::Binary {
+                inputs,
+                output,
+                fold,
+                inverted,
+            } => {
+                let left = sim.view.nets[inputs[0] as usize].known();
+                let right = sim.view.nets[inputs[1] as usize].known();
+                let result = fold
+                    .binary(left, right, mask(output.width))
+                    .map_or(Signal::Unknown, |value| {
+                        bits(if inverted { !value } else { value }, output.width)
+                    });
+                output.store::<CHECK>(sim, result)
+            }
+            Step::Device(node) => Self::evaluate_device(sim, node, CHECK),
+        }
+    }
+
+    #[inline(never)]
+    fn evaluate_device(sim: &mut Simulator, index: usize, check: bool) -> bool {
+        let node = &sim.nodes[index].node;
+        let connections = &sim.view.connections;
+        let pins = &connections.topology.pins[index];
+        let nets = &mut sim.view.nets;
+        let known = |pin: usize| nets[pins.inputs()[pin]].known();
+        let (value, extra) = match node.kind {
+            Kind::Add | Kind::Subtract => {
+                let result = add_or_subtract(node.kind == Kind::Add, node.bits, known);
+                (result.map(|(word, _)| word), result.map(|(_, carry)| carry))
+            }
+            Kind::Mux => (mux(node.bits, known), None),
+            Kind::Constant => (Some(node.initial), None),
+            Kind::Ground => (Some(0), None),
+            Kind::Power => (Some(u64::MAX), None),
+            kind => {
+                debug_assert!(Kind::GATES.contains(&kind));
+                let inputs = pins.inputs().iter().map(|&net| nets[net].known());
+                (
+                    inverting_gate(kind, node.bits, node.async_invert, inputs),
+                    None,
+                )
+            }
+        };
+        let values = [level(value, node.bits), level(extra, 1)];
+        let start = sim.output_starts[index];
+        let mut changed = false;
+        for (offset, (&net, value)) in pins.outputs().iter().zip(values).enumerate() {
+            let lanes = Lanes::of(value, connections.masks[net]);
+            sim.outputs[start + offset] = value;
+            sim.driven[start + offset] = lanes;
+            changed |= check && nets[net] != lanes;
+            nets[net] = lanes;
+        }
+        changed
+    }
+}

@@ -262,6 +262,74 @@ fn crazy_small_cpu_runs_its_fibonacci_program() {
 }
 
 #[test]
+fn dadda_multiplier_preserves_splitter_lanes_across_kernel_changes() {
+    use logicraft_circuit::circuit::topology::{Connectivity, ExpandedCircuit};
+
+    let Some(root) = std::env::var_os("DIGITAL_EXAMPLES") else {
+        return;
+    };
+    let path = Path::new(&root).join("combinatorial/DaddaMultiplier.dig");
+    let circuit = logic_workbench::import::load(&path).unwrap();
+    assert_eq!(circuit.unsupported(), 0);
+    let [a, b, y] = ["A", "B", "Y"].map(|label| {
+        circuit
+            .nodes
+            .iter()
+            .position(|node| node.label == label)
+            .unwrap()
+    });
+    let connectivity = Connectivity::new(&ExpandedCircuit::new(&circuit));
+    let mut probes = vec![None; connectivity.width_masks.len()];
+    for (point, net) in connectivity.points {
+        probes[net] = Some(point);
+    }
+    let mut reference = Simulator::with_kernel(&circuit, Kernel::FullScan);
+    let mut planned = Simulator::with_kernel(&circuit, Kernel::Planned);
+    for step in 0..256 {
+        let (av, bv) = if step % 32 < 16 {
+            (0x7e | (step & 1), 0xff)
+        } else {
+            let word = (step * 32749 + 65535) & 65535;
+            (word & 255, word >> 8)
+        };
+        let a_signal = match step % 17 {
+            1 => Signal::Unknown,
+            2 => Signal::Z,
+            3 => Signal::Conflict,
+            4 => Signal::from_driven_lanes(av, 0x7f, 8),
+            _ => Signal::Bits(av, 8),
+        };
+        for sim in [&mut reference, &mut planned] {
+            sim.set_source(a, a_signal);
+            sim.set_source(b, Signal::Bits(bv, 8));
+        }
+        match step {
+            64 => planned.set_kernel(Kernel::Dirty),
+            65 => planned.set_kernel(Kernel::Planned),
+            128 => planned.set_kernel(Kernel::FullScan),
+            129 => planned.set_kernel(Kernel::Planned),
+            _ => {}
+        }
+        reference.settle();
+        planned.settle();
+        assert!(!planned.oscillating, "step {step}");
+        if let Signal::Bits(..) = a_signal {
+            assert_eq!(
+                planned.read_node(y, &circuit.nodes[y]),
+                Signal::Bits(av * bv, 16)
+            );
+        }
+        for &(scope, point) in probes.iter().flatten() {
+            assert_eq!(
+                planned.scoped_at(scope, point),
+                reference.scoped_at(scope, point),
+                "step {step}, scope {scope}, point {point:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn installed_state_machine_outputs_are_driven() {
     let Some(root) = std::env::var_os("DIGITAL_EXAMPLES") else {
         return;

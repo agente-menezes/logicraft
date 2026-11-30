@@ -100,13 +100,20 @@ flip-flop even when the pulse disappears before the circuit settles.
 
 ## Combinational plan
 
-The planned kernel builds ordered regions of eligible unary and binary Boolean
-gates. Each operation stores its kind, width, and net offsets. The planner
-checks drivers, pulls, and width conflicts, then walks candidates in
-topological order and checks their depth against the propagation limit. A
-backward pass keeps gates on the dirty scheduler when their outputs feed an
-active component outside the plan. In particular, a path to a flip-flop clock
-retains its delta timing.
+On larger stateless circuits with single-driver nets and no feedback, the
+planner can order the whole graph through the wire aliases created by splitters.
+When a few lanes change, an ordered worklist visits only steps reached by
+changed nets. A broader update can sweep the ordered graph once. Both paths
+publish each evaluated net, including intermediate values available to probes.
+[Feed-forward executor](../crates/logicraft-digital/src/sim/feed.rs)
+
+For other circuits, the planned kernel builds ordered regions of eligible
+unary and binary Boolean gates. Each operation stores its kind, width, and
+net offsets. The planner checks drivers, pulls, and width conflicts, then
+walks candidates in topological order and checks their depth against the
+propagation limit. A backward pass keeps gates on the dirty scheduler when
+their outputs feed an active component outside the plan. In particular, a
+path to a flip-flop clock retains its delta timing.
 [Plan builder and executor](../crates/logicraft-digital/src/sim/plan.rs)
 
 When a boundary net changes, the dirty scheduler queues the region. After

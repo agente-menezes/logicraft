@@ -337,7 +337,7 @@ impl Fanout {
 /// Takes the lowest set bit at or after the word `from`, which it advances
 /// past the empty words.
 #[inline(always)]
-fn take_bit(bits: &mut [u64], from: &mut usize) -> Option<usize> {
+pub(super) fn take_bit(bits: &mut [u64], from: &mut usize) -> Option<usize> {
     while let Some(word) = bits.get_mut(*from) {
         if *word != 0 {
             let bit = word.trailing_zeros() as usize;

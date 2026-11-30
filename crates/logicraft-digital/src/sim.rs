@@ -16,6 +16,8 @@ use std::sync::{Arc, OnceLock};
 
 #[path = "sim/dirty.rs"]
 mod dirty;
+#[path = "sim/feed.rs"]
+mod feed;
 #[path = "sim/instructions.rs"]
 mod instructions;
 #[path = "sim/memory.rs"]
@@ -29,6 +31,7 @@ mod mos6502;
 #[path = "sim/plan.rs"]
 mod plan;
 use dirty::DirtyScheduler;
+use feed::FeedForward;
 use mos6502::Cpu;
 
 /// Hashes a node index with one multiplication. The keys are dense indices
@@ -697,6 +700,7 @@ pub enum Kernel {
 enum Scheduler {
     FullScan,
     Dirty(Box<DirtyScheduler>),
+    FeedForward(Box<FeedForward>),
 }
 
 struct Evaluator<'a> {
@@ -988,6 +992,7 @@ impl Simulator {
         match self.scheduler {
             Scheduler::FullScan => Kernel::FullScan,
             Scheduler::Dirty(ref scheduler) => scheduler.kernel(),
+            Scheduler::FeedForward(_) => Kernel::Planned,
         }
     }
 
@@ -998,7 +1003,13 @@ impl Simulator {
                 self.scheduler = Scheduler::FullScan;
             }
             Kernel::Dirty | Kernel::Planned if self.kernel() != kernel => {
-                self.scheduler = Scheduler::Dirty(Box::new(DirtyScheduler::new(self, kernel)));
+                self.scheduler = if kernel == Kernel::Planned
+                    && let Some(plan) = FeedForward::build(self)
+                {
+                    Scheduler::FeedForward(Box::new(plan))
+                } else {
+                    Scheduler::Dirty(Box::new(DirtyScheduler::new(self, kernel)))
+                };
                 self.next_nets = Vec::new();
             }
             Kernel::Dirty | Kernel::Planned => {}
@@ -1164,10 +1175,12 @@ impl Simulator {
     }
 
     pub fn set_source(&mut self, index: usize, value: Signal) {
-        if let Scheduler::Dirty(dirty) = &mut self.scheduler
-            && self.view.sources[index] != value
-        {
-            dirty.queue(index);
+        if self.view.sources[index] != value {
+            match &mut self.scheduler {
+                Scheduler::FullScan => {}
+                Scheduler::Dirty(dirty) => dirty.queue(index),
+                Scheduler::FeedForward(plan) => plan.queue(index),
+            }
         }
         self.view.sources[index] = value;
     }
@@ -1394,13 +1407,16 @@ impl Simulator {
 
     pub fn settle(&mut self) {
         self.view.oscillating = false;
-        if let Scheduler::Dirty(mut dirty) =
-            std::mem::replace(&mut self.scheduler, Scheduler::FullScan)
-        {
-            dirty.settle(self);
-            self.scheduler = Scheduler::Dirty(dirty);
-        } else {
-            self.settle_full_scan();
+        match std::mem::replace(&mut self.scheduler, Scheduler::FullScan) {
+            Scheduler::FullScan => self.settle_full_scan(),
+            Scheduler::Dirty(mut dirty) => {
+                dirty.settle(self);
+                self.scheduler = Scheduler::Dirty(dirty);
+            }
+            Scheduler::FeedForward(mut plan) => {
+                plan.run(self);
+                self.scheduler = Scheduler::FeedForward(plan);
+            }
         }
     }
 
