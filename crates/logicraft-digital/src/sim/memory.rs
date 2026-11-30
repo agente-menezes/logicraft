@@ -1,9 +1,6 @@
 use super::{Node, Signal, bits};
 use crate::rom::RomImage;
-use std::{
-    collections::{BTreeMap, btree_map::Entry},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 const BANK_PAGE_WORDS: usize = 64;
 
@@ -12,7 +9,8 @@ pub struct RegisterWords {
     count: usize,
     width: u8,
     initial: Option<Arc<RomImage>>,
-    pages: BTreeMap<usize, Arc<[Signal; BANK_PAGE_WORDS]>>,
+    // The written pages, up to the last one. Other pages hold the initial words.
+    pages: Vec<Option<Arc<[Signal; BANK_PAGE_WORDS]>>>,
     pub last_write: Option<usize>,
 }
 
@@ -22,7 +20,7 @@ impl RegisterWords {
             count: 1 << node.address_bits,
             width: node.bits,
             initial: node.ram_image.clone(),
-            pages: BTreeMap::new(),
+            pages: Vec::new(),
             last_write: None,
         }
     }
@@ -39,10 +37,10 @@ impl RegisterWords {
         if address >= self.count {
             return Signal::Unknown;
         }
-        self.pages.get(&(address / BANK_PAGE_WORDS)).map_or_else(
-            || self.initial_at(address),
-            |page| page[address % BANK_PAGE_WORDS],
-        )
+        match self.pages.get(address / BANK_PAGE_WORDS) {
+            Some(Some(page)) => page[address % BANK_PAGE_WORDS],
+            _ => self.initial_at(address),
+        }
     }
 
     pub(super) fn write(&mut self, address: usize, value: Signal) {
@@ -54,19 +52,22 @@ impl RegisterWords {
         let offset = address % BANK_PAGE_WORDS;
         let initial = self.initial.as_deref();
         let width = self.width;
-        match self.pages.entry(index) {
-            Entry::Occupied(mut entry) => {
-                if entry.get()[offset] != value {
-                    Arc::make_mut(entry.get_mut())[offset] = value;
+        match self.pages.get_mut(index) {
+            Some(Some(page)) => {
+                if page[offset] != value {
+                    Arc::make_mut(page)[offset] = value;
                 }
             }
-            Entry::Vacant(entry) => {
+            _ => {
                 if initial_word(initial, width, address) != value {
                     let mut page = std::array::from_fn(|offset| {
                         initial_word(initial, width, index * BANK_PAGE_WORDS + offset)
                     });
                     page[offset] = value;
-                    entry.insert(Arc::new(page));
+                    if self.pages.len() <= index {
+                        self.pages.resize(index + 1, None);
+                    }
+                    self.pages[index] = Some(Arc::new(page));
                 }
             }
         }
@@ -92,13 +93,13 @@ impl RegisterWords {
                 *slot = word;
             }
             let range = offset..offset + count;
-            match self.pages.entry(index) {
-                Entry::Occupied(mut entry) => {
-                    if entry.get()[range.clone()] != *values {
-                        Arc::make_mut(entry.get_mut())[range].copy_from_slice(values);
+            match self.pages.get_mut(index) {
+                Some(Some(page)) => {
+                    if page[range.clone()] != *values {
+                        Arc::make_mut(page)[range].copy_from_slice(values);
                     }
                 }
-                Entry::Vacant(entry) => {
+                _ => {
                     if values.iter().enumerate().any(|(offset, &value)| {
                         initial_word(initial, width, address + offset) != value
                     }) {
@@ -106,7 +107,10 @@ impl RegisterWords {
                             initial_word(initial, width, index * BANK_PAGE_WORDS + offset)
                         });
                         page[range].copy_from_slice(values);
-                        entry.insert(Arc::new(page));
+                        if self.pages.len() <= index {
+                            self.pages.resize(index + 1, None);
+                        }
+                        self.pages[index] = Some(Arc::new(page));
                     }
                 }
             }
@@ -181,9 +185,14 @@ mod tests {
 
         let snapshot = bank.clone();
         bank.patch(63, &patch);
-        assert!(Arc::ptr_eq(&bank.pages[&0], &snapshot.pages[&0]));
-        assert!(Arc::ptr_eq(&bank.pages[&1], &snapshot.pages[&1]));
+        for page in 0..2 {
+            let (current, kept) = (&bank.pages[page], &snapshot.pages[page]);
+            assert!(Arc::ptr_eq(
+                current.as_ref().unwrap(),
+                kept.as_ref().unwrap()
+            ));
+        }
         bank.patch(128, &RomImage::from_text("64*11").unwrap());
-        assert!(!bank.pages.contains_key(&2));
+        assert!(bank.pages.get(2).is_none_or(Option::is_none));
     }
 }

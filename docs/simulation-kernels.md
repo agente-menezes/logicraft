@@ -34,10 +34,26 @@ components on the dirty scheduler so they receive the same ordered signal
 transitions as under full scan.
 [MOS 6502](../MECHANICS.md#mos-6502) · [SD card](../MECHANICS.md#sd-card-and-serial-interfaces)
 
-The resolver handles known bit vectors, high impedance, unknown values, and
-conflicts. It seeds width mismatches as conflicts, folds drivers in circuit
-order, then applies pulls. Driver order matters. Folding `0, 1, Unknown`
-produces `Conflict`, while folding `Unknown, 0, 1` produces `Unknown`.
+Each net and each driver output is stored as three bit planes: the value of
+each lane, the lanes that float, and the lanes in fault. A lane in fault is
+unknown, or in conflict when its value bit is set. The resolver folds the
+drivers of a net lane by lane in circuit order, then gives the floating lanes
+the level of a pull resistor. Two drivers with different values put a lane in
+conflict. A net whose pins have different widths is in conflict on every lane.
+Driver order matters on a lane. Folding `0, 1, Unknown` produces a conflict,
+while folding `Unknown, 0, 1` produces an unknown lane.
+
+A reading of a whole net as one signal reports a conflict if any lane is in
+conflict, then unknown if any lane is unknown, then a partial bus if some lanes
+float. A component input that needs a whole word reads each of these as
+unknown. A bus transceiver passes the state of each lane on separately.
+
+A splitter outside a loop of splitters is wiring. When the netlist is built,
+each of its output lanes is bound to the lane of the net that drives it,
+through any chain of splitters. The kernels copy changed lanes along these
+bindings in the delta in which the source net changes. A net that only
+splitters drive and no component reads has no stored value. The view computes
+it from the source nets.
 
 The Timing view captures settled simulation updates while it is open. Right-click a
 pin or wire and choose **Add to timing view** to capture that instance's net,
@@ -62,7 +78,7 @@ explicit.
 ## Dirty scheduling
 
 The dirty scheduler stores reverse dependencies for each net and caches the
-last output of each driver. An external source change queues its component.
+lanes that each driver last drove. An external source change queues its component.
 A delta evaluates the queued components and gathers the nets they drive. A
 single-driver net with matching widths and no pulls takes that driver’s value
 directly. An unchanged direct net skips the resolution queue. Other nets
@@ -71,6 +87,12 @@ whose resolved value changes queues its readers for the next delta.
 Scheduler initialization seeds the work queues. After reaching the oscillation
 limit, the scheduler also reseeds them for the next update.
 [Dirty scheduler implementation](../crates/logicraft-digital/src/sim/dirty.rs)
+
+A reader is queued only by a change that can alter its outputs or state. A
+register is queued by its clock and samples data on the edge. A flip-flop with
+asynchronous set and clear is not evaluated on the falling edge of its clock.
+A multiplexer is queued by a data input only while the selector points at it,
+and a bus transceiver by a side only while the direction reads that side.
 
 The scheduler skips work on stable branches while retaining the same
 propagation steps. This is why a derived clock pulse can still reach a

@@ -1,14 +1,28 @@
 use std::fmt::Write;
 use std::ops::Range;
+use std::sync::OnceLock;
 
 pub const MAX_ADDRESS_BITS: u8 = 24;
 pub const CAPACITY: u32 = 1 << MAX_ADDRESS_BITS;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+// Longer images are read by searching the runs.
+const DECODED_WORDS: u32 = 1 << 16;
+
+#[derive(Clone, Debug, Default)]
 pub struct RomImage {
     // Each run ends at an exclusive address. Repeated values stay compressed.
     runs: Vec<(u32, u64)>,
+    // Every word of a short image, filled in by its first read.
+    decoded: OnceLock<Box<[u64]>>,
 }
+
+impl PartialEq for RomImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.runs == other.runs
+    }
+}
+
+impl Eq for RomImage {}
 
 impl RomImage {
     pub fn from_words(words: impl IntoIterator<Item = u64>) -> Result<Self, &'static str> {
@@ -111,6 +125,7 @@ impl RomImage {
             .checked_add(count)
             .filter(|&n| n <= CAPACITY)
             .ok_or("ROM data exceeds the 24-bit address limit.")?;
+        self.decoded = OnceLock::new();
         if let Some(run) = self.runs.last_mut()
             && run.1 == word
         {
@@ -123,6 +138,10 @@ impl RomImage {
 
     #[inline]
     pub fn word(&self, address: u32) -> u64 {
+        if self.len() <= DECODED_WORDS {
+            let decoded = self.decoded.get_or_init(|| self.words().collect());
+            return decoded.get(address as usize).copied().unwrap_or(0);
+        }
         self.runs
             .get(self.runs.partition_point(|&(end, _)| end <= address))
             .map_or(0, |&(_, word)| word)

@@ -15,7 +15,8 @@ use crate::render::paint::{
 };
 use crate::rom::RomImage;
 use crate::runtime::{
-    Command, DEFAULT_DIGITAL_KERNEL, Runtime, SAMPLE_INTERVAL, SimulationFrame, TruthTask,
+    Command, DEFAULT_DIGITAL_KERNEL, MAX_SAMPLE_RATE_HZ, Runtime, SAMPLE_INTERVAL, SimulationFrame,
+    TruthTask,
 };
 use crate::scene::{Scene, world_pos};
 use crate::scope::{self, TimingView};
@@ -218,6 +219,7 @@ struct WorkspacePanels {
     status: bool,
     map: bool,
     controls: bool,
+    show_symbol_labels: bool,
     background: CanvasBackground,
 }
 
@@ -229,6 +231,7 @@ impl Default for WorkspacePanels {
             status: true,
             map: true,
             controls: true,
+            show_symbol_labels: true,
             background: CanvasBackground::default(),
         }
     }
@@ -247,6 +250,8 @@ pub struct Workbench {
     path: Option<PathBuf>,
     running: bool,
     kernel: Kernel,
+    /// Simulation frames shown per second.
+    sample_rate: u32,
     tool: Tool,
     selected: Option<Selected>,
     region: Region,
@@ -384,6 +389,7 @@ impl Workbench {
             path: None,
             running: true,
             kernel: DEFAULT_DIGITAL_KERNEL,
+            sample_rate: MAX_SAMPLE_RATE_HZ,
             tool: Tool::Select,
             selected: Some(Selected::Node(2)),
             region: Region::default(),

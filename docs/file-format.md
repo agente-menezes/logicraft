@@ -136,6 +136,7 @@ text. For other non-XML input, detection falls back to the `.logicraft`,
 
 - Reads the version-1 and version-2 XML structure. [MECHANICS.md](../MECHANICS.md) lists the component rules.
 - Referenced `.dig` files, including those of a Digital installation, become embedded definitions.
+- An import looks for its dependencies beside the source and within the source library first. For a standalone copy, unresolved chip filenames are also looked up in Digital's `lib` folder using `DIGITAL_EXAMPLES` or the default macOS installation.
 - Test-case vectors are kept as `testData`.
 - Unsupported properties and custom symbol drawings are reported. The importer keeps custom pin positions and can retain unknown components as inert placeholders.
 - Circuits that earlier Logicraft versions saved in this encoding, digital or analog, are read by the same importer.

@@ -581,7 +581,7 @@ fn clocked_rom() -> Circuit {
 fn mos6502_system() -> Circuit {
     let mut clock = part(Kind::Clock, "CLK", 40, 40, 1, 0);
     clock.realtime = true;
-    clock.frequency = 200;
+    clock.frequency = 1_000_000;
     let mut split = part(Kind::Splitter, "", 660, 40, 1, 0);
     split.splitter = Some(Box::new(Splitter::new("16".into(), "15,1".into(), 1)));
     let mut rom = part(Kind::Rom, "Firmware ROM", 660, 180, 8, 0);

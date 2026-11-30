@@ -466,6 +466,13 @@ impl Workbench {
                             ui.checkbox(&mut self.panels.status, "Status bar");
                             ui.checkbox(&mut self.panels.map, "Navigation map");
                             ui.checkbox(&mut self.panels.controls, "Canvas controls");
+                            ui.checkbox(
+                                &mut self.panels.show_symbol_labels,
+                                "Automatic symbol labels",
+                            )
+                            .on_hover_text(
+                                "Show automatic names on digital gates, clocks and speakers.",
+                            );
                             ui.separator();
                             if self.circuit.analog.is_some() {
                                 self.analog_signal_display(ui);

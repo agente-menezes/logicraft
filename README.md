@@ -38,11 +38,16 @@ Use **File → Import…** for supported Digital circuits and state machines
 exports. Review import diagnostics and check the converted circuit before
 saving it as a `.logicraft` file. [Import coverage](docs/file-format.md#importers)
 
-AI agents can drive the editor through the Model Context Protocol, with or
-without a window. [MCP server](docs/mcp.md)
-
 Desktop validation focuses on Apple silicon macOS. CI is configured to run
 the workspace tests on macOS, Linux, and Windows. [CI workflow](.github/workflows/ci.yml)
+
+## Build circuits with an AI agent
+
+AI agents can drive the editor through the Model Context Protocol (MCP), with
+or without a window. This time-lapse follows a recorded run in which an agent
+builds, checks, and simulates a 4-bit adder/subtractor. [MCP setup and tools](docs/mcp.md)
+
+[![Time-lapse of an agent placing gates, routing wires, and simulating 3 − 5 = −2 in Logicraft](shots/agent-builds-adder-subtractor.gif)](shots/agent-builds-adder-subtractor.gif)
 
 ## Inspect a running circuit
 

@@ -78,6 +78,9 @@ impl Workbench {
                 *panel = shown;
             }
         }
+        if let Some(show) = a.get("show_symbol_labels").and_then(Value::as_bool) {
+            self.panels.show_symbol_labels = show;
+        }
         if let Some(select) = a.get("select").and_then(Value::as_object) {
             let circuit = self.visible_circuit();
             let nodes = indices(select, "components", circuit.nodes.len())?.unwrap_or_default();
@@ -117,6 +120,7 @@ impl Workbench {
             },
             "zoom": self.zoom,
             "fit": self.fit,
+            "show_symbol_labels": self.panels.show_symbol_labels,
             "selection": {"components": selection.nodes, "wires": selection.wires},
             "panels": {
                 "library": self.panels.library,

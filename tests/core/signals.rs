@@ -302,7 +302,12 @@ fn splitting_a_bus_isolates_floating_inputs_to_their_bit_ranges() {
     let sim = Simulator::new(&circuit);
     assert_eq!(sim.at(Point(20, 0)), Signal::Bits(6, 4));
     assert_eq!(sim.at(Point(20, 20)), Signal::Z);
-    assert_eq!(sim.at(Point(20, 40)), Signal::Unknown);
+    let partial = Signal::PartialBus {
+        value: 6,
+        driven: 15,
+        width: 8,
+    };
+    assert_eq!(sim.at(Point(20, 40)), partial);
 }
 
 #[test]
