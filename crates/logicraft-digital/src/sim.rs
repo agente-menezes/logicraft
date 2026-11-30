@@ -272,8 +272,8 @@ impl Lanes {
     /// Replaces the lanes that `piece` fills with those of its source.
     #[inline(always)]
     fn place(&mut self, piece: Piece, source: Self) {
-        let keep = !((piece.mask >> piece.from) << piece.to);
-        let moved = |plane: u64| ((plane & piece.mask) >> piece.from) << piece.to;
+        let keep = !piece.project(piece.mask);
+        let moved = |plane| piece.project(plane);
         self.value = self.value & keep | moved(source.value);
         self.floating = self.floating & keep | moved(source.floating);
         self.fault = self.fault & keep | moved(source.fault);
@@ -348,6 +348,13 @@ struct Route {
     // from the pieces and the output table has no entry for it.
     alias: bool,
     drivers: NetDrivers,
+}
+
+impl Piece {
+    #[inline(always)]
+    fn project(self, plane: u64) -> u64 {
+        ((plane & self.mask) >> self.from) << self.to
+    }
 }
 
 const NO_ROUTE: u32 = u32::MAX;

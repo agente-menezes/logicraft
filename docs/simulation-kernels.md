@@ -108,6 +108,8 @@ planner can order the whole graph through the wire aliases created by splitters.
 When a few lanes change, an ordered worklist visits only steps reached by
 changed nets. A broader update can sweep the ordered graph once. Both paths
 publish each evaluated net, including intermediate values available to probes.
+When every input lane has a driver and the live sources carry known words,
+the dense sweep can evaluate gates and splitters using just the value plane.
 [Feed-forward executor](../crates/logicraft-digital/src/sim/feed.rs)
 
 For other circuits, the planned kernel builds ordered regions of eligible

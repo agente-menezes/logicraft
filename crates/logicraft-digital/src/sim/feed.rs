@@ -1,5 +1,5 @@
 use super::{
-    GateFold, Lanes, NO_ROUTE, OSCILLATION_LIMIT, Signal, Simulator, add_or_subtract, bits,
+    GateFold, Lanes, NO_ROUTE, OSCILLATION_LIMIT, Signal, Simulator, add_or_subtract,
     dirty::{Pending, take_bit},
     inverting_gate, level, mux,
 };
@@ -45,6 +45,8 @@ impl Output {
 pub(super) struct FeedForward {
     steps: Vec<Step>,
     source_steps: Vec<Option<usize>>,
+    // Live inputs to check before a sweep that only computes value lanes.
+    known_sources: Option<Vec<usize>>,
     readers: Vec<usize>,
     reader_starts: Vec<usize>,
     sources: Pending,
@@ -191,36 +193,56 @@ impl FeedForward {
         let mut producers: Vec<Option<usize>> = vec![None; drivers.len()];
         let mut source_steps = vec![None; sim.nodes.len()];
         let mut step_readers = vec![Vec::new(); steps.len()];
+        // Prove that known live inputs drive every lane read in the sweep.
+        let mut known_sweep = true;
+        let mut known_sources = Vec::new();
         for (index, &step) in steps.iter().enumerate() {
             let mut reads = |net: usize| {
-                if let Some(earlier) = producers[net] {
-                    let readers = &mut step_readers[earlier];
-                    if readers.last() != Some(&index) {
-                        readers.push(index);
-                    }
+                let Some(earlier) = producers[net] else {
+                    return false;
+                };
+                let readers = &mut step_readers[earlier];
+                if readers.last() != Some(&index) {
+                    readers.push(index);
                 }
+                true
             };
             match step {
                 Step::Alias(route) => {
                     let route = &wiring.routes[route];
+                    let mut covered = 0;
                     for piece in wiring.pieces(route) {
-                        reads(piece.root as usize);
+                        let lanes = piece.project(piece.mask);
+                        known_sweep &= reads(piece.root as usize) && covered & lanes == 0;
+                        covered |= lanes;
                     }
+                    known_sweep &= covered == mask(route.width);
                     producers[route.net] = Some(index);
                 }
                 Step::Binary { inputs, output, .. } => {
                     for net in inputs {
-                        reads(net as usize);
+                        known_sweep &= reads(net as usize);
                     }
                     producers[output.net as usize] = Some(index);
                 }
                 Step::Source { node, output } => {
                     source_steps[node] = Some(index);
+                    known_sources.push(node);
                     producers[output.net as usize] = Some(index);
                 }
                 Step::Device(node) => {
+                    let kind = sim.nodes[node].node.kind;
+                    known_sweep &= Kind::GATES.contains(&kind)
+                        || matches!(
+                            kind,
+                            Kind::Add
+                                | Kind::Subtract
+                                | Kind::Constant
+                                | Kind::Ground
+                                | Kind::Power
+                        );
                     for &net in pins[node].inputs() {
-                        reads(net);
+                        known_sweep &= reads(net);
                     }
                     for &net in pins[node].outputs() {
                         producers[net] = Some(index);
@@ -241,6 +263,7 @@ impl FeedForward {
             initial: true,
             steps,
             source_steps,
+            known_sources: known_sweep.then_some(known_sources),
             readers,
             reader_starts,
         })
@@ -272,13 +295,23 @@ impl FeedForward {
         // Several changed input lanes tend to reach much of the graph.
         if std::mem::take(&mut self.initial) || (source_count > 1 && lanes_changed >= 4) {
             self.pending.fill(0);
-            for &step in &self.steps {
-                Self::step::<false>(sim, step);
+            if self.known_sources.as_ref().is_some_and(|sources| {
+                sources
+                    .iter()
+                    .all(|&node| matches!(sim.view.sources[node], Signal::Bits(..)))
+            }) {
+                for &step in &self.steps {
+                    Self::step::<false, true>(sim, step);
+                }
+            } else {
+                for &step in &self.steps {
+                    Self::step::<false, false>(sim, step);
+                }
             }
         } else {
             let mut word = 0;
             while let Some(index) = take_bit(&mut self.pending, &mut word) {
-                if Self::step::<true>(sim, self.steps[index]) {
+                if Self::step::<true, false>(sim, self.steps[index]) {
                     let range = self.reader_starts[index]..self.reader_starts[index + 1];
                     for &reader in &self.readers[range] {
                         self.pending[reader / 64] |= 1 << (reader % 64);
@@ -289,12 +322,19 @@ impl FeedForward {
     }
 
     #[inline(always)]
-    fn step<const CHECK: bool>(sim: &mut Simulator, step: Step) -> bool {
+    fn step<const CHECK: bool, const KNOWN: bool>(sim: &mut Simulator, step: Step) -> bool {
         match step {
             Step::Alias(index) => {
                 let wiring = &sim.view.wiring;
                 let route = &wiring.routes[index];
-                let lanes = wiring.lanes(route, &sim.view.nets);
+                let lanes = if KNOWN {
+                    let value = wiring.pieces(route).iter().fold(0, |value, piece| {
+                        value | piece.project(sim.view.nets[piece.root as usize].value)
+                    });
+                    Lanes::carrying(value)
+                } else {
+                    wiring.lanes(route, &sim.view.nets)
+                };
                 let changed = CHECK && sim.view.nets[route.net] != lanes;
                 sim.view.nets[route.net] = lanes;
                 changed
@@ -306,13 +346,17 @@ impl FeedForward {
                 fold,
                 inverted,
             } => {
-                let left = sim.view.nets[inputs[0] as usize].known();
-                let right = sim.view.nets[inputs[1] as usize].known();
-                let result = fold
-                    .binary(left, right, mask(output.width))
-                    .map_or(Signal::Unknown, |value| {
-                        bits(if inverted { !value } else { value }, output.width)
-                    });
+                let left = sim.view.nets[inputs[0] as usize];
+                let right = sim.view.nets[inputs[1] as usize];
+                let value = if KNOWN {
+                    Some(fold.combine(left.value, right.value))
+                } else {
+                    fold.binary(left.known(), right.known(), mask(output.width))
+                };
+                let result = level(
+                    value.map(|value| if inverted { !value } else { value }),
+                    output.width,
+                );
                 output.store::<CHECK>(sim, result)
             }
             Step::Device(node) => Self::evaluate_device(sim, node, CHECK),

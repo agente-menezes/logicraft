@@ -327,6 +327,17 @@ fn dadda_multiplier_preserves_splitter_lanes_across_kernel_changes() {
             );
         }
     }
+
+    // A missing driver must remain floating even with a known live source.
+    let mut disconnected = circuit.clone();
+    disconnected.nodes[b].initial = 0xff;
+    disconnected.nodes.remove(a);
+    let y = y - usize::from(a < y);
+    let reference = Simulator::with_kernel(&disconnected, Kernel::FullScan);
+    let planned = Simulator::with_kernel(&disconnected, Kernel::Planned);
+    let expected = reference.read_node(y, &disconnected.nodes[y]);
+    assert_eq!(expected, Signal::Unknown);
+    assert_eq!(planned.read_node(y, &disconnected.nodes[y]), expected);
 }
 
 #[test]
