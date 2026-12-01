@@ -9,6 +9,7 @@ use crate::format::CircuitDocument as _;
 use eframe::egui_wgpu::wgpu;
 use serde_json::{Map, Value, json};
 use solidcraft_mcp_server::{image_result, text_result};
+use std::ops::Range;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -516,31 +517,63 @@ impl Workbench {
         value
     }
 
-    fn tool_get_circuit(&mut self, a: &Args) -> Reply {
-        let circuit = self.visible_circuit().clone();
-        let explicit = flag(a, "all_properties");
-        let nodes = match indices(a, "components", circuit.nodes.len())? {
-            Some(nodes) => nodes,
-            None => (0..circuit.nodes.len()).collect(),
-        };
+    /// Listing reads only the requested items. For K explicit component indices and B bytes
+    /// of serialized item data, time is O(K log(K + 1) + B) and space is O(K + B).
+    fn tool_get_circuit(&self, a: &Args) -> Reply {
+        let circuit = self.visible_circuit();
+        let node_count = circuit.nodes.len();
+        let wire_count = circuit.wires.len();
+        let nodes = indices(a, "components", node_count)?;
+        let component_page = circuit_page(a, "component_page", node_count)?;
+        let wire_page = circuit_page(a, "wire_page", wire_count)?;
+        let include_wires = a.get("wires").and_then(Value::as_bool).unwrap_or(true);
         if flag(a, "document") {
-            return Ok(json!({"document": crate::format::encode_with_links(&circuit)}));
+            if component_page.is_some() || wire_page.is_some() {
+                return Err("Circuit pages apply to listing, not to document exports.".into());
+            }
+            return Ok(json!({"document": crate::format::encode_with_links(circuit)}));
         }
+        if nodes.is_some() && component_page.is_some() {
+            return Err("Choose either `components` or `component_page`.".into());
+        }
+        if !include_wires && wire_page.is_some() {
+            return Err("`wire_page` requires `wires` to be enabled.".into());
+        }
+
+        let explicit = flag(a, "all_properties");
+        let item = |index| self.component_value(circuit, index, explicit);
+        let components: Vec<_> = match nodes {
+            Some(nodes) => nodes.into_iter().map(item).collect(),
+            None => component_page
+                .clone()
+                .unwrap_or(0..node_count)
+                .map(item)
+                .collect(),
+        };
         let mut reply = json!({
             "domain": if circuit.analog.is_some() { "analog" } else { "digital" },
             "grid": crate::circuit::GRID,
-            "component_count": circuit.nodes.len(),
-            "components": nodes
-                .iter()
-                .map(|&index| self.component_value(&circuit, index, explicit))
-                .collect::<Vec<_>>(),
+            "component_count": node_count,
+            "wire_count": wire_count,
+            "components": components,
         });
-        if a.get("wires").and_then(Value::as_bool).unwrap_or(true) {
-            reply["wires"] = circuit
-                .wires
+        if let Some(page) = component_page
+            && page.end < node_count
+        {
+            reply["next_component_offset"] = json!(page.end);
+        }
+        if include_wires {
+            let range = wire_page.clone().unwrap_or(0..wire_count);
+            reply["wires"] = circuit.wires[range.clone()]
                 .iter()
                 .map(|wire| json!([wire.0.0, wire.0.1, wire.1.0, wire.1.1]))
                 .collect();
+            if wire_page.is_some() {
+                reply["wire_offset"] = json!(range.start);
+                if range.end < wire_count {
+                    reply["next_wire_offset"] = json!(range.end);
+                }
+            }
         }
         if let Some(view) = self.module_view() {
             reply["subcircuit_path"] = json!(view.path);
@@ -691,6 +724,23 @@ fn index_or(a: &Args, key: &str, default: usize) -> Result<usize, String> {
         Some(value) => usize::try_from(integer(value, &format!("`{key}`"))?)
             .map_err(|_| format!("`{key}` must not be negative")),
     }
+}
+
+fn circuit_page(a: &Args, key: &str, count: usize) -> Result<Option<Range<usize>>, String> {
+    let Some(value) = a.get(key).filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let page = value
+        .as_object()
+        .ok_or_else(|| format!("`{key}` must be an object"))?;
+    let start = index_or(page, "offset", 0)
+        .map_err(|error| format!("{key}: {error}"))?
+        .min(count);
+    let limit = index_or(page, "limit", 128).map_err(|error| format!("{key}: {error}"))?;
+    if !(1..=4096).contains(&limit) {
+        return Err(format!("`{key}.limit` must be between 1 and 4096."));
+    }
+    Ok(Some(start..start.saturating_add(limit).min(count)))
 }
 
 fn coordinate(value: &Value) -> Result<i32, String> {

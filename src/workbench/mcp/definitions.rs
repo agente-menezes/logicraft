@@ -51,6 +51,18 @@ fn indices(description: &str) -> Value {
     list(description, json!({"type": "integer"}))
 }
 
+fn page(description: &str) -> Value {
+    let mut schema = object(
+        json!({
+            "offset": integer("First zero-based index (default 0)"),
+            "limit": integer("Number of items, from 1 to 4096 (default 128)"),
+        }),
+        &[],
+    );
+    schema["description"] = json!(description);
+    schema
+}
+
 const ENDPOINT: &str = "[x, y], or {\"component\": index, \"pin\": pin name or pin index}";
 const DISCARD: &str = "Replace the open circuit even though it has unsaved edits";
 
@@ -182,7 +194,9 @@ pub fn definitions() -> Vec<Value> {
             object(
                 json!({
                     "components": indices("Only these component indices (default all)"),
+                    "component_page": page("Read a range of components instead of listing explicit indices"),
                     "wires": boolean("Include the wires (default true)"),
+                    "wire_page": page("Read a range of wires. Add the response's wire_offset to the array index to get the circuit index."),
                     "all_properties": boolean("Include properties that are at their default"),
                     "document": boolean("Return the whole native .logicraft document as text instead"),
                 }),
