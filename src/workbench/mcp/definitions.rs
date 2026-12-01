@@ -352,7 +352,8 @@ pub fn definitions() -> Vec<Value> {
             "replace_circuit",
             "Replace the circuit's contents",
             "Replace every component, wire, embedded definition and the symbol with a native .logicraft document, as \
-             one undoable edit. The domain must match the open circuit.",
+             one undoable edit. The domain must match the open circuit. Absolute file links resolve directly. \
+             Relative links use the saved circuit's folder.",
             object(
                 json!({"document": json!({
                     "description": "The native document, as text or as an object",
@@ -360,7 +361,7 @@ pub fn definitions() -> Vec<Value> {
                 })}),
                 &["document"],
             ),
-            Effect::Edits,
+            Effect::Files,
         ),
         tool(
             "set_chip_layout",

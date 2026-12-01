@@ -504,6 +504,9 @@ impl Workbench {
         value["index"] = json!(index);
         value["name"] = json!(node.name());
         value["pins"] = pins_value(node);
+        if value.get("file").is_some() && let Some(module) = &node.module {
+            value["file"] = json!(module.path.to_string_lossy());
+        }
         if let Some(error) = &node.module_error {
             value["error"] = json!(error);
         }
@@ -518,7 +521,7 @@ impl Workbench {
             None => (0..circuit.nodes.len()).collect(),
         };
         if flag(a, "document") {
-            return Ok(json!({"document": circuit.to_json()}));
+            return Ok(json!({"document": crate::format::encode_with_links(&circuit)}));
         }
         let mut reply = json!({
             "domain": if circuit.analog.is_some() { "analog" } else { "digital" },
@@ -625,9 +628,10 @@ impl Workbench {
 
     /// The open circuit as a native document.
     pub fn mcp_document(&self) -> String {
-        self.definition_edit
-            .as_ref()
-            .map_or_else(|| self.circuit.to_json(), |edit| edit.editor.mcp_document())
+        self.definition_edit.as_ref().map_or_else(
+            || crate::format::encode_with_links(&self.circuit),
+            |edit| edit.editor.mcp_document(),
+        )
     }
 
     fn tabs_summary(&self) -> Value {
