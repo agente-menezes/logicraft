@@ -1,11 +1,10 @@
 //! Tools for model curves, the truth table, the scope, memories, and the instruction trace.
 use super::{Args, Env, Reply, flag, index_or, integer, node_index, required_text, signal_value, text};
-use crate::analog::{TRACE_CHANNELS, TraceTarget};
-use crate::circuit::{Kind, Node, Signal, mask};
+use crate::analog::{TRACE_CHANNELS, TraceChannel, TraceTarget};
+use crate::circuit::{Kind, Node, Point, Signal, mask};
 use crate::rom::RomImage;
-use crate::runtime::{Command, MAX_HISTORY_LENGTH, SimulationFrame};
+use crate::runtime::{Command, MAX_ADDED_NET_TRACES, MAX_HISTORY_LENGTH, SimulationFrame};
 use crate::scope::{self, Capture, ScopeView};
-use crate::sim::TruthTable;
 use crate::workbench::{
     Analysis, Selected, Tool, Workbench, analog_ui::model_curves, analysis::write_truth_csv,
     document::write_export, memory::Memory,
@@ -15,6 +14,7 @@ use logicraft_trace::measurements::{Sampling, measure};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::{
+    collections::HashSet,
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -104,23 +104,16 @@ impl Workbench {
         Ok(reply)
     }
 
-    fn analyze_digital_truth_table(&self) -> Result<TruthTable, String> {
-        if self.circuit.analog.is_some() {
-            return Err("Truth tables apply to digital circuits.".into());
-        }
-        TruthTable::analyze(&self.circuit).map_err(str::to_owned)
-    }
-
     pub(super) fn tool_truth_table(&mut self, a: &Args) -> Reply {
-        let table = self.analyze_digital_truth_table()?;
         let limit = index_or(a, "limit", 256)?.min(MAX_TRUTH_ROWS);
+        let table = self.analyze_visible_truth_table()?;
         let cells = |signals: &[Signal]| -> Vec<String> {
             signals.iter().map(|signal| signal.display()).collect()
         };
         if flag(a, "show") {
             self.set_analysis_mode(Some(Analysis::Truth));
         }
-        Ok(json!({
+        let mut reply = json!({
             "inputs": table.inputs,
             "outputs": table.outputs,
             "row_count": table.rows.len(),
@@ -130,12 +123,16 @@ impl Workbench {
                 .take(limit)
                 .map(|(inputs, outputs)| json!([cells(inputs), cells(outputs)]))
                 .collect::<Vec<_>>(),
-        }))
+        });
+        if let Some(view) = self.module_view() {
+            reply["subcircuit_path"] = json!(view.path);
+        }
+        Ok(reply)
     }
 
     pub(super) fn tool_export_truth_table(&self, a: &Args) -> Reply {
         let path = export_path(a)?;
-        let table = self.analyze_digital_truth_table()?;
+        let table = self.analyze_visible_truth_table()?;
         write_export(path, |output| write_truth_csv(&table, output))
             .map_err(|error| error.source.to_string())?;
         Ok(json!({"saved": path, "row_count": table.rows.len(), "format": "csv"}))
@@ -168,20 +165,13 @@ impl Workbench {
     }
 
     pub(super) fn tool_scope_configure(&mut self, a: &Args) -> Reply {
-        let analog = self.circuit.analog.is_some();
-        if let Some(open) = a.get("open").and_then(Value::as_bool) {
-            self.set_analysis_mode(open.then_some(Analysis::Timing));
-        }
-        if flag(a, "clear") {
-            if !analog {
-                return Err(
-                    "Digital traces follow the circuit; only analog traces can be cleared.".into(),
-                );
-            }
-            self.analog_timing_view.channels_changed();
-            self.command(Command::ClearAnalogTraces);
-        }
-        let mut remove: Vec<usize> = a
+        let open = a.get("open").and_then(Value::as_bool);
+        let clear = flag(a, "clear");
+        let entries = a
+            .get("add")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let remove: Vec<usize> = a
             .get("remove")
             .and_then(Value::as_array)
             .into_iter()
@@ -191,117 +181,259 @@ impl Workbench {
                     .map_err(|_| "a channel must be a non-negative integer".to_owned())
             })
             .collect::<Result<_, _>>()?;
-        if analog {
-            for slot in remove {
-                if slot >= TRACE_CHANNELS {
-                    return Err(format!("channels are 0 to {}", TRACE_CHANNELS - 1));
-                }
-                self.settle();
-                self.remove_analog_trace(slot);
-            }
-        } else if !remove.is_empty() {
-            if !self.settle() {
-                return Err("Timed out waiting for the scope channels.".into());
-            }
-            // Validate against one channel list. Descending distinct indices
-            // keep naming the same channels as earlier removals take effect.
-            remove.sort_unstable_by(|a, b| b.cmp(a));
-            remove.dedup();
-            for &slot in &remove {
-                self.validate_digital_trace_removal(slot)?;
-            }
-            for slot in remove {
-                self.queue_digital_trace_removal(slot);
-            }
-        }
-        for entry in a.get("add").and_then(Value::as_array).into_iter().flatten() {
-            let label = entry.get("label").and_then(Value::as_str);
-            if analog {
-                let (target, default) = if let Some(index) = entry.get("current") {
-                    let index = node_index(index, self.circuit.nodes.len())?;
-                    let node = &self.circuit.nodes[index];
-                    let Kind::Analog(part) = node.kind else {
-                        return Err(format!("component {index} is not an analog part"));
-                    };
-                    if part.current_direction().is_none() {
-                        return Err(format!("{} has no single branch current", part.name()));
-                    }
-                    (
-                        TraceTarget::Current(index),
-                        format!("{} current", node.display_label()),
-                    )
-                } else {
-                    let at =
-                        self.endpoint(entry.get("at").ok_or(
-                            "each trace needs `at` (a voltage) or `current` (a component)",
-                        )?)?;
-                    match entry.get("minus") {
-                        Some(minus) => {
-                            let minus = self.endpoint(minus)?;
-                            (
-                                TraceTarget::VoltageBetween(at, minus),
-                                format!("V({}, {}) − V({}, {})", at.0, at.1, minus.0, minus.1),
-                            )
-                        }
-                        None => (TraceTarget::Voltage(at), format!("V({}, {})", at.0, at.1)),
-                    }
-                };
-                self.settle();
-                let used = self
-                    .sample
-                    .analog
-                    .as_ref()
-                    .map_or(0, |sample| sample.trace_channels.iter().flatten().count());
-                if used >= TRACE_CHANNELS && self.analog_trace_slot(target).is_none() {
-                    return Err(format!(
-                        "The analog scope holds {TRACE_CHANNELS} traces. Remove one first."
-                    ));
-                }
-                self.trace_analog(target, label.map_or(default, str::to_owned));
-            } else {
-                let at = self.endpoint(entry.get("at").ok_or("each trace needs `at`")?)?;
-                let (instance, prefix) = match self.module_view() {
-                    Some(view) => (
-                        view.path.clone(),
-                        format!("{} {:?} · ", self.active_view_label(), view.path),
-                    ),
-                    None => (Vec::new(), String::new()),
-                };
-                let label = format!(
-                    "{prefix}{}",
-                    label.map_or_else(|| format!("Net {}, {}", at.0, at.1), str::to_owned)
-                );
-                self.timing_view = scope::TimingView::default();
-                self.set_analysis_mode(Some(Analysis::Timing));
-                self.command(Command::TraceNet {
-                    instance,
-                    point: at,
-                    label,
-                });
-            }
-        }
-        if let Some(depth) = a.get("depth").filter(|value| !value.is_null()) {
-            if analog {
+        let depth = a.get("depth").filter(|value| !value.is_null());
+        if self.circuit.analog.is_some() {
+            if depth.is_some() {
                 return Err("`depth` applies to the digital scope.".into());
             }
-            let depth = usize::try_from(integer(depth, "`depth`")?)
-                .ok()
-                .filter(|depth| (2..=MAX_HISTORY_LENGTH).contains(depth))
-                .ok_or_else(|| format!("depth must be 2 to {MAX_HISTORY_LENGTH}"))?;
-            self.timing_view.maintain_history_depth(depth);
-            self.command(Command::TraceDepth(depth));
+            self.configure_analog_scope(open, clear, &remove, entries)?;
+        } else {
+            if clear {
+                return Err(
+                    "Digital traces follow the circuit; only analog traces can be cleared.".into(),
+                );
+            }
+            let depth = depth
+                .map(|value| {
+                    usize::try_from(integer(value, "`depth`")?)
+                        .ok()
+                        .filter(|depth| (2..=MAX_HISTORY_LENGTH).contains(depth))
+                        .ok_or_else(|| format!("depth must be 2 to {MAX_HISTORY_LENGTH}"))
+                })
+                .transpose()?;
+            self.configure_digital_scope(open, remove, entries, depth)?;
         }
         self.sync_scope_trigger();
-        self.settle();
-        Ok(json!({
+        let sample_current = self.settle();
+        Ok(self.scope_configuration(sample_current))
+    }
+
+    fn scope_configuration(&self, sample_current: bool) -> Value {
+        json!({
             "open": self.analysis == Some(Analysis::Timing),
-            "channels": self.scope_channels(),
-            "note": if analog {
+            "channels": sample_current.then(|| self.scope_channels()),
+            "sample_current": sample_current,
+            "note": if self.circuit.analog.is_some() {
                 "Analog traces record while the scope is open."
             } else {
                 "The digital scope records inputs, outputs and clocks, plus added nets, while it is open."
             },
-        }))
+        })
+    }
+
+    fn configure_analog_scope(
+        &mut self,
+        open: Option<bool>,
+        clear: bool,
+        remove: &[usize],
+        entries: &[Value],
+    ) -> Result<(), String> {
+        if remove.iter().any(|&slot| slot >= TRACE_CHANNELS) {
+            return Err(format!("channels are 0 to {}", TRACE_CHANNELS - 1));
+        }
+        let mut additions = Vec::new();
+        if !entries.is_empty() {
+            if !self.settle() {
+                return Err("Timed out waiting for the analog scope channels.".into());
+            }
+            let sample = self
+                .sample
+                .analog
+                .as_ref()
+                .ok_or("The analog scope is unavailable.")?;
+            let reset = clear || (open == Some(false) && self.analysis == Some(Analysis::Timing));
+            let mut targets = if reset {
+                [None; TRACE_CHANNELS]
+            } else {
+                sample
+                    .trace_channels
+                    .each_ref()
+                    .map(|channel| channel.as_ref().map(|channel| channel.target))
+            };
+            for &slot in remove {
+                targets[slot] = None;
+            }
+            let nets = sample.voltage_nodes().as_ref();
+            for entry in entries {
+                let entry = entry
+                    .as_object()
+                    .ok_or("each added trace must be an object")?;
+                let (target, default) = self.analog_scope_target(entry)?;
+                let label = text(entry, "label")?.map_or(default, str::to_owned);
+                let has_voltage = match target {
+                    TraceTarget::Voltage(at) => nets.contains_key(&at),
+                    TraceTarget::VoltageBetween(at, minus) => {
+                        nets.contains_key(&at) && nets.contains_key(&minus)
+                    }
+                    TraceTarget::Current(_) => true,
+                };
+                if !has_voltage {
+                    return Err("An analog voltage trace must name a pin or wire endpoint.".into());
+                }
+                if targets
+                    .iter()
+                    .flatten()
+                    .any(|&other| other.same_signal(target, Some(nets)))
+                {
+                    continue;
+                }
+                let slot = targets
+                    .iter_mut()
+                    .find(|slot| slot.is_none())
+                    .ok_or_else(|| {
+                        format!("The analog scope holds {TRACE_CHANNELS} traces. Remove one first.")
+                    })?;
+                *slot = Some(target);
+                additions.push(TraceChannel { target, label });
+            }
+        }
+
+        if let Some(open) = open {
+            self.set_analysis_mode(open.then_some(Analysis::Timing));
+        }
+        if clear {
+            self.analog_timing_view.channels_changed();
+            self.command(Command::ClearAnalogTraces);
+        }
+        for &slot in remove {
+            self.remove_analog_trace(slot);
+        }
+        if !entries.is_empty() {
+            self.set_analysis_mode(Some(Analysis::Timing));
+        }
+        for channel in additions {
+            self.queue_analog_trace(channel);
+        }
+        Ok(())
+    }
+
+    fn analog_scope_target(&self, entry: &Args) -> Result<(TraceTarget, String), String> {
+        let field = |name| entry.get(name).filter(|value| !value.is_null());
+        if let Some(index) = field("current") {
+            if field("at").is_some() || field("minus").is_some() {
+                return Err("Choose a component current or a voltage for each trace.".into());
+            }
+            let index = node_index(index, self.circuit.nodes.len())?;
+            let node = &self.circuit.nodes[index];
+            let Kind::Analog(part) = node.kind else {
+                return Err(format!("component {index} is not an analog part"));
+            };
+            if part.current_direction().is_none() {
+                return Err(format!("{} has no single branch current", part.name()));
+            }
+            return Ok((
+                TraceTarget::Current(index),
+                format!("{} current", node.display_label()),
+            ));
+        }
+        let at = self.endpoint(
+            field("at").ok_or("each trace needs `at` (a voltage) or `current` (a component)")?,
+        )?;
+        if let Some(minus) = field("minus") {
+            let minus = self.endpoint(minus)?;
+            Ok((
+                TraceTarget::VoltageBetween(at, minus),
+                format!("V({}, {}) − V({}, {})", at.0, at.1, minus.0, minus.1),
+            ))
+        } else {
+            Ok((TraceTarget::Voltage(at), format!("V({}, {})", at.0, at.1)))
+        }
+    }
+
+    // With T current channels, R removals and A additions, planning takes
+    // expected O(T + R log(R + 1) + A) time and O(T + R + A) space,
+    // excluding endpoint pin lookups and the work of applying the commands.
+    fn configure_digital_scope(
+        &mut self,
+        open: Option<bool>,
+        mut remove: Vec<usize>,
+        entries: &[Value],
+        depth: Option<usize>,
+    ) -> Result<(), String> {
+        let mut additions: Vec<(Point, String)> = Vec::new();
+        let (instance, prefix) = self.module_view().map_or_else(
+            || (Vec::new(), String::new()),
+            |view| {
+                (
+                    view.path.clone(),
+                    format!("{} {:?} · ", self.active_view_label(), view.path),
+                )
+            },
+        );
+        if !entries.is_empty() || !remove.is_empty() {
+            if !self.settle() {
+                return Err("Timed out waiting for the scope channels.".into());
+            }
+            // Descending indices keep naming the same original channels as earlier removals take effect.
+            remove.sort_unstable_by(|a, b| b.cmp(a));
+            remove.dedup();
+            let mut nets: HashSet<_> = self
+                .sample
+                .trace_channels
+                .iter()
+                .filter_map(|channel| channel.added_net())
+                .collect();
+            for &slot in &remove {
+                self.validate_digital_trace_removal(slot)?;
+                if let Some(net) = self.sample.trace_channels[slot].added_net() {
+                    nets.remove(&net);
+                }
+            }
+            let scope = self.view_scope();
+            for entry in entries {
+                let entry = entry
+                    .as_object()
+                    .ok_or("each added trace must be an object")?;
+                if ["current", "minus"]
+                    .iter()
+                    .any(|&key| entry.get(key).is_some_and(|field| !field.is_null()))
+                {
+                    return Err("A digital trace takes a net point in `at`.".into());
+                }
+                let at = self.endpoint(entry.get("at").ok_or("each trace needs `at`")?)?;
+                let label = text(entry, "label")?
+                    .map_or_else(|| format!("Net {}, {}", at.0, at.1), str::to_owned);
+                let scope = scope.ok_or("this subcircuit is not simulated")?;
+                let net = self
+                    .sample
+                    .signals
+                    .scoped_net(scope, at)
+                    .ok_or_else(|| format!("No digital net at [{}, {}].", at.0, at.1))?;
+                if nets.insert((scope, net)) {
+                    if nets.len() > MAX_ADDED_NET_TRACES {
+                        return Err(format!(
+                            "The digital scope holds {MAX_ADDED_NET_TRACES} added nets. Remove one first."
+                        ));
+                    }
+                    additions.push((at, format!("{prefix}{label}")));
+                }
+            }
+        }
+
+        if let Some(open) = open {
+            self.set_analysis_mode(open.then_some(Analysis::Timing));
+        }
+        for slot in remove {
+            self.queue_digital_trace_removal(slot);
+        }
+        if !entries.is_empty() {
+            self.set_analysis_mode(Some(Analysis::Timing));
+        }
+        if !additions.is_empty() {
+            self.timing_view = scope::TimingView::default();
+        }
+        for (point, label) in additions {
+            self.command(Command::TraceNet {
+                instance: instance.clone(),
+                point,
+                label,
+            });
+        }
+        if let Some(depth) = depth {
+            self.timing_view.maintain_history_depth(depth);
+            self.command(Command::TraceDepth(depth));
+        }
+        Ok(())
     }
 
     fn digital_capture(
@@ -425,7 +557,7 @@ impl Workbench {
     pub(super) fn tool_scope_read(&mut self, env: &Env<'_>, a: &Args) -> Reply {
         self.require_scope()?;
         self.sync_scope_trigger();
-        self.settle();
+        self.require_current_sample()?;
         let format = text(a, "format")?.unwrap_or("rows");
         let selection = match text(a, "range")? {
             None | Some("capture") => ScopeRange::Capture,
@@ -511,31 +643,52 @@ impl Workbench {
             self.digital_capture(a, frame, record, selection)?
         };
         if matches!(format, "csv" | "vcd") {
-            let mut bytes = Vec::new();
-            let written = if format == "vcd" {
-                let frame = self.timing_view.frame(&self.sample);
-                let range = self.timing_view.export_range(frame.trace.len());
-                scope::write_vcd(&mut bytes, frame, range)
-            } else if analog.is_some() {
-                self.write_analog_scope_csv(&mut bytes)
-            } else {
-                self.write_analysis_csv(Analysis::Timing, &mut bytes)
+            use std::io::{BufWriter, Write};
+
+            // Encoding takes O(R * C + B) time for R samples, C channels and B output bytes.
+            // The destination adds O(1) file buffering or O(min(B, MAX_TEXT_BYTES)) inline
+            // storage to the scratch space used by the existing scope encoders.
+            let export = |output: &mut dyn Write| {
+                if format == "vcd" {
+                    let frame = self.timing_view.frame(&self.sample);
+                    let range = self.timing_view.export_range(frame.trace.len());
+                    scope::write_vcd(output, frame, range)
+                } else if analog.is_some() {
+                    self.write_analog_scope_csv(output)
+                } else {
+                    self.write_analysis_csv(Analysis::Timing, output)
+                }
             };
-            written.map_err(|error| error.to_string())?;
             match path {
                 Some(path) => {
-                    crate::atomic_file::write(&path, &bytes, crate::atomic_file::Publish::Replace)
-                        .map_err(|error| error.source.to_string())?;
+                    let mut bytes = 0;
+                    crate::atomic_file::write_with(
+                        &path,
+                        crate::atomic_file::Publish::Replace,
+                        |file| {
+                            let mut output = BufWriter::new(file);
+                            export(&mut output)?;
+                            output.flush()?;
+                            let staged = output.get_ref();
+                            bytes = staged.metadata()?.len();
+                            staged.sync_all()
+                        },
+                    )
+                    .map_err(|error| error.source.to_string())?;
                     reply["saved"] = json!(path.display().to_string());
-                    reply["bytes"] = json!(bytes.len());
+                    reply["bytes"] = json!(bytes);
                 }
-                None if bytes.len() > MAX_TEXT_BYTES => {
-                    return Err(format!(
-                        "The export is {} bytes. Pass `path` to write it to a file.",
-                        bytes.len()
-                    ));
+                None => {
+                    let mut output = InlineScopeExport::default();
+                    export(&mut output).map_err(|error| error.to_string())?;
+                    if output.total > MAX_TEXT_BYTES {
+                        return Err(format!(
+                            "The export is {} bytes. Pass `path` to write it to a file.",
+                            output.total
+                        ));
+                    }
+                    reply[format] = json!(String::from_utf8_lossy(&output.bytes));
                 }
-                None => reply[format] = json!(String::from_utf8_lossy(&bytes)),
             }
         }
         Ok(reply)
@@ -565,7 +718,7 @@ impl Workbench {
     }
 
     pub(super) fn tool_memory_read(&mut self, a: &Args) -> Reply {
-        self.settle();
+        self.require_current_sample()?;
         let index = self.memory_node(a)?;
         let node = &self.visible_circuit().nodes[index];
         let memory = self.memory_view(index, node);
@@ -617,13 +770,23 @@ impl Workbench {
     }
 
     pub(super) fn tool_memory_write(&mut self, a: &Args) -> Reply {
-        self.root_editable()?;
         let index = self.memory_node(a)?;
-        let node = &self.circuit.nodes[index];
+        let node = &self.visible_circuit().nodes[index];
         let kind = node.kind;
+        let startup = flag(a, "startup");
+        let persistent = kind.read_only_memory() || startup;
+        if persistent {
+            self.root_editable()?;
+        }
         if !(kind.read_only_memory() || kind.writable_memory()) {
             return Err("This memory cannot be written from outside the circuit.".into());
         }
+        let start = u32::try_from(index_or(a, "start", 0)?).map_err(|_| "start is too large")?;
+        let length = 1u32 << node.address_bits;
+        let remaining = length
+            .checked_sub(start)
+            .filter(|&count| count != 0)
+            .ok_or("The data exceeds memory at this address.")?;
         let image = match (a.get("words"), text(a, "file")?) {
             (Some(Value::String(words)), None) => RomImage::from_text(words)?,
             (Some(Value::Array(words)), None) => RomImage::from_words(
@@ -645,8 +808,7 @@ impl Workbench {
                 if node.bits != 8 {
                     return Err("A binary file fills a memory with 8-bit words.".into());
                 }
-                let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
-                RomImage::from_bytes(&bytes)?
+                crate::workbench::memory::import_binary(file.as_ref(), remaining as usize)?
             }
             _ => {
                 return Err(
@@ -654,14 +816,11 @@ impl Workbench {
                 );
             }
         };
-        let start = u32::try_from(index_or(a, "start", 0)?).map_err(|_| "start is too large")?;
-        let length = 1u32 << node.address_bits;
         if image.is_empty() || !image.fits(start, length, mask(node.bits)) {
             return Err("The data is empty, too wide, or exceeds memory at this address.".into());
         }
-        let startup = flag(a, "startup");
         let written = image.len();
-        if kind.read_only_memory() || startup {
+        if persistent {
             let mut draft = node.clone();
             let stored = if kind.read_only_memory() {
                 &mut draft.rom
@@ -677,17 +836,16 @@ impl Workbench {
             self.edit_node(index, draft);
             self.property = None;
         } else {
-            self.command(Command::PatchRam {
-                scope: 0,
-                node: index,
-                start,
-                image,
-            });
+            if !self.settle() {
+                return Err("Timed out waiting for the active memory.".into());
+            }
+            self.patch_live_memory(index, start, image)?;
         }
-        self.settle();
+        let sample_current = self.settle();
         Ok(json!({
             "component": index,
             "start": start,
+            "sample_current": sample_current,
             "words_written": written,
             "stored_in": if kind.read_only_memory() {
                 "the ROM contents (an undoable edit)"
@@ -703,9 +861,9 @@ impl Workbench {
         if flag(a, "stop") {
             self.instruction_window = None;
             self.command(Command::TraceCpu(None));
-            self.settle();
-            return Ok(json!({"tracing": false}));
+            return Ok(json!({"tracing": false, "sample_current": self.settle()}));
         }
+        let last = index_or(a, "last", 32)?.min(MAX_SCOPE_ROWS);
         if let Some(value) = a.get("component").filter(|value| !value.is_null()) {
             let circuit = self.visible_circuit();
             let index = node_index(value, circuit.nodes.len())?;
@@ -717,15 +875,18 @@ impl Workbench {
                 ));
             }
             self.trace_instructions(index, &node);
-            self.settle();
+            if !self.settle() {
+                return Ok(json!({"tracing": true, "sample_current": false}));
+            }
+        } else {
+            self.require_current_sample()?;
         }
-        self.settle();
         let Some(rows) = &self.sample.instructions else {
             return Err("No processor is traced. Pass `component` to start a trace.".into());
         };
-        let last = index_or(a, "last", 32)?.min(MAX_SCOPE_ROWS);
         Ok(json!({
             "tracing": true,
+            "sample_current": true,
             "recorded": rows.len(),
             "instructions": rows
                 .iter()
@@ -745,5 +906,45 @@ impl Workbench {
                 .collect::<Vec<_>>(),
             "note": "Instructions are recorded while the simulation advances.",
         }))
+    }
+}
+
+/// Counts every byte so an oversized inline request can report its exact file size.
+#[derive(Default)]
+struct InlineScopeExport {
+    bytes: Vec<u8>,
+    total: usize,
+}
+
+impl std::io::Write for InlineScopeExport {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let keep = data.len().min(MAX_TEXT_BYTES - self.bytes.len());
+        self.bytes.extend_from_slice(&data[..keep]);
+        self.total = self.total.saturating_add(data.len());
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::{InlineScopeExport, MAX_TEXT_BYTES};
+    use std::io::Write as _;
+
+    #[test]
+    fn oversized_inline_exports_count_all_bytes_and_retain_only_the_prefix() {
+        let mut output = InlineScopeExport::default();
+        for _ in 0..MAX_TEXT_BYTES / 4096 {
+            output.write_all(&[b'a'; 4096]).unwrap();
+        }
+        assert_eq!(output.total, MAX_TEXT_BYTES);
+        assert_eq!(output.bytes.len(), MAX_TEXT_BYTES);
+        output.write_all(b"discarded output").unwrap();
+        assert_eq!(output.total, MAX_TEXT_BYTES + b"discarded output".len());
+        assert_eq!(output.bytes.len(), MAX_TEXT_BYTES);
+        assert!(output.bytes.iter().all(|byte| *byte == b'a'));
     }
 }

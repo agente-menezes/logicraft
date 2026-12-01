@@ -18,7 +18,11 @@ pub(super) enum Action {
     Open,
     Import,
     Example(Example),
-    InstalledExample(logicraft_formats::example_catalog::Library, usize),
+    InstalledExample {
+        library: logicraft_formats::example_catalog::Library,
+        index: usize,
+        revision: u64,
+    },
     OpenModule(usize),
     Quit,
 }
@@ -56,6 +60,8 @@ impl Workbench {
         self.title = title;
         self.example = None;
         self.path = path;
+        self.pending = None;
+        self.import_report = None;
         self.live_input = None;
         self.memory_viewer = None;
         self.instruction_window = None;
@@ -68,6 +74,7 @@ impl Workbench {
         self.history = History::default();
         self.fit = true;
         self.rebuild(false, None);
+        self.update_analog_flow_sampling(false);
         self.observe_active_scope();
         let unsupported = self.circuit.unsupported();
         self.notice = (unsupported > 0).then(|| {
@@ -76,17 +83,47 @@ impl Workbench {
     }
 
     pub(super) fn open_path(&mut self, path: PathBuf) {
-        match crate::import::open(&path) {
-            Ok(opened) => {
-                let title = file_title(&path);
-                let native = opened.format == crate::import::Format::Native;
-                self.load(opened.circuit, title, native.then_some(path));
-                if !native {
-                    self.imported(opened.format, opened.report);
-                }
-            }
-            Err(message) => self.notice = Some(format!("Could not open circuit. {message}")),
+        if let Err(message) = self.open_document(path) {
+            self.notice = Some(format!("Could not open circuit. {message}"));
         }
+    }
+
+    /// Replace the current document after the requested file has been read successfully.
+    pub(super) fn open_document(&mut self, path: PathBuf) -> Result<crate::import::Format, String> {
+        let opened = crate::import::open(&path)?;
+        let title = file_title(&path);
+        let native = opened.format == crate::import::Format::Native;
+        self.load(opened.circuit, title, native.then_some(path));
+        if !native {
+            self.imported(opened.format, opened.report);
+        }
+        Ok(opened.format)
+    }
+
+    pub(super) fn open_module_document(&mut self, index: usize) -> Result<(), String> {
+        let node = self
+            .circuit
+            .nodes
+            .get(index)
+            .ok_or("Select a subcircuit instance.")?;
+        let module = node
+            .module
+            .as_ref()
+            .ok_or("Select a subcircuit instance.")?;
+        if module.built_in {
+            return Err("A built-in definition has no document to open.".into());
+        }
+        if module.embedded {
+            // An embedded definition has no file of its own.
+            let title = node.name().to_owned();
+            self.load(module.circuit.clone(), title, None);
+            self.notice = Some(
+                "Opened a copy of the embedded definition. Save it to a file to reuse it.".into(),
+            );
+        } else {
+            self.open_document(module.path.clone())?;
+        }
+        Ok(())
     }
 
     /// Reports the outcome of an import. The circuit stays untitled so the
@@ -191,14 +228,20 @@ impl Workbench {
                 }
                 ctx.request_repaint();
             }
-            Action::InstalledExample(library, index) => {
+            Action::InstalledExample {
+                library,
+                index,
+                revision,
+            } => {
                 use logicraft_formats::example_catalog::Library;
                 let browser = match library {
                     Library::Digital => &self.example_browser,
                     Library::CircuitJs => &self.circuitjs_browser,
                 };
-                if let Some(catalog) = browser.catalog() {
-                    let title = catalog.entries[index].display_title.clone();
+                if let Some(catalog) = browser.catalog().filter(|_| browser.revision() == revision)
+                    && let Some(entry) = catalog.entries.get(index)
+                {
+                    let title = entry.display_title.clone();
                     match catalog.load(index) {
                         Ok((circuit, report)) => {
                             self.load(circuit, title, None);
@@ -211,26 +254,16 @@ impl Workbench {
                             self.notice = Some(format!("Could not open {title}. {error}"))
                         }
                     }
+                } else {
+                    self.notice = Some(
+                        "Could not open the example. The library has changed. Choose it again."
+                            .into(),
+                    );
                 }
             }
             Action::OpenModule(i) => {
-                if let Some(module) = self
-                    .circuit
-                    .nodes
-                    .get(i)
-                    .and_then(|node| node.module.as_ref())
-                {
-                    if module.embedded {
-                        // An embedded definition has no file of its own.
-                        let title = self.circuit.nodes[i].name().to_owned();
-                        self.load(module.circuit.clone(), title, None);
-                        self.notice = Some(
-                            "Opened a copy of the embedded definition. Save it to a file to reuse it."
-                                .into(),
-                        );
-                    } else {
-                        self.open_path(module.path.clone());
-                    }
+                if let Err(message) = self.open_module_document(i) {
+                    self.notice = Some(format!("Could not open circuit. {message}"));
                 }
             }
             Action::Open | Action::Import => {

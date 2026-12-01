@@ -502,7 +502,7 @@ fn apply_attribute(
             node.unsupported_options |= value_text == "true";
             report.dropped(id, key);
         }
-        "blown" if node.kind.can_blow() => {
+        "Blown" | "blown" if node.kind.can_blow() => {
             node.initial = u64::from(value_text == "true");
         }
         "invertOutput" if node.kind == Kind::StartupReset => {
@@ -1096,6 +1096,25 @@ fn point(node: Option<roxmltree::Node<'_, '_>>) -> Result<Point, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn digital_import_preserves_blown_diodes_and_fuses() {
+        for kind in [Kind::DiodeForward, Kind::DiodeBackward, Kind::Fuse] {
+            for (key, blown) in [("Blown", true), ("Blown", false), ("blown", true)] {
+                let id = kind.id();
+                let xml = format!(
+                    r#"<circuit><visualElements><visualElement>
+                        <elementName>{id}</elementName>
+                        <elementAttributes><entry><string>{key}</string><boolean>{blown}</boolean></entry></elementAttributes>
+                        <pos x="0" y="0"/>
+                    </visualElement></visualElements></circuit>"#
+                );
+                let circuit = from_xml(&xml).unwrap();
+                assert_eq!(circuit.nodes[0].kind, kind);
+                assert_eq!(circuit.nodes[0].initial, u64::from(blown), "{id} {key}");
+            }
+        }
+    }
 
     #[test]
     fn standalone_circuits_and_sibling_references_skip_library_discovery() {

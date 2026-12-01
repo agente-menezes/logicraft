@@ -289,6 +289,79 @@ enum Definition {
 #[derive(Default)]
 pub(super) struct Files {
     cache: HashMap<PathBuf, Result<Arc<Module>, String>>,
+    retained: Option<RetainedLinks>,
+}
+
+#[derive(Default)]
+struct RetainedLinks {
+    paths: HashMap<PathBuf, Arc<Module>>,
+    // Old MCP documents used the original basename. None marks a name
+    // shared by more than one path.
+    names: HashMap<String, Option<PathBuf>>,
+}
+
+impl Files {
+    // Scan N top-level components in expected O(N + P) time and space,
+    // where P is the total length of linked paths and old reference names.
+    pub(super) fn for_replacement(circuit: &Circuit) -> Self {
+        let mut retained = RetainedLinks::default();
+        for node in &circuit.nodes {
+            let Some(module) = node
+                .module
+                .as_ref()
+                .filter(|module| !module.embedded && !module.built_in)
+            else {
+                continue;
+            };
+            retained
+                .paths
+                .entry(module.path.clone())
+                .or_insert_with(|| Arc::clone(module));
+            retained
+                .names
+                .entry(node.original_id.clone())
+                .and_modify(|path| {
+                    if path.as_ref() != Some(&module.path) {
+                        *path = None;
+                    }
+                })
+                .or_insert_with(|| Some(module.path.clone()));
+        }
+        Self {
+            retained: Some(retained),
+            ..Self::default()
+        }
+    }
+}
+
+impl RetainedLinks {
+    fn find(
+        &self,
+        canonical: Option<&Path>,
+        reference: &Path,
+    ) -> Result<Option<&Arc<Module>>, String> {
+        if let Some(path) = canonical {
+            return Ok(self.paths.get(path));
+        }
+        if reference.file_name() != Some(reference.as_os_str()) {
+            return Ok(None);
+        }
+        match reference.to_str().and_then(|name| self.names.get(name)) {
+            Some(Some(path)) => Ok(self.paths.get(path)),
+            Some(None) => Err(format!(
+                "The subcircuit name {} is ambiguous. Use the individual file path.",
+                reference.display()
+            )),
+            None => Ok(None),
+        }
+    }
+}
+
+fn file_reference_error(error: ReferenceError) -> String {
+    match error {
+        ReferenceError::Cycle => "A subcircuit file refers back to itself.".into(),
+        ReferenceError::Depth => "Subcircuits are nested too deeply.".into(),
+    }
 }
 
 /// One document: its embedded definitions and the folder that relative
@@ -341,25 +414,54 @@ impl Scope<'_> {
         references: &References<'_>,
     ) -> Result<Arc<Module>, String> {
         let missing = || format!("Could not find subcircuit {reference}.");
-        let directory = self.directory.clone().ok_or_else(missing)?;
-        let path = directory
-            .join(paths::normalize_reference(reference).as_ref())
-            .canonicalize()
-            .map_err(|_| missing())?;
+        let normalized = paths::normalize_reference(reference);
+        let literal = Path::new(reference);
+        let reference = if literal.is_absolute() {
+            literal
+        } else {
+            Path::new(normalized.as_ref())
+        };
+        let candidate = match &self.directory {
+            Some(directory) => Some(directory.join(reference)),
+            None if self.files.retained.is_some() && reference.is_absolute() => {
+                Some(reference.to_owned())
+            }
+            None => None,
+        };
+        let retained = self
+            .files
+            .retained
+            .as_ref()
+            .filter(|_| references.is_root());
+        if let Some(module) =
+            retained.and_then(|retained| retained.paths.get(candidate.as_deref()?))
+        {
+            references
+                .file(&module.path)
+                .map_err(file_reference_error)?;
+            return Ok(Arc::clone(module));
+        }
+        let path = candidate
+            .as_deref()
+            .and_then(|candidate| candidate.canonicalize().ok());
+        if let Some(retained) = retained
+            && let Some(module) = retained.find(path.as_deref(), reference)?
+        {
+            references
+                .file(&module.path)
+                .map_err(file_reference_error)?;
+            return Ok(Arc::clone(module));
+        }
+        let path = path.ok_or_else(missing)?;
+        let child = references.file(&path).map_err(file_reference_error)?;
         if let Some(result) = self.files.cache.get(&path) {
             return result.clone();
         }
-        let result = match references.file(&path) {
-            Err(ReferenceError::Cycle) => {
-                return Err("A subcircuit file refers back to itself.".into());
-            }
-            Err(ReferenceError::Depth) => Err("Subcircuits are nested too deeply.".into()),
-            Ok(references) => (|| {
-                let text = read_text(&path)?;
-                let circuit = read_document(&text, path.parent(), self.files, &references)?;
-                Module::from_circuit(path.clone(), circuit).map(Arc::new)
-            })(),
-        };
+        let result = (|| {
+            let text = read_text(&path)?;
+            let circuit = read_document(&text, path.parent(), self.files, &child)?;
+            Module::from_circuit(path.clone(), circuit).map(Arc::new)
+        })();
         self.files.cache.insert(path, result.clone());
         result
     }

@@ -161,6 +161,109 @@ fn every_bundled_example_survives_reading_and_writing_back_through_the_tools() {
     }
 }
 
+#[test]
+fn circuit_pages_return_original_indices_and_independent_continuations() {
+    let mut session = Session::new();
+    session.half_adder();
+    let full = session.call("get_circuit", json!({}));
+    let components = full["components"].as_array().unwrap();
+    let wires = full["wires"].as_array().unwrap();
+    let page = session.call(
+        "get_circuit",
+        json!({"component_page": {"offset": 2, "limit": 2},
+               "wire_page": {"offset": 1, "limit": 3}}),
+    );
+    assert_eq!(page["components"], json!(components[2..4]));
+    assert_eq!(page["wires"], json!(wires[1..4]));
+    assert_eq!(page["component_count"], components.len());
+    assert_eq!(page["wire_count"], wires.len());
+    assert_eq!(page["next_component_offset"], 4);
+    assert_eq!(page["next_wire_offset"], 4);
+    assert_eq!(page["wire_offset"], 1);
+
+    let tail = session.call(
+        "get_circuit",
+        json!({"component_page": {"offset": page["next_component_offset"]},
+               "wire_page": {"offset": page["next_wire_offset"]}}),
+    );
+    assert_eq!(tail["components"], json!(components[4..]));
+    assert_eq!(tail["wires"], json!(wires[4..]));
+    assert!(tail.get("next_component_offset").is_none());
+    assert!(tail.get("next_wire_offset").is_none());
+
+    let wire_index = page["wire_offset"].as_u64().unwrap() as usize + 2;
+    session.call("remove_items", json!({"wires": [wire_index]}));
+    let mut expected_wires = wires.clone();
+    expected_wires.remove(wire_index);
+    let edited = session.call("get_circuit", json!({"components": []}));
+    assert_eq!(edited["wires"], json!(expected_wires));
+    session.call("undo", json!({}));
+    assert_eq!(session.call("get_circuit", json!({})), full);
+}
+
+#[test]
+fn circuit_page_reads_keep_the_active_subcircuit_indices() {
+    let mut session = Session::new();
+    session.half_adder();
+    let extracted = session.call(
+        "subcircuit",
+        json!({"action": "extract", "components": [2, 3], "name": "Gates"}),
+    );
+    session.call("set_view", json!({"open_subcircuit": extracted["index"]}));
+    let full = session.call("get_circuit", json!({}));
+    let page = session.call(
+        "get_circuit",
+        json!({"component_page": {"offset": 1, "limit": 1}, "wires": false}),
+    );
+    assert_eq!(page["components"], json!([full["components"][1]]));
+    assert_eq!(page["subcircuit_path"], json!([extracted["index"]]));
+    assert_eq!(page["wire_count"], full["wires"].as_array().unwrap().len());
+    assert!(page.get("wires").is_none());
+}
+
+#[test]
+fn circuit_pages_validate_limits_and_read_empty_tails() {
+    let mut session = Session::new();
+    session.half_adder();
+    for (args, expected) in [
+        (
+            json!({"component_page": {"offset": -1}}),
+            "must not be negative",
+        ),
+        (json!({"wire_page": {"limit": 0}}), "between 1 and 4096"),
+        (json!({"wire_page": {"limit": 4097}}), "between 1 and 4096"),
+        (
+            json!({"components": [1], "component_page": {}}),
+            "Choose either",
+        ),
+        (json!({"wires": false, "wire_page": {}}), "requires `wires`"),
+        (
+            json!({"document": true, "wire_page": {}}),
+            "apply to listing",
+        ),
+    ] {
+        assert!(session.error("get_circuit", args).contains(expected));
+    }
+    let tail = session.call(
+        "get_circuit",
+        json!({"component_page": {"offset": 100_000}, "wire_page": {"offset": 100_000}}),
+    );
+    assert_eq!(tail["components"], json!([]));
+    assert_eq!(tail["wires"], json!([]));
+    assert_eq!(tail["wire_offset"], tail["wire_count"]);
+    assert!(tail.get("next_component_offset").is_none());
+    assert!(tail.get("next_wire_offset").is_none());
+    let by_index = session.call(
+        "get_circuit",
+        json!({"components": [3, 1, 3], "wires": false}),
+    );
+    assert_eq!(by_index["components"][0]["index"], 1);
+    assert_eq!(by_index["components"][1]["index"], 3);
+    assert_eq!(by_index["components"].as_array().unwrap().len(), 2);
+    assert!(by_index.get("wires").is_none());
+    assert!(session.call("get_circuit", json!({"document": true}))["document"].is_string());
+}
+
 /// Backticked tool-like words in `text`.
 fn named_tools(text: &str) -> BTreeSet<&str> {
     text.split('`')
@@ -289,6 +392,74 @@ fn a_chip_layout_numbers_the_pins_and_refuses_a_clash() {
 }
 
 #[test]
+fn bad_chip_package_dimensions_leave_the_layout_and_history_intact() {
+    let mut session = Session::new();
+    let original = session.editor.mcp_document();
+    for (field, value, message) in [
+        ("width", 0, "width"),
+        ("width", 101, "width"),
+        ("width", 70_000, "too large"),
+        ("pin_spacing", 0, "spacing"),
+        ("pin_spacing", 17, "spacing"),
+        ("pin_count", 0, "between 2 and 2048"),
+        ("pin_count", 2050, "between 2 and 2048"),
+        ("pin_count", 7, "even"),
+    ] {
+        let mut arguments = json!({"enabled": true});
+        arguments[field] = json!(value);
+        let error = session.error("set_chip_layout", arguments);
+        assert!(error.contains(message), "{error}");
+        assert_eq!(session.editor.mcp_document(), original);
+        assert_eq!(session.editor.history.undo_len(), 0);
+    }
+}
+
+#[test]
+fn chip_layout_auto_number_and_disabling_follow_the_window() {
+    let mut session = Session::new();
+    let setup = session.call(
+        "set_chip_layout",
+        json!({
+            "enabled": true, "pin_count": 8, "width": 6, "pin_spacing": 3,
+            "pins": [{"component": 0, "number": 8}, {"component": 4, "number": 6}],
+        }),
+    );
+    let before = session.editor.mcp_document();
+    assert_eq!(session.call("set_chip_layout", json!({})), setup);
+    assert_eq!(session.editor.mcp_document(), before);
+    assert_eq!(session.editor.history.undo_len(), 1);
+
+    let rejected = session.error(
+        "set_chip_layout",
+        json!({"enabled": false, "pins": [{"component": 0, "number": 31}]}),
+    );
+    assert!(rejected.contains("Enable the chip package"), "{rejected}");
+    assert_eq!(session.editor.mcp_document(), before);
+    assert_eq!(session.editor.history.undo_len(), 1);
+
+    let disabled = session.call("set_chip_layout", json!({"enabled": false}));
+    assert_eq!(disabled["enabled"], false);
+    assert_eq!(disabled["pins"], setup["pins"]);
+    assert_eq!(session.editor.circuit.nodes[0].pin_number, Some(8));
+
+    let numbered = session.call(
+        "set_chip_layout",
+        json!({"enabled": true, "auto_number": true, "pins": [{"component": 0, "number": 8}]}),
+    );
+    let numbers: Vec<_> = numbered["pins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pin| pin["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(numbers, [8, 2, 3, 4]);
+    assert_eq!(numbered["pin_count"], 8);
+    assert_eq!(session.editor.history.undo_len(), 3);
+    session.call("undo", json!({}));
+    assert_eq!(session.call("set_chip_layout", json!({})), disabled);
+}
+
+#[test]
 fn a_replacement_document_is_one_edit_of_the_same_domain() {
     let mut session = Session::new();
     let text = session.call("get_circuit", json!({"document": true}));
@@ -316,7 +487,7 @@ fn a_replacement_document_is_one_edit_of_the_same_domain() {
     assert_eq!(session.editor.circuit.nodes.len(), 6);
 }
 
-fn scope_channel(scope: &Value, label: &str) -> u64 {
+pub(super) fn scope_channel(scope: &Value, label: &str) -> u64 {
     scope["channels"]
         .as_array()
         .unwrap()
@@ -791,6 +962,74 @@ fn a_matrix_display_reports_its_pixels() {
 }
 
 #[test]
+fn led_matrix_rows_are_bounded_to_the_active_subcircuit_frame() {
+    use crate::circuit::{Circuit, Kind, Node, Point, Wire};
+    use crate::subcircuit::{self, Module};
+    use std::sync::Arc;
+
+    let mut matrix = Node::new(Kind::MatrixDisplay, Point(400, 0), "Matrix");
+    matrix.matrix.width = 320;
+    matrix.matrix.height = 320;
+    let terminals: Vec<_> = matrix.positioned_pins().map(|(_, point)| point).collect();
+    let mut leaf = Circuit {
+        nodes: vec![matrix],
+        ..Circuit::default()
+    };
+    for (point, (kind, label, bits, initial)) in terminals.into_iter().zip([
+        (Kind::Constant, "X", 9, 319),
+        (Kind::Constant, "Y", 9, 319),
+        (Kind::Constant, "Color", 8, 0xE0),
+        (Kind::Input, "Write", 1, 0),
+    ]) {
+        let mut source = Node::new(kind, Point(0, point.1), label);
+        source.bits = bits;
+        source.initial = initial;
+        let output = source.positioned_pins().next().unwrap().1;
+        leaf.nodes.push(source);
+        leaf.wires.push(Wire(output, point));
+    }
+    let module = Arc::new(Module::from_circuit("Panel".into(), leaf).unwrap());
+    let panel = subcircuit::component(module, Point(240, 0));
+    let input = panel.positioned_pins().next().unwrap().1;
+    let drive = Node::new(Kind::Input, Point(0, input.1), "Draw");
+    let output = drive.positioned_pins().next().unwrap().1;
+    let root = Circuit {
+        nodes: vec![drive, panel],
+        wires: vec![Wire(output, input)],
+        ..Circuit::default()
+    };
+    let mut session = Session::new();
+    session.editor.load(root, "Scoped matrix".into(), None);
+    let open_panel = json!({"tab": 0, "open_subcircuit": 1});
+    session.call("set_view", open_panel.clone());
+    let empty = session.call("read_display", json!({"component": 0, "row": 319}));
+    assert_eq!(empty["row"], 319);
+    assert!(empty["note"].as_str().unwrap().contains("no frame"));
+    for invalid in [-1, 320] {
+        assert!(
+            session
+                .error("read_display", json!({"component": 0, "row": invalid}))
+                .contains("row must be in 0..320")
+        );
+    }
+    session.call("set_view", json!({"tab": 0}));
+    session.call("set_inputs", json!({"values": [{"component": 0, "value": 1}]}));
+    session.call("set_view", open_panel);
+    let row = session.call("read_display", json!({"component": 0, "row": 319, "colors": true}));
+    assert_eq!(row["height"], 320);
+    assert_eq!(row["row"], 319);
+    assert_eq!(row["lit_pixels"], 1);
+    assert_eq!(row["rows"], json!([format!("{}#", ".".repeat(319))]));
+    assert_eq!(row["rgb"].as_array().unwrap().len(), 320);
+    assert_eq!(row["rgb"][319], "ff0000");
+    let other = session.call("read_display", json!({"component": 0, "row": 318}));
+    assert_eq!(other["rows"], json!([".".repeat(320)]));
+    assert_eq!(other["lit_pixels"], 0);
+    assert!(other.get("rgb").is_none());
+    assert!(!session.editor.dirty());
+}
+
+#[test]
 fn a_route_that_turns_on_another_net_is_reported() {
     let mut session = Session::new();
     // The automatic corner of B to the XOR's first input is at (200, 160),
@@ -909,6 +1148,39 @@ fn an_analog_route_that_passes_over_a_pin_is_reported() {
         json!({"links": [{"from": [80, 0], "to": [280, 0], "via": [[80, 60], [280, 60]]}]}),
     );
     assert!(around.get("warnings").is_none(), "{around}");
+}
+
+#[test]
+fn extracted_output_only_subcircuit_draws_with_its_output_on_the_right() {
+    use crate::render::paint::{self, View};
+
+    let mut session = Session::new();
+    session.call(
+        "open_example",
+        json!({"id": "digital:MOS 6502 with RAM and ROM"}),
+    );
+    let extracted = session.call(
+        "subcircuit",
+        json!({"action": "extract", "components": [2]}),
+    );
+    let index = extracted["index"].as_u64().unwrap() as usize;
+    let circuit = &session.editor.circuit;
+    let block = &circuit.nodes[index];
+    let pins: Vec<_> = block.positioned_pins().collect();
+    assert_eq!(pins.len(), 1);
+    let (pin, at) = &pins[0];
+    assert!(pin.output);
+    let body = paint::node_rect(&View::WORLD, block);
+    assert!(body.is_positive());
+    assert!(at.0 as f32 > body.right());
+    assert!(
+        circuit
+            .wires
+            .iter()
+            .any(|wire| wire.0 == *at || wire.1 == *at)
+    );
+
+    session.draw();
 }
 
 #[test]
