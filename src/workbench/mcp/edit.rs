@@ -792,23 +792,33 @@ impl Workbench {
             return Err("Chip pin layouts apply to digital circuits.".into());
         }
         let mut editor = crate::workbench::ChipEditor::new(&self.circuit);
-        if let Some(enabled) = a.get("enabled").and_then(Value::as_bool) {
+        let enabled = a.get("enabled").and_then(Value::as_bool);
+        if let Some(enabled) = enabled {
             editor.enabled = enabled;
         }
+        let auto_number = super::flag(a, "auto_number");
+        let pins = a.get("pins").and_then(Value::as_array);
+        let package_changes = auto_number
+            || pins.is_some_and(|pins| !pins.is_empty())
+            || ["width", "pin_count", "pin_spacing"]
+                .iter()
+                .any(|&key| a.get(key).is_some_and(|value| !value.is_null()));
+        if package_changes && !editor.enabled {
+            return Err("Enable the chip package before changing its dimensions or pins.".into());
+        }
+        if auto_number {
+            editor.auto_number();
+        }
         let field = |key: &str, current: u16| -> Result<u16, String> {
-            Ok(u16::try_from(index_or(a, key, usize::from(current))?).unwrap_or(u16::MAX))
+            u16::try_from(index_or(a, key, usize::from(current))?)
+                .map_err(|_| format!("`{key}` is too large"))
         };
         editor.package = Package {
             width: field("width", editor.package.width)?,
             count: field("pin_count", editor.package.count)?,
             spacing: field("pin_spacing", editor.package.spacing)?,
         };
-        for entry in a
-            .get("pins")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+        for entry in pins.into_iter().flatten() {
             let index = node_index(
                 entry.get("component").ok_or("each pin needs `component`")?,
                 self.circuit.nodes.len(),
@@ -826,22 +836,18 @@ impl Workbench {
                 .ok_or_else(|| format!("component {index} is not an input, output or clock"))?;
             port.number = number;
         }
-        if let Some(issue) = editor.issue() {
-            return Err(issue.into());
+        if enabled.is_some() || package_changes {
+            if let Some(issue) = editor.issue() {
+                return Err(issue.into());
+            }
+            self.edit(|circuit| editor.apply(circuit));
+            self.settle();
         }
-        let pins: Vec<_> = editor
-            .ports
-            .iter()
-            .map(|port| (port.index, port.number))
-            .collect();
-        let (enabled, package) = (editor.enabled, editor.package);
-        self.edit(|circuit| circuit.configure_chip(enabled, package, &pins));
-        self.settle();
         Ok(json!({
-            "enabled": enabled,
-            "width": package.width,
-            "pin_count": package.count,
-            "pin_spacing": package.spacing,
+            "enabled": editor.enabled,
+            "width": editor.package.width,
+            "pin_count": editor.package.count,
+            "pin_spacing": editor.package.spacing,
             "pins": editor
                 .ports
                 .iter()
