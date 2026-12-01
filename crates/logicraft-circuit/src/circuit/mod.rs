@@ -1154,6 +1154,16 @@ impl Node {
             && (self.three_state || self.high_z || self.bidirectional == Some(true))
     }
 
+    pub fn toggle_bit_count(&self) -> Option<u8> {
+        match self.kind {
+            Kind::DipSwitch => Some(self.bits.min(MAX_BUS_WIDTH)),
+            Kind::DigitKeypad if self.keypad_mode == KeypadMode::Bus => {
+                Some(self.bits.min(KEY_BITS))
+            }
+            _ => None,
+        }
+    }
+
     pub fn next_single_bit_value(&self, signal: Signal) -> Signal {
         debug_assert_eq!(self.bits, 1);
         if self.can_float() {

@@ -1159,6 +1159,26 @@ impl Workbench {
         }
     }
 
+    /// Queues one toggle. For an instance path of length D, passing the path to
+    /// the worker takes O(D) time and O(D) command space.
+    fn toggle_visible_bit(&mut self, index: usize, bit: u8) {
+        if let Some(view) = self.module_view() {
+            self.command(Command::InstanceToggleBit {
+                instance: view.path.clone(),
+                node: index,
+                bit,
+            });
+            return;
+        }
+        let node = &self.circuit.nodes[index];
+        if node.kind == Kind::DipSwitch && node.remember_dip {
+            let value = (node.initial ^ (1 << bit)) & mask(node.bits);
+            self.set_live_input(index, Signal::Bits(value, node.bits));
+        } else {
+            self.command(Command::ToggleBit(index, bit));
+        }
+    }
+
     fn step(&mut self) {
         self.running = false;
         self.rate = SimulationRate::default();

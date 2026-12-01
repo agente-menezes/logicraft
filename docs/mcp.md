@@ -160,6 +160,12 @@ Open a digital instance tab, then press **F9** or call `truth_table`. The table 
 
 In a digital subcircuit tab, click an internal clock, use its Inspector's **Step edge** button, or press **C** with that clock selected. MCP uses `press {"component":0}` with the clock's index in the tab. The action flips one edge in that instance even while the simulation is paused. A public clock input is driven by the parent circuit.
 
+### Toggle DIP switches and bus keypads in a subcircuit
+
+In a live digital subcircuit tab, click a DIP switch or bus keypad key, or call `press {"component":0,"bit":2}` with the component's index in that tab. For a bus keypad, bits 0–9 select the digits, 10 selects `*`, and 11 selects `#`.
+
+Each toggle changes the live state of the active instance. A remembered DIP bank retains its configured startup positions in the definition. Edit the definition to change those positions for every instance.
+
 ### Scope capture controls
 
 Open the scope with `scope_configure {"open": true}` before calling `scope_control`.

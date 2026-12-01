@@ -1335,6 +1335,24 @@ impl Simulator {
         (self.nodes.get(index)?.scoped_index() == key).then_some(index)
     }
 
+    /// Resolves a node within a known scope and queues its toggle in amortized O(1)
+    /// time, with O(1) scratch and at most one added queue slot.
+    pub fn toggle_control_bit(&mut self, key: ScopedNode, bit: u8) -> bool {
+        let Some(index) = self.runtime_index(key) else {
+            return false;
+        };
+        let node = &self.nodes[index].node;
+        if node.toggle_bit_count().is_none_or(|count| bit >= count) {
+            return false;
+        }
+        let value = match self.view.sources[index] {
+            Signal::Bits(value, _) => value,
+            _ => 0,
+        };
+        self.set_source(index, Signal::Bits(value ^ (1 << bit), node.bits));
+        true
+    }
+
     pub fn trace_cpu(&mut self, target: Option<(Vec<usize>, usize)>) {
         self.instructions = target.and_then(|(instance, node)| {
             let scope = if instance.is_empty() {

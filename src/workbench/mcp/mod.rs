@@ -144,7 +144,7 @@ impl Workbench {
             "mount_sd_image" => self.tool_mount_sd_image(a),
             "step" => self.tool_step(a),
             "set_inputs" => self.tool_set_inputs(a),
-            "press" => self.tool_press(a),
+            "press" => self.tool_press_visible(a),
             "type_text" => self.tool_type_text(a),
             "press_key" => self.tool_press_key(a),
             "read_signals" => self.tool_read_signals(a),
