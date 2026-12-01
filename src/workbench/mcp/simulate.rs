@@ -203,6 +203,9 @@ impl Workbench {
         }
         let node = &self.circuit.nodes[index];
         let kind = node.kind;
+        if kind == Kind::Clock && node.bits != 1 {
+            return Err("A clock must be one bit wide to pulse.".into());
+        }
         let bit = a
             .get("bit")
             .filter(|value| !value.is_null())
@@ -605,6 +608,8 @@ impl Workbench {
                 Some(format!("unsupported part `{}`", node.original_id))
             } else if node.kind == Kind::Subcircuit && !node.module_usable() {
                 Some("the subcircuit definition is unusable".into())
+            } else if node.kind == Kind::Clock && node.bits != 1 {
+                Some("a clock must be one bit wide".into())
             } else if node.library_options_unsupported() {
                 Some("the part uses unsupported options".into())
             } else {
