@@ -64,6 +64,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Analog characteristic curves and plot conditions | `model_curve` |
 | **File → Chip pin layout…** | `set_chip_layout` |
 | **Create subcircuit**, **Edit definition**, **Make unique**, **Document subcircuits** | `subcircuit`, `add_components`, `update_component` |
+| Open a subcircuit from the Inspector | `subcircuit` with `action: "open_document"` |
 | **Subcircuit library…** | `subcircuit`, `add_components` |
 | Undo and redo | `undo`, `redo` |
 | Run, pause, step, **Solver** settings | `set_simulation`, `step`, `wait` |
@@ -139,6 +140,10 @@ For example, `scope_control {"mode":"single","channel":0,"edge":"rising","sample
 With the scope open, `scope_view {}` reports the visible interval as a zero-based start and an exclusive end in the stored frame. Set `zoom` to `in`, `out`, or `fit`. The signed `pan` offset moves by samples, and a pan that moves the view freezes its frame. Use `visible_channels` to set exactly which channel IDs are shown. Set the digital `axis` to `auto`, `time`, or `updates`. A window-attached session can set `floating` to undock or dock the scope.
 
 Set `cursor_a` and `cursor_b` to zero-based sample indices in the frame. Placing a cursor freezes that frame. Use `clear_cursors: true` to remove both. Read the visible interval with `scope_read {"format":"measurements","range":"visible"}`, or use `"range":"cursors"` for the inclusive A/B interval. Both ranges measure visible channels only and use the entire interval by default. Pass `last` to limit the interval's tail. CSV and VCD exports use the full capture.
+
+### Open a subcircuit as a document
+
+Use `subcircuit {"action":"open_document","component":0}` from the main circuit tab to open a linked instance’s file or a standalone, unsaved copy of its embedded definition. A linked file is read again from disk. The active document changes when the open succeeds. Pass `discard_changes: true` to replace a circuit with unsaved edits, and apply or cancel any definition draft first.
 
 ### Protocol and session
 

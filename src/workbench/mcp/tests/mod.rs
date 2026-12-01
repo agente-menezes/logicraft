@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use solidcraft_mcp_server::check_arguments;
 
 mod clipboard;
+mod subcircuit_documents;
 mod coverage;
 mod model_curves;
 mod equivalence;

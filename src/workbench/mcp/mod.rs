@@ -97,10 +97,11 @@ impl Workbench {
             return edit.editor.mcp_dispatch(env, name, a);
         }
         if self.editing_definition
-            && matches!(
+            && (matches!(
                 name,
                 "new_circuit" | "open_circuit" | "open_example" | "save_circuit"
-            )
+            ) || (name == "subcircuit"
+                && a.get("action").and_then(Value::as_str) == Some("open_document")))
         {
             return Err(
                 "Apply or cancel the definition edit before opening or saving a document.".into(),
@@ -126,7 +127,7 @@ impl Workbench {
             "connect" => self.tool_connect(a),
             "replace_circuit" => self.tool_replace_circuit(a),
             "set_chip_layout" => self.tool_chip_layout(a),
-            "subcircuit" => self.tool_subcircuit(env.ctx, a),
+            "subcircuit" => self.tool_subcircuit(env, a),
             "undo" => self.tool_undo(a, false),
             "redo" => self.tool_undo(a, true),
             "set_simulation" => self.tool_set_simulation(a),
@@ -271,23 +272,16 @@ impl Workbench {
     fn tool_open(&mut self, a: &Args) -> Reply {
         self.confirm_discard(a)?;
         let path = PathBuf::from(required_text(a, "path")?);
-        let opened = crate::import::open(&path)?;
-        let native = opened.format == crate::import::Format::Native;
-        let report = opened.report.lines();
-        let title = document::file_title(&path);
-        self.load(opened.circuit, title, native.then_some(path));
-        if !native {
-            self.notice = Some(format!(
-                "Imported from {}. Save to keep it as a Logicraft circuit.",
-                opened.format.name()
-            ));
-            self.import_report =
-                (!report.is_empty()).then(|| (opened.format.name(), report.clone()));
-        }
+        let format = self.open_document(path)?;
         self.settle();
+        let report = self
+            .import_report
+            .as_ref()
+            .map(|(_, lines)| lines.as_slice())
+            .unwrap_or_default();
         Ok(json!({
             "title": self.title,
-            "format": opened.format.name(),
+            "format": format.name(),
             "domain": if self.circuit.analog.is_some() { "analog" } else { "digital" },
             "components": self.circuit.nodes.len(),
             "wires": self.circuit.wires.len(),
