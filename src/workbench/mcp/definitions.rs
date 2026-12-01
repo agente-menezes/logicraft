@@ -389,7 +389,8 @@ pub fn definitions() -> Vec<Value> {
             "set_simulation",
             "Run, pause and configure the simulation",
             "Run or pause the simulation, restart it from its initial state, and choose the solver: the digital \
-             execution kernel, or the analog integration method and time step (saved with the circuit).",
+             execution kernel, or the analog integration method and time step (saved with the circuit). \
+             Read or change the display refresh rate without changing the simulation speed.",
             object(
                 json!({
                     "running": boolean("true runs, false pauses"),
@@ -397,6 +398,7 @@ pub fn definitions() -> Vec<Value> {
                     "kernel": choice("Digital execution kernel", &["changedSignals", "combinationalPlan", "fullScan"]),
                     "integration": choice("Analog integration method", &["trapezoidal", "backwardEuler", "hybrid"]),
                     "step_ns": integer("Analog time step in nanoseconds, 1 to 10,000,000"),
+                    "display_refresh_hz": integer("Display refresh in Hz (15, 30, 60, or 120)"),
                 }),
                 &[],
             ),
