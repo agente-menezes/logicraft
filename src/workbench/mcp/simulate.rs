@@ -5,6 +5,7 @@ use super::{
 };
 use crate::analog::{Integration, Settings, TraceTarget, format_quantity};
 use crate::circuit::{ButtonMode, Kind, Point, Signal, mask};
+use crate::keypad::{KEY_BITS, KeypadMode};
 use crate::runtime::Command;
 use crate::sim::Kernel;
 use crate::terminal::KeyboardMode;
@@ -222,18 +223,26 @@ impl Workbench {
                 self.pulse_clock(index);
                 "clock pulse"
             }
-            Kind::DigitKeypad if node.keypad_mode == crate::keypad::KeypadMode::Tone => {
-                return Err(
-                    "Tone-mode keypad keys are not available through press. Bus-mode keypads are."
-                        .into(),
-                );
+            Kind::DigitKeypad if node.keypad_mode == KeypadMode::Tone => {
+                if bit.is_some_and(|key| key >= KEY_BITS) {
+                    return Err(format!("`bit` must be below {KEY_BITS}"));
+                }
+                if action != "release" {
+                    let key = bit.ok_or("name the key with `bit`")?;
+                    self.command(Command::KeypadTone(index, Some(key)));
+                }
+                if action != "press" {
+                    // The runtime gives a short tap its minimum tone duration.
+                    self.command(Command::KeypadTone(index, None));
+                }
+                "tone key"
             }
             Kind::DipSwitch | Kind::DigitKeypad => {
                 let bit = bit.ok_or("name the switch or key with `bit`")?;
                 let limit = if kind == Kind::DipSwitch {
                     node.bits
                 } else {
-                    16
+                    KEY_BITS
                 };
                 if bit >= limit {
                     return Err(format!("`bit` must be below {limit}"));

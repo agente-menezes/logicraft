@@ -429,12 +429,13 @@ pub fn definitions() -> Vec<Value> {
             "press",
             "Press a control",
             "Operate a control as a click on the canvas does: press or release a button, pulse a clock, toggle a \
-             one-bit input, flip one DIP switch or keypad key (`bit`), or throw an analog switch.",
+             one-bit input, flip a DIP switch or bus keypad bit, tap, hold or release a tone keypad key, or throw \
+             an analog switch.",
             object(
                 json!({
                     "component": integer("Component index"),
                     "action": choice("Default click: press and release", &["click", "press", "release"]),
-                    "bit": integer("The switch of a DIP bank or the key of a keypad"),
+                    "bit": integer("DIP switch index or keypad key: 0–9 for digits, 10 for *, 11 for #. A tone keypad release can omit it."),
                 }),
                 &["component"],
             ),
