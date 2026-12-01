@@ -36,7 +36,7 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 - Each editing call is one step of undo.
 - For an analog **Momentary switch**, `press` with `{"action":"press"}` holds the switch. Use `{"action":"release"}` to release it or `{"action":"click"}` to press and release it in one call.
 - Tools that replace the open circuit refuse while it has unsaved edits, unless the call passes `discard_changes: true`.
-- `quit` acknowledges the request, then closes the workbench after the reply is delivered. It refuses while the circuit has unsaved edits unless the call passes `discard_changes: true`, and while a definition draft is open.
+- `quit` schedules the workbench to close and returns `{"quit": true}`. It refuses while the circuit has unsaved edits unless the call passes `discard_changes: true`, and while a definition draft is open.
 - With a window, each reply ends with the person's current selection.
 - In `screenshot`, `width` and `height` specify the image size before applying `scale`. Small captures scale the desktop layout to fit.
 
@@ -84,6 +84,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | **File → Chip pin layout…**, including **Auto-number** | `set_chip_layout` |
 | **Create subcircuit**, **Edit definition**, **Make unique**, **Document subcircuits** | `subcircuit`, `add_components`, `update_component` |
 | Open a subcircuit from the Inspector | `subcircuit` with `action: "open_document"` |
+| **Remove from document** for an unused embedded definition | `subcircuit` with `action: "remove_definition"` |
 | **Subcircuit library…** | `subcircuit`, `add_components` |
 | Undo and redo | `undo`, `redo` |
 | Run, pause, step, **Solver** settings and display refresh | `set_simulation`, `step`, `wait` |
@@ -105,22 +106,13 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | **View options** canvas background and analog signal display | `set_view` |
 | **Keyboard shortcuts** reference | `keyboard_shortcuts` |
 
-## Not covered
-
-The tables list what a person can do in the window that no tool does, and the limits of the tools that exist.
-
-### Window features without a tool
-
-| Feature | Status | Alternative |
-| --- | --- | --- |
-| **Remove from document** for an embedded definition without instances | None | None |
-
-### Limits of the tools
+## Limits of the tools
 
 In a live subcircuit tab, `list_issues` reports electrical problems using the active instance's component indices and net coordinates. The reply includes `subcircuit_path`. Oscillation and hierarchy limits are circuit-wide warnings.
 
 | Tool | Limit |
 | --- | --- |
+| `quit` | Shutdown is scheduled after a 500 ms grace period. A slow or disconnected client, or a batch that takes longer than the grace period, may receive an incomplete reply. Send `quit` as a standalone request. |
 | `add_components` | To place a subcircuit, choose one of `builtin`, `file`, or a `definition` from `subcircuit`. |
 | `update_component` | Refuses `file`. Remove the part and place it again to change the file it refers to. |
 | `find_component` | Searches the active view. Use `offset` and `limit` to page through matches, then pass the index as `focus_component` to `set_view`. |
@@ -144,6 +136,7 @@ In a live subcircuit tab, `list_issues` reports electrical problems using the ac
 | `step` | At most 100,000 steps per call. |
 | `set_simulation` | `display_refresh_hz` takes 15, 30, 60, or 120 and changes only how often the worker publishes display frames. Call with `{}` to read the current settings. Rejected requests leave the circuit and simulation settings intact. |
 | `wait` | At most 30 seconds per call. |
+| `list_issues` | `count` and `issues` cover electrical problems. `layout` lists readability findings of a digital schematic for rules G1, G2, C1, C2, P5, R5, R6, R7, S7, A1, A2, O1, and O2 of the [schematic lint rules](diagram-lint.md), each with a `level` of `error` or `warning`. `layout_metrics` gives the bends, crossings, and wire length. The window does not show them. |
 | `screenshot` | Draws the whole window, 480 to 4096 points on each side. A session without a window needs a graphics adapter. Floating dialogs of the real window are drawn in the copy, not captured from the screen. During a definition edit the picture includes the edit bar, and `fit` applies to the definition's canvas. |
 | `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |
 | Simulation readings | A read or export that needs a live simulation frame fails if the worker has not applied the latest commands within two seconds. Read again after the worker catches up. |
@@ -181,6 +174,12 @@ In the active digital subcircuit tab, click a tone keypad key on the canvas. MCP
 
 The tone produces PWM while the simulation runs. Changing tabs with a canvas key held releases that key in its original instance.
 
+### Remove an embedded definition
+
+Call `subcircuit {}` to list definitions with their `instances` count and `removable` flag. The count includes nested instances. A definition may have zero instances and still be kept by another unplaced definition.
+
+Call `subcircuit {"action":"remove_definition","definition":"Half adder"}` from an editable tab to remove the named definition as one undoable edit. The name must be unique in the open circuit. Save and reopen to disambiguate definitions with the same name. Save the document after removal to keep the change on disk.
+
 ### Scope capture controls
 
 Open the scope with `scope_configure {"open": true}` before calling `scope_control`.
@@ -213,7 +212,7 @@ Keyboard input in a live subcircuit tab goes to the instance shown in that tab. 
 - Calls run one at a time. With a window, a call is answered between frames and fails after 120 seconds if the window draws none.
 - With a window, the selection in each reply is the current one, including a selection a tool made.
 - File tools are not confined to a folder. See [Files](#files).
-- Test-case components keep their `testData`. Neither the window nor a tool runs them.
+- Test-case components keep their `testData`. The command `logic-workbench --test-vectors FILE` runs [Digital test vectors](development.md#command-line) and reports the first failing step, pin, expected value, and actual value per kernel. Neither the window nor an MCP tool runs them.
 
 ### Model libraries and presets
 

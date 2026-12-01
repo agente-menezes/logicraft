@@ -32,9 +32,7 @@ type Reply = Result<Value, String>;
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
 /// The longest pause one `wait` call may request.
 pub const MAX_WAIT_MS: u64 = 30_000;
-/// How long an acknowledged `quit` waits before closing, so the transport
-/// can deliver the reply first: the HTTP connection thread writes it after
-/// the tool returns, and the stdio loop writes it after `call` returns.
+/// Grace period for the transport to write the `quit` reply after the tool returns.
 pub(crate) const QUIT_DELAY: Duration = Duration::from_millis(500);
 
 /// Graphics device that renders screenshots.
@@ -213,9 +211,8 @@ impl Workbench {
         self.allow_close
     }
 
-    /// Closes the window for an acknowledged `quit` once its delivery
-    /// window has passed, and asks for the frame that will close it while
-    /// waiting. Runs once per frame from the MCP inbox, between requests.
+    /// Closes the window when the quit grace period expires, requesting a
+    /// frame at the deadline. Runs once per frame from the MCP inbox.
     pub(crate) fn mcp_close_if_due(&mut self, ctx: &Context) {
         let Some(armed) = self.mcp_quit_armed else {
             return;

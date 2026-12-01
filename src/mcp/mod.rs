@@ -125,8 +125,8 @@ impl Tools for Headless {
         };
         let result = self.editor.mcp_call(&env, name, args);
         if self.editor.mcp_quit_armed() && !self.quit_exit_spawned {
-            // The reply is written after this returns, so the exit waits
-            // for its delivery window instead of cutting it short.
+            // The transport writes the reply after this returns. Give it
+            // a grace period before exiting.
             self.quit_exit_spawned = true;
             std::thread::spawn(|| {
                 std::thread::sleep(QUIT_DELAY);
@@ -213,7 +213,7 @@ impl Inbox {
             // The client may have given up waiting.
             let _ = request.reply.send(reply);
         }
-        // An acknowledged quit closes the window once the reply is written.
+        // An accepted quit closes the window when the grace period expires.
         editor.mcp_close_if_due(ctx);
     }
 }

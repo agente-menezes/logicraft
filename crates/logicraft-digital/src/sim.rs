@@ -33,6 +33,8 @@ use memory::SramWrite;
 mod mos6502;
 #[path = "sim/plan.rs"]
 mod plan;
+#[path = "sim/vectors.rs"]
+pub mod vectors;
 use dirty::DirtyScheduler;
 use feed::FeedForward;
 use mos6502::Cpu;
@@ -753,6 +755,17 @@ pub enum Kernel {
     /// Whole-subcircuit execution. Optimizes each subcircuit instance as
     /// one unit; not listed in the UI or the MCP kernel names.
     Execute,
+}
+
+impl Kernel {
+    /// The label the Solver panel and the docs use for this kernel.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kernel::FullScan => "Full scan",
+            Kernel::Dirty => "Changed signals",
+            Kernel::Planned => "Combinational plan",
+        }
+    }
 }
 
 enum Scheduler {

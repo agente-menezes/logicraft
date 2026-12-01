@@ -1014,7 +1014,9 @@ impl Workbench {
             let control = (editable && self.tool == Tool::Select)
                 .then(|| self.hit_node(&view, pos))
                 .flatten()
-                .map(|index| &self.circuit.nodes[index]);
+                // The hit is in the visible circuit, which is a definition
+                // in the frame that opens a subcircuit view.
+                .and_then(|index| self.circuit.nodes.get(index));
             let dip_bit = control
                 .filter(|node| node.kind == Kind::DipSwitch)
                 .and_then(|node| paint::dip_bit_at(&view, node, pos));

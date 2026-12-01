@@ -1123,7 +1123,33 @@ impl Workbench {
                 );
             }
         }
-        Ok(json!({"count": issues.len(), "issues": issues}))
+        // Readability findings are listed apart from the electrical problems
+        // that `count` covers.
+        let circuit = self.visible_circuit();
+        let layout: Vec<_> = crate::workbench::lint::lint(circuit)
+            .into_iter()
+            .map(|finding| {
+                json!({
+                    "rule": finding.rule.id(),
+                    "level": if finding.rule.is_error() { "error" } else { "warning" },
+                    "at": [finding.at.0, finding.at.1],
+                    "components": finding.components,
+                    "wire": finding.wire,
+                    "issue": finding.message,
+                })
+            })
+            .collect();
+        let metrics = crate::workbench::lint::metrics(circuit);
+        Ok(json!({
+            "count": issues.len(),
+            "issues": issues,
+            "layout": layout,
+            "layout_metrics": {
+                "bends": metrics.bends,
+                "crossings": metrics.crossings,
+                "wire_length": metrics.wire_length,
+            },
+        }))
     }
 }
 

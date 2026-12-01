@@ -1,7 +1,7 @@
 //! Tools that change the circuit. Each call is one undoable edit.
 use super::{
     Args, Env, Reply, index_or, indices, integer, node_from_json, node_index, pins_value, point,
-    select_one, selected_region, text,
+    required_text, select_one, selected_region, text,
 };
 use crate::analog::{
     Part,
@@ -172,18 +172,28 @@ impl Workbench {
                 self.set_subcircuit_library(folder)?;
                 Ok(self.subcircuit_library_entries(""))
             }
-            "list" => Ok(
-                json!({"definitions": self.embedded_modules().iter().map(|module| json!({
-                "definition": module.path.to_string_lossy(),
-                "ports": module.ports.iter().map(|port| json!({
-                    "id": port.id, "name": port.name, "bits": port.bits,
-                    "direction": if port.bidirectional { "inout" } else if port.output { "output" } else { "input" },
-                })).collect::<Vec<_>>(),
-                "parameters": module.parameters().map(|(node, id)| json!({
-                    "id": id, "name": node.label, "bits": node.bits, "default": format!("0x{:x}", node.initial),
-                })).collect::<Vec<_>>(),
-            })).collect::<Vec<_>>() }),
-            ),
+            "list" => {
+                let definitions: Vec<_> = self
+                    .definition_usage()
+                    .into_iter()
+                    .map(|usage| {
+                        let module = usage.module;
+                        json!({
+                            "definition": module.path.to_string_lossy(),
+                            "instances": usage.instances,
+                            "removable": usage.removable,
+                            "ports": module.ports.iter().map(|port| json!({
+                                "id": port.id, "name": port.name, "bits": port.bits,
+                                "direction": if port.bidirectional { "inout" } else if port.output { "output" } else { "input" },
+                            })).collect::<Vec<_>>(),
+                            "parameters": module.parameters().map(|(node, id)| json!({
+                                "id": id, "name": node.label, "bits": node.bits, "default": format!("0x{:x}", node.initial),
+                            })).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect();
+                Ok(json!({"definitions": definitions}))
+            }
             "extract" => {
                 self.root_editable()?;
                 let region = if a.contains_key("components") || a.contains_key("wires") {
@@ -253,6 +263,17 @@ impl Workbench {
                 )?;
                 self.make_definition_unique(index)?;
                 Ok(self.component_value(&self.circuit, index, false))
+            }
+            "remove_definition" => {
+                self.root_editable()?;
+                if a.contains_key("component") {
+                    return Err("Use `definition` to remove an embedded definition by name.".into());
+                }
+                let name = required_text(a, "definition")?;
+                let module = self.embedded_module(name)?;
+                self.remove_unused_definition(&module)?;
+                self.settle();
+                Ok(json!({"removed": name}))
             }
             _ => Err("Unknown subcircuit action.".into()),
         }

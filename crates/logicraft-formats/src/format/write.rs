@@ -56,6 +56,9 @@ pub(super) struct Writer<'a> {
     pub(super) explicit: bool,
     pub(super) definitions: Vec<(String, Arc<Module>)>,
     pub(super) subcircuit_settings: bool,
+    /// A multiplexer, demultiplexer or decoder was written. Its select pin
+    /// is where only the current version places it.
+    pub(super) selectors: bool,
 }
 
 impl Writer<'_> {
@@ -127,6 +130,7 @@ impl Writer<'_> {
             shift_right,
             shift_mode,
             rom,
+            program_memory,
             ram_image,
             sd_card,
             pin_layout,
@@ -439,6 +443,9 @@ impl Writer<'_> {
         if let Some(image) = rom {
             object.push(("rom", image.to_text().into()));
         }
+        if *program_memory && kind.read_only_memory() {
+            object.push(("programMemory", true.into()));
+        }
         if let Some(image) = ram_image {
             object.push(("ram", image.to_text().into()));
         }
@@ -479,6 +486,7 @@ impl Writer<'_> {
             object.push(("parameters", values.into()));
         }
         self.subcircuit_settings |= node.module_setting.is_some();
+        self.selectors |= node.kind.has_selector();
         object
     }
 
@@ -616,6 +624,7 @@ pub(super) fn write_document(circuit: &Circuit, destination: paths::Destination<
         explicit: false,
         definitions: Vec::new(),
         subcircuit_settings: false,
+        selectors: false,
     };
     let mut out = String::new();
     let _ = write!(out, "{{\n  \"format\": \"{FORMAT}\",\n  \"version\": ");
@@ -643,8 +652,10 @@ pub(super) fn write_document(circuit: &Circuit, destination: paths::Destination<
         out.push_str("  }\n");
     }
     out.push_str("}\n");
-    if writer.subcircuit_settings {
+    if writer.selectors {
         out.replace_range(version_at..version_at + 1, &VERSION.to_string());
+    } else if writer.subcircuit_settings {
+        out.replace_range(version_at..version_at + 1, &LAST_INNER_SELECTORS.to_string());
     }
     out
 }

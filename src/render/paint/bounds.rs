@@ -13,7 +13,7 @@ pub(super) fn port_display_capacity(node: &Node) -> Option<u8> {
         .then(|| node.bits.clamp(8, 64).next_power_of_two())
 }
 
-pub(super) fn local_bounds(node: &Node) -> (Point, Point) {
+pub(crate) fn local_bounds(node: &Node) -> (Point, Point) {
     let (min, max) = default_local_bounds(node);
     if let Some((left, right)) = node.pin_layout_columns() {
         let last_row = node
@@ -264,7 +264,7 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
     } else if matches!(node.kind, Kind::Negate | Kind::BitCount | Kind::BitExtend) {
         (Point(8, -12), Point(52, 12))
     } else if node.kind.has_selector() {
-        (Point(5, -9), Point(35, node.channel_count() * GRID + 9))
+        (Point(5, -9), Point(35, node.last_channel_row() + 9))
     } else if node.kind == Kind::Driver {
         (Point(-13, -12), Point(15, 12))
     } else if node.kind == Kind::DffAsync {

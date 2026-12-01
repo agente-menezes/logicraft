@@ -812,6 +812,9 @@ impl Scope<'_> {
                 *slot = Some(Arc::new(image));
             }
         }
+        if node.kind.read_only_memory() {
+            flag!("programMemory", node.program_memory);
+        }
         if let Some(image) = members.text("sdImage")? {
             node.sd_card.image = paths::resolve_image(self.directory.as_deref(), image);
         }
@@ -1005,6 +1008,9 @@ impl Scope<'_> {
         members.finish()?;
         if self.version <= LAST_OFFSET_INVERTED_PINS {
             circuit.connect_moved_pins();
+        }
+        if self.version <= LAST_INNER_SELECTORS {
+            circuit.connect_moved_selectors();
         }
         if self.version <= LAST_ANALOG_CONTACTS_ALONG_WIRES && circuit.analog.is_some() {
             // Keep what was connected: split each wire where something touched it.
