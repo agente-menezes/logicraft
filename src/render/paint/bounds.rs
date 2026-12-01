@@ -264,7 +264,7 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
     } else if matches!(node.kind, Kind::Negate | Kind::BitCount | Kind::BitExtend) {
         (Point(8, -12), Point(52, 12))
     } else if node.kind.has_selector() {
-        (Point(5, -9), Point(35, node.channel_count() * GRID + 9))
+        (Point(5, -9), Point(35, node.last_channel_row() + 9))
     } else if node.kind == Kind::Driver {
         (Point(-13, -12), Point(15, 12))
     } else if node.kind == Kind::DffAsync {

@@ -117,6 +117,8 @@ pub fn parse(xml: &str) -> Result<(Circuit, Report), String> {
     }
     // Digital puts an inverted input one grid interval further out.
     circuit.connect_moved_pins();
+    // Digital places the select pin inside the body.
+    circuit.connect_moved_selectors();
     Ok((circuit, report))
 }
 

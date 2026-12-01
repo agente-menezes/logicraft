@@ -44,7 +44,7 @@ inherit the document version and default to the digital domain when omitted.
 | Member | Meaning |
 | --- | --- |
 | `format` | Always `"logicraft"`. |
-| `version` | Schema version. Documents with explicit subcircuit pins, parameters, or a retained subcircuit library use `4`. Other documents are written as `3`. Versions `1` through `4` are read. |
+| `version` | Schema version. Documents with a multiplexer, demultiplexer, or decoder use `5`. Documents with explicit subcircuit pins or parameters, or with a retained subcircuit library, use `4` when they have no such parts. Other documents are written as `3`. Versions `1` through `5` are read. |
 | `domain` | `"digital"` or `"analog"`. Each circuit uses one simulation domain. Mixed-signal circuits are not supported. |
 | `simulation` | Analog only. Stores `stepNs` (1 to 10,000,000 ns, default 5,000 ns) and `integration` (`"trapezoidal"`, `"backwardEuler"`, or `"exactRcRl"` for **Hybrid**). Digital execution kernel selection is a session setting. |
 | `symbol` | How the circuit is drawn as a subcircuit: `generic`, `layout` (`default`, `simple`, `dil`, `custom`), `width`, `pinCount`, `pinSpacing`, and `pins` (label → offset) for the custom layout. |
@@ -118,6 +118,8 @@ Saving writes a temporary file in the target folder, syncs it, and renames it ov
 
 - A changed default, a renamed or removed kind, or a renamed or removed property fails. Omitted properties mean "default", so each of these changes the meaning of existing files and needs a `version` bump with a migration.
 - For a new kind or property, extend the fixture with `LOGICRAFT_UPDATE_FIXTURES=1 cargo test -p logicraft-formats defaults_and_kind_identifiers_match_the_pinned_schema`.
+
+Version 5 places the select pin of a multiplexer, demultiplexer, or decoder one grid interval below the last channel, outside the body, or one above the first channel when `flipSelector` is set. Earlier versions placed it inside the body, at the position Digital uses. When an earlier document is read, a wire that reached the old position through the new one is cut back to the new one, and anything else attached at the old position gets a wire between the two. A multiplexer or demultiplexer with more than two channels and an unflipped selector keeps its position. Imports from Digital get the same treatment. [Decoder](screenshots/selector-pin/2-to-4-decoder.png) · [Signal router](screenshots/selector-pin/signal-router.png) · [Bit selector](screenshots/selector-pin/bit-selector.png)
 
 Version 3 connects wires only at their ends in both domains. In versions 1 and 2, an analog circuit also connected a pin or a wire end that lay anywhere along a wire. When such an analog document is read, each wire is split at those points, so the same nets stay connected. Digital documents always connected at wire ends only and are read unchanged. Imports from CircuitJS1 and analog circuits in Digital's encoding get the same split.
 
