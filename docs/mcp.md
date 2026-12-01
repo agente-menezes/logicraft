@@ -177,6 +177,8 @@ Use `subcircuit {"action":"open_document","component":0}` from the main circuit 
 
 ### Protocol and session
 
+Keyboard input in a live subcircuit tab goes to the instance shown in that tab. Typing changes the running simulation and leaves the saved circuit and undo history intact.
+
 - A session without a window is its own editor. It does not attach to a Logicraft window that is already open. To act on an open window, start that window with `--mcp-http`.
 - The server sends no progress notifications, does not cancel a running call, and has no prompts. `logicraft://circuit` is the only resource, without subscriptions or change notifications.
 - Calls run one at a time. With a window, a call is answered between frames and fails after 120 seconds if the window draws none.

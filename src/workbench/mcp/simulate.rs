@@ -415,12 +415,12 @@ impl Workbench {
     }
 
     fn keyboard_target(&self, a: &Args, tool: &str) -> Result<(usize, KeyboardMode), String> {
-        self.root_editable()?;
+        let circuit = self.visible_circuit();
         let index = node_index(
             a.get("component").ok_or("missing `component`")?,
-            self.circuit.nodes.len(),
+            circuit.nodes.len(),
         )?;
-        let node = &self.circuit.nodes[index];
+        let node = &circuit.nodes[index];
         let mode = match node.kind {
             Kind::Terminal if node.terminal.tx => KeyboardMode::Uart,
             Kind::Keyboard => node.terminal.keyboard_mode,
@@ -439,6 +439,16 @@ impl Workbench {
         Ok((index, mode))
     }
 
+    fn require_active_keyboard(&mut self) -> Result<(), String> {
+        if self.module_view().is_some() {
+            self.require_current_sample()?;
+            if self.view_scope().is_none() {
+                return Err("The active subcircuit instance is not simulated.".into());
+            }
+        }
+        Ok(())
+    }
+
     // Translate N characters in O(N) time and O(1) auxiliary space for physical
     // keyboards, plus the cost of two simulation synchronizations per keystroke.
     // UART text is sent as a single O(N)-byte buffer.
@@ -454,6 +464,7 @@ impl Workbench {
                 "`{character}` has no key on this keyboard; UART keyboards accept any ASCII text"
             ));
         }
+        self.require_active_keyboard()?;
         self.release_keyboard();
         let mut capture = keycapture::Capture::new(index, mode, egui::Rect::EVERYTHING);
         let mut sent = 0;
@@ -492,6 +503,7 @@ impl Workbench {
                 "`{name}` does not send a key event to this keyboard or terminal."
             ));
         }
+        self.require_active_keyboard()?;
         self.release_keyboard();
         let mut capture = keycapture::Capture::new(index, mode, egui::Rect::EVERYTHING);
         let sent = self.send_keystroke(&mut capture, key, modifiers);

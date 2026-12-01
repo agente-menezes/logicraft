@@ -329,21 +329,23 @@ impl Workbench {
                         self.command(Command::ToggleBit(index, digit));
                         return;
                     }
-                    if editable
-                        && (node.kind == Kind::Keyboard
-                            || node.kind == Kind::Terminal && node.terminal.tx)
+                    if (node.kind == Kind::Keyboard
+                        || node.kind == Kind::Terminal && node.terminal.tx)
                         && self.keyboard_capture.is_none()
+                        && self.view_scope().is_some()
                     {
                         let mode = if node.kind == Kind::Terminal {
                             KeyboardMode::Uart
                         } else {
                             node.terminal.keyboard_mode
                         };
-                        self.keyboard_capture = Some(keycapture::Capture::new(
+                        let mut capture = keycapture::Capture::new(
                             index,
                             mode,
                             paint::node_rect(view, node),
-                        ));
+                        );
+                        capture.instance = self.keyboard_instance();
+                        self.keyboard_capture = Some(capture);
                         return;
                     }
                     if editable
@@ -900,8 +902,14 @@ impl Workbench {
                 }
             }
         }
-        if let Some(capture) = &mut self.keyboard_capture {
-            let bounds = paint::node_rect(&view, &self.circuit.nodes[capture.index]);
+        let keyboard_bounds = self
+            .keyboard_capture
+            .as_ref()
+            .and_then(|capture| self.visible_circuit().nodes.get(capture.index))
+            .map(|node| paint::node_rect(&view, node));
+        if let Some(bounds) = keyboard_bounds
+            && let Some(capture) = &mut self.keyboard_capture
+        {
             capture.bounds = bounds;
             painter.rect_stroke(
                 bounds.expand(2.0),

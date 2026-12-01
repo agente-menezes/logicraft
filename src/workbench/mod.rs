@@ -1020,18 +1020,36 @@ impl Workbench {
     }
 
     fn send_keys(&mut self, index: usize, output: keycapture::Output) {
-        if !output.bytes.is_empty() {
-            self.command(Command::PeripheralBytes(index, output.bytes));
-        }
-        if let Some(mask) = output.matrix {
-            self.command(Command::SetInput(index, Signal::Bits(mask, 64)));
+        let instance = self.keyboard_instance();
+        self.send_instance_keys(instance, index, output);
+    }
+
+    fn keyboard_instance(&self) -> Vec<usize> {
+        self.module_view()
+            .map_or_else(Vec::new, |view| view.path.clone())
+    }
+
+    fn send_instance_keys(
+        &mut self,
+        instance: Vec<usize>,
+        component: usize,
+        output: keycapture::Output,
+    ) {
+        if !output.bytes.is_empty() || output.matrix.is_some() {
+            self.command(Command::KeyboardInput {
+                instance,
+                component,
+                bytes: output.bytes,
+                matrix: output.matrix,
+            });
         }
     }
 
     fn release_keyboard(&mut self) {
-        if let Some(capture) = self.keyboard_capture.take() {
+        if let Some(mut capture) = self.keyboard_capture.take() {
+            let instance = std::mem::take(&mut capture.instance);
             let index = capture.index;
-            self.send_keys(index, capture.release());
+            self.send_instance_keys(instance, index, capture.release());
         }
     }
 
