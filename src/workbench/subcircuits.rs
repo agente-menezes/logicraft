@@ -398,7 +398,9 @@ impl Extraction {
             .filter(|node| node.kind == Kind::Tunnel)
             .map(|node| node.label.clone())
             .collect();
-        let mut labels = Vec::new();
+        // Every terminal is in place before any is wired, so a route cannot
+        // run over the pin of a terminal that is added after it.
+        let mut terminals = Vec::new();
         for (i, (port, label)) in self.boundary.iter().zip(names).enumerate() {
             // Terminals are taller than one grid step.
             let y = self.origin.1 + i as i32 * 2 * GRID;
@@ -434,11 +436,14 @@ impl Extraction {
             }
             let tunnel = unique_name(&mut tunnels, &format!("{name} · {}", label.trim()));
             self.inner.nodes.push(terminal);
-            for &point in &port.inside {
-                attach(&mut self.inner, point, at, &tunnel);
-            }
-            labels.push(tunnel);
+            terminals.push((at, tunnel));
         }
+        for (port, (at, tunnel)) in self.boundary.iter().zip(&terminals) {
+            for &point in &port.inside {
+                attach(&mut self.inner, point, *at, tunnel);
+            }
+        }
+        let labels: Vec<_> = terminals.into_iter().map(|(_, tunnel)| tunnel).collect();
         self.inner.symbol.explicit_ports = true;
         let mut module = Module::from_circuit(PathBuf::from(&name), self.inner)?;
         module.embedded = true;
@@ -471,14 +476,17 @@ impl Extraction {
             })
             .ok_or("There is no room near the selection for the block pins.")?;
         block.pos.1 = y;
-        for (port, (_, at)) in module.ports.iter().zip(block.positioned_pins()) {
-            let index = port.id.unwrap() as usize - 1;
-            for &point in &self.boundary[index].outside {
-                attach(&mut self.outer, point, at, &labels[index]);
-            }
-        }
+        // The block is in place before its pins are wired, so a route to one
+        // pin cannot run over another.
+        let pins: Vec<_> = block.positioned_pins().map(|(_, at)| at).collect();
         let index = self.outer.nodes.len();
         self.outer.nodes.push(block);
+        for (port, at) in module.ports.iter().zip(pins) {
+            let boundary = port.id.unwrap() as usize - 1;
+            for &point in &self.boundary[boundary].outside {
+                attach(&mut self.outer, point, at, &labels[boundary]);
+            }
+        }
         self.outer.subcircuits.push(module);
         if ExpandedCircuit::new(&self.outer).truncated {
             return Err("The extracted circuit would exceed the connectivity limit.".into());
@@ -1419,6 +1427,125 @@ mod tests {
         assert_eq!(usage(&workbench, &holder), Some((0, true)));
         let error = workbench.remove_unused_definition(&inner).unwrap_err();
         assert!(error.contains("Another definition"), "{error}");
+    }
+
+    /// Sum and carry of a circuit with inputs A, B and Cin, for each of the
+    /// eight input rows.
+    fn adder_rows(circuit: &Circuit) -> Vec<[Signal; 2]> {
+        let index = |label: &str| {
+            circuit
+                .nodes
+                .iter()
+                .position(|node| node.label == label)
+                .unwrap_or_else(|| panic!("no {label}"))
+        };
+        let mut sim = Simulator::with_kernel(circuit, Kernel::Planned);
+        (0..8u64)
+            .map(|row| {
+                for (bit, label) in ["A", "B", "Cin"].into_iter().enumerate() {
+                    sim.set_source(index(label), Signal::Bits(row >> bit & 1, 1));
+                }
+                sim.settle();
+                ["Sum", "Cout"].map(|label| sim.read_node(index(label), &circuit.nodes[index(label)]))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn extraction_inside_an_extracted_definition_keeps_the_truth_table() {
+        let mut nodes = vec![
+            Node::new(Kind::Input, Point(-300, 0), "A"),
+            Node::new(Kind::Input, Point(-300, 100), "B"),
+            Node::new(Kind::Input, Point(-300, 300), "Cin"),
+            Node::new(Kind::Xor, Point(-100, 0), "X1"),
+            Node::new(Kind::And, Point(-100, 160), "A1"),
+            Node::new(Kind::Xor, Point(100, 20), "X2"),
+            Node::new(Kind::And, Point(100, 260), "A2"),
+            Node::new(Kind::Or, Point(300, 180), "O1"),
+        ];
+        nodes.extend([
+            Node::new(Kind::Output, Point(500, 40), "Sum"),
+            Node::new(Kind::Output, Point(500, 200), "Cout"),
+        ]);
+        let wires: Vec<_> = [
+            [-300, 0, -200, 0],
+            [-200, 0, -100, 0],
+            [-200, 0, -200, 160],
+            [-200, 160, -100, 160],
+            [-300, 100, -160, 100],
+            [-160, 100, -160, 40],
+            [-160, 40, -100, 40],
+            [-160, 100, -160, 200],
+            [-160, 200, -100, 200],
+            [-40, 20, 40, 20],
+            [40, 20, 100, 20],
+            [40, 20, 40, 260],
+            [40, 260, 100, 260],
+            [-300, 300, 0, 300],
+            [0, 300, 100, 300],
+            [0, 300, 0, 60],
+            [0, 60, 100, 60],
+            [160, 40, 500, 40],
+            [-40, 180, 300, 180],
+            [160, 280, 240, 280],
+            [240, 280, 240, 220],
+            [240, 220, 300, 220],
+            [360, 200, 500, 200],
+        ]
+        .into_iter()
+        .map(|[x1, y1, x2, y2]| Wire(Point(x1, y1), Point(x2, y2)))
+        .collect();
+        let inside = |wire: &Wire| (-100..=360).contains(&wire.0.0) && (-100..=360).contains(&wire.1.0);
+        let selected = Region {
+            nodes: (3..8).collect(),
+            wires: (0..wires.len()).filter(|&i| inside(&wires[i])).collect(),
+        };
+        let original = Circuit {
+            nodes,
+            wires,
+            ..Default::default()
+        };
+        let expected = adder_rows(&original);
+        let bit = |value| Signal::Bits(value, 1);
+        assert_eq!(expected[3], [bit(0), bit(1)]);
+        assert_eq!(expected[7], [bit(1), bit(1)]);
+
+        // Both extractions run through the editor, as the window and MCP do.
+        let ctx = Context::default();
+        let mut workbench = Workbench::headless(&ctx, None);
+        workbench.load(original, "Top".into(), None);
+        let draft = Extraction::prepare(&workbench.circuit, &selected).unwrap();
+        let names = draft.names();
+        let (parent, block) = draft.finish("Full adder", &names).unwrap();
+        workbench.publish_extraction(parent, block);
+        assert_eq!(adder_rows(&workbench.circuit), expected);
+
+        // The half adder is extracted without its wires, as a selection of
+        // two components gives it. Its two outputs are adjacent block pins.
+        let definition = workbench.circuit.nodes[block].module.clone().unwrap();
+        workbench.open_definition_editor(&ctx, definition).unwrap();
+        let editor = &mut workbench.definition_edit.as_mut().unwrap().editor;
+        assert_eq!(adder_rows(&editor.circuit), expected);
+        let half = Region {
+            nodes: ["X1", "A1"]
+                .map(|label| {
+                    editor
+                        .circuit
+                        .nodes
+                        .iter()
+                        .position(|node| node.label == label)
+                        .unwrap()
+                })
+                .to_vec(),
+            wires: Vec::new(),
+        };
+        let draft = Extraction::prepare(&editor.circuit, &half).unwrap();
+        let names = draft.names();
+        let (nested, index) = draft.finish("Half adder", &names).unwrap();
+        editor.publish_extraction(nested, index);
+        assert_eq!(adder_rows(&editor.circuit), expected);
+        workbench.close_definition_editor(true).unwrap();
+        assert_eq!(adder_rows(&workbench.circuit), expected);
     }
 
     #[test]
