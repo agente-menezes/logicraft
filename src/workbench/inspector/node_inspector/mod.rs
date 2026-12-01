@@ -7,7 +7,7 @@
 use super::clock_inspector::{clock_settings, clock_status};
 use super::memory_inspector::{address_width, rom_contents, sd_image_choice, sd_image_status};
 use super::{
-    Action, AudioStatus, BORDER, ButtonMode, Command, KeyboardMode, KeypadMode, Kind, LIVE_SIGNALS,
+    Action, AudioStatus, BORDER, ButtonMode, KeyboardMode, KeypadMode, Kind, LIVE_SIGNALS,
     Node, NumberFormat, PROPERTIES, Property, PropertyDraft, RECTANGLE_SIZE, Response, Signal,
     Splitter, TEXT, Ui, Workbench, chip_inspector, chips, egui, entered, family, has_value_field,
     hint, inspector_card, inspector_section, keycapture, node_header, paint, section, signal_list,
@@ -239,6 +239,11 @@ impl Workbench {
             action_row(ui, &actions(node, false, false)).or(mount.then_some(Request::MountSdImage));
 
         inspector_section(ui, LIVE_SIGNALS);
+        let pulse = node.kind == Kind::Clock
+            && self.instance_clock_path(index).is_ok()
+            && node.positioned_pins().next().is_some_and(|(_, point)| {
+                clock_status(ui, node, self.visible_signal(point), self.running)
+            });
         signal_list(ui, |ui| {
             if self.view_scope().is_some()
                 && let Some(title) = live_value_title(node)
@@ -265,7 +270,19 @@ impl Workbench {
                 );
             }
         });
-        if let Some(request) = request {
+        if matches!(node.kind, Kind::Input | Kind::DipSwitch)
+            && self.instance_input_available(index)
+            && ui
+                .button(if node.kind == Kind::Input && node.bits == 1 {
+                    "Toggle live value"
+                } else {
+                    "Set live value…"
+                })
+                .clicked()
+        {
+            self.activate_source(index);
+        }
+        if let Some(request) = request.or(pulse.then_some(Request::PulseClock)) {
             self.run_request(ui, request, index, node);
         }
     }
@@ -523,12 +540,9 @@ impl Workbench {
             }
             Request::MountSdImage => {
                 let image = self.visible_circuit().nodes[index].sd_card.image.clone();
-                self.command(Command::MountSdImage {
-                    image,
-                    open: crate::sdcard::image_factory(),
-                });
+                self.insert_sd_image(image);
             }
-            Request::PulseClock => self.pulse_clock(index),
+            Request::PulseClock => self.pulse_visible_clock(index),
         }
     }
 }
@@ -672,4 +686,62 @@ fn action_row(ui: &mut Ui, actions: &[ActionButton]) -> Option<Request> {
         clicked
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::circuit::{Circuit, Point};
+    use crate::subcircuit::{Module, component};
+    use std::sync::Arc;
+
+    #[test]
+    fn definition_note_distinguishes_shared_embedded_and_linked_definitions() {
+        let linked = Arc::new(
+            Module::from_circuit(
+                "library/Level.logicraft".into(),
+                Circuit {
+                    nodes: vec![Node::new(Kind::Output, Point(80, 0), "Q")],
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        let embedded = Arc::new(Module {
+            embedded: true,
+            ..(*linked).clone()
+        });
+        let ctx = egui::Context::default();
+        let mut workbench = Workbench::headless(&ctx, None);
+        workbench.load(
+            Circuit {
+                nodes: vec![
+                    component(linked, Point(0, 0)),
+                    component(embedded.clone(), Point(0, 200)),
+                    component(embedded, Point(0, 400)),
+                ],
+                ..Default::default()
+            },
+            "Top".into(),
+            None,
+        );
+        let note = |workbench: &Workbench, index| {
+            workbench.definition_note(&workbench.circuit.nodes[index])
+        };
+        assert_eq!(
+            note(&workbench, 0).as_deref(),
+            Some("Linked file: library/Level.logicraft")
+        );
+        assert_eq!(
+            note(&workbench, 1).as_deref(),
+            Some("Stored in this document. Shared by 2 instances.")
+        );
+        workbench.edit(|circuit| {
+            circuit.nodes.pop();
+        });
+        assert_eq!(
+            note(&workbench, 1).as_deref(),
+            Some("Stored in this document. This is its only instance.")
+        );
+    }
 }

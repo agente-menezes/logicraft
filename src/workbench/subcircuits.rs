@@ -1482,6 +1482,110 @@ mod tests {
     }
 
     #[test]
+    fn nested_definition_bar_keeps_its_actions_visible_with_long_titles() {
+        let leaf = source("Leaf definition ".repeat(7).trim_end(), Vec::new());
+        let middle = source(
+            "Middle definition ".repeat(7).trim_end(),
+            vec![
+                component(leaf.clone(), Point(0, 200)),
+                component(leaf.clone(), Point(0, 400)),
+            ],
+        );
+        let outer = source(
+            "Outer definition ".repeat(7).trim_end(),
+            vec![component(middle.clone(), Point(0, 200))],
+        );
+        let ctx = Context::default();
+        let mut workbench = Workbench::headless(&ctx, None);
+        workbench.load(
+            Circuit {
+                nodes: vec![component(outer.clone(), Point(0, 0))],
+                ..Default::default()
+            },
+            "Top-level document ".repeat(7).trim_end().into(),
+            None,
+        );
+        for definition in [outer, middle.clone(), leaf.clone()] {
+            workbench
+                .innermost_editor()
+                .open_definition_editor(&ctx, definition)
+                .unwrap();
+        }
+
+        let frame = |workbench: &mut Workbench, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(480.0, 480.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| workbench.draw(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let label = |output: &egui::FullOutput, caption: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == caption => {
+                    let bounds = text.visual_bounding_rect();
+                    assert!(
+                        shape.clip_rect.contains_rect(bounds),
+                        "{caption} is clipped"
+                    );
+                    Some(bounds.center())
+                }
+                _ => None,
+            })
+        };
+        let click = |workbench: &mut Workbench, output: &egui::FullOutput, caption| {
+            let pos = label(output, caption).unwrap_or_else(|| panic!("missing {caption}"));
+            for pressed in [true, false] {
+                frame(
+                    workbench,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            frame(workbench, vec![])
+        };
+
+        frame(&mut workbench, vec![]);
+        let clean = frame(&mut workbench, vec![]);
+        assert!(label(&clean, "No changes").is_some());
+        assert!(label(&clean, "Close").is_some());
+        workbench.innermost_editor().edit(|circuit| {
+            circuit.nodes[0].label = "Changed level".into();
+        });
+
+        let changed = frame(&mut workbench, vec![]);
+        assert!(label(&changed, "Apply to 2 instances").is_some());
+        let confirm = click(&mut workbench, &changed, "Discard…");
+        assert!(label(&confirm, "Discard the changes?").is_some());
+        assert!(label(&confirm, "Discard changes").is_some());
+        let changed = click(&mut workbench, &confirm, "Keep editing");
+        assert!(workbench.innermost_editor().dirty());
+        click(&mut workbench, &changed, "Apply to 2 instances");
+        let parent = workbench.innermost_editor();
+        assert_eq!(parent.title, middle.path.to_string_lossy());
+        for part in &parent.circuit.nodes[2..] {
+            assert_eq!(
+                part.module.as_ref().unwrap().circuit.nodes[0].label,
+                "Changed level"
+            );
+        }
+    }
+
+    #[test]
     fn definition_usage_counts_nested_instances_and_removes_only_unused_definitions() {
         let (root, [leaf, mid, spare]) = nested_document();
         let ctx = Context::default();
