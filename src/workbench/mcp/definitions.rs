@@ -694,6 +694,20 @@ pub fn definitions() -> Vec<Value> {
             Effect::Edits,
         ),
         tool(
+            "set_audio_capture",
+            "Set speaker capture",
+            "Enable or disable recent speaker capture in a session without a window. Capture uses the simulation and opens no playback device.",
+            object(json!({"enabled": boolean("Whether to capture speaker audio")}), &["enabled"]),
+            Effect::Edits,
+        ),
+        tool(
+            "export_audio",
+            "Export recent speaker audio",
+            "Save up to 30 seconds of recent speaker audio as a WAV file, using the same audio monitor as the desktop Inspector.",
+            object(json!({"path": string("Absolute destination WAV path")}), &["path"]),
+            Effect::Files,
+        ),
+        tool(
             "find_component",
             "Find components in the active view",
             "Search component labels and types in the active circuit or read-only subcircuit view. All \

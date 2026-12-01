@@ -148,6 +148,7 @@ pub enum Command {
     },
     UpdateRectangle(usize, Box<Node>),
     Run(bool),
+    CaptureAudio(Option<Arc<AudioMonitor>>),
     SetKernel(Kernel),
     /// Frames published per second while the simulation changes.
     SampleRate(u32),
@@ -280,6 +281,14 @@ impl Runtime {
         &self.audio_monitor
     }
 
+    /// Controls speaker capture without opening a host device. A running
+    /// playback stream keeps its own monitor and ignores this command.
+    pub fn set_audio_capture(&mut self, enabled: bool) {
+        self.send(Command::CaptureAudio(
+            enabled.then(|| Arc::clone(&self.audio_monitor)),
+        ));
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -309,6 +318,7 @@ impl Runtime {
         let engine = self.manual.as_mut().unwrap();
         engine.now = now;
         let delay = engine.advance(now, None);
+        engine.refill_audio(now, delay);
         publish(&self.latest, engine.frame());
         engine.trigger.release();
         delay
@@ -539,6 +549,17 @@ impl Engine {
         match request.command {
             Command::Replace { circuit, preserve } => self.replace(circuit, preserve, now),
             Command::SetKernel(kernel) => self.sim.set_kernel(kernel),
+            Command::CaptureAudio(monitor) => match monitor {
+                Some(monitor) if self.audio.is_none() => {
+                    self.audio = Some(SpeakerOutput::capture_only(monitor));
+                    self.configure_audio(now);
+                }
+                None if self.audio.as_ref().is_some_and(SpeakerOutput::is_capture_only) => {
+                    self.audio = None;
+                    self.analog_speakers.clear();
+                }
+                _ => {}
+            },
             Command::SampleRate(hz) => {
                 self.sample_interval = Duration::from_secs(1) / hz.clamp(1, MAX_SAMPLE_RATE_HZ);
             }
@@ -845,8 +866,8 @@ impl Engine {
             self.network,
             preserve,
         );
-        self.configure_audio(now);
         self.circuit = circuit;
+        self.configure_audio(now);
         self.updates = 0;
         self.clock_limited = false;
         self.reset_trace(now);

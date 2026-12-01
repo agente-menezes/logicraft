@@ -18,6 +18,7 @@ mod edit;
 mod scope_control;
 mod scope_view;
 mod simulate;
+mod speaker_audio;
 mod view;
 
 pub use definitions::{INSTRUCTIONS, definitions};
@@ -146,6 +147,8 @@ impl Workbench {
             "memory_read" => self.tool_memory_read(a),
             "memory_write" => self.tool_memory_write(a),
             "cpu_trace" => self.tool_cpu_trace(a),
+            "set_audio_capture" => self.tool_set_audio_capture(env, a),
+            "export_audio" => self.tool_export_audio(a),
             "find_component" => self.tool_find_component(a),
             "next_conflict" => self.tool_next_conflict(),
             "set_view" => self.tool_set_view(a),
