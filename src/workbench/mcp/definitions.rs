@@ -420,7 +420,7 @@ pub fn definitions() -> Vec<Value> {
                     "discard_changes": boolean("Allow open_document to replace a circuit with unsaved edits"),
                     "definition": string("An embedded definition name for edit, in place of a component index"),
                     "folder": string("Absolute local folder for set_library"),
-                    "query": string("File name search for library"),
+                    "query": string("Search file names and relative paths in the library"),
                 }),
                 &[],
             ),

@@ -3,6 +3,7 @@
 use logic_workbench::workbench::mcp::definitions;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -21,7 +22,18 @@ struct Server {
 
 impl Server {
     fn start(arguments: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_logic-workbench"))
+        Self::start_with_data_dir(arguments, None)
+    }
+
+    fn start_with_data_dir(arguments: &[&str], directory: Option<&Path>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_logic-workbench"));
+        if let Some(directory) = directory {
+            command
+                .env("HOME", directory)
+                .env("APPDATA", directory)
+                .env("XDG_DATA_HOME", directory);
+        }
+        let mut child = command
             .arg("--mcp")
             .args(arguments)
             .stdin(Stdio::piped())
@@ -316,5 +328,112 @@ fn a_screenshot_is_a_png_of_the_requested_size() {
     assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     // Width and height are the first fields of the IHDR chunk.
     assert_eq!(&png[16..24], [0, 0, 6, 64, 0, 0, 4, 176]);
+    assert!(server.finish());
+}
+
+#[test]
+fn subcircuit_library_remembers_nested_files_and_places_same_named_circuits() {
+    let temp = tempfile::tempdir().unwrap();
+    let storage = temp.path().join("settings");
+    let library = temp.path().join("library");
+    let paths = [
+        (
+            Path::new("Inputs").join("Fast").join("Gate.logicraft"),
+            "Fast input",
+        ),
+        (Path::new("Logic").join("Gate.logicraft"), "Logic input"),
+    ];
+    for (relative, label) in &paths {
+        let file = library.join(relative);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            json!({
+                "format": "logicraft", "version": 2, "domain": "digital",
+                "components": [
+                    {"kind": "input", "at": [0, 0], "label": label},
+                    {"kind": "output", "at": [200, 0], "label": "Output"},
+                ],
+                "wires": [[0, 0, 200, 0]],
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    std::fs::write(library.join("Notes.txt"), "not a native circuit").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&library, library.join("junction")).unwrap();
+
+    let start = || {
+        let mut server = Server::start_with_data_dir(&[], Some(&storage));
+        server.initialize();
+        server
+    };
+    let mut server = start();
+    let chosen = server.call(
+        "subcircuit",
+        json!({"action": "set_library", "folder": library}),
+    );
+    assert_eq!(chosen["entries"].as_array().unwrap().len(), 2, "{chosen}");
+    assert!(server.finish());
+
+    let mut server = start();
+    let found = server.call("subcircuit", json!({"action": "library", "query": "gAtE"}));
+    assert_eq!(found, chosen);
+    for (entry, (relative, _)) in found["entries"].as_array().unwrap().iter().zip(&paths) {
+        assert_eq!(entry["name"], "Gate.logicraft");
+        assert_eq!(
+            Path::new(entry["relative_path"].as_str().unwrap()),
+            relative
+        );
+        assert_eq!(
+            Path::new(entry["file"].as_str().unwrap()),
+            library.canonicalize().unwrap().join(relative)
+        );
+    }
+    let fast = server.call("subcircuit", json!({"action": "library", "query": "FAST"}));
+    assert_eq!(fast["entries"], json!([found["entries"][0]]));
+
+    let unchanged = server.result(
+        "subcircuit",
+        json!({"action": "set_library", "folder": temp.path().join("missing")}),
+    );
+    assert_eq!(unchanged["isError"], true);
+    assert_eq!(
+        server.call("subcircuit", json!({"action": "library"})),
+        found
+    );
+
+    server.call("new_circuit", json!({"discard_changes": true}));
+    let placed = server.call(
+        "add_components",
+        json!({"components": [
+            {"kind": "subcircuit", "file": found["entries"][0]["file"], "at": [0, 0]},
+            {"kind": "subcircuit", "file": found["entries"][1]["file"], "at": [500, 0]},
+        ]}),
+    );
+    let added = placed["added"].as_array().unwrap();
+    assert_eq!(added.len(), paths.len(), "{placed}");
+    for (component, (_, label)) in added.iter().zip(&paths) {
+        assert!(
+            component["pins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|pin| pin["name"] == *label),
+            "{component}"
+        );
+    }
+
+    std::fs::rename(&library, temp.path().join("moved-library")).unwrap();
+    let missing = server.call("subcircuit", json!({"action": "library"}));
+    assert_eq!(missing["folder"], chosen["folder"]);
+    assert_eq!(missing["entries"], json!([]));
+    assert!(
+        missing["error"]
+            .as_str()
+            .unwrap()
+            .contains("Could not read")
+    );
     assert!(server.finish());
 }

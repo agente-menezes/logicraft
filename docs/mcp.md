@@ -210,6 +210,10 @@ In a session without a window, call `set_audio_capture {"enabled":true}` and run
 
 Pass an absolute `path` to `export_truth_table` for the complete CSV shown in the desktop Truth table. `export_memory` takes a component index in the active view, a starting address, and a positive `count` that fits within memory. It saves 8-bit words as raw bytes and other widths as one hexadecimal word per line. Both tools replace the destination after the export succeeds. Memory export fails if any requested address has no known value.
 
+## Subcircuit libraries
+
+Call `subcircuit {"action":"set_library","folder":"/path/to/library"}` to remember a folder of native Logicraft files across launches. The catalog includes subfolders. Use `subcircuit {"action":"library","query":"Gate"}` to search file names and relative paths without regard to case. Each result includes the base `name`, the `relative_path` for telling same-named files apart, and the absolute `file` to pass to `add_components` with `kind` set to `subcircuit`.
+
 ## Analog model curves
 
 Call `model_curve {"component": 0}` to read the default curve and list the plots applicable to the selected op-amp, diode, BJT, or MOSFET model. The reply lists each plot's condition IDs, units, defaults, and ranges. Choose a plot with `plot` and supply condition values by ID. The reply gives sampled series, axis units, and any fixture status.
