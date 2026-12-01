@@ -383,6 +383,87 @@ fn unsaved_edits_are_kept_until_the_caller_discards_or_saves_them(mut session: S
 }
 
 #[rstest]
+#[case::clock("clock", false)]
+#[case::input("input", false)]
+#[case::saved_dip("dipSwitch", true)]
+#[case::bus_keypad("digitKeypad", true)]
+#[case::analog_toggle("analog.switch", false)]
+fn press_rejects_hold_and_release_on_click_controls(
+    mut session: Session,
+    #[case] kind: &str,
+    #[case] needs_bit: bool,
+) {
+    let domain = if kind.starts_with("analog.") {
+        "analog"
+    } else {
+        "digital"
+    };
+    session.call(
+        "new_circuit",
+        json!({"domain":domain,"discard_changes":true}),
+    );
+    session.call("set_simulation", json!({"running":false}));
+    let mut component = json!({"kind":kind,"at":[0,0]});
+    if kind == "dipSwitch" {
+        component["rememberSwitches"] = true.into();
+    }
+    if kind == "digitKeypad" {
+        component["keypadMode"] = "bus".into();
+    }
+    session.call("add_components", json!({"components":[component]}));
+    let document = session.editor.mcp_document();
+    let undo = session.editor.history.undo_len();
+    let updates = session.call("get_status", json!({}))["updates"].clone();
+    let mut args = json!({"component":0});
+    if needs_bit {
+        args["bit"] = 0.into();
+    }
+    for action in ["press", "release"] {
+        let mut rejected = args.clone();
+        rejected["action"] = action.into();
+        let error = session.error("press", rejected);
+        assert!(error.contains("click"), "{error}");
+        assert_eq!(session.call("get_status", json!({}))["updates"], updates);
+        assert_eq!(session.editor.mcp_document(), document);
+        assert_eq!(session.editor.history.undo_len(), undo);
+    }
+    assert_eq!(session.call("press", args)["action"], "click");
+}
+
+#[rstest]
+#[case::input("input", "set_inputs", 0)]
+#[case::clock("clock", "one bit", 1)]
+fn press_rejects_wide_targets_and_leaves_the_worker_available(
+    mut session: Session,
+    #[case] kind: &str,
+    #[case] reason: &str,
+    #[case] writable: usize,
+) {
+    session.call("new_circuit", json!({"discard_changes":true}));
+    session.call("set_simulation", json!({"running":false}));
+    session.call(
+        "add_components",
+        json!({"components":[
+            {"kind":kind,"at":[0,0],"bits":4},
+            {"kind":"input","at":[0,80],"bits":4},
+        ]}),
+    );
+    let updates = session.call("get_status", json!({}))["updates"].clone();
+
+    assert!(
+        session
+            .error("press", json!({"component":0}))
+            .contains(reason)
+    );
+    assert_eq!(session.call("get_status", json!({}))["updates"], updates);
+    let written = session.call(
+        "set_inputs",
+        json!({"values":[{"component":writable,"value":9}]}),
+    );
+    assert_eq!(written["set"][0]["value"]["value"], 9);
+}
+
+#[rstest]
 fn an_analog_example_reports_voltages_and_scope_measurements(mut session: Session) {
     let examples = session.call("list_examples", json!({"query": "rc filter"}));
     assert_eq!(examples["examples"][0]["id"], "analog:rc");

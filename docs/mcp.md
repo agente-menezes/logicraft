@@ -31,6 +31,7 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 - Wires connect only at their ends: to a pin at the same point, or to another wire that ends there. Two wires that cross stay separate. Digital and analog circuits follow the same rule.
 - An edit that puts a pin or a wire end on the middle of a wire splits that wire there, so a part or a wire that touches a wire is connected to it. `connect` and `add_wires` carry `warnings` when a route joins a net other than the ones it starts and ends on, and `add_components` notes when a pin landed on a wire. A document given to `replace_circuit` has to split wires at junctions itself.
 - An endpoint is a point `[x, y]` or a pin `{"component": index, "pin": name or index}`.
+- In `press`, use `click` for clocks, one-bit inputs, DIP switches, bus keypads, and latched analog switches. Use `set_inputs` to drive wider inputs.
 - Component properties use the names of the [native file format](file-format.md#components). `describe_component` lists every property of a kind with its default.
 - Each editing call is one step of undo.
 - For an analog **Momentary switch**, `press` with `{"action":"press"}` holds the switch. Use `{"action":"release"}` to release it or `{"action":"click"}` to press and release it in one call.
