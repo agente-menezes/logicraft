@@ -1140,8 +1140,10 @@ impl Node {
         self.count_width() + u8::from(self.signed)
     }
 
+    /// Checks fixed-size component fields in O(1) time and space.
     pub fn library_options_unsupported(&self) -> bool {
         self.unsupported_options
+            || self.kind == Kind::Clock && self.bits != 1
             || self.kind == Kind::Multiply && self.bits > 32
             || self.kind == Kind::BitExtend && self.output_bits <= self.bits
             || self.kind == Kind::BitSelect && self.selector_bits > MAX_BIT_INDEX_BITS
