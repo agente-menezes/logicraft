@@ -648,8 +648,10 @@ pub(super) fn write_document(circuit: &Circuit, destination: paths::Destination<
         out.push_str("  }\n");
     }
     out.push_str("}\n");
-    if writer.subcircuit_settings || writer.selectors {
+    if writer.selectors {
         out.replace_range(version_at..version_at + 1, &VERSION.to_string());
+    } else if writer.subcircuit_settings {
+        out.replace_range(version_at..version_at + 1, &LAST_INNER_SELECTORS.to_string());
     }
     out
 }

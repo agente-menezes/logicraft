@@ -44,7 +44,7 @@ inherit the document version and default to the digital domain when omitted.
 | Member | Meaning |
 | --- | --- |
 | `format` | Always `"logicraft"`. |
-| `version` | Schema version. Documents with a multiplexer, demultiplexer, or decoder, with explicit subcircuit pins or parameters, or with a retained subcircuit library use `5`. Other documents are written as `3`. Versions `1` through `5` are read. |
+| `version` | Schema version. Documents with a multiplexer, demultiplexer, or decoder use `5`. Documents with explicit subcircuit pins or parameters, or with a retained subcircuit library, use `4` when they have no such parts. Other documents are written as `3`. Versions `1` through `5` are read. |
 | `domain` | `"digital"` or `"analog"`. Each circuit uses one simulation domain. Mixed-signal circuits are not supported. |
 | `simulation` | Analog only. Stores `stepNs` (1 to 10,000,000 ns, default 5,000 ns) and `integration` (`"trapezoidal"`, `"backwardEuler"`, or `"exactRcRl"` for **Hybrid**). Digital execution kernel selection is a session setting. |
 | `symbol` | How the circuit is drawn as a subcircuit: `generic`, `layout` (`default`, `simple`, `dil`, `custom`), `width`, `pinCount`, `pinSpacing`, and `pins` (label → offset) for the custom layout. |

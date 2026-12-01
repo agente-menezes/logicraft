@@ -863,3 +863,42 @@ fn a_select_pin_inside_the_body_moves_to_the_edge_and_is_saved_as_the_current_ve
     };
     assert!(plain.to_json().contains("\"version\": 3"));
 }
+
+#[test]
+fn selector_migration_does_not_connect_a_legacy_wire_interior() {
+    use logicraft_circuit::circuit::topology::{Connectivity, ExpandedCircuit, ROOT_SCOPE};
+
+    let text = r#"{"format":"logicraft","version":4,"domain":"digital",
+        "components":[{"kind":"decoder","at":[0,0],"selectorBits":2},
+                      {"kind":"input","at":[-80,60],"label":"A","bits":2},
+                      {"kind":"output","at":[100,60],"label":"Y","bits":2}],
+        "wires":[[-80,60,100,60]]}"#;
+    let circuit = Circuit::from_json(text).unwrap();
+    let nets = Connectivity::new(&ExpandedCircuit::new(&circuit));
+    assert_ne!(nets.points[&(ROOT_SCOPE, Point(20, 80))], nets.points[&(ROOT_SCOPE, Point(-80, 60))]);
+}
+
+#[test]
+fn selector_migration_preserves_a_shared_legacy_contact() {
+    use logicraft_circuit::circuit::topology::{Connectivity, ExpandedCircuit, ROOT_SCOPE};
+
+    let text = r#"{"format":"logicraft","version":4,"domain":"digital",
+        "components":[{"kind":"decoder","at":[0,0],"selectorBits":2},
+                      {"kind":"decoder","at":[0,60],"selectorBits":2,"flipSelector":true},
+                      {"kind":"input","at":[20,200],"label":"A","bits":2}],
+        "wires":[[20,200,20,60]]}"#;
+    let circuit = Circuit::from_json(text).unwrap();
+    let nets = Connectivity::new(&ExpandedCircuit::new(&circuit));
+    let source = nets.points[&(ROOT_SCOPE, Point(20, 200))];
+    assert_eq!(nets.points[&(ROOT_SCOPE, Point(20, 80))], source);
+    assert_eq!(nets.points[&(ROOT_SCOPE, Point(20, 40))], source);
+}
+
+#[test]
+fn selector_free_documents_with_explicit_ports_stay_on_version_four() {
+    let mut circuit = Circuit::default();
+    circuit.symbol.explicit_ports = true;
+    let saved = circuit.to_json();
+    assert!(saved.contains("\"version\": 4"), "{saved}");
+    assert_eq!(Circuit::from_json(&saved).unwrap(), circuit);
+}

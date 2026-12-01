@@ -1333,10 +1333,12 @@ impl Node {
     /// Where the select pin was inside the body and where it is now, when the
     /// two differ.
     fn moved_selector(&self) -> Option<(Point, Point)> {
+        if !self.kind.has_selector() || self.pin_layout_columns().is_some() {
+            return None;
+        }
         let old = self.transform(self.selector_offset(true));
         let new = self.transform(self.selector_offset(false));
-        (self.kind.has_selector() && self.pin_layout_columns().is_none() && old != new)
-            .then_some((old, new))
+        (old != new).then_some((old, new))
     }
 
     /// Where each pin that left its version 1 position was, and where it is.
@@ -2547,36 +2549,55 @@ impl Circuit {
         }
     }
 
-    /// Reconnects each select pin that moved from inside its body to the edge
-    /// to what was attached at its old position. A wire that reached the old
-    /// position through the new one is cut back to the new one. Anything else
-    /// attached there gets a wire between the two positions.
+    /// Reconnects each moved selector to the wire ends and pins at its old
+    /// position. A lone incoming wire can be shortened if it passes through
+    /// the new position. Shared contacts retain their old junction.
     ///
-    /// Time O(S · (N + W)) for S moved select pins, N components and W wires.
-    /// Runs once when a document of an older version or a Digital file is read.
+    /// For N components, P pins, S moved selectors and W original wires,
+    /// expected time is O(N + P + S * (W + S)) with O(N + S) scratch.
     pub fn connect_moved_selectors(&mut self) {
-        let moved: Vec<_> = self.nodes.iter().filter_map(Node::moved_selector).collect();
-        for (old, new) in moved {
-            for wire in &mut self.wires {
-                if wire.contains(new) {
-                    if wire.0 == old {
-                        wire.0 = new;
-                    } else if wire.1 == old {
-                        wire.1 = new;
-                    }
+        let moves: Vec<_> = self.nodes.iter().map(Node::moved_selector).collect();
+        let mut old_pin_counts: HashMap<_, usize> =
+            moves.iter().flatten().map(|&(old, _)| (old, 0)).collect();
+        if old_pin_counts.is_empty() {
+            return;
+        }
+        for (node, motion) in self.nodes.iter().zip(&moves) {
+            for (pin, at) in node.positioned_pins() {
+                let old_at = match motion {
+                    Some((old, new)) if pin.name == "Select" && at == *new => *old,
+                    _ => at,
+                };
+                if let Some(count) = old_pin_counts.get_mut(&old_at) {
+                    *count += 1;
                 }
             }
-            self.wires.retain(|wire| wire.0 != wire.1);
-            let pins = self
-                .nodes
-                .iter()
-                .flat_map(Node::positioned_pins)
-                .filter(|(_, at)| *at == old)
-                .count();
-            if pins > 0 || self.wires.iter().any(|wire| wire.contains(old)) {
-                self.wire_path(&[old, new]);
+        }
+
+        for (old, new) in moves.into_iter().flatten() {
+            let mut contacts = self.wires.iter().enumerate().filter(|(_, wire)| {
+                wire.0 != wire.1 && (wire.0 == old || wire.1 == old)
+            });
+            let first = contacts.next().map(|(index, &wire)| (index, wire));
+            let shared = old_pin_counts[&old] > 1 || contacts.next().is_some();
+            if let Some((index, wire)) = first
+                && !shared
+                && wire.contains(new)
+            {
+                self.wires[index] = if wire.0 == old {
+                    Wire(new, wire.1)
+                } else {
+                    Wire(wire.0, new)
+                };
+            } else if (first.is_some() || shared)
+                && !self.wires.iter().any(|wire| *wire == Wire(old, new) || *wire == Wire(new, old))
+            {
+                // Native digital wires connect at endpoints. Avoid splitting
+                // unrelated wires that happen to cross the bridge endpoints.
+                self.wires.push(Wire(old, new));
             }
         }
+        self.wires.retain(|wire| wire.0 != wire.1);
     }
 
     fn node_wire_remap(&self, index: usize, replacement: &Node) -> HashMap<Point, Point> {
