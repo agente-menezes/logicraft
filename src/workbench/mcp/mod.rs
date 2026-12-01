@@ -3,7 +3,7 @@
 //! worker, and scope.
 use super::{
     Action, Circuit, Context, Example, ExampleLibrary, Kernel, Kind, Node, PathBuf, Point,
-    Selected, Signal, Workbench, document,
+    Selected, Signal, Workbench, document, example_browser::Browser,
 };
 use crate::format::CircuitDocument as _;
 use eframe::egui_wgpu::wgpu;
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 mod analyse;
 mod definitions;
 mod edit;
+mod model_library;
 mod scope_control;
 mod scope_view;
 mod simulate;
@@ -89,6 +90,11 @@ impl Workbench {
     }
 
     fn mcp_dispatch(&mut self, env: &Env<'_>, name: &str, a: &Args) -> Result<Outcome, String> {
+        // Model libraries belong to the window, including while a digital
+        // definition draft is open in the window's embedded editor.
+        if name == "model_library" {
+            return self.tool_model_library(env, a).map(Outcome::Json);
+        }
         let closing_definition = name == "subcircuit"
             && matches!(
                 a.get("action").and_then(Value::as_str),
@@ -113,6 +119,7 @@ impl Workbench {
             "open_circuit" => self.tool_open(a),
             "save_circuit" => self.tool_save(a),
             "list_examples" => self.tool_list_examples(a),
+            "set_example_folder" => self.tool_set_example_folder(a),
             "open_example" => self.tool_open_example(env, a),
             "get_circuit" => self.tool_get_circuit(a),
             "list_components" => self.tool_list_components(a),
@@ -131,6 +138,7 @@ impl Workbench {
             "undo" => self.tool_undo(a, false),
             "redo" => self.tool_undo(a, true),
             "set_simulation" => self.tool_set_simulation(a),
+            "mount_sd_image" => self.tool_mount_sd_image(a),
             "step" => self.tool_step(a),
             "set_inputs" => self.tool_set_inputs(a),
             "press" => self.tool_press(a),
@@ -140,11 +148,13 @@ impl Workbench {
             "list_issues" => self.tool_list_issues(),
             "model_curve" => self.tool_model_curve(env, a),
             "truth_table" => self.tool_truth_table(a),
+            "export_truth_table" => self.tool_export_truth_table(a),
             "scope_configure" => self.tool_scope_configure(a),
             "scope_control" => self.tool_scope_control(env, a),
             "scope_view" => self.tool_scope_view(env, a),
             "scope_read" => self.tool_scope_read(env, a),
             "memory_read" => self.tool_memory_read(a),
+            "export_memory" => self.tool_export_memory(a),
             "memory_write" => self.tool_memory_write(a),
             "cpu_trace" => self.tool_cpu_trace(a),
             "set_audio_capture" => self.tool_set_audio_capture(env, a),
@@ -152,6 +162,7 @@ impl Workbench {
             "find_component" => self.tool_find_component(a),
             "next_conflict" => self.tool_next_conflict(),
             "set_view" => self.tool_set_view(a),
+            "keyboard_shortcuts" => Ok(view::tool_keyboard_shortcuts()),
             "screenshot" => return self.tool_screenshot(env, a),
             _ => Err(format!("unknown tool `{name}`")),
         }?;
@@ -327,20 +338,23 @@ impl Workbench {
         Ok(json!({"saved": path.display().to_string()}))
     }
 
-    fn installed_catalog(
-        &mut self,
-        library: ExampleLibrary,
-    ) -> Option<&logicraft_formats::example_catalog::Catalog> {
-        let browser = match library {
+    fn installed_browser(&mut self, library: ExampleLibrary) -> &mut Browser {
+        match library {
             ExampleLibrary::Digital => &mut self.example_browser,
             ExampleLibrary::CircuitJs => &mut self.circuitjs_browser,
-        };
-        if browser.catalog().is_none()
-            && let Some(catalog) = logicraft_formats::example_catalog::Catalog::discover(library)
-        {
-            browser.set_catalog(catalog);
         }
-        browser.catalog()
+    }
+
+    fn tool_set_example_folder(&mut self, a: &Args) -> Reply {
+        let source = required_text(a, "source")?;
+        let library = installed_example_library(source)
+            .ok_or("source must be digital-library or circuitjs-library")?;
+        let folder = std::path::Path::new(required_text(a, "path")?);
+        if !folder.is_absolute() {
+            return Err("path must be absolute".into());
+        }
+        let total = self.installed_browser(library).choose_folder(folder)?;
+        Ok(json!({"source": source, "folder": folder, "total": total}))
     }
 
     fn tool_list_examples(&mut self, a: &Args) -> Reply {
@@ -381,29 +395,28 @@ impl Workbench {
                     }
                 }
             }
-            "digital-library" | "circuitjs-library" => {
-                let library = if source == "digital-library" {
-                    ExampleLibrary::Digital
-                } else {
-                    ExampleLibrary::CircuitJs
-                };
-                let catalog = self.installed_catalog(library).ok_or_else(|| {
-                    format!("No installed copy was found. {}", library.folder_hint())
+            source => {
+                let library = installed_example_library(source).ok_or_else(|| {
+                    format!("source must be builtin, digital-library or circuitjs-library, not `{source}`")
                 })?;
+                let (revision, catalog) =
+                    self.installed_browser(library).discover().ok_or_else(|| {
+                        format!("No installed copy was found. {}", library.folder_hint())
+                    })?;
                 for (index, entry) in catalog.entries.iter().enumerate() {
                     if entry.matches(&terms) {
+                        let id = if revision == 0 {
+                            format!("{source}:{index}")
+                        } else {
+                            format!("{source}:{revision}:{index}")
+                        };
                         examples.push(json!({
-                            "id": format!("{source}:{index}"),
+                            "id": id,
                             "title": entry.display_title,
                             "category": entry.display_category,
                         }));
                     }
                 }
-            }
-            other => {
-                return Err(format!(
-                    "source must be builtin, digital-library or circuitjs-library, not `{other}`"
-                ));
             }
         }
         let total = examples.len();
@@ -435,20 +448,29 @@ impl Workbench {
                     .find(|example| example.id == key)
                     .ok_or_else(unknown)?,
             ),
-            "digital-library" | "circuitjs-library" => {
-                let library = if source == "digital-library" {
-                    ExampleLibrary::Digital
-                } else {
-                    ExampleLibrary::CircuitJs
-                };
-                let index: usize = key.parse().map_err(|_| unknown())?;
-                let catalog = self.installed_catalog(library).ok_or_else(unknown)?;
+            source => {
+                let library = installed_example_library(source).ok_or_else(unknown)?;
+                let (revision, index) = key.split_once(':').unwrap_or(("0", key));
+                let revision: u64 = revision.parse().map_err(|_| unknown())?;
+                let index: usize = index.parse().map_err(|_| unknown())?;
+                let (current_revision, catalog) = self
+                    .installed_browser(library)
+                    .discover()
+                    .ok_or_else(unknown)?;
+                if current_revision != revision {
+                    return Err(
+                        "The example library has changed. Use list_examples for fresh IDs.".into(),
+                    );
+                }
                 if index >= catalog.entries.len() {
                     return Err(unknown());
                 }
-                Action::InstalledExample(library, index)
+                Action::InstalledExample {
+                    library,
+                    index,
+                    revision,
+                }
             }
-            _ => return Err(unknown()),
         };
         self.notice = None;
         self.perform(action, env.ctx);
@@ -608,6 +630,14 @@ impl Workbench {
 // Argument and value helpers
 // ---------------------------------------------------------------------------
 
+fn installed_example_library(source: &str) -> Option<ExampleLibrary> {
+    match source {
+        "digital-library" => Some(ExampleLibrary::Digital),
+        "circuitjs-library" => Some(ExampleLibrary::CircuitJs),
+        _ => None,
+    }
+}
+
 fn flag(a: &Args, key: &str) -> bool {
     a.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -732,6 +762,7 @@ fn kernel_id(kernel: Kernel) -> &'static str {
         Kernel::Dirty => "changedSignals",
         Kernel::Planned => "combinationalPlan",
         Kernel::FullScan => "fullScan",
+        Kernel::Execute => "execute",
     }
 }
 

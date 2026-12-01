@@ -18,7 +18,11 @@ pub(super) enum Action {
     Open,
     Import,
     Example(Example),
-    InstalledExample(logicraft_formats::example_catalog::Library, usize),
+    InstalledExample {
+        library: logicraft_formats::example_catalog::Library,
+        index: usize,
+        revision: u64,
+    },
     OpenModule(usize),
     Quit,
 }
@@ -68,6 +72,7 @@ impl Workbench {
         self.history = History::default();
         self.fit = true;
         self.rebuild(false, None);
+        self.update_analog_flow_sampling(false);
         self.observe_active_scope();
         let unsupported = self.circuit.unsupported();
         self.notice = (unsupported > 0).then(|| {
@@ -191,14 +196,20 @@ impl Workbench {
                 }
                 ctx.request_repaint();
             }
-            Action::InstalledExample(library, index) => {
+            Action::InstalledExample {
+                library,
+                index,
+                revision,
+            } => {
                 use logicraft_formats::example_catalog::Library;
                 let browser = match library {
                     Library::Digital => &self.example_browser,
                     Library::CircuitJs => &self.circuitjs_browser,
                 };
-                if let Some(catalog) = browser.catalog() {
-                    let title = catalog.entries[index].display_title.clone();
+                if let Some(catalog) = browser.catalog().filter(|_| browser.revision() == revision)
+                    && let Some(entry) = catalog.entries.get(index)
+                {
+                    let title = entry.display_title.clone();
                     match catalog.load(index) {
                         Ok((circuit, report)) => {
                             self.load(circuit, title, None);
@@ -211,6 +222,11 @@ impl Workbench {
                             self.notice = Some(format!("Could not open {title}. {error}"))
                         }
                     }
+                } else {
+                    self.notice = Some(
+                        "Could not open the example. The library has changed. Choose it again."
+                            .into(),
+                    );
                 }
             }
             Action::OpenModule(i) => {
