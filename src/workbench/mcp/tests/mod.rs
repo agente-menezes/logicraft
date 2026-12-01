@@ -11,6 +11,7 @@ mod coverage;
 mod model_curves;
 mod equivalence;
 mod navigation;
+mod current_samples;
 mod properties;
 mod scope_control;
 mod scope_view;

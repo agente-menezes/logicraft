@@ -143,6 +143,13 @@ impl Workbench {
 
     pub(super) fn tool_scope_configure(&mut self, a: &Args) -> Reply {
         let analog = self.circuit.analog.is_some();
+        let additions = a
+            .get("add")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        if analog && !additions.is_empty() {
+            self.require_current_sample()?;
+        }
         if let Some(open) = a.get("open").and_then(Value::as_bool) {
             self.set_analysis_mode(open.then_some(Analysis::Timing));
         }
@@ -170,7 +177,6 @@ impl Workbench {
                 if slot >= TRACE_CHANNELS {
                     return Err(format!("channels are 0 to {}", TRACE_CHANNELS - 1));
                 }
-                self.settle();
                 self.remove_analog_trace(slot);
             }
         } else if !remove.is_empty() {
@@ -188,7 +194,7 @@ impl Workbench {
                 self.queue_digital_trace_removal(slot);
             }
         }
-        for entry in a.get("add").and_then(Value::as_array).into_iter().flatten() {
+        for (addition, entry) in additions.iter().enumerate() {
             let label = entry.get("label").and_then(Value::as_str);
             if analog {
                 let (target, default) = if let Some(index) = entry.get("current") {
@@ -220,7 +226,11 @@ impl Workbench {
                         None => (TraceTarget::Voltage(at), format!("V({}, {})", at.0, at.1)),
                     }
                 };
-                self.settle();
+                if !self.settle() {
+                    let mut reply = self.scope_configuration(false);
+                    reply["remaining_additions"] = json!(additions.len() - addition);
+                    return Ok(reply);
+                }
                 let used = self
                     .sample
                     .analog
@@ -266,16 +276,21 @@ impl Workbench {
             self.command(Command::TraceDepth(depth));
         }
         self.sync_scope_trigger();
-        self.settle();
-        Ok(json!({
+        let sample_current = self.settle();
+        Ok(self.scope_configuration(sample_current))
+    }
+
+    fn scope_configuration(&self, sample_current: bool) -> Value {
+        json!({
             "open": self.analysis == Some(Analysis::Timing),
-            "channels": self.scope_channels(),
-            "note": if analog {
+            "channels": sample_current.then(|| self.scope_channels()),
+            "sample_current": sample_current,
+            "note": if self.circuit.analog.is_some() {
                 "Analog traces record while the scope is open."
             } else {
                 "The digital scope records inputs, outputs and clocks, plus added nets, while it is open."
             },
-        }))
+        })
     }
 
     fn digital_capture(
@@ -399,7 +414,7 @@ impl Workbench {
     pub(super) fn tool_scope_read(&mut self, env: &Env<'_>, a: &Args) -> Reply {
         self.require_scope()?;
         self.sync_scope_trigger();
-        self.settle();
+        self.require_current_sample()?;
         let format = text(a, "format")?.unwrap_or("rows");
         let selection = match text(a, "range")? {
             None | Some("capture") => ScopeRange::Capture,
@@ -532,7 +547,7 @@ impl Workbench {
     }
 
     pub(super) fn tool_memory_read(&mut self, a: &Args) -> Reply {
-        self.settle();
+        self.require_current_sample()?;
         let index = self.memory_node(a)?;
         let node = &self.visible_circuit().nodes[index];
         let words = self
@@ -642,10 +657,11 @@ impl Workbench {
                 image,
             });
         }
-        self.settle();
+        let sample_current = self.settle();
         Ok(json!({
             "component": index,
             "start": start,
+            "sample_current": sample_current,
             "words_written": written,
             "stored_in": if kind.read_only_memory() {
                 "the ROM contents (an undoable edit)"
@@ -661,9 +677,9 @@ impl Workbench {
         if flag(a, "stop") {
             self.instruction_window = None;
             self.command(Command::TraceCpu(None));
-            self.settle();
-            return Ok(json!({"tracing": false}));
+            return Ok(json!({"tracing": false, "sample_current": self.settle()}));
         }
+        let last = index_or(a, "last", 32)?.min(MAX_SCOPE_ROWS);
         if let Some(value) = a.get("component").filter(|value| !value.is_null()) {
             let circuit = self.visible_circuit();
             let index = node_index(value, circuit.nodes.len())?;
@@ -675,15 +691,18 @@ impl Workbench {
                 ));
             }
             self.trace_instructions(index, &node);
-            self.settle();
+            if !self.settle() {
+                return Ok(json!({"tracing": true, "sample_current": false}));
+            }
+        } else {
+            self.require_current_sample()?;
         }
-        self.settle();
         let Some(rows) = &self.sample.instructions else {
             return Err("No processor is traced. Pass `component` to start a trace.".into());
         };
-        let last = index_or(a, "last", 32)?.min(MAX_SCOPE_ROWS);
         Ok(json!({
             "tracing": true,
+            "sample_current": true,
             "recorded": rows.len(),
             "instructions": rows
                 .iter()

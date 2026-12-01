@@ -65,7 +65,7 @@ pub fn definitions() -> Vec<Value> {
             "get_status",
             "Get status",
             "The open circuit and its simulation: title, file, domain, unsaved edits, counts, whether it runs, solver \
-             settings, conflicts, and the active view.",
+             settings, conflicts, and the active view. sample_current indicates whether simulation fields are available.",
             object(json!({}), &[]),
             Effect::ReadOnly,
         ),
