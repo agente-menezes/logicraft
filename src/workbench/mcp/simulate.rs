@@ -248,9 +248,7 @@ impl Workbench {
             let value = entry.get("value").ok_or("each entry needs `value`")?;
             writes.push((index, self.source_signal(index, value)?));
         }
-        for &(index, signal) in &writes {
-            self.set_live_input(index, signal);
-        }
+        self.set_live_inputs(&writes);
         let sample_current = self.settle();
         let unsaved = writes.iter().any(|&(index, signal)| {
             let node = &self.circuit.nodes[index];

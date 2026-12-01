@@ -23,6 +23,7 @@ mod linked_documents;
 mod navigation;
 mod current_samples;
 mod properties;
+mod remembered_inputs;
 mod scope_control;
 mod speaker_audio;
 mod scope_view;

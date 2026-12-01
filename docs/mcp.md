@@ -126,7 +126,7 @@ In a live subcircuit tab, `list_issues` reports electrical problems using the ac
 | `replace_circuit` | The domain must match the open circuit. Absolute file links resolve directly, and relative links start from the open circuit's saved folder. Existing top-level links retain their loaded definitions by path. MCP document exports use absolute paths for resolved links. |
 | `remove_items` | Leaves the wires that were attached to a removed component, as **Delete** does. |
 | Editing tools | Live instance tabs are read-only. Use `subcircuit` with `{"action":"edit","component":0}` to open a definition draft, then `apply` or `cancel` through the same tool. |
-| `set_inputs` | Takes inputs and DIP switch banks. A constant changes with `update_component`. |
+| `set_inputs` | Takes inputs and DIP switch banks. A request saves all changed remembered DIP positions as one undoable edit. Other values are live. A constant changes with `update_component`. |
 | `press` | Keypad `bit` values 0–9 select the digits, 10 selects `*`, and 11 selects `#`. Tone keypads tap on `click`, hold on `press`, and release on `release` (where `bit` is optional). Tone output advances while the simulation runs. Bus keypads toggle their selected bit. |
 | `type_text` | A PS/2 or matrix keyboard accepts the printable US layout plus Return, Tab, Backspace, Escape, and Delete. Unsupported text is rejected before typing. A UART keyboard or terminal accepts ASCII text. |
 | `press_key` | Presses and releases one named key with optional modifiers. UART sends navigation and control sequences from the window's keyboard capture. PS/2 supports function keys and the left GUI modifier. Matrix mode supports the keys shown in its Inspector and the Shift, Ctrl, and Alt modifiers. |

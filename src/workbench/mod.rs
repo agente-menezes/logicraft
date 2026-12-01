@@ -1126,22 +1126,37 @@ impl Workbench {
     }
 
     fn set_live_input(&mut self, index: usize, signal: Signal) {
-        let node = &mut self.circuit.nodes[index];
-        if node.kind == Kind::DipSwitch
-            && node.remember_dip
-            && let Signal::Bits(value, _) = signal
-            && value != node.initial
-        {
-            let previous = node.clone();
-            node.initial = value;
-            if matches!(self.selected, Some(Selected::Node(selected)) if selected == index)
-                && let Some(fields) = &mut self.property
+        self.set_live_inputs(&[(index, signal)]);
+    }
+
+    /// For W writes to B distinct remembered banks, expected time is O(W)
+    /// and auxiliary space is O(B), excluding the ordered runtime commands.
+    fn set_live_inputs(&mut self, writes: &[(usize, Signal)]) {
+        let mut previous = HashMap::new();
+        for &(index, signal) in writes {
+            let node = &mut self.circuit.nodes[index];
+            if node.kind == Kind::DipSwitch
+                && node.remember_dip
+                && let Signal::Bits(value, _) = signal
+                && value != node.initial
             {
-                fields.value = format!("0x{value:X}");
+                previous.entry(index).or_insert(node.initial);
+                node.initial = value;
+                if matches!(self.selected, Some(Selected::Node(selected)) if selected == index)
+                    && let Some(fields) = &mut self.property
+                {
+                    fields.value = format!("0x{value:X}");
+                }
             }
-            self.record_edit(CircuitEdit::node(index, previous));
+            self.command(Command::SetInput(index, signal));
         }
-        self.command(Command::SetInput(index, signal));
+        let changed: Vec<_> = previous
+            .into_iter()
+            .filter(|&(index, initial)| self.circuit.nodes[index].initial != initial)
+            .collect();
+        if !changed.is_empty() {
+            self.record_edit(CircuitEdit::initial_values(changed));
+        }
     }
 
     fn step(&mut self) {
