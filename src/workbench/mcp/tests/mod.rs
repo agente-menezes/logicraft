@@ -112,6 +112,88 @@ fn session() -> Session {
 }
 
 #[test]
+fn live_ram_write_targets_only_the_active_nested_instance() {
+    use crate::circuit::{Circuit, Kind, Node, Point};
+    use crate::subcircuit::{self, Module};
+    use std::sync::Arc;
+
+    let define = |name: &str, mut nodes: Vec<Node>| {
+        nodes.push(Node::new(Kind::Input, Point(0, 0), "A"));
+        let circuit = Circuit {
+            nodes,
+            ..Circuit::default()
+        };
+        Arc::new(Module::from_circuit(name.into(), circuit).unwrap())
+    };
+    let mut ram = Node::new(Kind::Sram, Point(200, 0), "RAM");
+    ram.bits = 8;
+    ram.address_bits = 4;
+    let leaf = define(
+        "Leaf",
+        vec![ram, Node::new(Kind::Rom, Point(200, 200), "ROM")],
+    );
+    let outer = define("Outer", vec![subcircuit::component(leaf, Point(200, 0))]);
+    let circuit = Circuit {
+        nodes: vec![
+            subcircuit::component(outer.clone(), Point(200, 0)),
+            subcircuit::component(outer, Point(200, 400)),
+        ],
+        ..Circuit::default()
+    };
+    let mut session = Session::new();
+    session.editor.load(circuit, "Two nested instances".into(), None);
+    session.call("set_simulation", json!({"running": false}));
+    let original = session.editor.mcp_document();
+    let open = |session: &mut Session, instance| {
+        session.call("set_view", json!({"tab": 0, "open_subcircuit": instance}));
+        session.call("set_view", json!({"open_subcircuit": 0}));
+    };
+    let read = |session: &mut Session, expected| {
+        let memory = session.call("memory_read", json!({"component": 0, "start": 5, "count": 1}));
+        assert_eq!(memory["words"], json!([expected]));
+    };
+
+    open(&mut session, 0);
+    read(&mut session, "00");
+    let write = session.call(
+        "memory_write",
+        json!({"component": 0, "start": 5, "words": ["A5"]}),
+    );
+    assert_eq!(write["words_written"], 1);
+    read(&mut session, "A5");
+    assert!(
+        session
+            .error("memory_write", json!({"component": 0, "start": 5, "words": ["1FF"]}))
+            .contains("too wide")
+    );
+    read(&mut session, "A5");
+
+    open(&mut session, 1);
+    read(&mut session, "00");
+    assert!(
+        session
+            .error("memory_write", json!({"component": 0, "words": ["B7"], "startup": true}))
+            .contains("read-only")
+    );
+    assert!(
+        session
+            .error("memory_write", json!({"component": 1, "words": ["C4"]}))
+            .contains("read-only")
+    );
+    read(&mut session, "00");
+    open(&mut session, 0);
+    read(&mut session, "A5");
+
+    session.call("set_view", json!({"tab": 0}));
+    assert_eq!(session.editor.mcp_document(), original);
+    assert!(!session.editor.dirty());
+    assert!(!session.editor.history.can_undo());
+    session.call("set_simulation", json!({"restart": true}));
+    open(&mut session, 0);
+    read(&mut session, "00");
+}
+
+#[test]
 fn subcircuit_tools_share_extraction_definition_edits_and_undo() {
     let mut session = Session::new();
     session.half_adder();

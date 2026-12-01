@@ -662,11 +662,11 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "memory_write",
             "Write a memory",
-            "Write words into a ROM or RAM from `start`. A ROM write, or a RAM write with `startup`, edits the \
-             circuit; another RAM write patches the running memory.",
+            "Write words into a ROM or RAM from `start`. A ROM write, or a RAM write with `startup`, edits an \
+             editable circuit. Other RAM writes patch the running memory in the active view, including a subcircuit instance.",
             object(
                 json!({
-                    "component": integer("Component index"),
+                    "component": integer("Memory component index in the active view"),
                     "start": integer("First address (default 0)"),
                     "words": json!({
                         "description": "Hexadecimal words as text (\"A9 01 8D\", with count*word runs) or as an array",
