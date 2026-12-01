@@ -93,7 +93,6 @@ The tables list what a person can do in the window that no tool does, and the li
 
 | Feature | Status | Alternative |
 | --- | --- | --- |
-| Tone-mode digit keypad keys | `press` refuses them. | Bus-mode keypads work with `press` and `bit`. |
 | Audio | A session without a window runs with audio off. No tool reads speaker output. | Record the speaker's net with `scope_configure`. |
 | Wire current in an analog circuit | `read_signals` gives the voltage at a point and the branch current of a component, not the current in a wire segment. | Read the current of the component the wire feeds. |
 | **Voltage colour** or **Moving electrons** display, canvas background, **Keyboard shortcuts** | None | None |
@@ -113,6 +112,7 @@ The tables list what a person can do in the window that no tool does, and the li
 | `remove_items` | Leaves the wires that were attached to a removed component, as **Delete** does. |
 | Editing tools | Live instance tabs are read-only. Use `subcircuit` with `{"action":"edit","component":0}` to open a definition draft, then `apply` or `cancel` through the same tool. |
 | `set_inputs` | Takes inputs and DIP switch banks. A constant changes with `update_component`. |
+| `press` | Keypad `bit` values 0–9 select the digits, 10 selects `*`, and 11 selects `#`. Tone keypads tap on `click`, hold on `press`, and release on `release` (where `bit` is optional). Tone output advances while the simulation runs. Bus keypads toggle their selected bit. |
 | `type_text` | A PS/2 or matrix keyboard accepts letters, digits and the punctuation of an unshifted US layout. A UART keyboard or terminal accepts any ASCII text. |
 | `read_signals` | Component readings come from the main circuit. Inside a subcircuit tab, probe with `points`. |
 | `read_display` | For an analog CRT, set `colors: true` for the RGB values. Supply a zero-based `row` to read part of a large frame. |
