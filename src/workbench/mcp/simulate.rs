@@ -1,6 +1,6 @@
 //! Tools that run the simulation, drive its inputs, and read its signals.
 use super::{
-    Args, Reply, flag, index_or, indices, integer, integration_id, kernel_id, node_index,
+    Args, Reply, flag, index_or, indices, integer, integration_id, kernel_id, node_index, point,
     signal_value, text,
 };
 use crate::analog::{Integration, Settings, TraceTarget, format_quantity};
@@ -482,8 +482,32 @@ impl Workbench {
         reading
     }
 
+    // Validate P probes in O(P) time and auxiliary space. Each wire is indexed directly.
+    fn wire_current_probes(&self, a: &Args) -> Result<Vec<(usize, Point)>, String> {
+        let Some(value) = a.get("wire_currents").filter(|value| !value.is_null()) else {
+            return Ok(Vec::new());
+        };
+        let probes = value.as_array().ok_or("`wire_currents` must be an array.")?;
+        if !probes.is_empty() && self.circuit.analog.is_none() {
+            return Err("Wire current is available only in an analog circuit.".into());
+        }
+        probes
+            .iter()
+            .map(|probe| {
+                let wire_id = probe.get("wire").ok_or("Each wire current needs `wire`.")?;
+                let index = node_index(wire_id, self.circuit.wires.len())
+                    .map_err(|_| format!("No wire {wire_id} in the circuit."))?;
+                let wire = self.circuit.wires[index];
+                let at = point(probe.get("at").ok_or("Each wire current needs `at`.")?)?;
+                if !wire.contains(at) {
+                    return Err(format!("Point [{}, {}] is not on wire {index}.", at.0, at.1));
+                }
+                Ok((index, at))
+            })
+            .collect()
+    }
+
     pub(super) fn tool_read_signals(&mut self, a: &Args) -> Reply {
-        self.settle();
         let listed = indices(a, "components", self.circuit.nodes.len())?;
         let points = a
             .get("points")
@@ -496,10 +520,33 @@ impl Workbench {
             })
             .transpose()?
             .unwrap_or_default();
+        let wires = self.wire_current_probes(a)?;
+        let temporary_flow = !wires.is_empty() && !self.analog_flow_sampling;
+        if temporary_flow {
+            self.command(Command::ShowAnalogFlow(true));
+        }
+        let current = self.settle();
+        let reply = if !wires.is_empty() && (!current || self.sample.analog.is_none()) {
+            Err("The simulation worker has not published the wire currents yet.".into())
+        } else {
+            Ok(self.signal_readings(listed, &points, &wires))
+        };
+        if temporary_flow {
+            self.command(Command::ShowAnalogFlow(false));
+        }
+        reply
+    }
+
+    fn signal_readings(
+        &self,
+        listed: Option<Vec<usize>>,
+        points: &[Point],
+        wires: &[(usize, Point)],
+    ) -> Value {
         let analog = self.circuit.analog.is_some();
         let nodes = match listed {
             Some(nodes) => nodes,
-            None if !points.is_empty() => Vec::new(),
+            None if !points.is_empty() || !wires.is_empty() => Vec::new(),
             None if analog => (0..self.circuit.nodes.len())
                 .filter(|&index| {
                     self.sample.analog.as_ref().is_some_and(|sample| {
@@ -520,6 +567,24 @@ impl Workbench {
             reply["points"] = points.iter().map(|&at| self.point_reading(at)).collect();
         }
         if let Some(sample) = &self.sample.analog {
+            if !wires.is_empty() {
+                // The P probes scan F measured flow segments each, in O(P × F)
+                // time and O(P) reply space. Each lookup uses constant scratch.
+                reply["wire_currents"] = wires.iter().map(|&(index, at)| {
+                    let wire = self.circuit.wires[index];
+                    let from = wire.0.min(wire.1);
+                    let to = wire.0.max(wire.1);
+                    let coordinate = if from.0.abs_diff(to.0) >= from.1.abs_diff(to.1) {
+                        at.0
+                    } else {
+                        at.1
+                    };
+                    json!({"wire": index, "at": [at.0, at.1],
+                        "from": [from.0, from.1], "to": [to.0, to.1],
+                        "current_a": sample.wire_current(wire, coordinate as f32),
+                        "voltage": sample.voltage(wire.0)})
+                }).collect();
+            }
             reply["time_s"] = json!(sample.time);
             if let Some(error) = sample.error {
                 reply["solver_error"] = json!(error);
@@ -527,7 +592,7 @@ impl Workbench {
         } else if self.sample.signals.oscillating {
             reply["oscillating"] = json!(true);
         }
-        Ok(reply)
+        reply
     }
 
     pub(super) fn tool_read_display(&mut self, a: &Args) -> Reply {

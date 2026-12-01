@@ -498,11 +498,15 @@ pub fn definitions() -> Vec<Value> {
             "Read live signals",
             "Live values from the simulation. Digital: the value of components (default: every input, output and \
              clock) and of the net at any point. Analog: part readings, branch currents and pin voltages of \
-             components (default: meters and probes), and the voltage at any point.",
+             components (default: meters and probes), point voltages, and current along a selected wire.",
             object(
                 json!({
                     "components": indices("Component indices"),
                     "points": list(&format!("Points to probe; each is {ENDPOINT}"), json!({})),
+                    "wire_currents": list("Analog wire-current probes. Choose a wire index from get_circuit and a point on that wire.",
+                        object(json!({"wire": integer("Wire index"),
+                            "at": list("Integer circuit coordinates [x, y]", json!({"type": "integer"}))}),
+                            &["wire", "at"])),
                 }),
                 &[],
             ),
