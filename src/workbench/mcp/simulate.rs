@@ -476,13 +476,13 @@ impl Workbench {
             circuit.nodes.len(),
         )?;
         let node = &circuit.nodes[index];
+        let requested_row = a.get("row").filter(|value| !value.is_null());
         if node.kind == Kind::Analog(crate::analog::Part::CrtDisplay) {
             let [width, height] = node.analog.crt_size();
             let mut reply = json!({
                 "component": index, "kind": "crt", "width": width, "height": height,
             });
-            let row = a.get("row").filter(|value| !value.is_null());
-            let row = row.map(|value| node_index(value, height)).transpose()?;
+            let row = requested_row.map(|value| node_index(value, height)).transpose()?;
             let Some(frame) = self
                 .sample
                 .analog
@@ -546,20 +546,40 @@ impl Workbench {
                 "lines": lines[..used],
             }));
         }
-        if let Some(pixels) = signals.matrix_pixels(scope, index) {
+        if node.kind == Kind::MatrixDisplay {
             let width = usize::from(node.matrix.width).max(1);
-            let lit = pixels
-                .iter()
-                .filter(|&&pixel| pixel & 0x00ff_ffff != 0)
-                .count();
+            let height = usize::from(node.matrix.height);
+            let row = requested_row
+                .map(|value| {
+                    node_index(value, height).map_err(|_| format!("row must be in 0..{height}"))
+                })
+                .transpose()?;
             let mut reply = json!({
                 "component": index,
                 "kind": "matrix",
                 "width": node.matrix.width,
                 "height": node.matrix.height,
-                "lit_pixels": lit,
+                "lit_pixels": 0,
             });
-            if width <= 128 && pixels.len() <= 128 * 128 {
+            if let Some(row) = row {
+                reply["row"] = json!(row);
+            }
+            let Some(frame) = signals
+                .matrix_pixels(scope, index)
+                .filter(|frame| frame.len() == width * height)
+            else {
+                reply["note"] = json!("The display shows no frame yet.");
+                return Ok(reply);
+            };
+            // With W columns and R requested rows, scanning and encoding the
+            // pixels take O(W * R) time and up to O(W * R) output space.
+            let pixels = row.map_or(frame.as_slice(), |row| {
+                &frame[row * width..(row + 1) * width]
+            });
+            reply["lit_pixels"] = json!(
+                pixels.iter().filter(|&&pixel| pixel & 0x00ff_ffff != 0).count()
+            );
+            if row.is_some() || (width <= 128 && pixels.len() <= 128 * 128) {
                 reply["rows"] = pixels
                     .chunks(width)
                     .map(|row| {
@@ -576,16 +596,6 @@ impl Workbench {
                     .collect();
             }
             return Ok(reply);
-        }
-        if node.kind == Kind::MatrixDisplay {
-            return Ok(json!({
-                "component": index,
-                "kind": "matrix",
-                "width": node.matrix.width,
-                "height": node.matrix.height,
-                "lit_pixels": 0,
-                "note": "The display shows no frame yet.",
-            }));
         }
         if self.module_view().is_some() {
             return Err("Switch to the main tab to read this component.".into());

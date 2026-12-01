@@ -494,8 +494,8 @@ pub fn definitions() -> Vec<Value> {
             object(
                 json!({
                     "component": integer("Component index"),
-                    "colors": boolean("Include pixel RGB colours. For a large CRT frame, give a row."),
-                    "row": integer("CRT row to read, zero based"),
+                    "colors": boolean("Include RGB colours. For a large CRT or LED matrix, request a row to limit the reply."),
+                    "row": integer("Zero-based CRT or LED matrix row. A matrix reply contains just that row's text, optional colours, and lit-pixel count."),
                 }),
                 &["component"],
             ),
