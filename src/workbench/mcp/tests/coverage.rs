@@ -910,3 +910,147 @@ fn an_analog_route_that_passes_over_a_pin_is_reported() {
     );
     assert!(around.get("warnings").is_none(), "{around}");
 }
+
+#[test]
+fn exporting_truth_tables_writes_the_desktop_csv_and_keeps_the_previous_file_on_failure() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("truth.csv");
+    let mut session = Session::new();
+    session.call(
+        "update_component",
+        json!({"component": 0, "set": {"label": "A,\"left\""}}),
+    );
+    let circuit = session.editor.circuit.clone();
+    let history = session.editor.history.undo_len();
+    let reply = session.call("export_truth_table", json!({"path": path}));
+    assert_eq!(reply["saved"], json!(path));
+    assert_eq!(reply["row_count"], 4);
+    let expected = concat!(
+        "\"A,\"\"left\"\"\",B,SUM,CARRY\r\n",
+        "0,0,0,0\r\n0,1,1,0\r\n1,0,1,0\r\n1,1,0,1\r\n"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    assert_eq!(session.editor.circuit, circuit);
+    assert_eq!(session.editor.history.undo_len(), history);
+    assert!(session.editor.analysis.is_none());
+
+    assert!(
+        session
+            .error("export_truth_table", json!({"path": "truth.csv"}))
+            .contains("absolute")
+    );
+    session.call(
+        "new_circuit",
+        json!({"domain": "analog", "discard_changes": true}),
+    );
+    assert!(
+        session
+            .error("export_truth_table", json!({"path": path}))
+            .contains("digital")
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+}
+
+#[test]
+fn exporting_memory_streams_a_live_byte_range_beyond_the_json_read_limit() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("memory.bin");
+    let mut session = Session::new();
+    session.call("new_circuit", json!({}));
+    session.call(
+        "add_components",
+        json!({"components": [
+            {"kind": "sram", "at": [0, 0], "bits": 8, "addressBits": 13}
+        ]}),
+    );
+    let circuit = session.editor.circuit.clone();
+    let history = session.editor.history.undo_len();
+    session.call(
+        "memory_write",
+        json!({"component": 0, "start": 4095, "words": [254, 1, 169]}),
+    );
+    let reply = session.call(
+        "export_memory",
+        json!({"component": 0, "start": 1, "count": 4097, "path": path}),
+    );
+    assert_eq!(reply["format"], "binary");
+    assert_eq!(reply["start"], 1);
+    assert_eq!(reply["count"], 4097);
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(bytes.len(), 4097);
+    assert!(bytes[..4094].iter().all(|&byte| byte == 0));
+    assert_eq!(&bytes[4094..], [254, 1, 169]);
+    assert_eq!(session.editor.circuit, circuit);
+    assert_eq!(session.editor.history.undo_len(), history);
+    let error = session.error(
+        "export_memory",
+        json!({"component": 0, "start": 8191, "count": 2, "path": path}),
+    );
+    assert!(error.contains("must fit within 8192 words"));
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn exporting_a_wide_rom_inside_a_live_subcircuit_writes_desktop_hex_lines() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("rom.hex");
+    let mut session = Session::new();
+    session.call("new_circuit", json!({}));
+    session.call(
+        "add_components",
+        json!({"components": [
+            {"kind": "rom", "at": [0, 0], "bits": 12, "addressBits": 4}
+        ]}),
+    );
+    session.call(
+        "memory_write",
+        json!({"component": 0, "start": 2, "words": "FAB 123 0A"}),
+    );
+    let instance = session.call(
+        "subcircuit",
+        json!({"action": "extract", "components": [0], "name": "ROM fixture"}),
+    );
+    session.call("set_view", json!({"open_subcircuit": instance["index"]}));
+    let reply = session.call(
+        "export_memory",
+        json!({"component": 0, "start": 2, "count": 4, "path": path}),
+    );
+    assert_eq!(reply["format"], "hex");
+    assert_eq!(reply["word_bits"], 12);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "FAB\n123\nA\n0\n");
+}
+
+#[test]
+fn an_unknown_word_discards_partial_output_and_preserves_the_existing_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("memory.bin");
+    std::fs::write(&path, b"previous contents").unwrap();
+    let mut session = Session::new();
+    session.call("new_circuit", json!({}));
+    session.call(
+        "add_components",
+        json!({"components": [
+            {"kind": "registerBank", "at": [200, 0], "bits": 8, "addressBits": 2},
+            {"kind": "input", "at": [0, 20], "initial": 1},
+            {"kind": "input", "at": [0, 40], "bits": 2, "initial": 1},
+            {"kind": "input", "at": [0, 60]}
+        ]}),
+    );
+    session.call(
+        "connect",
+        json!({"links": [
+            {"from": {"component": 1}, "to": {"component": 0, "pin": "Write enable"}},
+            {"from": {"component": 2}, "to": {"component": 0, "pin": "Write address"}},
+            {"from": {"component": 3}, "to": {"component": 0, "pin": "Clock"}}
+        ]}),
+    );
+    // Write word one with Data in undriven. The exporter writes word zero first.
+    set_input(&mut session, 3, true);
+    let error = session.error(
+        "export_memory",
+        json!({"component": 0, "count": 2, "path": path}),
+    );
+    assert!(error.contains("Address 0x1 has no known value"), "{error}");
+    assert_eq!(std::fs::read(path).unwrap(), b"previous contents");
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+}
