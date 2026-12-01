@@ -657,9 +657,21 @@ fn generated_calls_complete_every_tool_that_needs_no_file_or_device() {
             *completed.entry(name).or_default() += u32::from(success);
         }
     }
+    // File-only tools have dedicated coverage with temporary paths.
+    let needs_path: Vec<String> = definitions()
+        .into_iter()
+        .filter(|tool| {
+            tool["inputSchema"]["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|field| field == "path"))
+        })
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
     let never: Vec<&String> = completed
         .iter()
-        .filter(|(name, count)| **count == 0 && !UNREACHED.contains(&name.as_str()))
+        .filter(|(name, count)| {
+            **count == 0 && !UNREACHED.contains(&name.as_str()) && !needs_path.contains(name)
+        })
         .map(|(name, _)| name)
         .collect();
     assert!(

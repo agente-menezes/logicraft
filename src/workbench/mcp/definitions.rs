@@ -541,6 +541,13 @@ pub fn definitions() -> Vec<Value> {
             Effect::ReadOnly,
         ),
         tool(
+            "export_truth_table",
+            "Export a truth table as CSV",
+            "Write the complete digital truth table to a CSV file with the desktop column and row order.",
+            object(json!({"path": string("Absolute CSV destination. Replaces the file on success.")}), &["path"]),
+            Effect::Files,
+        ),
+        tool(
             "scope_configure",
             "Configure the scope",
             "Open or close the scope and choose what it records. Digital: inputs, outputs and clocks are recorded \
@@ -658,6 +665,18 @@ pub fn definitions() -> Vec<Value> {
                 &["component"],
             ),
             Effect::ReadOnly,
+        ),
+        tool(
+            "export_memory",
+            "Export a memory range",
+            "Write consecutive words of the memory in the active view. 8-bit words are raw bytes. Other widths use one hexadecimal word per line.",
+            object(json!({
+                "component": integer("Component index in the active view"),
+                "start": integer("First address (default 0)"),
+                "count": integer("Positive number of words to export"),
+                "path": string("Absolute destination. Replaces the file on success."),
+            }), &["component", "count", "path"]),
+            Effect::Files,
         ),
         tool(
             "memory_write",

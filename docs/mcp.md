@@ -45,7 +45,7 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 | Read | `get_circuit`, `list_components`, `describe_component`, `list_issues` |
 | Edit | `add_components`, `update_component`, `move_items`, `remove_items`, `duplicate_items`, `clipboard`, `connect`, `add_wires`, `replace_circuit`, `set_chip_layout`, `subcircuit`, `undo`, `redo` |
 | Simulate | `set_simulation`, `step`, `wait`, `set_inputs`, `press`, `type_text`, `read_signals`, `read_display` |
-| Analyse | `truth_table`, `scope_configure`, `scope_control`, `scope_view`, `scope_read`, `memory_read`, `memory_write`, `cpu_trace` |
+| Analyse | `truth_table`, `export_truth_table`, `scope_configure`, `scope_control`, `scope_view`, `scope_read`, `memory_read`, `export_memory`, `memory_write`, `cpu_trace` |
 | View | `set_view`, `screenshot` |
 | Navigate | `find_component`, `next_conflict` |
 
@@ -72,11 +72,11 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Signals tab, wire and pin tooltips, analog readings | `read_signals` |
 | Terminal, matrix, and analog CRT displays | `read_display`, `screenshot` |
 | Conflict navigation and warnings | `next_conflict`, `list_issues` |
-| Truth table (**F9**) and its CSV export | `truth_table` |
+| Truth table (**F9**) and its CSV export | `truth_table`, `export_truth_table` |
 | Scope (**F6**): traces, depth, measurements, decoding, CSV and VCD export | `scope_configure`, `scope_read` |
 | Scope acquisition mode, trigger settings, **Arm trigger**, **Freeze**, persistence | `scope_control` |
 | Scope zoom, pan, fit, signal visibility, A/B cursors, horizontal axis and docking | `scope_view`, `scope_read` |
-| **Browse memory…** and **Instruction trace…** | `memory_read`, `memory_write`, `cpu_trace` |
+| **Browse memory…**, **Export range…**, and **Instruction trace…** | `memory_read`, `export_memory`, `memory_write`, `cpu_trace` |
 | Tabs, subcircuit views, zoom, panels, selection | `set_view`, `get_circuit` |
 | **Find component…** and centre a result | `find_component`, `set_view` |
 
@@ -95,7 +95,6 @@ The tables list what a person can do in the window that no tool does, and the li
 | Wire current in an analog circuit | `read_signals` gives the voltage at a point and the branch current of a component, not the current in a wire segment. | Read the current of the component the wire feeds. |
 | **Voltage colour** or **Moving electrons** display, canvas background, **Keyboard shortcuts** | None | None |
 | **Choose folder…** for an installed Digital or CircuitJS1 library | None | Set `DIGITAL_EXAMPLES` or `CIRCUITJS_EXAMPLES` before starting. |
-| Truth table CSV and memory range export to a file | None | `truth_table` and `memory_read` return the data. |
 | Quitting the application | None | Close the window, or close stdin of a session without one. |
 
 ### Limits of the tools
@@ -161,7 +160,9 @@ In another circuit of the same domain, call `clipboard {"action":"paste","fragme
 
 ## Files
 
-`open_circuit`, `save_circuit`, `scope_read` with `path`, `memory_write` with `file`, and `screenshot` with `path` read or write the paths they are given, with the permissions of the Logicraft process. Paths must be absolute. MCP clients show these tools as able to change files.
+`open_circuit`, `save_circuit`, `export_truth_table`, `export_memory`, `scope_read` with `path`, `memory_write` with `file`, and `screenshot` with `path` read or write the paths they are given, with the permissions of the Logicraft process. Paths must be absolute. MCP clients show these tools as able to change files.
+
+Pass an absolute `path` to `export_truth_table` for the complete CSV shown in the desktop Truth table. `export_memory` takes a component index in the active view, a starting address, and a positive `count` that fits within memory. It saves 8-bit words as raw bytes and other widths as one hexadecimal word per line. Both tools replace the destination after the export succeeds. Memory export fails if any requested address has no known value.
 
 ## Analog model curves
 
