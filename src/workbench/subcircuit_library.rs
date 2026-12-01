@@ -138,6 +138,27 @@ impl Library {
     }
 }
 
+/// Longest folder path the dialog shows in full.
+const SHOWN_FOLDER_LENGTH: usize = 44;
+
+/// The folder as the dialog names it: under the home directory as `~`, and a
+/// long path by its last two components, which are the ones that tell
+/// folders apart. The full path is in the hover text.
+fn shown_folder(folder: &Path) -> String {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    let shown = match home.and_then(|home| folder.strip_prefix(home).ok().map(Path::to_owned)) {
+        Some(rest) => Path::new("~").join(rest),
+        None => folder.to_owned(),
+    };
+    let text = shown.display().to_string();
+    if text.chars().count() <= SHOWN_FOLDER_LENGTH {
+        return text;
+    }
+    let tail: Vec<_> = shown.components().rev().take(2).collect();
+    let tail: PathBuf = tail.into_iter().rev().collect();
+    format!("…{}{}", std::path::MAIN_SEPARATOR, tail.display())
+}
+
 fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
     path.file_name().unwrap_or_default().to_string_lossy()
 }
@@ -195,14 +216,13 @@ impl Workbench {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         match &library.folder {
                             Some(folder) => {
-                                let path = folder.display().to_string();
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(&path).size(12.0).color(TEXT),
+                                        RichText::new(shown_folder(folder)).size(12.0).color(TEXT),
                                     )
                                     .truncate(),
                                 )
-                                .on_hover_text(path);
+                                .on_hover_text(folder.display().to_string());
                             }
                             None => text(ui, "No folder chosen", 12.0, MUTED),
                         }
@@ -250,16 +270,19 @@ impl Workbench {
                             // The path inside the library folder tells apart
                             // files of one name in different subfolders.
                             let label = library.relative_path(path).with_extension("");
-                            if ui
-                                .add_sized(
-                                    [ui.available_width(), 27.0],
-                                    egui::Button::new(label.to_string_lossy())
-                                        .truncate()
-                                        .frame(false),
-                                )
-                                .on_hover_text(path.display().to_string())
-                                .clicked()
-                            {
+                            // Paths read from the left, so the rows are
+                            // not centred like single words would be.
+                            let row = ui
+                                .with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
+                                    ui.add(
+                                        egui::Button::new(label.to_string_lossy())
+                                            .truncate()
+                                            .frame(false)
+                                            .min_size(egui::vec2(0.0, 27.0)),
+                                    )
+                                })
+                                .inner;
+                            if row.on_hover_text(path.display().to_string()).clicked() {
                                 chosen = Some(path.to_owned());
                             }
                         }
