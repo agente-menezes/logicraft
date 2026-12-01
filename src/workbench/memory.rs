@@ -8,6 +8,7 @@ use crate::sim::RegisterWords;
 use eframe::egui::{
     self, Align2, Context, Key, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
+use std::path::Path;
 
 const ROW_HEIGHT: f32 = 22.0;
 const WINDOW_WORDS: usize = 1 << 16;
@@ -87,6 +88,16 @@ impl<'a> Memory<'a> {
             })
         }
     }
+}
+
+/// Reads at most `remaining + 1` bytes. For B bytes read, decoding takes O(B)
+/// time and O(B) space, including the image.
+pub(super) fn import_binary(path: &Path, remaining: usize) -> Result<RomImage, String> {
+    let bytes = bounded_file::read(path, remaining).map_err(|error| match error {
+        bounded_file::Error::Open(error) | bounded_file::Error::Read(error) => error.to_string(),
+        bounded_file::Error::TooLarge => "The data exceeds memory at this address.".into(),
+    })?;
+    RomImage::from_bytes(&bytes).map_err(str::to_owned)
 }
 
 fn address(text: &str, len: usize) -> Option<usize> {
@@ -205,8 +216,6 @@ impl Viewer {
     }
 
     fn image_tools(&mut self, ui: &mut Ui, memory: &Memory<'_>, editable: bool) {
-        use crate::rom::RomImage;
-
         ui.collapsing("Memory image", |ui| {
             let start = self.selected as u32;
             let remaining = memory.len() - self.selected;
@@ -232,19 +241,7 @@ impl Viewer {
                         && ui.button("Import binary…").clicked()
                         && let Some(path) = rfd::FileDialog::new().pick_file()
                     {
-                        candidate = Some(
-                            bounded_file::read(&path, remaining)
-                                .map_err(|error| match error {
-                                    bounded_file::Error::Open(error)
-                                    | bounded_file::Error::Read(error) => error.to_string(),
-                                    bounded_file::Error::TooLarge => {
-                                        "The data exceeds memory at this address.".into()
-                                    }
-                                })
-                                .and_then(|bytes| {
-                                    RomImage::from_bytes(&bytes).map_err(str::to_owned)
-                                }),
-                        );
+                        candidate = Some(import_binary(&path, remaining));
                     }
                 });
             }

@@ -129,6 +129,7 @@ The tables list what a person can do in the window that no tool does, and the li
 | `read_signals` | Component indices and point probes refer to the active tab. In a live subcircuit tab, the reply includes the instance's `subcircuit_path` and the value at each requested component pin. The component value uses its first output pin, or its first pin if it has no output. |
 | Analog wire current | Pass `wire_currents` with entries such as `{"wire":0,"at":[40,0]}`. The wire index comes from `get_circuit`. Positive `current_a` flows from the returned `from` endpoint toward `to`. A segment with no unique current returns null. |
 | `read_display` | For an analog CRT, set `colors: true` for the RGB values. Supply a zero-based `row` to read part of a large frame. |
+| Binary memory imports | `memory_write` reads one byte per word. The file must fit from the requested starting address through the end of memory. The address and file size are checked before loading the data. |
 | `model_curve` | Uses the component's configurable model and the Inspector's fixture. `show` requires a window-attached session and changes preview controls without editing the circuit. |
 | `memory_write` | A live RAM write affects only the instance in the active tab and is lost on simulation restart. ROM and RAM startup writes require an editable circuit view. |
 | `memory_read`, `scope_read`, `truth_table` | Return at most 4096 words, samples or rows per call. A CSV or VCD export above 256 KiB needs `path`. |

@@ -785,7 +785,7 @@ pub fn definitions() -> Vec<Value> {
                         "description": "Hexadecimal words as text (\"A9 01 8D\", with count*word runs) or as an array",
                         "anyOf": [{"type": "string"}, {"type": "array"}],
                     }),
-                    "file": string("Absolute path of a binary file, for 8-bit memories"),
+                    "file": string("Absolute binary file path for an 8-bit memory. The data must fit at the starting address."),
                     "startup": boolean("RAM: save the words as startup data"),
                 }),
                 &["component"],

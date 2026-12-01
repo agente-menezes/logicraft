@@ -640,6 +640,39 @@ fn rom_contents_are_written_as_an_edit_and_read_back(mut session: Session) {
 }
 
 #[rstest]
+fn binary_memory_import_checks_the_destination_before_reading(mut session: Session) {
+    use crate::circuit::{Circuit, Kind, Node, Point};
+
+    let mut rom = Node::new(Kind::Rom, Point(0, 0), "ROM");
+    rom.bits = 8;
+    rom.address_bits = 4;
+    let circuit = Circuit {
+        nodes: vec![rom],
+        ..Circuit::default()
+    };
+    session.editor.load(circuit, "Memory import".into(), None);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("image.bin");
+    let original = session.editor.mcp_document();
+    let overflow = session.error("memory_write", json!({"component": 0, "start": 16, "file": path}));
+    assert!(overflow.contains("exceeds memory"), "{overflow}");
+
+    std::fs::write(&path, [0xA5, 0xFF, 0x42]).unwrap();
+    let oversized = session.error("memory_write", json!({"component": 0, "start": 14, "file": path}));
+    assert!(oversized.contains("exceeds memory"), "{oversized}");
+    assert_eq!(session.editor.mcp_document(), original);
+    assert!(!session.editor.history.can_undo());
+
+    std::fs::write(&path, [0xA5, 0xFF]).unwrap();
+    let written = session.call("memory_write", json!({"component": 0, "start": 14, "file": path}));
+    assert_eq!(written["words_written"], 2);
+    let read = session.call("memory_read", json!({"component": 0, "start": 14, "count": 2}));
+    assert_eq!(read["words"], json!(["A5", "FF"]));
+    session.call("undo", json!({}));
+    assert_eq!(session.editor.mcp_document(), original);
+}
+
+#[rstest]
 fn the_view_follows_selection_and_analysis_requests(mut session: Session) {
     session.half_adder();
     let view = session.call(
