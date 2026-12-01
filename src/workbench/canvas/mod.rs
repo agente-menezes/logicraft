@@ -769,6 +769,34 @@ impl Workbench {
                     self.inspect_module_tab(i);
                     ui.close();
                 }
+                if editable
+                    && let Some(Selected::Node(i)) = self.selected
+                    && let Some(module) = self.circuit.nodes.get(i).and_then(|node| {
+                        node.module.as_ref().filter(|module| module.embedded)
+                    })
+                    && ui.button("Edit definition").clicked()
+                {
+                    if let Err(error) = self.open_definition_editor(ui.ctx(), module.clone()) {
+                        self.notice = Some(error);
+                    }
+                    ui.close();
+                }
+                // Public pins and exposed parameters stay in their definition.
+                if editable
+                    && self.circuit.analog.is_none()
+                    && {
+                        let nodes = self.selection().nodes;
+                        !nodes.is_empty()
+                            && nodes.iter().all(|&i| {
+                                let node = &self.circuit.nodes[i];
+                                node.port_id().is_none() && node.parameter_id().is_none()
+                            })
+                    }
+                    && ui.button("Create subcircuit…").clicked()
+                {
+                    self.start_extraction();
+                    ui.close();
+                }
                 if self.has_selection() {
                     ui.separator();
                     if ui.button("Copy").clicked() {
@@ -1047,13 +1075,28 @@ impl Workbench {
             }
         }
         if !editable {
+            let mut trail = vec!["Circuit".to_owned()];
+            trail.extend(
+                self.module_view_trail()
+                    .into_iter()
+                    .map(|name| crate::workbench::subcircuits::elided(name, 28).into_owned()),
+            );
+            // Leave room for the navigation map in the opposite corner.
+            let path = paint::one_line(
+                &painter,
+                &trail.join("  ›  "),
+                egui::FontId::proportional(16.0),
+                TEXT,
+                rect.width() - 230.0,
+            );
+            painter.galley(rect.min + vec2(21.0, 22.0), path, TEXT);
             label(
                 &painter,
-                rect.min + vec2(21.0, 22.0),
+                rect.min + vec2(21.0, 45.0),
                 Align2::LEFT_TOP,
-                "Subcircuit · live view",
-                16.0,
-                TEXT,
+                "Live view · read-only",
+                12.0,
+                MUTED,
             );
         }
         if self.visible_circuit().nodes.is_empty()

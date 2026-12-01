@@ -452,18 +452,20 @@ impl Workbench {
         if path.as_ref().is_some_and(|path| !path.is_absolute()) {
             return Err("path must be absolute".into());
         }
-        self.require_current_sample()?;
+        // The canvas on screen belongs to the innermost open definition edit.
+        let view = self.innermost_editor();
+        view.require_current_sample()?;
 
         // The capture draws into its own context at its own size. Keep the
         // window's camera and textures as they were.
-        let camera = (self.pan, self.zoom, self.fit, self.canvas_bounds);
+        let camera = (view.pan, view.zoom, view.fit, view.canvas_bounds);
         if a.get("fit")
             .and_then(Value::as_bool)
             .unwrap_or(env.headless)
         {
-            self.fit = true;
+            view.fit = true;
         }
-        self.matrix_textures.get_mut().clear();
+        view.matrix_textures.get_mut().clear();
         let capture = Context::default();
         configure(&capture);
         let time = env.scope_time();
@@ -496,15 +498,16 @@ impl Workbench {
             output = next;
         }
         let result = snapshot::render_png(&gpu.device, &gpu.queue, &capture, output, size);
-        self.matrix_textures.get_mut().clear();
+        let view = self.innermost_editor();
+        view.matrix_textures.get_mut().clear();
         if !env.headless {
-            (self.pan, self.zoom, self.fit, self.canvas_bounds) = camera;
+            (view.pan, view.zoom, view.fit, view.canvas_bounds) = camera;
         }
         let (png, [width, height]) = result?;
         let mut caption = format!(
             "{width} × {height} px screenshot of “{}”{}",
-            self.title,
-            if self.running {
+            view.title,
+            if view.running {
                 ", simulation running"
             } else {
                 ", simulation paused"

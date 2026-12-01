@@ -111,6 +111,7 @@ The tables list what a person can do in the window that no tool does, and the li
 
 | Feature | Status | Alternative |
 | --- | --- | --- |
+| **Remove from document** for an embedded definition without instances | None | None |
 | Quitting the application | None | Close the window, or close stdin of a session without one. |
 
 ### Limits of the tools
@@ -142,7 +143,7 @@ In a live subcircuit tab, `list_issues` reports electrical problems using the ac
 | `step` | At most 100,000 steps per call. |
 | `set_simulation` | `display_refresh_hz` takes 15, 30, 60, or 120 and changes only how often the worker publishes display frames. Call with `{}` to read the current settings. Rejected requests leave the circuit and simulation settings intact. |
 | `wait` | At most 30 seconds per call. |
-| `screenshot` | Draws the whole window, 480 to 4096 points on each side. A session without a window needs a graphics adapter. Floating dialogs of the real window are drawn in the copy, not captured from the screen. |
+| `screenshot` | Draws the whole window, 480 to 4096 points on each side. A session without a window needs a graphics adapter. Floating dialogs of the real window are drawn in the copy, not captured from the screen. During a definition edit the picture includes the edit bar, and `fit` applies to the definition's canvas. |
 | `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |
 | Simulation readings | A read or export that needs a live simulation frame fails if the worker has not applied the latest commands within two seconds. Read again after the worker catches up. |
 | Status and simulation commands | When `sample_current` is false, the reply keeps the document or command acknowledgement and omits live values or reports them as null. Check again with `get_status` or `wait` before repeating the command. |

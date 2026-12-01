@@ -288,7 +288,7 @@ impl Workbench {
     pub(super) fn save(&mut self, as_new: bool) -> bool {
         if self.editing_definition {
             self.notice =
-                Some("Use Apply definition to save changes to the parent circuit.".into());
+                Some("Use Apply in the definition bar to save changes to the parent circuit.".into());
             return false;
         }
         let (format, extension) = ("Logicraft circuit", crate::format::EXTENSION);

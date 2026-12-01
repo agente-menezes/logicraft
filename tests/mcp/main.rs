@@ -373,6 +373,46 @@ fn bad_input_is_answered_and_the_session_continues() {
 }
 
 #[test]
+fn a_screenshot_uses_the_open_definition_title_and_run_state() {
+    if std::env::var(GPU_ENV).as_deref() != Ok("1") {
+        eprintln!("skipped: set {GPU_ENV}=1 to draw screenshots");
+        return;
+    }
+    let mut server = Server::ready();
+    let circuit = server.call("get_circuit", json!({"wires":false}));
+    let gate = &circuit["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|component| component["kind"] == "xor")
+        .expect("the starting half adder has an XOR gate")["index"];
+    server.call(
+        "subcircuit",
+        json!({"action":"extract","name":"Sum block","components":[gate]}),
+    );
+    server.call("set_simulation", json!({"running":true}));
+    server.call(
+        "subcircuit",
+        json!({"action":"edit","definition":"Sum block"}),
+    );
+    server.call("set_simulation", json!({"running":false}));
+
+    let result = server.result("screenshot", json!({"width":960,"height":650,"fit":true}));
+    assert_ne!(result["isError"], true, "{result}");
+    assert_eq!(result["content"][0]["mimeType"], "image/png");
+    assert_eq!(
+        result["content"][1]["text"],
+        "960 × 650 px screenshot of “Sum block”, simulation paused"
+    );
+    assert_eq!(server.call("get_status", json!({}))["title"], "Sum block");
+    server.call("subcircuit", json!({"action":"cancel"}));
+    let parent = server.call("get_status", json!({}));
+    assert_eq!(parent["title"], "Half-adder");
+    assert_eq!(parent["running"], true);
+    assert!(server.finish());
+}
+
+#[test]
 fn a_screenshot_is_a_png_of_the_requested_size() {
     if std::env::var(GPU_ENV).as_deref() != Ok("1") {
         eprintln!("skipped: set {GPU_ENV}=1 to draw screenshots");

@@ -379,3 +379,46 @@ fn a_subcircuit_view_shows_the_same_sections_without_edits() {
 
     assert!(height_of(&show(&mut editor, None), EMPTY_STATE).is_some());
 }
+
+#[test]
+fn show_in_parent_selects_the_block_without_reading_the_closed_view() {
+    let ctx = Context::default();
+    // The block has a higher index than any component of its definition.
+    let mut circuit = Circuit::default();
+    circuit
+        .nodes
+        .extend((0..40).map(|i| Node::new(Kind::Input, Point(0, 40 * i), "")));
+    circuit.nodes.push(digital_nodes().pop().unwrap());
+    let block = circuit.nodes.len() - 1;
+    let mut editor = editor_with(&ctx, circuit, Selected::Node(block));
+    editor.inspect_module_tab(block);
+    assert!(editor.module_view().unwrap().module.circuit.nodes.len() < block);
+
+    let show = |editor: &mut Workbench, events| {
+        render(&ctx, editor, events, |editor, ui| {
+            if editor.module_view().is_some() {
+                editor.module_inspector(ui);
+            } else {
+                editor.inspector(ui);
+            }
+        })
+    };
+    let at = texts(&show(&mut editor, Vec::new()))
+        .into_iter()
+        .find(|(text, _)| text == "Show in parent")
+        .unwrap()
+        .1;
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    show(
+        &mut editor,
+        vec![egui::Event::PointerMoved(at), button(true)],
+    );
+    show(&mut editor, vec![button(false)]);
+    assert_eq!(editor.active_tab(), 0);
+    assert!(matches!(editor.selected, Some(Selected::Node(index)) if index == block));
+}
