@@ -208,7 +208,11 @@ impl Workbench {
             self.analog_scope(ui);
         } else {
             self.timing_view.tools_panel(ui, &self.sample);
-            self.timing_view.show(ui, &self.sample);
+            if let Some(scope::ScopeAction::RemoveDigitalTrace(column)) =
+                self.timing_view.show(ui, &self.sample)
+            {
+                let _ = self.remove_digital_trace(column);
+            }
         }
     }
 
@@ -235,8 +239,7 @@ impl Workbench {
         match action {
             Some(ScopeAction::Close) => self.set_analysis_mode(None),
             Some(ScopeAction::ToggleDock) => {
-                self.scope_floating = !self.scope_floating;
-                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                self.set_scope_floating(ui.ctx(), !self.scope_floating);
             }
             Some(ScopeAction::BrowseSignals) => self.show_analog_signals(),
             Some(ScopeAction::ExportCsv) if analog => self.save_analog_scope_csv(),
@@ -246,7 +249,54 @@ impl Workbench {
                 self.timing_view.maintain_history_depth(depth);
                 self.command(Command::TraceDepth(depth));
             }
+            // Trace removal is reported by the scope rows, not the toolbar.
+            Some(ScopeAction::RemoveDigitalTrace(_)) => {}
             None => {}
+        }
+    }
+
+    pub(super) fn set_scope_floating(&mut self, ctx: &Context, floating: bool) {
+        self.scope_floating = floating;
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+
+    /// Removes one custom digital trace, through the same operation the
+    /// window and `scope_configure` call. The trace's column leaves every
+    /// recorded row; the other channels keep their data and timestamps, and
+    /// the trigger and decoder follow the surviving channels.
+    pub(super) fn remove_digital_trace(&mut self, channel: usize) -> Result<(), String> {
+        self.validate_digital_trace_removal(channel)?;
+        self.queue_digital_trace_removal(channel);
+        Ok(())
+    }
+
+    pub(super) fn validate_digital_trace_removal(&self, channel: usize) -> Result<(), String> {
+        let count = self.sample.trace_channels.len();
+        let Some(traced) = self.sample.trace_channels.get(channel) else {
+            return Err(format!(
+                "channel {channel} does not exist; the digital scope has {count} channels"
+            ));
+        };
+        if !traced.is_added_net() {
+            return Err(format!(
+                "channel {channel} ({}) follows the circuit; only added nets can be removed",
+                traced.label
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn queue_digital_trace_removal(&mut self, channel: usize) {
+        self.timing_view.remove_channel(channel);
+        self.command(Command::RemoveDigitalTrace(channel));
+        // The worker remaps its current trigger with the trace. Track that
+        // change so the next GUI sync only sends new trigger settings.
+        if let Some(trigger) = &mut self.worker_trigger {
+            if trigger.channel == channel {
+                self.worker_trigger = None;
+            } else if trigger.channel > channel {
+                trigger.channel -= 1;
+            }
         }
     }
 }

@@ -64,6 +64,70 @@ python3 benches/compare.py --baseline v0.1.0-alpha.4 --candidate v0.1.0-alpha.5 
   --isolated-targets --rounds 3 --json
 ```
 
+### UART loopback recheck
+
+A paired replay on Linux x86_64 with rustc 1.100.1 confirms the
+slowdown. It compares Alpha 4 (`7ab098c`) against the published Alpha 5
+release (`e71d1224`). The release builds ran in three alternating pairs
+with separate Cargo target directories and nine samples per fixture.
+Both revisions delivered all 204 loopback bytes to the terminal screen.
+[Original investigation](https://github.com/hugoferreira/logicraft/pull/28)
+
+```sh
+python3 benches/compare.py --baseline 7ab098c --candidate e71d1224 \
+  --suite digital --rounds 3 --isolated-targets
+```
+
+| UART loopback | Alpha 4 | Alpha 5 | Time change |
+| --- | ---: | ---: | ---: |
+| Changed signals | 76.2 ns/update [74.5, 76.9] | 80.1 ns/update [79.1, 81.8] | +5.1% |
+| Full scan | 94.0 ns/update [93.4, 94.7] | 115.4 ns/update [110.8, 178.8] | +22.8% |
+| Combinational plan | 81.3 ns/update [79.1, 121.7] | 84.1 ns/update [81.8, 84.3] | +3.4% |
+
+The figures are medians of the three round medians. Brackets show the
+lowest and highest round medians. Even the two quickest Alpha 5 Full scan
+rounds (110.8 and 115.4 ns/update) exceeded every Alpha 4 round. The
+Combinational plan ranges overlap.
+
+Full scan also slowed on the clocked counter (445 → 562 ns/update) and
+the shared ROM bus (381 → 474 ns/update), both free of UART traffic.
+Changed signals improved by 11–36% on the other digital fixtures. Code
+inspection points to added work in Full scan's shared delta path. Alpha 5
+converts driven outputs to bit-plane `Lanes`, writes the driver table,
+and resolves splitter routes. Alpha 4 drove `Signal` values onto the nets
+directly. This comparison used each revision's release profile and did
+not isolate the cost of individual operations. Setup was timed separately.
+The bit planes also support the faster dirty scheduler and feed-forward
+executor. [Digital kernel implementation](simulation-kernels.md)
+
+### UART workaround and experiment
+
+Use **Changed signals**, the desktop default, for UART workloads. Under
+**Solver → Execution kernel**, select **Changed signals** if the circuit
+is running in Full scan. On an Apple M1 Pro with rustc 1.99.0, the
+unmodified `developer` build (`b6d14fa`) ran the loopback in 40.1 ns/update
+with Changed signals and 57.5 ns/update with Full scan. Both decoded all
+204 bytes. [Kernel settings](simulation-kernels.md)
+
+The direct UART input experiment (`8b78045`) reads one-bit inputs from
+the lane representation on circuits without splitter routes. These
+figures are medians from six paired release runs per comparison on the
+same M1 Pro. Every build decoded all 204 bytes in every kernel.
+
+| UART loopback | Alpha 4 | Developer | Experiment |
+| --- | ---: | ---: | ---: |
+| Full scan | 46.9 ns/update | 57.5 ns/update | 54.2 ns/update |
+| Changed signals | 37.2 ns/update | 40.1 ns/update | 35.8 ns/update |
+| Combinational plan | 39.4 ns/update | 42.8 ns/update | 37.6 ns/update |
+
+Keep the shortcut experimental. Across four paired runs, the Crazy
+Small CPU boot control took 3.4% longer with Changed signals and 2.5%
+longer with Combinational plan. Full scan's shared ROM control took about
+5% longer in the six-round suite. Further evaluation should start with
+warmed CPU controls and compare cycles and retired instructions alongside
+wall time to assess whether the slowdown reproduces.
+[Experiment](https://github.com/hugoferreira/logicraft/commit/8b78045a28951097aab4ccb5bb152e03c7fc8912)
+
 ## Digital kernel changes since the bit-plane merge
 
 This comparison uses the same installed Digital fixtures (build `5e3e6e4`)
