@@ -55,6 +55,10 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# The import runs before main() reads the tree state; writing bytecode
+# here would make a clean run report dirty.
+sys.dont_write_bytecode = True
+
 from compare import compare, read_rows  # noqa: E402
 
 BENCHES = ["execution", "release_application"]
@@ -94,6 +98,13 @@ def build_variant(root, work, variant, rustflags, offline, force):
     env.pop("RUSTFLAGS", None)
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
     env["CARGO_TARGET_DIR"] = str(work / f"target-{variant}")
+    # An instrumented build executes profiled code while compiling (proc
+    # macros loaded by rustc), which writes default_*.profraw to the build's
+    # working directory — the repo root. Point it at the work directory so
+    # the tree stays clean and the stray profiles never reach the merge.
+    build_profiles = work / "build-profiles"
+    build_profiles.mkdir(parents=True, exist_ok=True)
+    env["LLVM_PROFILE_FILE"] = str(build_profiles / "%m-%p.profraw")
     if rustflags is not None:
         env["RUSTFLAGS"] = rustflags
     command = ["cargo", "bench", "--locked", "--no-run", "--message-format=json"]
