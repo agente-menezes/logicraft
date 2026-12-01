@@ -331,8 +331,8 @@ fn converting_an_analog_wire_preserves_both_connections_and_undoes_in_one_step()
     let (original, ..) = analog_ui::rc_example();
     let wire = original.wires[0];
     let mut editor = editor_with(&ctx, original.clone(), Selected::Wire(0));
-    assert!(editor.convert_physical_wire(0));
     let index = original.nodes.len();
+    assert_eq!(editor.convert_physical_wire(0), Ok(index));
     assert!(matches!(editor.selected, Some(Selected::Node(i)) if i == index));
     let node = &editor.circuit.nodes[index];
     assert_eq!(node.kind, Kind::Analog(part));
