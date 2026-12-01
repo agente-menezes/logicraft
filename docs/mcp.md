@@ -72,7 +72,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Signals tab, wire and pin tooltips, analog readings | `read_signals` |
 | Terminal, matrix, and analog CRT displays | `read_display`, `screenshot` |
 | Conflict navigation and warnings | `next_conflict`, `list_issues` |
-| Truth table (**F9**) and its CSV export | `truth_table` |
+| Truth table (**F9**) for the active digital view and its CSV export | `truth_table` |
 | Scope (**F6**): traces, depth, measurements, decoding, CSV and VCD export | `scope_configure`, `scope_read` |
 | Scope acquisition mode, trigger settings, **Arm trigger**, **Freeze**, persistence | `scope_control` |
 | Scope zoom, pan, fit, signal visibility, A/B cursors, horizontal axis and docking | `scope_view`, `scope_read` |
@@ -122,6 +122,10 @@ The tables list what a person can do in the window that no tool does, and the li
 | `screenshot` | Draws the whole window, 480 to 4096 points on each side. A session without a window needs a graphics adapter. Floating dialogs of the real window are drawn in the copy, not captured from the screen. |
 | `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |
 | Reading tools | A tool waits up to two seconds for the simulation worker. A reply after a longer delay carries the last frame received and is not marked as stale. |
+
+### Truth tables in subcircuit tabs
+
+Open a digital instance tab, then press **F9** or call `truth_table`. The table uses the block's public input and output ports and its configured parameters. It analyzes the block independently of the parent circuit's wiring. The tool includes the instance's `subcircuit_path` in its reply. Sequential circuits can be inspected in the scope.
 
 ### Scope capture controls
 

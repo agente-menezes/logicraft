@@ -530,7 +530,8 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "truth_table",
             "Compute the truth table",
-            "The truth table of a combinational digital circuit, over its labelled inputs and outputs.",
+            "The truth table of the active digital view. In a subcircuit it uses the public ports and the instance's \
+             configured parameters.",
             object(
                 json!({
                     "limit": integer("Most rows to return (default 256)"),

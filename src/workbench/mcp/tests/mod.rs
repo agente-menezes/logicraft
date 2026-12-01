@@ -10,6 +10,7 @@ mod clipboard;
 mod coverage;
 mod model_curves;
 mod equivalence;
+mod truth_tables;
 mod navigation;
 mod properties;
 mod scope_control;

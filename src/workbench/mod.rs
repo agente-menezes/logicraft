@@ -1221,7 +1221,7 @@ impl Workbench {
         if editable && on(Key::F6) {
             self.set_analysis(Analysis::Timing);
         }
-        if editable && self.circuit.analog.is_none() && on(Key::F9) {
+        if self.circuit.analog.is_none() && on(Key::F9) {
             self.set_analysis(Analysis::Truth);
         }
         if on(Key::Space) {

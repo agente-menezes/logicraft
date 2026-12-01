@@ -5,7 +5,6 @@ use crate::circuit::{Kind, Signal, mask};
 use crate::rom::RomImage;
 use crate::runtime::{Command, MAX_HISTORY_LENGTH, SimulationFrame};
 use crate::scope::{self, Capture, ScopeView};
-use crate::sim::TruthTable;
 use crate::workbench::{Analysis, Selected, Tool, Workbench, analog_ui::model_curves};
 use logicraft_trace::decode::{self, Spi};
 use logicraft_trace::measurements::{Sampling, measure};
@@ -91,18 +90,15 @@ impl Workbench {
     }
 
     pub(super) fn tool_truth_table(&mut self, a: &Args) -> Reply {
-        if self.circuit.analog.is_some() {
-            return Err("Truth tables apply to digital circuits.".into());
-        }
-        let table = TruthTable::analyze(&self.circuit)?;
         let limit = index_or(a, "limit", 256)?.min(MAX_TRUTH_ROWS);
+        let table = self.analyze_visible_truth_table()?;
         let cells = |signals: &[Signal]| -> Vec<String> {
             signals.iter().map(|signal| signal.display()).collect()
         };
         if flag(a, "show") {
             self.set_analysis_mode(Some(Analysis::Truth));
         }
-        Ok(json!({
+        let mut reply = json!({
             "inputs": table.inputs,
             "outputs": table.outputs,
             "row_count": table.rows.len(),
@@ -112,7 +108,11 @@ impl Workbench {
                 .take(limit)
                 .map(|(inputs, outputs)| json!([cells(inputs), cells(outputs)]))
                 .collect::<Vec<_>>(),
-        }))
+        });
+        if let Some(view) = self.module_view() {
+            reply["subcircuit_path"] = json!(view.path);
+        }
+        Ok(reply)
     }
 
     fn scope_channels(&self) -> Value {

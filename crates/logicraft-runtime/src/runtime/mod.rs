@@ -4,7 +4,8 @@ use crate::circuit::{Circuit, Kind, Node, NumberFormat, Point, Signal};
 use crate::keypad::KeypadMode;
 use crate::peripherals::Peripherals;
 use crate::sim::{Instruction, Kernel, SignalTarget, SignalView, Simulator, TruthTable};
-use std::collections::VecDeque;
+use logicraft_circuit::subcircuit::Module;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{
     Arc, Mutex,
     mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
@@ -331,35 +332,60 @@ type TruthResult = Result<TruthTable, &'static str>;
 
 #[derive(Default)]
 pub struct TruthTask {
-    pending: Option<(u64, Receiver<TruthResult>)>,
+    pending: Option<((u64, usize), Receiver<TruthResult>)>,
 }
 
 impl TruthTask {
     pub fn poll(&mut self, revision: u64, circuit: &Circuit) -> Option<TruthResult> {
-        if let Some((running_revision, receiver)) = &self.pending {
+        self.poll_job((revision, 0), || {
+            let circuit = circuit.clone();
+            move || TruthTable::analyze(&circuit)
+        })
+    }
+
+    pub fn poll_module(
+        &mut self,
+        revision: u64,
+        tab: usize,
+        module: &Arc<Module>,
+        overrides: Option<&BTreeMap<u64, u64>>,
+    ) -> Option<TruthResult> {
+        self.poll_job((revision, tab), || {
+            let module = Arc::clone(module);
+            let overrides = overrides.cloned();
+            move || TruthTable::analyze_module(&module, overrides.as_ref())
+        })
+    }
+
+    fn poll_job<F: FnOnce() -> TruthResult + Send + 'static>(
+        &mut self,
+        key: (u64, usize),
+        prepare: impl FnOnce() -> F,
+    ) -> Option<TruthResult> {
+        if let Some((running_key, receiver)) = &self.pending {
             let finished = match receiver.try_recv() {
                 Ok(result) => result,
                 Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Disconnected) => Err("Truth table calculation stopped."),
             };
-            let matches = *running_revision == revision;
+            let matches = *running_key == key;
             self.pending = None;
             if matches {
                 return Some(finished);
             }
         }
         let (sender, receiver) = mpsc::channel();
-        let circuit = circuit.clone();
+        let analyze = prepare();
         if std::thread::Builder::new()
             .name("truth table".into())
             .spawn(move || {
-                let _ = sender.send(TruthTable::analyze(&circuit));
+                let _ = sender.send(analyze());
             })
             .is_err()
         {
             return Some(Err("Could not start truth table calculation."));
         }
-        self.pending = Some((revision, receiver));
+        self.pending = Some((key, receiver));
         None
     }
 }

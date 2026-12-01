@@ -7,6 +7,7 @@ use super::{
 };
 use crate::circuit::EditPositions;
 use crate::widgets::TabStrip;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 pub(super) struct Tabs {
@@ -30,6 +31,20 @@ pub(super) struct ModuleView {
     pub(super) path: Vec<usize>,
     pub(super) module: Arc<Module>,
     pub(super) scene: Rc<Scene>,
+}
+
+impl ModuleView {
+    /// Walks the D instance indices in O(D) time and O(1) auxiliary space.
+    pub(super) fn parameter_overrides<'a>(
+        &self,
+        root: &'a Circuit,
+    ) -> Option<&'a BTreeMap<u64, u64>> {
+        let (&index, parents) = self.path.split_last()?;
+        let owner = parents.iter().try_fold(root, |owner, &child| {
+            Some(&owner.nodes.get(child)?.module.as_ref()?.circuit)
+        })?;
+        owner.nodes.get(index)?.parameter_overrides()
+    }
 }
 
 #[derive(Clone)]
@@ -250,6 +265,7 @@ impl Workbench {
     }
 
     fn restore_tab(&mut self, index: usize) {
+        self.table = None;
         self.tabs.active = index;
         let tab = &self.tabs.entries[index];
         self.pan = tab.pan;
