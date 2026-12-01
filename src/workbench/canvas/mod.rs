@@ -779,9 +779,17 @@ impl Workbench {
                     }
                     ui.close();
                 }
+                // Public pins and exposed parameters stay in their definition.
                 if editable
                     && self.circuit.analog.is_none()
-                    && !self.selection().nodes.is_empty()
+                    && {
+                        let nodes = self.selection().nodes;
+                        !nodes.is_empty()
+                            && nodes.iter().all(|&i| {
+                                let node = &self.circuit.nodes[i];
+                                node.port_id().is_none() && node.parameter_id().is_none()
+                            })
+                    }
                     && ui.button("Create subcircuit…").clicked()
                 {
                     self.start_extraction();
@@ -1062,16 +1070,21 @@ impl Workbench {
             }
         }
         if !editable {
-            let mut trail = vec!["Circuit"];
-            trail.extend(self.module_view_trail());
-            label(
-                &painter,
-                rect.min + vec2(21.0, 22.0),
-                Align2::LEFT_TOP,
-                &trail.join("  ›  "),
-                16.0,
-                TEXT,
+            let mut trail = vec!["Circuit".to_owned()];
+            trail.extend(
+                self.module_view_trail()
+                    .into_iter()
+                    .map(|name| crate::workbench::subcircuits::elided(name, 28).into_owned()),
             );
+            // Leave room for the navigation map in the opposite corner.
+            let path = paint::one_line(
+                &painter,
+                &trail.join("  ›  "),
+                egui::FontId::proportional(16.0),
+                TEXT,
+                rect.width() - 230.0,
+            );
+            painter.galley(rect.min + vec2(21.0, 22.0), path, TEXT);
             label(
                 &painter,
                 rect.min + vec2(21.0, 45.0),

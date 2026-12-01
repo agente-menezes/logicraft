@@ -266,6 +266,9 @@ pub struct Workbench {
     subcircuit_library: subcircuit_library::Library,
     editing_definition: bool,
     last_definition_id: u64,
+    /// Definitions revised by edits nested in this definition edit, as the
+    /// module replaced and its latest revision.
+    definition_revisions: Vec<(Arc<Module>, Arc<Module>)>,
     placement_rotation: u8,
     wire_start: Option<Point>,
     wire_flip: bool,
@@ -407,6 +410,7 @@ impl Workbench {
             subcircuit_library: subcircuit_library::Library::default(),
             editing_definition: false,
             last_definition_id: 0,
+            definition_revisions: Vec::new(),
             placement_rotation: 0,
             wire_start: None,
             wire_flip: false,

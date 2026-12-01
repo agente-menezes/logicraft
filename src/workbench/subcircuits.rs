@@ -1,8 +1,8 @@
 //! Definition edits and extraction shared by the editor and MCP.
 use super::{
-    Align, Arc, Circuit, Context, DIM, Frame, GRID, Key, Kind, Layout, MINT, MINT_BG, MUTED,
-    Margin, Module, Node, ORANGE, PathBuf, Point, Region, RichText, Selected, TEXT, Tool, Ui,
-    Workbench, egui, section, text,
+    Align, Arc, Circuit, Color32, Context, DIM, FontId, Frame, GRID, Key, Kind, Layout, MINT,
+    MINT_BG, MUTED, Margin, Module, Node, ORANGE, PathBuf, Point, Region, RichText, Selected,
+    TEXT, Tool, Ui, Workbench, egui, section, text,
 };
 use crate::circuit::{
     Wire,
@@ -46,6 +46,14 @@ pub(super) struct DefinitionUse {
 /// `count` followed by `noun`, pluralized with an s.
 pub(super) fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// `name` cut to `limit` characters, with an ellipsis when it was longer.
+pub(super) fn elided(name: &str, limit: usize) -> std::borrow::Cow<'_, str> {
+    match name.char_indices().nth(limit) {
+        Some((end, _)) => format!("{}…", &name[..end]).into(),
+        None => name.into(),
+    }
 }
 
 /// A button for the action that completes a dialog or an edit.
@@ -613,7 +621,8 @@ impl Workbench {
         if apply && edit.editor.dirty() {
             let target = edit.target.clone();
             let draft = edit.editor.circuit.clone();
-            self.publish_definition(&target, draft)?;
+            let nested = edit.editor.definition_revisions.clone();
+            self.publish_definition(&target, draft, nested)?;
         }
         self.definition_edit = None;
         Ok(())
@@ -623,6 +632,7 @@ impl Workbench {
         &mut self,
         target: &Arc<Module>,
         mut draft: Circuit,
+        nested: Vec<(Arc<Module>, Arc<Module>)>,
     ) -> Result<(), String> {
         if draft.symbol.layout == crate::circuit::SymbolLayout::Custom {
             for port in &target.ports {
@@ -647,8 +657,30 @@ impl Workbench {
         if !found {
             return Err("The original definition is no longer in this document.".into());
         }
+        // A definition revised inside the draft is shared with the rest of
+        // this document, so its other instances take the same revision.
+        // Revisions that the draft no longer uses were undone there.
+        let used: HashSet<_> = names_in(&module.circuit).iter().map(Arc::as_ptr).collect();
+        let mut revisions = vec![(target.clone(), module.clone())];
+        for (old, new) in nested {
+            if used.contains(&Arc::as_ptr(&new)) {
+                replace_definition(&mut circuit, &old, &new, &mut HashMap::new())?;
+                revisions.push((old, new));
+            }
+        }
         self.edit(|parent| *parent = circuit);
         self.property = None;
+        if self.editing_definition {
+            for (old, new) in revisions {
+                // A module revised twice maps straight to its latest revision.
+                for (_, latest) in &mut self.definition_revisions {
+                    if Arc::ptr_eq(latest, &old) {
+                        *latest = new.clone();
+                    }
+                }
+                self.definition_revisions.push((old, new));
+            }
+        }
         Ok(())
     }
 
@@ -750,10 +782,16 @@ impl Workbench {
         if !changed {
             edit.confirm_discard = false;
         }
+        // Inside another definition edit the count covers that definition.
+        let scope = if trail.len() > 1 {
+            format!(" in {}", elided(trail.last().unwrap(), 24))
+        } else {
+            String::new()
+        };
         let usage = match edit.instances {
             0 => "not placed in this circuit".to_owned(),
-            1 => "used by 1 instance".to_owned(),
-            count => format!("shared by {count} instances"),
+            1 => format!("used by 1 instance{scope}"),
+            count => format!("shared by {count} instances{scope}"),
         };
         let apply = if edit.instances > 1 {
             format!("Apply to {} instances", edit.instances)
@@ -771,18 +809,8 @@ impl Workbench {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    for ancestor in trail.iter() {
-                        text(ui, ancestor, 13.0, MUTED);
-                        text(ui, "›", 13.0, DIM);
-                    }
-                    ui.label(
-                        RichText::new(&edit.editor.title)
-                            .size(13.0)
-                            .strong()
-                            .color(TEXT),
-                    );
-                    ui.add_space(6.0);
-                    text(ui, format!("Editing definition · {usage}"), 12.0, MUTED);
+                    // The buttons are laid out first, so a long path is cut
+                    // short and never pushes them out of the bar.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if edit.confirm_discard {
                             if ui.button("Keep editing").clicked() {
@@ -791,7 +819,7 @@ impl Workbench {
                             if ui.button("Discard changes").clicked() {
                                 close = Some(false);
                             }
-                            text(ui, "Discard the changes to this definition?", 12.0, ORANGE);
+                            text(ui, "Discard the changes?", 12.0, ORANGE);
                         } else if changed {
                             if primary_button(ui, true, &apply)
                                 .on_hover_text(
@@ -810,6 +838,23 @@ impl Workbench {
                             }
                             text(ui, "No changes", 12.0, MUTED);
                         }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let mut path = egui::text::LayoutJob::default();
+                            let mut add = |value: &str, size: f32, color: Color32| {
+                                path.append(
+                                    value,
+                                    0.0,
+                                    egui::TextFormat::simple(FontId::proportional(size), color),
+                                );
+                            };
+                            for ancestor in trail.iter() {
+                                add(&elided(ancestor, 24), 13.0, MUTED);
+                                add("  ›  ", 13.0, DIM);
+                            }
+                            add(&elided(&edit.editor.title, 40), 13.0, TEXT);
+                            add(&format!("    Editing definition · {usage}"), 12.0, MUTED);
+                            ui.add(egui::Label::new(path).truncate());
+                        });
                     });
                 });
                 if let Some(error) = &edit.error {
@@ -1374,6 +1419,100 @@ mod tests {
         assert_eq!(usage(&workbench, &holder), Some((0, true)));
         let error = workbench.remove_unused_definition(&inner).unwrap_err();
         assert!(error.contains("Another definition"), "{error}");
+    }
+
+    #[test]
+    fn extraction_spaces_terminals_on_one_side_two_grid_steps_apart() {
+        let gate = Node::new(Kind::And, Point(0, 0), "Gate");
+        let pins: Vec<_> = gate.positioned_pins().map(|(_, at)| at).collect();
+        let original = Circuit {
+            wires: vec![
+                Wire(Point(-200, pins[0].1), pins[0]),
+                Wire(Point(-200, pins[1].1), pins[1]),
+                Wire(pins[2], Point(200, pins[2].1)),
+            ],
+            nodes: vec![
+                Node::new(Kind::Input, Point(-200, pins[0].1), "A"),
+                Node::new(Kind::Input, Point(-200, pins[1].1), "B"),
+                Node::new(Kind::Output, Point(200, pins[2].1), "Y"),
+                gate,
+            ],
+            ..Default::default()
+        };
+        let selected = Region {
+            nodes: vec![3],
+            wires: Vec::new(),
+        };
+        let draft = Extraction::prepare(&original, &selected).unwrap();
+        let names = draft.names();
+        assert_eq!(names, ["A", "B", "Y"]);
+        let (extracted, block) = draft.finish("Gate", &names).unwrap();
+        let definition = extracted.nodes[block].module.as_ref().unwrap();
+        let at = |name: &str| {
+            let port = definition.ports.iter().find(|port| port.name == name);
+            definition.circuit.nodes[port.unwrap().node].pos
+        };
+        assert_eq!(at("A").0, at("B").0);
+        assert_eq!((at("A").1 - at("B").1).abs(), 2 * GRID);
+    }
+
+    #[test]
+    fn a_nested_definition_edit_reaches_instances_outside_its_parent_definition() {
+        let (mut root, [leaf, mid, _]) = nested_document();
+        // One more `Leaf`, placed in the circuit and not inside `Mid`.
+        root.nodes.push(component(leaf.clone(), Point(400, 0)));
+        let ctx = Context::default();
+        let mut workbench = Workbench::headless(&ctx, None);
+        workbench.load(root.clone(), "Top".into(), None);
+        workbench.open_definition_editor(&ctx, mid).unwrap();
+        let mid_editor = &mut workbench.definition_edit.as_mut().unwrap().editor;
+        mid_editor.open_definition_editor(&ctx, leaf.clone()).unwrap();
+        let leaf_editor = &mut mid_editor.definition_edit.as_mut().unwrap().editor;
+        let mut value = leaf_editor.circuit.nodes[0].clone();
+        value.initial = 9;
+        leaf_editor.edit_node(0, value);
+        // The first apply closes the innermost edit, the second its parent.
+        workbench.close_definition_editor(true).unwrap();
+        workbench.close_definition_editor(true).unwrap();
+        assert!(workbench.definition_edit.is_none());
+
+        let direct = workbench.circuit.nodes[2].module.as_ref().unwrap();
+        assert!(!Arc::ptr_eq(direct, &leaf));
+        assert_eq!(direct.circuit.nodes[0].initial, 9);
+        let revised_mid = workbench.circuit.nodes[0].module.as_ref().unwrap();
+        let inside = revised_mid.circuit.nodes[2].module.as_ref().unwrap();
+        assert!(Arc::ptr_eq(direct, inside));
+        assert_eq!(workbench.definition_instances(direct), 5);
+        workbench.undo(false);
+        assert_eq!(workbench.circuit, root);
+    }
+
+    #[test]
+    fn a_nested_revision_undone_in_its_parent_edit_stays_out_of_the_document() {
+        let (mut root, [leaf, mid, _]) = nested_document();
+        root.nodes.push(component(leaf.clone(), Point(400, 0)));
+        let ctx = Context::default();
+        let mut workbench = Workbench::headless(&ctx, None);
+        workbench.load(root, "Top".into(), None);
+        workbench.open_definition_editor(&ctx, mid).unwrap();
+        let mid_editor = &mut workbench.definition_edit.as_mut().unwrap().editor;
+        mid_editor.open_definition_editor(&ctx, leaf.clone()).unwrap();
+        let leaf_editor = &mut mid_editor.definition_edit.as_mut().unwrap().editor;
+        let mut value = leaf_editor.circuit.nodes[0].clone();
+        value.initial = 9;
+        leaf_editor.edit_node(0, value);
+        workbench.close_definition_editor(true).unwrap();
+        let mid_editor = &mut workbench.definition_edit.as_mut().unwrap().editor;
+        mid_editor.undo(false);
+        // A different change keeps the parent edit dirty.
+        let mut pin = mid_editor.circuit.nodes[1].clone();
+        pin.label = "Renamed".into();
+        mid_editor.edit_node(1, pin);
+        workbench.close_definition_editor(true).unwrap();
+        assert!(Arc::ptr_eq(
+            workbench.circuit.nodes[2].module.as_ref().unwrap(),
+            &leaf
+        ));
     }
 
     #[test]
