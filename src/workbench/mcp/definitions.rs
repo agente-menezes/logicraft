@@ -329,14 +329,16 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "set_chip_layout",
             "Edit the chip pin layout",
-            "How this circuit is drawn when used as a subcircuit (File → Chip pin layout): turn the dual in-line \
-             package on or off and number its pins. Returns the resulting pin table.",
+            "Read or edit how the circuit is drawn as a subcircuit (File → Chip pin layout). Enable the dual in-line \
+             package before changing dimensions or pins. Disabling it preserves pin assignments. With no arguments, \
+             returns the pin table without an edit.",
             object(
                 json!({
                     "enabled": boolean("Draw the circuit as a chip package"),
-                    "pin_count": integer("Pins of the package (even)"),
-                    "width": integer("Body width in grid cells"),
-                    "pin_spacing": integer("Grid cells between pins"),
+                    "auto_number": boolean("Run Auto-number before applying any explicit settings or pin numbers"),
+                    "pin_count": integer("Even package pin count from 2 to 2048"),
+                    "width": integer("Body width from 2 to 100 grid cells"),
+                    "pin_spacing": integer("Pin spacing from 1 to 16 grid cells"),
                     "pins": list(
                         "Pin numbers of inputs, outputs and clocks",
                         json!({

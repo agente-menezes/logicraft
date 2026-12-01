@@ -188,6 +188,74 @@ fn a_chip_layout_numbers_the_pins_and_refuses_a_clash() {
 }
 
 #[test]
+fn bad_chip_package_dimensions_leave_the_layout_and_history_intact() {
+    let mut session = Session::new();
+    let original = session.editor.mcp_document();
+    for (field, value, message) in [
+        ("width", 0, "width"),
+        ("width", 101, "width"),
+        ("width", 70_000, "too large"),
+        ("pin_spacing", 0, "spacing"),
+        ("pin_spacing", 17, "spacing"),
+        ("pin_count", 0, "between 2 and 2048"),
+        ("pin_count", 2050, "between 2 and 2048"),
+        ("pin_count", 7, "even"),
+    ] {
+        let mut arguments = json!({"enabled": true});
+        arguments[field] = json!(value);
+        let error = session.error("set_chip_layout", arguments);
+        assert!(error.contains(message), "{error}");
+        assert_eq!(session.editor.mcp_document(), original);
+        assert_eq!(session.editor.history.undo_len(), 0);
+    }
+}
+
+#[test]
+fn chip_layout_auto_number_and_disabling_follow_the_window() {
+    let mut session = Session::new();
+    let setup = session.call(
+        "set_chip_layout",
+        json!({
+            "enabled": true, "pin_count": 8, "width": 6, "pin_spacing": 3,
+            "pins": [{"component": 0, "number": 8}, {"component": 4, "number": 6}],
+        }),
+    );
+    let before = session.editor.mcp_document();
+    assert_eq!(session.call("set_chip_layout", json!({})), setup);
+    assert_eq!(session.editor.mcp_document(), before);
+    assert_eq!(session.editor.history.undo_len(), 1);
+
+    let rejected = session.error(
+        "set_chip_layout",
+        json!({"enabled": false, "pins": [{"component": 0, "number": 31}]}),
+    );
+    assert!(rejected.contains("Enable the chip package"), "{rejected}");
+    assert_eq!(session.editor.mcp_document(), before);
+    assert_eq!(session.editor.history.undo_len(), 1);
+
+    let disabled = session.call("set_chip_layout", json!({"enabled": false}));
+    assert_eq!(disabled["enabled"], false);
+    assert_eq!(disabled["pins"], setup["pins"]);
+    assert_eq!(session.editor.circuit.nodes[0].pin_number, Some(8));
+
+    let numbered = session.call(
+        "set_chip_layout",
+        json!({"enabled": true, "auto_number": true, "pins": [{"component": 0, "number": 8}]}),
+    );
+    let numbers: Vec<_> = numbered["pins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pin| pin["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(numbers, [8, 2, 3, 4]);
+    assert_eq!(numbered["pin_count"], 8);
+    assert_eq!(session.editor.history.undo_len(), 3);
+    session.call("undo", json!({}));
+    assert_eq!(session.call("set_chip_layout", json!({})), disabled);
+}
+
+#[test]
 fn a_replacement_document_is_one_edit_of_the_same_domain() {
     let mut session = Session::new();
     let text = session.call("get_circuit", json!({"document": true}));

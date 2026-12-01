@@ -62,7 +62,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Copy, cut, and paste a selection | `clipboard` |
 | Inspector properties, model presets, ROM editor | `update_component`, `memory_write` |
 | Analog characteristic curves and plot conditions | `model_curve` |
-| **File → Chip pin layout…** | `set_chip_layout` |
+| **File → Chip pin layout…**, including **Auto-number** | `set_chip_layout` |
 | **Create subcircuit**, **Edit definition**, **Make unique**, **Document subcircuits** | `subcircuit`, `add_components`, `update_component` |
 | **Subcircuit library…** | `subcircuit`, `add_components` |
 | Undo and redo | `undo`, `redo` |

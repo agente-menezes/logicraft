@@ -8,7 +8,7 @@ use crate::circuit::{
 };
 use crate::examples::Example;
 use crate::keypad::KeypadMode;
-use crate::package::Package;
+use crate::package::{MAX_PACKAGE_PINS, MAX_PIN_SPACING, Package};
 use crate::render::paint::{
     self, BG, BLUE, BORDER, CanvasBackground, DIM, Icon, MINT, MINT_BG, MUTED, ORANGE, PANEL, RED,
     SURFACE, TEXT, TOP, View, icon, label, mono, signal_color,
@@ -159,9 +159,42 @@ impl ChipEditor {
         }
     }
 
+    /// Numbers P ports in signal order in O(P) time and O(1) extra space.
+    fn auto_number(&mut self) {
+        for (index, port) in self.ports.iter_mut().enumerate() {
+            port.number = (index + 1).min(usize::from(MAX_PACKAGE_PINS)) as u16;
+        }
+        self.package.count = self
+            .package
+            .count
+            .max(self.ports.len().min(usize::from(MAX_PACKAGE_PINS)) as u16)
+            .next_multiple_of(2);
+    }
+
+    fn apply(&self, circuit: &mut Circuit) {
+        let pins = if self.enabled {
+            self.ports
+                .iter()
+                .map(|port| (port.index, port.number))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        circuit.configure_chip(self.enabled, self.package, &pins);
+    }
+
     fn issue(&self) -> Option<&'static str> {
         if !self.enabled {
             return None;
+        }
+        if !logicraft_circuit::Symbol::WIDTH.contains(&self.package.width) {
+            return Some("Package width must be between 2 and 100 grid steps.");
+        }
+        if !(1..=MAX_PIN_SPACING).contains(&self.package.spacing) {
+            return Some("Pin spacing must be between 1 and 16 grid steps.");
+        }
+        if !(2..=MAX_PACKAGE_PINS).contains(&self.package.count) {
+            return Some("The package must have between 2 and 2048 pins.");
         }
         if !self
             .ports
