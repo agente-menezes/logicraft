@@ -732,3 +732,36 @@ fn an_analog_route_that_passes_over_a_pin_is_reported() {
     );
     assert!(around.get("warnings").is_none(), "{around}");
 }
+
+#[test]
+fn extracted_output_only_subcircuit_draws_with_its_output_on_the_right() {
+    use crate::render::paint::{self, View};
+
+    let mut session = Session::new();
+    session.call(
+        "open_example",
+        json!({"id": "digital:MOS 6502 with RAM and ROM"}),
+    );
+    let extracted = session.call(
+        "subcircuit",
+        json!({"action": "extract", "components": [2]}),
+    );
+    let index = extracted["index"].as_u64().unwrap() as usize;
+    let circuit = &session.editor.circuit;
+    let block = &circuit.nodes[index];
+    let pins: Vec<_> = block.positioned_pins().collect();
+    assert_eq!(pins.len(), 1);
+    let (pin, at) = &pins[0];
+    assert!(pin.output);
+    let body = paint::node_rect(&View::WORLD, block);
+    assert!(body.is_positive());
+    assert!(at.0 as f32 > body.right());
+    assert!(
+        circuit
+            .wires
+            .iter()
+            .any(|wire| wire.0 == *at || wire.1 == *at)
+    );
+
+    session.draw();
+}
