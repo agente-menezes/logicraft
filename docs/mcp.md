@@ -41,6 +41,8 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 
 ## Tools
 
+Use `read_display` with a zero-based row to read one row of an LED matrix or CRT. A matrix row includes text and its lit-pixel count. Set `colors: true` to include RGB values.
+
 | Area | Tools |
 | --- | --- |
 | Presets | `model_library` |

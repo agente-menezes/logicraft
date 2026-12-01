@@ -859,6 +859,74 @@ fn a_matrix_display_reports_its_pixels() {
 }
 
 #[test]
+fn led_matrix_rows_are_bounded_to_the_active_subcircuit_frame() {
+    use crate::circuit::{Circuit, Kind, Node, Point, Wire};
+    use crate::subcircuit::{self, Module};
+    use std::sync::Arc;
+
+    let mut matrix = Node::new(Kind::MatrixDisplay, Point(400, 0), "Matrix");
+    matrix.matrix.width = 320;
+    matrix.matrix.height = 320;
+    let terminals: Vec<_> = matrix.positioned_pins().map(|(_, point)| point).collect();
+    let mut leaf = Circuit {
+        nodes: vec![matrix],
+        ..Circuit::default()
+    };
+    for (point, (kind, label, bits, initial)) in terminals.into_iter().zip([
+        (Kind::Constant, "X", 9, 319),
+        (Kind::Constant, "Y", 9, 319),
+        (Kind::Constant, "Color", 8, 0xE0),
+        (Kind::Input, "Write", 1, 0),
+    ]) {
+        let mut source = Node::new(kind, Point(0, point.1), label);
+        source.bits = bits;
+        source.initial = initial;
+        let output = source.positioned_pins().next().unwrap().1;
+        leaf.nodes.push(source);
+        leaf.wires.push(Wire(output, point));
+    }
+    let module = Arc::new(Module::from_circuit("Panel".into(), leaf).unwrap());
+    let panel = subcircuit::component(module, Point(240, 0));
+    let input = panel.positioned_pins().next().unwrap().1;
+    let drive = Node::new(Kind::Input, Point(0, input.1), "Draw");
+    let output = drive.positioned_pins().next().unwrap().1;
+    let root = Circuit {
+        nodes: vec![drive, panel],
+        wires: vec![Wire(output, input)],
+        ..Circuit::default()
+    };
+    let mut session = Session::new();
+    session.editor.load(root, "Scoped matrix".into(), None);
+    let open_panel = json!({"tab": 0, "open_subcircuit": 1});
+    session.call("set_view", open_panel.clone());
+    let empty = session.call("read_display", json!({"component": 0, "row": 319}));
+    assert_eq!(empty["row"], 319);
+    assert!(empty["note"].as_str().unwrap().contains("no frame"));
+    for invalid in [-1, 320] {
+        assert!(
+            session
+                .error("read_display", json!({"component": 0, "row": invalid}))
+                .contains("row must be in 0..320")
+        );
+    }
+    session.call("set_view", json!({"tab": 0}));
+    session.call("set_inputs", json!({"values": [{"component": 0, "value": 1}]}));
+    session.call("set_view", open_panel);
+    let row = session.call("read_display", json!({"component": 0, "row": 319, "colors": true}));
+    assert_eq!(row["height"], 320);
+    assert_eq!(row["row"], 319);
+    assert_eq!(row["lit_pixels"], 1);
+    assert_eq!(row["rows"], json!([format!("{}#", ".".repeat(319))]));
+    assert_eq!(row["rgb"].as_array().unwrap().len(), 320);
+    assert_eq!(row["rgb"][319], "ff0000");
+    let other = session.call("read_display", json!({"component": 0, "row": 318}));
+    assert_eq!(other["rows"], json!([".".repeat(320)]));
+    assert_eq!(other["lit_pixels"], 0);
+    assert!(other.get("rgb").is_none());
+    assert!(!session.editor.dirty());
+}
+
+#[test]
 fn a_route_that_turns_on_another_net_is_reported() {
     let mut session = Session::new();
     // The automatic corner of B to the XOR's first input is at (200, 160),
