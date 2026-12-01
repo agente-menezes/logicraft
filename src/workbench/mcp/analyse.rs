@@ -84,23 +84,38 @@ impl Workbench {
             self.analog_timing_view.channels_changed();
             self.command(Command::ClearAnalogTraces);
         }
-        for slot in a
+        let mut remove: Vec<usize> = a
             .get("remove")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-        {
-            if !analog {
-                return Err(
-                    "Digital traces follow the circuit; only analog traces can be removed.".into(),
-                );
+            .map(|slot| {
+                usize::try_from(integer(slot, "a channel")?)
+                    .map_err(|_| "a channel must be a non-negative integer".to_owned())
+            })
+            .collect::<Result<_, _>>()?;
+        if analog {
+            for slot in remove {
+                if slot >= TRACE_CHANNELS {
+                    return Err(format!("channels are 0 to {}", TRACE_CHANNELS - 1));
+                }
+                self.settle();
+                self.remove_analog_trace(slot);
             }
-            let slot = usize::try_from(integer(slot, "a channel")?)
-                .ok()
-                .filter(|&slot| slot < TRACE_CHANNELS)
-                .ok_or_else(|| format!("channels are 0 to {}", TRACE_CHANNELS - 1))?;
-            self.settle();
-            self.remove_analog_trace(slot);
+        } else if !remove.is_empty() {
+            if !self.settle() {
+                return Err("Timed out waiting for the scope channels.".into());
+            }
+            // Validate against one channel list. Descending distinct indices
+            // keep naming the same channels as earlier removals take effect.
+            remove.sort_unstable_by(|a, b| b.cmp(a));
+            remove.dedup();
+            for &slot in &remove {
+                self.validate_digital_trace_removal(slot)?;
+            }
+            for slot in remove {
+                self.queue_digital_trace_removal(slot);
+            }
         }
         for entry in a.get("add").and_then(Value::as_array).into_iter().flatten() {
             let label = entry.get("label").and_then(Value::as_str);
