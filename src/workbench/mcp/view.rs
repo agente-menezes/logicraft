@@ -408,7 +408,7 @@ impl Workbench {
                 )),
             }
         };
-        let size = Vec2::new(
+        let requested_size = Vec2::new(
             dimension("width", snapshot::WINDOW_SIZE[0])?,
             dimension("height", snapshot::WINDOW_SIZE[1])?,
         );
@@ -417,6 +417,17 @@ impl Workbench {
             Some(scale) if SCREENSHOT_SCALE.contains(&scale) => scale as f32,
             Some(_) => return Err("scale must be 0.5 to 3".into()),
         };
+        // The window's panels and toolbars need the desktop minimum size.
+        // Fit that layout into a small capture with a uniform pixel scale.
+        let [min_width, min_height] = snapshot::MIN_WINDOW_SIZE;
+        let layout_scale = (requested_size.x / min_width)
+            .min(requested_size.y / min_height)
+            .min(1.0);
+        let layout_size = requested_size / layout_scale;
+        let pixels_per_point = scale * layout_scale;
+        // Round at the requested scale before converting back to points so
+        // fractional sizes keep the same pixel dimensions as regular captures.
+        let size = (requested_size * scale).round() / pixels_per_point;
         let path = text(a, "path")?.map(PathBuf::from);
         if path.as_ref().is_some_and(|path| !path.is_absolute()) {
             return Err("path must be absolute".into());
@@ -438,13 +449,13 @@ impl Workbench {
         let time = env.scope_time();
         let frame = |editor: &mut Self, time: f64| {
             let mut raw = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, layout_size)),
                 time: Some(time),
                 focused: true,
                 ..Default::default()
             };
             if let Some(viewport) = raw.viewports.get_mut(&egui::ViewportId::ROOT) {
-                viewport.native_pixels_per_point = Some(scale);
+                viewport.native_pixels_per_point = Some(pixels_per_point);
             }
             capture.run_ui(raw, |ui| editor.draw(ui))
         };

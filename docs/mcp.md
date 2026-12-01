@@ -35,6 +35,7 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 - Each editing call is one step of undo.
 - Tools that replace the open circuit refuse while it has unsaved edits, unless the call passes `discard_changes: true`.
 - With a window, each reply ends with the person's current selection.
+- In `screenshot`, `width` and `height` specify the image size before applying `scale`. Small captures scale the desktop layout to fit.
 
 ## Tools
 

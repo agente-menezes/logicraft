@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 pub const WINDOW_SIZE: [f32; 2] = [1440.0, 900.0];
+pub const MIN_WINDOW_SIZE: [f32; 2] = [940.0, 650.0];
 
 pub fn write(path: &Path, image: &ColorImage) -> Result<(), String> {
     write_png(
