@@ -7,6 +7,8 @@ use super::{
     vec2,
 };
 
+use std::borrow::Cow;
+
 impl eframe::App for Workbench {
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.poll_snapshot(ctx, frame);
@@ -195,50 +197,56 @@ pub(super) fn configure(ctx: &Context) {
     });
 }
 
-pub(super) fn shortcut_menu(ui: &mut Ui) {
+pub(super) fn keyboard_shortcuts() -> impl Iterator<Item = (&'static str, Cow<'static, str>)> {
     let command = if cfg!(target_os = "macos") {
         "⌘"
     } else {
         "Ctrl+"
     };
+    [
+        ("Select", "V"),
+        ("Select a region / add to selection", "Drag / Shift+drag"),
+        ("Toggle one item in the selection", "Shift+click"),
+        ("Nudge selection", "Arrow keys"),
+        ("Wire", "W"),
+        ("Pan", "H"),
+        ("Rotate / reverse", "R / Shift+R"),
+        ("Flip wire bend", "F"),
+        ("Cancel the current tool", "Esc"),
+        ("Delete selection", "Delete / Backspace"),
+        ("Run or pause", "Space"),
+        ("Step all clocks", "."),
+        ("Pulse selected or only clock", "C"),
+        ("Scope", "F6"),
+        ("Truth table", "F9"),
+        ("Fit to circuit", "0"),
+    ]
+    .into_iter()
+    .map(|(action, keys)| (action, Cow::Borrowed(keys)))
+    .chain(
+        [
+            ("Zoom in / out", format!("{command}+ / {command}−")),
+            ("Find component", format!("{command}F")),
+            ("Select all", format!("{command}A")),
+            (
+                "Cut / copy / paste",
+                format!("{command}X / {command}C / {command}V"),
+            ),
+            ("Duplicate selection", format!("{command}D")),
+            ("Undo / redo", format!("{command}Z / {command}Shift+Z")),
+        ]
+        .into_iter()
+        .map(|(action, keys)| (action, Cow::Owned(keys))),
+    )
+}
+
+pub(super) fn shortcut_menu(ui: &mut Ui) {
     egui::Grid::new("editor shortcuts")
         .spacing(vec2(22.0, 5.0))
         .show(ui, |ui| {
-            for (action, keys) in [
-                ("Select", "V"),
-                ("Select a region / add to selection", "Drag / Shift+drag"),
-                ("Toggle one item in the selection", "Shift+click"),
-                ("Nudge selection", "Arrow keys"),
-                ("Wire", "W"),
-                ("Pan", "H"),
-                ("Rotate / reverse", "R / Shift+R"),
-                ("Flip wire bend", "F"),
-                ("Cancel the current tool", "Esc"),
-                ("Delete selection", "Delete / Backspace"),
-                ("Run or pause", "Space"),
-                ("Step all clocks", "."),
-                ("Pulse selected or only clock", "C"),
-                ("Scope", "F6"),
-                ("Truth table", "F9"),
-                ("Fit to circuit", "0"),
-            ] {
+            for (action, keys) in keyboard_shortcuts() {
                 ui.label(action);
-                ui.monospace(keys);
-                ui.end_row();
-            }
-            for (action, keys) in [
-                ("Zoom in / out", format!("{command}+ / {command}−")),
-                ("Find component", format!("{command}F")),
-                ("Select all", format!("{command}A")),
-                (
-                    "Cut / copy / paste",
-                    format!("{command}X / {command}C / {command}V"),
-                ),
-                ("Duplicate selection", format!("{command}D")),
-                ("Undo / redo", format!("{command}Z / {command}Shift+Z")),
-            ] {
-                ui.label(action);
-                ui.monospace(keys);
+                ui.monospace(keys.as_ref());
                 ui.end_row();
             }
         });

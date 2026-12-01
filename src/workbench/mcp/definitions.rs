@@ -1,4 +1,7 @@
 //! Tool definitions and the instructions every client receives.
+use super::view::{ELECTRON_DISPLAY, VOLTAGE_DISPLAY, background_id};
+use crate::render::paint::CanvasBackground;
+use crate::workbench::analog_ui::ELECTRON_SPEED;
 use serde_json::{Value, json};
 use solidcraft_mcp_server::{Effect, object, string, tool};
 
@@ -722,8 +725,8 @@ pub fn definitions() -> Vec<Value> {
             "set_view",
             "Change the view",
             "What the window shows: the selection, the active tab (0 is the circuit; `open_subcircuit` opens a \
-             read-only tab inside a subcircuit), zoom, panels, the analysis panel and the active tool. Returns the \
-             view state.",
+             read-only tab inside a subcircuit), zoom, panels, canvas display options, the analysis panel and \
+             the active tool. Returns the view state.",
             object(
                 json!({
                     "select": json!({
@@ -740,6 +743,16 @@ pub fn definitions() -> Vec<Value> {
                     "close_tab": boolean("Close the active tab"),
                     "fit": boolean("Fit the circuit in the canvas"),
                     "show_symbol_labels": boolean("Show automatic names on digital gates, clocks and speakers"),
+                    "canvas_background": choice("Canvas background", &CanvasBackground::OPTIONS.map(|(background, _)| background_id(background))),
+                    "analog_display": object(
+                        json!({
+                            "mode": choice("Analog signal display", &[VOLTAGE_DISPLAY, ELECTRON_DISPLAY]),
+                            "show_voltage": boolean("Show voltage colours alongside moving electrons"),
+                            "speed": {"type": "number", "description": "Electron animation speed multiplier",
+                                "minimum": ELECTRON_SPEED.start(), "maximum": ELECTRON_SPEED.end()},
+                        }),
+                        &[],
+                    ),
                     "zoom": json!({"type": "number", "description": "Zoom factor, 1 is actual size"}),
                     "center": json!({"type": "array", "description": "Circuit point [x, y] to centre on"}),
                     "analysis": choice("Analysis panel", &["scope", "truth", "none"]),
@@ -769,6 +782,13 @@ pub fn definitions() -> Vec<Value> {
                 &[],
             ),
             Effect::Files,
+        ),
+        tool(
+            "keyboard_shortcuts",
+            "List keyboard shortcuts",
+            "Read the desktop View options shortcut list for the platform running Logicraft.",
+            object(json!({}), &[]),
+            Effect::ReadOnly,
         ),
     ]
 }
