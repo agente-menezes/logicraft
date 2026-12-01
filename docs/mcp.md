@@ -82,6 +82,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | **File → Chip pin layout…**, including **Auto-number** | `set_chip_layout` |
 | **Create subcircuit**, **Edit definition**, **Make unique**, **Document subcircuits** | `subcircuit`, `add_components`, `update_component` |
 | Open a subcircuit from the Inspector | `subcircuit` with `action: "open_document"` |
+| **Remove from document** for an unused embedded definition | `subcircuit` with `action: "remove_definition"` |
 | **Subcircuit library…** | `subcircuit`, `add_components` |
 | Undo and redo | `undo`, `redo` |
 | Run, pause, step, **Solver** settings and display refresh | `set_simulation`, `step`, `wait` |
@@ -111,7 +112,6 @@ The tables list what a person can do in the window that no tool does, and the li
 
 | Feature | Status | Alternative |
 | --- | --- | --- |
-| **Remove from document** for an embedded definition without instances | None | None |
 | Quitting the application | None | Close the window, or close stdin of a session without one. |
 
 ### Limits of the tools
@@ -180,6 +180,12 @@ These changes affect the running instance. Edit the definition to change startup
 In the active digital subcircuit tab, click a tone keypad key on the canvas. MCP `press` uses `bit` 0–9 for the digits, 10 for `*`, and 11 for `#`. Use `click` for a tap, or use `press` and `release` in the same instance to hold a key. A release can omit `bit`.
 
 The tone produces PWM while the simulation runs. Changing tabs with a canvas key held releases that key in its original instance.
+
+### Remove an embedded definition
+
+Call `subcircuit {}` to list definitions with their `instances` count and `removable` flag. The count includes nested instances. A definition may have zero instances and still be kept by another unplaced definition.
+
+Call `subcircuit {"action":"remove_definition","definition":"Half adder"}` from an editable tab to remove the named definition as one undoable edit. The name must be unique in the open circuit. Save and reopen to disambiguate definitions with the same name. Save the document after removal to keep the change on disk.
 
 ### Scope capture controls
 

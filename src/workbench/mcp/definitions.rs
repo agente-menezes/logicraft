@@ -423,10 +423,10 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "subcircuit",
             "Create, inspect, or edit subcircuit definitions",
-            "List embedded definitions and parameters, or extract components and wires into a block. `preview` shows the inferred ports before extraction. Edit opens a definition draft for the ordinary workbench tools. Apply saves it to the shared definition in one edit. Cancel drops the draft. Open document opens a linked file or a standalone copy of an embedded definition in place of the current document. Make unique embeds a separate definition for one instance. Set library remembers a folder of native circuits and library searches it for files to place.",
+            "List embedded definitions with their ports, parameters, instance counts and removal eligibility, or extract components and wires into a block. `preview` shows the inferred ports before extraction. Edit opens a definition draft for the ordinary workbench tools. Apply saves it to the shared definition in one edit. Cancel drops the draft. Open document opens a linked file or a standalone copy of an embedded definition in place of the current document. Make unique embeds a separate definition for one instance. `remove_definition` removes an unused embedded definition by name as one undoable edit. Set library remembers a folder of native circuits and library searches it for files to place.",
             object(
                 json!({
-                    "action": choice("Default: list", &["list", "extract", "edit", "apply", "cancel", "open_document", "make_unique", "library", "set_library"]),
+                    "action": choice("Default: list", &["list", "extract", "edit", "apply", "cancel", "open_document", "make_unique", "remove_definition", "library", "set_library"]),
                     "components": indices("For extract, component indices. Omitting both lists uses the selection."),
                     "wires": indices("For extract, wire indices"),
                     "preview": boolean("Preview extraction without changing the document"),
@@ -434,7 +434,7 @@ pub fn definitions() -> Vec<Value> {
                     "port_names": list("Optional replacement names in the order returned by preview", json!({"type": "string"})),
                     "component": integer("Subcircuit instance for edit, open_document, or make_unique"),
                     "discard_changes": boolean("Allow open_document to replace a circuit with unsaved edits"),
-                    "definition": string("An embedded definition name for edit, in place of a component index"),
+                    "definition": string("Embedded definition name for edit or remove_definition"),
                     "folder": string("Absolute local folder for set_library"),
                     "query": string("Search file names and relative paths in the library"),
                 }),
