@@ -238,7 +238,15 @@ impl Example {
         }
     }
 
+    /// The example with a no-connect marker on every pin it leaves unused,
+    /// so that an open pin reads as intended.
     pub fn circuit(self) -> Circuit {
+        let mut circuit = self.layout();
+        mark_unused_pins(&mut circuit);
+        circuit
+    }
+
+    fn layout(self) -> Circuit {
         match self {
             Self::HalfAdder => Circuit::half_adder(),
             Self::PulledBus => pulled_bus(),
@@ -411,6 +419,40 @@ fn part(kind: Kind, label: &str, x: i32, y: i32, width: u8, initial: u64) -> Nod
     node.bits = width;
     node.initial = initial;
     node
+}
+
+/// Put a no-connect marker on each pin that no wire and no other pin touches.
+/// The supply pins of a chip package are drawn for reference and stay bare.
+fn mark_unused_pins(circuit: &mut Circuit) {
+    let mut attached = std::collections::HashMap::<Point, usize>::new();
+    for node in &circuit.nodes {
+        for (_, at) in node.positioned_pins() {
+            *attached.entry(at).or_default() += 1;
+        }
+    }
+    for wire in &circuit.wires {
+        for end in [wire.0, wire.1] {
+            *attached.entry(end).or_default() += 2;
+        }
+    }
+    let unused: Vec<_> = circuit
+        .nodes
+        .iter()
+        .filter(|node| !matches!(node.kind, Kind::NoConnect | Kind::Tunnel))
+        .flat_map(|node| {
+            let package = node.module.as_ref().is_some_and(|module| module.built_in);
+            node.positioned_pins()
+                .filter(move |(pin, _)| !(package && matches!(pin.name, "VCC" | "GND")))
+                .map(|(pin, at)| (at, pin.bits.unwrap_or(1)))
+                .collect::<Vec<_>>()
+        })
+        .filter(|(at, _)| attached[at] == 1)
+        .collect();
+    for (at, bits) in unused {
+        let mut marker = Node::new(Kind::NoConnect, at, "");
+        marker.bits = bits;
+        circuit.nodes.push(marker);
+    }
 }
 
 fn connect(circuit: &mut Circuit, path: &[(i32, i32)]) {

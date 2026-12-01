@@ -16,6 +16,8 @@ pub(super) enum Rule {
     DanglingWire,
     /// P5: a pin lies in the interior of a wire segment.
     PinOnWire,
+    /// C2: a pin has nothing attached and no no-connect marker.
+    OpenPin,
     /// R5: a wire meets a pin from the side, along the edge of its body.
     PinEnteredSideways,
     /// R6: several wires end on one pin.
@@ -41,6 +43,7 @@ impl Rule {
             Self::WireThroughBody => "G2",
             Self::DanglingWire => "C1",
             Self::PinOnWire => "P5",
+            Self::OpenPin => "C2",
             Self::PinEnteredSideways => "R5",
             Self::JunctionOnPin => "R6",
             Self::NetCrossesItself => "R7",
@@ -337,7 +340,9 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
                 let own = circuit.nodes[component]
                     .positioned_pins()
                     .any(|(_, at)| at == wire.0 || at == wire.1);
+                // A no-connect marker is a mark on a pin, not a body to avoid.
                 if !own
+                    && circuit.nodes[component].kind != Kind::NoConnect
                     && bodies[component].unwrap().crowds(wire.0, wire.1)
                     && beside.insert(component)
                 {
@@ -449,6 +454,38 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
                         message: "a net crosses its own wire without joining it".into(),
                     });
                 }
+            }
+        }
+    }
+
+    // A pin that nothing touches. A no-connect marker is a part with its pin
+    // on the unused one, so a marked pin counts as attached.
+    let mut sharing = HashMap::<Point, usize>::new();
+    for node in &circuit.nodes {
+        for (_, at) in node.positioned_pins() {
+            *sharing.entry(at).or_default() += 1;
+        }
+    }
+    for (index, node) in circuit.nodes.iter().enumerate() {
+        if bodies[index].is_none() || matches!(node.kind, Kind::NoConnect) {
+            continue;
+        }
+        let package = node.module.as_ref().is_some_and(|module| module.built_in);
+        for (pin, at) in node.positioned_pins() {
+            // The supply pins of a chip package are drawn for reference.
+            let reference = package && matches!(pin.name, "VCC" | "GND");
+            if !reference && sharing[&at] == 1 && !ends.contains_key(&at) {
+                findings.push(Finding {
+                    rule: Rule::OpenPin,
+                    at,
+                    components: vec![index],
+                    wire: None,
+                    message: format!(
+                        "pin {} of {} is open; connect it or mark it as unused",
+                        node.pin_name(&pin),
+                        describe(node)
+                    ),
+                });
             }
         }
     }
@@ -799,7 +836,8 @@ mod tests {
         let mut dangling = tidy.clone();
         dangling.wires.pop();
         dangling.wires.push(Wire(pins[2], Point(100, pins[2].1)));
-        assert_eq!(rules(&dangling), [Rule::DanglingWire]);
+        // The output it no longer reaches is left open.
+        assert_eq!(rules(&dangling), [Rule::DanglingWire, Rule::OpenPin]);
 
         let mut passing = tidy.clone();
         passing.wires[0] = Wire(Point(-200, pins[0].1), Point(-100, pins[0].1));

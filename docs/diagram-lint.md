@@ -1,6 +1,6 @@
 # Proposed schematic lint rules
 
-Status: twelve rules are implemented. G1 (intersection only), G2, C1, and the error case of P5 are errors. R5, R6, R7, S7, A1, A2, O1, and O2 are warnings. `list_issues` also returns `layout_metrics`, the bends, crossings, and wire length of the schematic, so two layouts of one circuit can be compared. The MCP `list_issues` tool returns their findings under `layout`, and the extraction tests assert that generated circuits are clean under them. The other rules are proposals. [Lint](../src/workbench/lint.rs) · [MCP tools](mcp.md#tools)
+Status: thirteen rules are implemented. G1 (intersection only), G2, C1, and the error case of P5 are errors. C2, R5, R6, R7, S7, A1, A2, O1, and O2 are warnings. `list_issues` also returns `layout_metrics`, the bends, crossings, and wire length of the schematic, so two layouts of one circuit can be compared. The MCP `list_issues` tool returns their findings under `layout`, and the extraction tests assert that generated circuits are clean under them. The other rules are proposals. [Lint](../src/workbench/lint.rs) · [MCP tools](mcp.md#tools)
 
 The built-in examples were reworked against the rules. What they still report: a wire that leaves a terminal sideways (R5) in the Bit selector, 2-to-4 decoder, and Tri-state buffer examples, where the terminal stands straight below or above the select pin, which was reviewed and left as a warning; and the findings of the Signal router and 2-to-4 decoder examples that come from the select pin inside the body, until the change that moves it to the edge is merged. The first run of the four error rules reported eight findings: six wires through a body in three circuits, and two overlapping tunnels in the 6502 example. All eight were real. Print the counts with `cargo test --release --locked --lib built_in_examples_are_linted -- --nocapture`.
 
@@ -107,7 +107,7 @@ Lengths are in grid steps, `g`, of 20 units. A body is the bounding box of a com
 | ID | Rule | Criterion | Level | Problems |
 | --- | --- | --- | --- | --- |
 | C1 | Wires end on something | Every wire end touches a pin, another wire end, or a tunnel. | Error | 7 |
-| C2 | Pins are connected | Every pin of a part that carries signals is on a net with at least two members. | Warning | 17 |
+| C2 | Pins are connected or marked unused | Every pin has a wire, another pin, or a no-connect marker on it. The supply pins of a chip package, drawn for reference, are exempt. The built-in examples mark each unused pin. | Warning | 17 |
 | C3 | Blocks have an interface | A subcircuit instance has at least one pin. | Warning | 17 |
 | C4 | Nets have one driver | A net has at most one driver that cannot go high-impedance. `list_issues` reports this today. | Error | 18 |
 
@@ -237,7 +237,7 @@ A bend is not a defect by itself: a net that fans out needs them. Two cases are 
 
 ## Order of work
 
-1. Done: G1, G2, C1, the error case of P5, R5, R6, R7, S7, A1, A2, O1, and O2, reported through `list_issues`, and extraction made clean under them. G3 is covered only where a tunnel label is involved, because the label is part of the tunnel's bounds. R2 no longer arises in the fixture because no tunnel is generated.
+1. Done: G1, G2, C1, C2, the error case of P5, R5, R6, R7, S7, A1, A2, O1, and O2, reported through `list_issues`, and extraction made clean under them. G3 is covered only where a tunnel label is involved, because the label is part of the tunnel's bounds. R2 no longer arises in the fixture because no tunnel is generated.
 2. G3 for component names, which needs their label boxes, and N3.
 3. P2 for subcircuit blocks. The default block layout puts pins one grid step apart, and changing it moves the pins of every existing instance, so it needs a migration or a per-definition setting.
 4. Show the findings in the window, beside conflict navigation.
