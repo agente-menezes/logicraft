@@ -6,7 +6,7 @@ use crate::circuit::Point;
 use crate::render::paint::CanvasBackground;
 use crate::render::snapshot;
 use crate::workbench::{
-    Analysis, ComponentFinder, Selected, Tool, Workbench, analog_ui::ELECTRON_SPEED,
+    Analysis, ComponentFinder, Region, Selected, Tool, Workbench, analog_ui::ELECTRON_SPEED,
     app::keyboard_shortcuts, configure,
 };
 use eframe::egui::{self, Context, Pos2, Rect, Vec2, pos2};
@@ -90,6 +90,19 @@ pub(super) fn tool_keyboard_shortcuts() -> Value {
 
 impl Workbench {
     pub(super) fn tool_set_view(&mut self, a: &Args) -> Reply {
+        let select = a.get("select").and_then(Value::as_object);
+        let all = select.and_then(|fields| fields.get("all"));
+        let select_all = match all {
+            Some(value) => value.as_bool().ok_or("select.all must be a boolean")?,
+            None => false,
+        };
+        if select_all
+            && select.is_some_and(|fields| {
+                fields.contains_key("components") || fields.contains_key("wires")
+            })
+        {
+            return Err("select.all cannot be combined with components or wires.".into());
+        }
         let tab = a
             .get("tab")
             .filter(|value| !value.is_null())
@@ -202,7 +215,7 @@ impl Workbench {
         if let Some(show) = a.get("show_symbol_labels").and_then(Value::as_bool) {
             panels.show_symbol_labels = show;
         }
-        let selection = if let Some(select) = a.get("select").and_then(Value::as_object) {
+        let selection = if let Some(select) = select.filter(|_| !select_all) {
             let nodes = indices(select, "components", circuit.nodes.len())?.unwrap_or_default();
             let wires = indices(select, "wires", circuit.wires.len())?.unwrap_or_default();
             Some((nodes, wires))
@@ -238,7 +251,9 @@ impl Workbench {
             self.change_tool(tool);
         }
         self.panels = panels;
-        if let Some((nodes, wires)) = selection {
+        if select_all {
+            self.select_region(Region::all(self.visible_circuit()));
+        } else if let Some((nodes, wires)) = selection {
             self.change_tool(Tool::Select);
             match (&nodes[..], &wires[..]) {
                 ([], []) => self.select(None),

@@ -75,6 +75,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Wire tool | `connect`, `add_wires` |
 | Drag, arrow keys, rotate, delete, duplicate | `move_items`, `remove_items`, `duplicate_items` |
 | Copy, cut, and paste a selection | `clipboard` |
+| **Select all** in the active canvas | `set_view` with `{"select":{"all":true}}` |
 | Inspector properties, model presets, ROM editor | `update_component`, `memory_write` |
 | **Convert to physical wire**, **Wire presets**, and **Cable presets** | `wiring` |
 | Analog characteristic curves and plot conditions | `model_curve` |
