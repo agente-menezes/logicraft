@@ -997,7 +997,7 @@ for the numerical path. With a single load resistor both paths took
 5–8 µs per step: the guard and fallback overhead dominates a trivial
 circuit. Over the first 64 steps both paths sit on the 2.5 V limit. A
 100 ns trapezoidal reference locates the crossing at 2.5 µs, and the
-reentry at 57.5 µs after the input drops to zero; the fallback agrees
+reentry at 57.6 µs after the input drops to zero; the fallback agrees
 with a run that starts on the numerical path at every 5 µs sample.
 The largest Hybrid deviation from the analytic endpoint is 0.47 V at
 the reentry step, the backward-Euler companion's own error; after

@@ -4748,8 +4748,10 @@ fn configurable_op_amp_hybrid_crosses_current_limit_inside_step() {
             }
             previous = value;
         }
-        // The drive ramps down from 30 V at 1 V/us after the switch, so it
-        // reenters the limit at 57.5 us, inside Hybrid's twelfth step.
+        // The drive ramps down from 30 V at 1 V/us after the switch, so the
+        // analytic reentry is 57.5 us; the 57.5 us fine sample still sits a
+        // hair above the limit in floating point, so the reference detects
+        // the first sub-limit sample at 57.6 us, inside Hybrid's twelfth step.
         let cross_down = cross_down.unwrap();
         assert!((cross_down - 57.6e-6).abs() < 5e-8, "{cross_down}");
         // No jump anywhere on the fine trace: the largest adjacent change
