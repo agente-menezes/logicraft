@@ -217,7 +217,10 @@ fn plausible(tool: &str, key: &str, schema: &Value) -> BoxedStrategy<Value> {
     }
     match key {
         "components" if schema["items"]["type"] == "object" => {
-            prop::collection::vec(component_object(), 1..4).prop_map(Value::from).boxed()
+            prop_oneof![
+                point_value().prop_map(|at| json!([{"kind": "input", "at": at}])),
+                prop::collection::vec(component_object(), 1..4).prop_map(Value::from),
+            ].boxed()
         }
         "components" | "wires" | "remove" => indices().boxed(),
         "links" => prop::collection::vec(
@@ -342,6 +345,10 @@ fn hostile_call() -> impl Strategy<Value = (String, Value)> {
                         // A memory write takes words or a file, and no file exists here.
                         ("memory_write", "words") => 0.9,
                         ("memory_write", "file") => 0.05,
+                        // Listing the catalog needs no fields. The other
+                        // actions take different sets of arguments.
+                        ("model_library", "action") => 0.25,
+                        ("model_library", _) => 0.1,
                         _ if required.contains(&key.as_str()) => 0.95,
                         _ => 0.4,
                     };
@@ -602,9 +609,8 @@ proptest! {
     }
 }
 
-/// The tools a generated call cannot complete: they need a file on disk or
-/// a graphics device.
-const UNREACHED: [&str; 3] = ["open_circuit", "save_circuit", "screenshot"];
+/// These tools have dedicated workflows for file paths or a graphics device.
+const UNREACHED: [&str; 4] = ["open_circuit", "save_circuit", "mount_sd_image", "screenshot"];
 
 // Some tools require a particular component or open panel. Try the same
 // generated arguments with a suitable fixture when the mixed workflow fails.
@@ -616,7 +622,7 @@ fn completes_in_fixture(name: &str, arguments: &Value) -> bool {
             session.call("new_circuit", json!({"discard_changes":true}));
             session.call(
                 "add_components",
-                json!({"components": [{"kind": "rom", "at": [0, 0], "addressBits": 12}]}),
+                json!({"components": [{"kind": "rom", "at": [0, 0], "bits": 8, "addressBits": 12}]}),
             );
             session
         }
@@ -645,6 +651,7 @@ fn generated_calls_complete_every_tool_that_needs_no_file_or_device() {
     for round in 0..600 {
         let mut session = Session::new();
         open_start(&mut session, round % STARTS.len());
+        session.call("scope_configure", json!({"open": true}));
         for _ in 0..4 {
             let (name, arguments) = hostile_call().new_tree(&mut runner).unwrap().current();
             // Capture controls require an open scope. Exercise valid scope
@@ -657,9 +664,21 @@ fn generated_calls_complete_every_tool_that_needs_no_file_or_device() {
             *completed.entry(name).or_default() += u32::from(success);
         }
     }
+    // File-only tools have dedicated coverage with temporary paths.
+    let needs_path: Vec<String> = definitions()
+        .into_iter()
+        .filter(|tool| {
+            tool["inputSchema"]["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|field| field == "path"))
+        })
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
     let never: Vec<&String> = completed
         .iter()
-        .filter(|(name, count)| **count == 0 && !UNREACHED.contains(&name.as_str()))
+        .filter(|(name, count)| {
+            **count == 0 && !UNREACHED.contains(&name.as_str()) && !needs_path.contains(name)
+        })
         .map(|(name, _)| name)
         .collect();
     assert!(

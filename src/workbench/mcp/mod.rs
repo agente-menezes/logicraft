@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 mod analyse;
 mod definitions;
 mod edit;
+mod model_library;
 mod scope_control;
 mod scope_view;
 mod simulate;
@@ -88,6 +89,11 @@ impl Workbench {
     }
 
     fn mcp_dispatch(&mut self, env: &Env<'_>, name: &str, a: &Args) -> Result<Outcome, String> {
+        // Model libraries belong to the window, including while a digital
+        // definition draft is open in the window's embedded editor.
+        if name == "model_library" {
+            return self.tool_model_library(env, a).map(Outcome::Json);
+        }
         let closing_definition = name == "subcircuit"
             && matches!(
                 a.get("action").and_then(Value::as_str),
@@ -130,6 +136,7 @@ impl Workbench {
             "undo" => self.tool_undo(a, false),
             "redo" => self.tool_undo(a, true),
             "set_simulation" => self.tool_set_simulation(a),
+            "mount_sd_image" => self.tool_mount_sd_image(a),
             "step" => self.tool_step(a),
             "set_inputs" => self.tool_set_inputs(a),
             "press" => self.tool_press(a),
@@ -139,11 +146,13 @@ impl Workbench {
             "list_issues" => self.tool_list_issues(),
             "model_curve" => self.tool_model_curve(env, a),
             "truth_table" => self.tool_truth_table(a),
+            "export_truth_table" => self.tool_export_truth_table(a),
             "scope_configure" => self.tool_scope_configure(a),
             "scope_control" => self.tool_scope_control(env, a),
             "scope_view" => self.tool_scope_view(env, a),
             "scope_read" => self.tool_scope_read(env, a),
             "memory_read" => self.tool_memory_read(a),
+            "export_memory" => self.tool_export_memory(a),
             "memory_write" => self.tool_memory_write(a),
             "cpu_trace" => self.tool_cpu_trace(a),
             "find_component" => self.tool_find_component(a),
@@ -730,6 +739,7 @@ fn kernel_id(kernel: Kernel) -> &'static str {
         Kernel::Dirty => "changedSignals",
         Kernel::Planned => "combinationalPlan",
         Kernel::FullScan => "fullScan",
+        Kernel::Execute => "execute",
     }
 }
 
