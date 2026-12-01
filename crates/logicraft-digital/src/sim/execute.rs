@@ -41,6 +41,11 @@ pub(super) struct ExecutePlan {
 }
 
 impl ExecutePlan {
+    /// Setup: O(N + G*R) time for N nodes, G compiled gates and at most R
+    /// readers per output net — one topological pass plus the backward
+    /// eligibility pass, with compiling one gate O(1). O(N) auxiliary space,
+    /// freed on return. Retains one operation per compiled gate plus one
+    /// reader entry per external input per executor.
     pub(super) fn build(sim: &Simulator, nets: &mut [Net], active_nodes: &mut Vec<usize>) -> Self {
         let count = sim.nodes.len();
         // A scope is a leaf when it holds no usable subcircuit instance.
@@ -184,6 +189,7 @@ impl ExecutePlan {
         }
     }
 
+    /// O(E) time for E executors reading the net; O(1) auxiliary space.
     pub(super) fn net_changed(&mut self, net: usize) {
         if let Some(readers) = self.readers.get(net) {
             for &executor in readers {
@@ -192,6 +198,8 @@ impl ExecutePlan {
         }
     }
 
+    /// Per update: O(G) time for G gates in the pending executors, each
+    /// operation evaluating one gate in O(1); O(1) auxiliary space.
     pub(super) fn run(&mut self, sim: &mut Simulator) {
         for index in self.pending.drain() {
             // Eligibility keeps all delta-timed readers off compiled outputs.
