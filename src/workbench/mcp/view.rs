@@ -171,19 +171,24 @@ impl Workbench {
     }
 
     pub(super) fn tool_next_conflict(&mut self) -> Reply {
-        if self.circuit.analog.is_some() || self.module_view().is_some() {
-            return Err("Next conflict applies to top-level digital circuit tabs.".into());
+        if self.circuit.analog.is_some() {
+            return Err("Next conflict applies to digital circuit tabs.".into());
         }
         if !self.settle() {
             return Err("Timed out waiting for the current simulation frame.".into());
         }
+        let scope = self.view_scope().ok_or("The active subcircuit instance is not simulated.")?;
         let point = self.next_conflict();
         let selection = self.selection();
-        Ok(json!({
+        let mut reply = json!({
             "at": point.map(|Point(x, y)| [x, y]),
-            "issue": point.and_then(|point| self.sample.signals.issue_at(point)),
+            "issue": point.and_then(|point| self.sample.signals.scoped_issue(scope, point)),
             "selection": {"components": selection.nodes, "wires": selection.wires},
-        }))
+        });
+        if let Some(view) = self.module_view() {
+            reply["subcircuit_path"] = json!(view.path);
+        }
+        Ok(reply)
     }
 
     pub(super) fn tool_screenshot(&mut self, env: &Env<'_>, a: &Args) -> Result<Outcome, String> {

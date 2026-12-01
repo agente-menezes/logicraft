@@ -105,7 +105,7 @@ The tables list what a person can do in the window that no tool does, and the li
 | `add_components` | To place a subcircuit, choose one of `builtin`, `file`, or a `definition` from `subcircuit`. |
 | `update_component` | Refuses `file`. Remove the part and place it again to change the file it refers to. |
 | `find_component` | Searches the active view. Use `offset` and `limit` to page through matches, then pass the index as `focus_component` to `set_view`. |
-| `next_conflict` | Uses the current cursor in a top-level digital view. The point is null when there are no conflicts. |
+| `next_conflict` | Uses the window's cursor in the active digital view. It returns a null point when that view has no conflicts, and includes the instance path for a live subcircuit. |
 | `replace_circuit` | Reads the document in memory. A `file` reference resolves only when the circuit already holds a component with the same reference. A new one is marked unusable. The domain must match the open circuit. |
 | `remove_items` | Leaves the wires that were attached to a removed component, as **Delete** does. |
 | Editing tools | Live instance tabs are read-only. Use `subcircuit` with `{"action":"edit","component":0}` to open a definition draft, then `apply` or `cancel` through the same tool. |

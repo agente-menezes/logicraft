@@ -712,9 +712,9 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "next_conflict",
             "Jump to the next conflicting net",
-            "Select, centre, and highlight the next conflicting net in a top-level digital circuit view. \
-             Uses the window’s conflict cursor and wraps after the last conflict. Returns a null point when \
-             the circuit has no conflicting nets.",
+            "Select, centre, and highlight the next conflicting net in the active digital view. Uses the window’s \
+             cursor and wraps after the last conflict. Returns a null point when the view has no conflicts. \
+             A live subcircuit reply also includes the instance path.",
             object(json!({}), &[]),
             Effect::Edits,
         ),
