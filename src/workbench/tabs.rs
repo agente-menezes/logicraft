@@ -347,6 +347,44 @@ impl Workbench {
         self.restore_tab(self.tabs.entries.len() - 1);
     }
 
+    /// The labels of the instances that lead to the active subcircuit view,
+    /// outermost first. Empty in the view of the circuit.
+    pub(super) fn module_view_trail(&self) -> Vec<&str> {
+        let mut trail = Vec::new();
+        let mut owner = &self.circuit;
+        for &index in self.module_view().map_or(&[][..], |view| &view.path) {
+            let Some(node) = owner.nodes.get(index) else {
+                break;
+            };
+            trail.push(node.display_label());
+            let Some(module) = &node.module else { break };
+            owner = &module.circuit;
+        }
+        trail
+    }
+
+    /// The tab of the view that holds the instance the active subcircuit
+    /// view shows, when that view is open.
+    pub(super) fn parent_view(&self) -> Option<usize> {
+        let (_, parent) = self.module_view()?.path.split_last()?;
+        self.tabs.entries.iter().position(|tab| {
+            tab.target
+                .as_ref()
+                .map_or(parent.is_empty(), |target| target.path == parent)
+        })
+    }
+
+    /// Switch to the parent view and select the instance this view shows.
+    pub(super) fn show_in_parent(&mut self) {
+        let Some(parent) = self.parent_view() else {
+            return;
+        };
+        let index = *self.module_view().unwrap().path.last().unwrap();
+        self.switch_tab(parent);
+        self.select(Some(Selected::Node(index)));
+        self.center_node(index);
+    }
+
     pub(super) fn reconcile_module_tabs(&mut self, positions: EditPositions, wires_changed: bool) {
         let after = &self.circuit;
         let active_id = self.tabs.entries[self.tabs.active].id;

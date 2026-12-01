@@ -216,6 +216,6 @@ An imported circuit starts unmodified. Closing it without saving leaves the
 source file intact. Logicraft saves conversions in its native format and
 does not export to Digital, Logisim-evolution, or CircuitJS1.
 
-**Open definition** on an embedded subcircuit opens an untitled, editable
+**Open a copy** on an embedded subcircuit opens an untitled, editable
 copy of the definition. The parent circuit retains its embedded definition.
 Use **Edit definition** to apply changes to the shared embedded definition.

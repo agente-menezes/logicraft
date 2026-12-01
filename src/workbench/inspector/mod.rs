@@ -420,19 +420,60 @@ impl Workbench {
     /// The read-only Inspector of a subcircuit view.
     pub(super) fn module_inspector(&mut self, ui: &mut Ui) {
         let view = self.module_view().unwrap().clone();
-        ui.add(egui::Label::new(RichText::new("Subcircuit").heading()).sense(Sense::click()))
-            .context_menu(|ui| {
-                if ui.button("Hide inspector").clicked() {
-                    self.panels.inspector = false;
-                    ui.close();
-                }
-            });
-        text(ui, "Live signals from this instance", 12.0, MUTED);
-        if view.module.embedded
-            && ui.button("Edit definition").clicked()
-            && let Err(error) = self.open_definition_editor(ui.ctx(), view.module.clone())
-        {
-            self.notice = Some(error);
+        let name = view
+            .module
+            .path
+            .file_stem()
+            .filter(|_| !view.module.embedded)
+            .unwrap_or(view.module.path.as_os_str())
+            .to_string_lossy();
+        ui.add(
+            egui::Label::new(RichText::new(name).heading())
+                .truncate()
+                .sense(Sense::click()),
+        )
+        .context_menu(|ui| {
+            if ui.button("Hide inspector").clicked() {
+                self.panels.inspector = false;
+                ui.close();
+            }
+        });
+        text(ui, "Subcircuit · live signals of one instance", 12.0, MUTED);
+        if view.module.built_in {
+            hint(ui, "This view is read-only.");
+        } else if view.module.embedded {
+            hint(
+                ui,
+                "This view is read-only. Edit the definition to change every instance.",
+            );
+        } else {
+            hint(
+                ui,
+                format!(
+                    "This view is read-only. The definition is the file {}.",
+                    view.module.path.display()
+                ),
+            );
+        }
+        let mut show_parent = false;
+        ui.horizontal_wrapped(|ui| {
+            if view.module.embedded
+                && ui.button("Edit definition").clicked()
+                && let Err(error) = self.open_definition_editor(ui.ctx(), view.module.clone())
+            {
+                self.notice = Some(error);
+            }
+            show_parent = self.parent_view().is_some()
+                && ui
+                    .button("Show in parent")
+                    .on_hover_text("Switch to the view that contains this instance and select it.")
+                    .clicked();
+        });
+        if show_parent {
+            // The selection now indexes the parent, not the circuit of `view`.
+            self.show_in_parent();
+            ui.ctx().request_repaint();
+            return;
         }
         ui.separator();
         if self.view_scope().is_none() {

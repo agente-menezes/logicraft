@@ -35,6 +35,7 @@ pub(in crate::workbench) enum Request {
     OpenModule,
     EditDefinition,
     MakeUnique,
+    Extract,
     TraceInstructions,
     BrowseMemory,
     SaveAudio,
@@ -74,27 +75,44 @@ pub(in crate::workbench) fn actions(
             node.module_usable(),
         );
         if editable && !module.built_in {
-            add(
-                Request::OpenModule,
-                "Open definition",
-                "Use File → Chip pin layout to edit the package.",
-                true,
-            );
             if module.embedded {
                 add(
                     Request::EditDefinition,
                     "Edit definition",
-                    "Change the shared definition in this document.",
+                    "Change the schematic that every instance of this definition shares.",
+                    true,
+                );
+                add(
+                    Request::OpenModule,
+                    "Open a copy",
+                    "Open a copy of the definition as its own circuit, in place of this document.",
+                    true,
+                );
+            } else {
+                add(
+                    Request::OpenModule,
+                    "Open file",
+                    "Open the definition file in place of this document. Use File → Chip pin \
+                     layout there to edit the package.",
                     true,
                 );
             }
             add(
                 Request::MakeUnique,
                 "Make unique",
-                "Embed a separate definition for this instance.",
+                "Give this instance its own editable copy of the definition, stored in this \
+                 document.",
                 true,
             );
         }
+    }
+    if editable && node.port_id().is_none() && node.parameter_id().is_none() {
+        add(
+            Request::Extract,
+            "Create subcircuit…",
+            "Replace the selection with a reusable block.",
+            true,
+        );
     }
     if node.kind == Kind::Mos6502 {
         add(
@@ -165,7 +183,8 @@ impl Workbench {
             request: None,
         };
 
-        digital_header(ui, &original);
+        let definition = self.definition_note(&original);
+        digital_header(ui, &original, definition.as_deref());
         module_status(ui, &original);
 
         inspector_section(ui, PROPERTIES);
@@ -187,12 +206,6 @@ impl Workbench {
         }
         let has_audio = original.kind == Kind::Speaker && self.runtime.audio_monitor().has_audio();
         let action = action_row(ui, &actions(&original, true, has_audio));
-        if original.port_id().is_none()
-            && original.parameter_id().is_none()
-            && ui.button("Create subcircuit…").clicked()
-        {
-            self.start_extraction();
-        }
         let pulse = self.live_value(ui, index, &original);
 
         let Edit {
@@ -215,7 +228,8 @@ impl Workbench {
     /// The Inspector of a component in a subcircuit view. Nothing is
     /// editable there.
     pub(super) fn module_node_inspector(&mut self, ui: &mut Ui, index: usize, node: &Node) {
-        digital_header(ui, node);
+        let definition = self.definition_note(node);
+        digital_header(ui, node, definition.as_deref());
         let mount = node.kind == Kind::SdCard
             && self.view_scope().is_some_and(|scope| {
                 inspector_section(ui, "SD IMAGE");
@@ -445,6 +459,20 @@ impl Workbench {
         false
     }
 
+    /// Where the definition of a user subcircuit is stored and how many
+    /// instances share it. `None` for other components.
+    fn definition_note(&self, node: &Node) -> Option<String> {
+        let module = node.module.as_ref().filter(|module| !module.built_in)?;
+        Some(if module.embedded {
+            match self.definition_instances(module) {
+                0 | 1 => "Stored in this document. This is its only instance.".to_owned(),
+                count => format!("Stored in this document. Shared by {count} instances."),
+            }
+        } else {
+            format!("Linked file: {}", module.path.display())
+        })
+    }
+
     /// Store an edited component through the edit path that records undo.
     fn commit_node(&mut self, ui: &Ui, index: usize, original: &Node, mut draft: Node) {
         if draft == *original {
@@ -478,6 +506,7 @@ impl Workbench {
                     self.notice = Some(error);
                 }
             }
+            Request::Extract => self.start_extraction(),
             Request::MakeUnique => {
                 if let Err(error) = self.make_definition_unique(index) {
                     self.notice = Some(error);
@@ -572,7 +601,7 @@ fn module_parameters(ui: &mut Ui, edit: &mut Edit<'_>) {
 
 /// The header of a digital component. A 74xx chip adds its operation and a
 /// link to its datasheet.
-fn digital_header(ui: &mut Ui, node: &Node) {
+fn digital_header(ui: &mut Ui, node: &Node, definition: Option<&str>) {
     let chip = node
         .module
         .as_ref()
@@ -593,6 +622,11 @@ fn digital_header(ui: &mut Ui, node: &Node) {
                 text(ui, chip.operation(), 12.0, TEXT);
                 ui.hyperlink_to("Open datasheet ↗", chip.datasheet())
                     .on_hover_text("Open the Texas Instruments PDF in your browser");
+            }
+            if let Some(definition) = definition {
+                ui.add_space(5.0);
+                section(ui, "DEFINITION");
+                text(ui, definition, 12.0, TEXT);
             }
         },
     );

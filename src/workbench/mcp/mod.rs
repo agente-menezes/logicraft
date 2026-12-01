@@ -77,7 +77,11 @@ impl Workbench {
                 a.get("action").and_then(Value::as_str),
                 Some("apply" | "cancel")
             );
-        if !closing_definition && let Some(edit) = self.definition_edit.as_mut() {
+        // A screenshot shows the window, with the bar of the definition edit.
+        if !closing_definition
+            && name != "screenshot"
+            && let Some(edit) = self.definition_edit.as_mut()
+        {
             return edit.editor.mcp_dispatch(env, name, a);
         }
         if self.editing_definition

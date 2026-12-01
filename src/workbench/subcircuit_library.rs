@@ -1,5 +1,8 @@
 //! A searchable local catalog of native files that can be placed as blocks.
-use super::{Context, PathBuf, Workbench, egui};
+use super::{
+    Align, Context, Key, Layout, MUTED, PathBuf, RichText, TEXT, Workbench, egui, section, text,
+};
+use crate::widgets::warning;
 use std::{fs, path::Path};
 
 #[derive(Default)]
@@ -8,6 +11,7 @@ pub(super) struct Library {
     folder: Option<PathBuf>,
     files: Vec<PathBuf>,
     query: String,
+    focus: bool,
     error: Option<String>,
 }
 
@@ -98,10 +102,16 @@ fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
     path.file_name().unwrap_or_default().to_string_lossy()
 }
 
+/// The file name without its extension, as the dialog lists it.
+fn title(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_stem().unwrap_or_default().to_string_lossy()
+}
+
 impl Workbench {
     pub(super) fn open_subcircuit_library(&mut self) {
         self.subcircuit_library.refresh();
         self.subcircuit_library.open = true;
+        self.subcircuit_library.focus = true;
     }
 
     pub(super) fn set_subcircuit_library(&mut self, path: &Path) -> Result<(), String> {
@@ -124,36 +134,99 @@ impl Workbench {
             return;
         }
         let mut chosen = None;
+        let mut close = false;
         let response = egui::Modal::new(egui::Id::new("subcircuit library")).show(ctx, |ui| {
+            ui.set_width(388.0);
             ui.heading("Subcircuit library");
-            if ui.button("Choose folder…").clicked()
-                && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                && let Err(error) = library.set(&folder)
-            {
-                library.error = Some(error);
-            }
-            if let Some(folder) = &library.folder {
-                ui.label(folder.display().to_string());
-            }
-            if let Some(error) = &library.error {
-                ui.label(error);
-            }
-            ui.add(egui::TextEdit::singleline(&mut library.query).hint_text("Find a circuit"));
-            egui::ScrollArea::vertical()
-                .max_height(325.0)
-                .show(ui, |ui| {
-                    for path in library.matched(&library.query) {
-                        if ui.button(file_name(path)).clicked() {
-                            chosen = Some(path.to_owned());
-                        }
+            section(ui, "FOLDER");
+            ui.horizontal(|ui| {
+                let choose = if library.folder.is_some() {
+                    "Change…"
+                } else {
+                    "Choose folder…"
+                };
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(choose).clicked()
+                        && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                        && let Err(error) = library.set(&folder)
+                    {
+                        library.error = Some(error);
                     }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        match &library.folder {
+                            Some(folder) => {
+                                let path = folder.display().to_string();
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&path).size(12.0).color(TEXT),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(path);
+                            }
+                            None => text(ui, "No folder chosen", 12.0, MUTED),
+                        }
+                    });
                 });
-            ui.button("Close").clicked()
+            });
+            if let Some(error) = &library.error {
+                warning(ui, error);
+            }
+            ui.add_space(6.0);
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut library.query)
+                    .hint_text("Search by file name")
+                    .desired_width(f32::INFINITY),
+            );
+            if std::mem::take(&mut library.focus) {
+                field.request_focus();
+            }
+            let matches: Vec<_> = library.matched(&library.query).collect();
+            if library.folder.is_none() {
+                text(
+                    ui,
+                    "Choose a folder of saved .logicraft circuits to place them as blocks.",
+                    12.0,
+                    MUTED,
+                );
+            } else if library.files.is_empty() {
+                text(ui, "This folder has no .logicraft circuits.", 12.0, MUTED);
+            } else if matches.is_empty() {
+                text(ui, "No matching circuits.", 12.0, MUTED);
+            } else {
+                if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                    chosen = Some(matches[0].to_owned());
+                }
+                egui::ScrollArea::vertical().max_height(290.0).show_rows(
+                    ui,
+                    27.0,
+                    matches.len(),
+                    |ui, rows| {
+                        for row in rows {
+                            let path = matches[row];
+                            if ui
+                                .add_sized(
+                                    [ui.available_width(), 27.0],
+                                    egui::Button::new(title(path)).truncate().frame(false),
+                                )
+                                .on_hover_text(path.display().to_string())
+                                .clicked()
+                            {
+                                chosen = Some(path.to_owned());
+                            }
+                        }
+                    },
+                );
+            }
+            ui.add_space(6.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                close = ui.button("Close").clicked();
+            });
         });
         if let Some(file) = chosen {
             library.open = false;
             self.place_subcircuit_file(&file);
-        } else if response.inner || response.should_close() {
+        } else if close || response.should_close() {
             library.open = false;
         }
     }

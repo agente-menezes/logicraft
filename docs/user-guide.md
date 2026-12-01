@@ -62,11 +62,13 @@ compares matched and mismatched cable loads on the scope.
 
 ## Build a reusable block
 
-Drag-select a digital region and choose **Create subcircuit…** in the Inspector. Name the block and review the names, directions, and widths of the inferred pins. The block replaces the selection and keeps the boundary connected. Place another copy from **Document subcircuits** in the component library.
+Drag-select a digital region and choose **Create subcircuit…** in the Inspector or the canvas context menu. Name the block and review the names, directions, and widths of the inferred pins. The dialog reports an empty or repeated pin name and shows the name the block will get when the one you typed is taken. The block replaces the selection and keeps the boundary connected.
 
-Double-click a block to see that placement's live signals. Use **Edit definition** to change the shared schematic in a separate editing view. **Apply definition** updates the placements in one undoable edit. Use **Make unique** on a selected block to edit just that placement's definition. In the definition editor, mark terminals as **Public pin** and mark labeled constants with **Expose value as parameter**. The parent Inspector shows each placement's parameter values.
+**Document subcircuits** at the top of the component library, under the **All** and **Circuits** filters, lists every definition stored in the document with its pin and instance counts. Click a row to place another instance. Right-click it to edit the definition, or to remove a definition that has no instances left.
 
-For circuits saved separately, open **Subcircuit library…** and choose a folder of native `.logicraft` files. Search by filename and click the result to place it. The folder is remembered across launches. [Subcircuit design and execution](subcircuits.md)
+Double-click a block to see that instance's live signals. The view is read-only and names its path from the circuit, such as **Circuit › Adder › Half adder**. **Show in parent** returns to the containing view with the block selected, while that view is still open. Use **Edit definition** to change the shared schematic. A bar above the editor names the definition, the documents it is nested in, and how many instances share it. **Apply** updates them in one undoable edit, and **Discard…** asks before dropping changes. Use **Make unique** on a selected block to give that instance its own definition. In the definition editor, mark terminals as **Public pin** and mark labeled constants with **Expose value as parameter**. The parent Inspector shows each instance's parameter values and whether its definition is stored in the document or linked from a file.
+
+For circuits saved separately, use **Insert subcircuit…** to pick one file, or open **Subcircuit library…** and choose a folder of native `.logicraft` files. Search by file name and click a result, or press Return for the first one, to place it. The folder is remembered across launches. [Subcircuit design and execution](subcircuits.md)
 
 ## Bring in an existing design
 

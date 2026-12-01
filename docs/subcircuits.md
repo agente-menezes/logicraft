@@ -6,8 +6,9 @@ A subcircuit definition owns a digital schematic, its public pins, its symbol, a
 
 - Select components and wires, then choose **Create subcircuit**. Preview the pins inferred from connected nets that cross the selection. Name the block and review the boundary before applying. Keep shared buses and tunnel connections intact. Replacing the selection takes one undo step.
 - Place another instance from the document's reusable definitions. Place file-backed circuits from the library browser. Both use the same block and Inspector as the original instance.
-- Extracted and unique definitions stay available in the document library after their last placement is removed.
+- Extracted and unique definitions stay available in the document library after their last placement is removed. **Remove from document** in the row's context menu drops a definition that no component uses, as one undo step.
 - Double-click a block to open that instance's live view. **Edit definition** applies a revision of an embedded schematic to all its instances, with one parent undo step. **Make unique** gives one instance an independent definition.
+- Extraction places the inferred terminals two grid steps apart so their bodies do not overlap.
 
 ## Pins and settings
 

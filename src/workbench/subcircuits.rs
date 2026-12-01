@@ -1,13 +1,15 @@
 //! Definition edits and extraction shared by the editor and MCP.
 use super::{
-    Arc, Circuit, Context, GRID, Kind, Module, Node, PathBuf, Point, Region, Selected, Tool, Ui,
-    Workbench, egui,
+    Align, Arc, Circuit, Context, DIM, Frame, GRID, Key, Kind, Layout, MINT, MINT_BG, MUTED,
+    Margin, Module, Node, ORANGE, PathBuf, Point, Region, RichText, Selected, TEXT, Tool, Ui,
+    Workbench, egui, section, text,
 };
 use crate::circuit::{
     Wire,
     topology::{Connectivity, ExpandedCircuit, ROOT_SCOPE},
 };
 use crate::subcircuit::{MAX_PUBLIC_PORTS, ModuleSetting, component};
+use crate::widgets::{hint, warning};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(super) struct ExtractionDialog {
@@ -15,6 +17,11 @@ pub(super) struct ExtractionDialog {
     draft: Extraction,
     name: String,
     names: Vec<String>,
+    /// Names of the definitions already embedded in the document.
+    taken: BTreeSet<String>,
+    components: usize,
+    wires: usize,
+    focus: bool,
     error: Option<String>,
 }
 
@@ -22,7 +29,31 @@ pub(super) struct DefinitionEdit {
     target: Arc<Module>,
     pub(super) editor: Box<Workbench>,
     instances: usize,
+    /// The discard button was clicked with unapplied changes.
+    confirm_discard: bool,
     error: Option<String>,
+}
+
+/// An embedded definition and how the document uses it.
+pub(super) struct DefinitionUse {
+    pub(super) module: Arc<Module>,
+    /// Instances in the expanded hierarchy.
+    pub(super) instances: usize,
+    /// No component refers to it, and the document itself keeps it.
+    pub(super) removable: bool,
+}
+
+/// `count` followed by `noun`, pluralized with an s.
+pub(super) fn counted(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// A button for the action that completes a dialog or an edit.
+fn primary_button(ui: &mut Ui, enabled: bool, title: &str) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(title).color(MINT)).fill(MINT_BG),
+    )
 }
 
 #[derive(Clone)]
@@ -142,6 +173,69 @@ fn names_in(circuit: &Circuit) -> Vec<Arc<Module>> {
     let mut found = Vec::new();
     collect(circuit, &mut found, &mut HashSet::new());
     found
+}
+
+fn placed_definitions(circuit: &Circuit) -> impl Iterator<Item = &Arc<Module>> {
+    circuit
+        .nodes
+        .iter()
+        .filter_map(|node| node.module.as_ref())
+        .filter(|module| module.embedded)
+}
+
+/// The embedded definitions of `circuit` with their instance counts.
+///
+/// Time O(N) and O(D) auxiliary space, for N components in the document and
+/// in each of its D distinct embedded definitions. The component library
+/// calls it once per frame while it is visible.
+fn definition_usage(circuit: &Circuit) -> Vec<DefinitionUse> {
+    fn visit(
+        module: &Arc<Module>,
+        seen: &mut HashSet<*const Module>,
+        order: &mut Vec<Arc<Module>>,
+    ) {
+        if seen.insert(Arc::as_ptr(module)) {
+            for child in placed_definitions(&module.circuit) {
+                visit(child, seen, order);
+            }
+            order.push(module.clone());
+        }
+    }
+    // Children precede their parents in `order`, so the reverse pass has the
+    // final count of a definition before it reaches the parts inside it.
+    let mut order = Vec::new();
+    let mut seen = HashSet::new();
+    let mut counts = HashMap::<*const Module, usize>::new();
+    for module in placed_definitions(circuit) {
+        visit(module, &mut seen, &mut order);
+        *counts.entry(Arc::as_ptr(module)).or_default() += 1;
+    }
+    for parent in order.iter().rev() {
+        let instances = counts[&Arc::as_ptr(parent)];
+        for child in placed_definitions(&parent.circuit) {
+            let count = counts.entry(Arc::as_ptr(child)).or_default();
+            *count = count.saturating_add(instances);
+        }
+    }
+    let definitions = names_in(circuit);
+    let kept: HashSet<_> = circuit.subcircuits.iter().map(Arc::as_ptr).collect();
+    let referenced: HashSet<_> = definitions
+        .iter()
+        .flat_map(|module| placed_definitions(&module.circuit))
+        .map(Arc::as_ptr)
+        .collect();
+    definitions
+        .into_iter()
+        .map(|module| {
+            let key = Arc::as_ptr(&module);
+            let instances = counts.get(&key).copied().unwrap_or(0);
+            DefinitionUse {
+                removable: instances == 0 && !referenced.contains(&key) && kept.contains(&key),
+                instances,
+                module,
+            }
+        })
+        .collect()
 }
 
 fn on_circuit_grid(point: Point) -> bool {
@@ -298,7 +392,8 @@ impl Extraction {
             .collect();
         let mut labels = Vec::new();
         for (i, (port, label)) in self.boundary.iter().zip(names).enumerate() {
-            let y = self.origin.1 + i as i32 * GRID;
+            // Terminals are taller than one grid step.
+            let y = self.origin.1 + i as i32 * 2 * GRID;
             let at = Point(
                 if port.output {
                     x_max + 2 * GRID
@@ -389,6 +484,49 @@ impl Workbench {
         names_in(&self.circuit)
     }
 
+    pub(super) fn definition_usage(&self) -> Vec<DefinitionUse> {
+        definition_usage(&self.circuit)
+    }
+
+    /// Instances of `target` in the expanded hierarchy of the document.
+    pub(super) fn definition_instances(&self, target: &Arc<Module>) -> usize {
+        instance_count(&self.circuit, target, &mut HashMap::new())
+    }
+
+    /// Drop a definition that no component uses from the document.
+    pub(super) fn remove_unused_definition(&mut self, target: &Arc<Module>) -> Result<(), String> {
+        let removable = self
+            .definition_usage()
+            .iter()
+            .any(|usage| usage.removable && Arc::ptr_eq(&usage.module, target));
+        if !removable {
+            return Err(if self.definition_instances(target) > 0 {
+                format!(
+                    "{} is still in use. Remove its instances first.",
+                    target.path.display()
+                )
+            } else {
+                format!(
+                    "Another definition in this document contains {}.",
+                    target.path.display()
+                )
+            });
+        }
+        if self
+            .placing_module
+            .as_ref()
+            .is_some_and(|module| Arc::ptr_eq(module, target))
+        {
+            self.change_tool(Tool::Select);
+        }
+        self.edit(|circuit| {
+            circuit
+                .subcircuits
+                .retain(|module| !Arc::ptr_eq(module, target));
+        });
+        Ok(())
+    }
+
     pub(super) fn embedded_module(&self, name: &str) -> Result<Arc<Module>, String> {
         let mut matches = self
             .embedded_modules()
@@ -440,6 +578,8 @@ impl Workbench {
         }
         self.release_control();
         self.release_keyboard();
+        // A definition being placed would be the revision this edit replaces.
+        self.change_tool(Tool::Select);
         let mut editor = Box::new(Self::headless(ctx, None));
         editor.load(circuit, target.path.to_string_lossy().into_owned(), None);
         editor.editing_definition = true;
@@ -448,9 +588,19 @@ impl Workbench {
             target,
             editor,
             instances,
+            confirm_discard: false,
             error: None,
         });
         Ok(())
+    }
+
+    /// The editor whose canvas is drawn: the deepest open definition edit,
+    /// or the workbench itself.
+    pub(super) fn innermost_editor(&mut self) -> &mut Self {
+        match self.definition_edit {
+            Some(ref mut edit) => edit.editor.innermost_editor(),
+            None => self,
+        }
     }
 
     pub(super) fn close_definition_editor(&mut self, apply: bool) -> Result<(), String> {
@@ -523,13 +673,16 @@ impl Workbench {
         let mut definition = (**source).clone();
         definition.path = PathBuf::from(&name);
         definition.embedded = true;
-        instance.original_id = name;
+        instance.original_id = name.clone();
         let definition = Arc::new(definition);
         instance.module = Some(definition.clone());
         self.edit(|circuit| {
             circuit.set_node(index, instance);
             circuit.subcircuits.push(definition);
         });
+        self.notice = Some(format!(
+            "This instance now has its own definition, {name}."
+        ));
         Ok(())
     }
 
@@ -569,37 +722,100 @@ impl Workbench {
     }
 
     pub(super) fn draw_definition_editor(&mut self, ui: &mut Ui) {
-        if let Some(edit) = self.definition_edit.as_mut()
-            && edit.editor.definition_edit.is_some()
-        {
-            edit.editor.draw_definition_editor(ui);
-            return;
-        }
-        let Some(edit) = self.definition_edit.as_ref() else {
+        let mut trail = vec![self.title.clone()];
+        self.draw_definition_level(ui, &mut trail);
+    }
+
+    /// Draw the innermost open definition under a bar that names the
+    /// documents it is nested in. `trail` holds the titles above this level.
+    fn draw_definition_level(&mut self, ui: &mut Ui, trail: &mut Vec<String>) {
+        let Some(edit) = self.definition_edit.as_mut() else {
             return;
         };
+        if edit.editor.definition_edit.is_some() {
+            trail.push(edit.editor.title.clone());
+            edit.editor.draw_definition_level(ui, trail);
+            return;
+        }
         let ctx = ui.ctx().clone();
-        let mut close = None;
-        egui::Panel::top("definition edit").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(format!(
-                    "Editing {} · {} instance(s)",
-                    edit.editor.title, edit.instances
-                ));
-                if ui.button("Apply definition").clicked() {
-                    close = Some(true);
-                }
-                if ui.button("Cancel").clicked() {
-                    close = Some(false);
-                }
-            });
-            if let Some(error) = &edit.error {
-                ui.label(error);
-            }
-        });
+        if edit.error.is_some() && ctx.input(|input| input.pointer.any_click()) {
+            edit.error = None;
+        }
         if ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            edit.error =
+                Some("Apply or discard this definition edit before closing the window.".into());
         }
+        let changed = edit.editor.dirty();
+        if !changed {
+            edit.confirm_discard = false;
+        }
+        let usage = match edit.instances {
+            0 => "not placed in this circuit".to_owned(),
+            1 => "used by 1 instance".to_owned(),
+            count => format!("shared by {count} instances"),
+        };
+        let apply = if edit.instances > 1 {
+            format!("Apply to {} instances", edit.instances)
+        } else {
+            "Apply".to_owned()
+        };
+        let mut close = None;
+        egui::Panel::top("definition edit")
+            .resizable(false)
+            .frame(
+                Frame::NONE
+                    .fill(MINT_BG)
+                    .inner_margin(Margin::symmetric(13, 6)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for ancestor in trail.iter() {
+                        text(ui, ancestor, 13.0, MUTED);
+                        text(ui, "›", 13.0, DIM);
+                    }
+                    ui.label(
+                        RichText::new(&edit.editor.title)
+                            .size(13.0)
+                            .strong()
+                            .color(TEXT),
+                    );
+                    ui.add_space(6.0);
+                    text(ui, format!("Editing definition · {usage}"), 12.0, MUTED);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if edit.confirm_discard {
+                            if ui.button("Keep editing").clicked() {
+                                edit.confirm_discard = false;
+                            }
+                            if ui.button("Discard changes").clicked() {
+                                close = Some(false);
+                            }
+                            text(ui, "Discard the changes to this definition?", 12.0, ORANGE);
+                        } else if changed {
+                            if primary_button(ui, true, &apply)
+                                .on_hover_text(
+                                    "Update every instance of this definition in one undo step.",
+                                )
+                                .clicked()
+                            {
+                                close = Some(true);
+                            }
+                            if ui.button("Discard…").clicked() {
+                                edit.confirm_discard = true;
+                            }
+                        } else {
+                            if ui.button("Close").clicked() {
+                                close = Some(false);
+                            }
+                            text(ui, "No changes", 12.0, MUTED);
+                        }
+                    });
+                });
+                if let Some(error) = &edit.error {
+                    warning(ui, error);
+                }
+            });
         if let Some(apply) = close {
             match self.close_definition_editor(apply) {
                 Ok(()) if self.definition_edit.is_none() => {
@@ -607,20 +823,34 @@ impl Workbench {
                     return;
                 }
                 Ok(()) => {}
-                Err(error) => self.definition_edit.as_mut().unwrap().error = Some(error),
+                Err(error) => {
+                    let edit = self.definition_edit.as_mut().unwrap();
+                    edit.error = Some(error);
+                    edit.confirm_discard = false;
+                }
             }
         }
         self.definition_edit.as_mut().unwrap().editor.draw(ui);
     }
 
     pub(super) fn start_extraction(&mut self) {
-        match Extraction::prepare(&self.circuit, &self.selection()) {
+        let region = self.selection();
+        match Extraction::prepare(&self.circuit, &region) {
             Ok(draft) => {
+                let taken: BTreeSet<_> = self
+                    .embedded_modules()
+                    .iter()
+                    .map(|module| module.path.to_string_lossy().into_owned())
+                    .collect();
                 self.extraction = Some(ExtractionDialog {
                     original: self.circuit.clone(),
                     names: draft.names(),
                     draft,
-                    name: "Subcircuit".into(),
+                    name: unique_name(&mut taken.clone(), "Subcircuit"),
+                    taken,
+                    components: region.nodes.len(),
+                    wires: region.wires.len(),
+                    focus: true,
                     error: None,
                 })
             }
@@ -638,38 +868,85 @@ impl Workbench {
         let Some(mut dialog) = self.extraction.take() else {
             return;
         };
+        let mut create = false;
+        let mut cancel = false;
         let response = egui::Modal::new(egui::Id::new("extract subcircuit")).show(ctx, |ui| {
+            ui.set_width(388.0);
             ui.heading("Create subcircuit");
-            ui.text_edit_singleline(&mut dialog.name);
+            text(
+                ui,
+                format!(
+                    "{} and {} become one reusable block.",
+                    counted(dialog.components, "component"),
+                    counted(dialog.wires, "wire segment"),
+                ),
+                12.0,
+                MUTED,
+            );
+            ui.add_space(6.0);
+            section(ui, "NAME");
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut dialog.name)
+                    .hint_text("Name of the block")
+                    .desired_width(f32::INFINITY),
+            );
+            if std::mem::take(&mut dialog.focus) {
+                field.request_focus();
+            }
+            // Return in the name field confirms. Elsewhere it activates the
+            // focused control.
+            let confirmed = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            let name = dialog.name.trim();
+            if dialog.taken.contains(name) {
+                hint(
+                    ui,
+                    format!(
+                        "{name} is already in this document. The block will be named {}.",
+                        unique_name(&mut dialog.taken.clone(), name)
+                    ),
+                );
+            }
+            ui.add_space(6.0);
+            section(ui, "PUBLIC PINS");
             if dialog.names.is_empty() {
-                ui.label("This selection has no connections to the rest of the circuit.");
+                text(
+                    ui,
+                    "No connection crosses the selection, so the block has no pins.",
+                    12.0,
+                    MUTED,
+                );
             }
             egui::ScrollArea::vertical()
-                .max_height(310.0)
+                .max_height(280.0)
                 .show(ui, |ui| {
                     for (port, name) in dialog.draft.boundary.iter().zip(&mut dialog.names) {
                         ui.horizontal(|ui| {
-                            ui.text_edit_singleline(name);
-                            ui.label(format!(
-                                "{} · {} bit",
-                                if port.bidirectional {
-                                    "In/out"
-                                } else if port.output {
-                                    "Output"
-                                } else {
-                                    "Input"
-                                },
-                                port.bits
-                            ));
+                            ui.add(egui::TextEdit::singleline(name).desired_width(210.0));
+                            let direction = if port.bidirectional {
+                                "In/out"
+                            } else if port.output {
+                                "Output"
+                            } else {
+                                "Input"
+                            };
+                            let width = counted(usize::from(port.bits), "bit");
+                            text(ui, format!("{direction} · {width}"), 12.0, MUTED);
                         });
                     }
                 });
-            if let Some(error) = &dialog.error {
-                ui.label(error);
+            let issue = dialog.issue();
+            if let Some(problem) = issue.as_ref().or(dialog.error.as_ref()) {
+                ui.add_space(2.0);
+                warning(ui, problem);
             }
-            ui.button("Create subcircuit").clicked()
+            ui.add_space(6.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                create = primary_button(ui, issue.is_none(), "Create subcircuit").clicked()
+                    || (issue.is_none() && confirmed);
+                cancel = ui.button("Cancel").clicked();
+            });
         });
-        if response.inner {
+        if create && !cancel {
             if dialog.original != self.circuit {
                 self.notice = Some("The circuit changed. Select the region again.".into());
                 return;
@@ -683,12 +960,42 @@ impl Workbench {
                 Err(error) => dialog.error = Some(error),
             }
         }
-        if !response.should_close() {
+        if !cancel && !response.should_close() {
             self.extraction = Some(dialog);
         }
     }
 }
 
+impl ExtractionDialog {
+    /// What keeps the current names from making a definition.
+    fn issue(&self) -> Option<String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Some("Name the subcircuit.".into());
+        }
+        if name.contains(['/', '\\']) {
+            return Some("The name cannot contain / or \\.".into());
+        }
+        let mut seen = BTreeSet::new();
+        for pin in &self.names {
+            let pin = pin.trim();
+            if pin.is_empty() {
+                return Some("Name every pin.".into());
+            }
+            if !seen.insert(pin) {
+                return Some(format!("Two pins are named {pin}. Give each pin its own name."));
+            }
+        }
+        None
+    }
+}
+
+/// Instances of `target` in the expanded hierarchy of `circuit`.
+///
+/// Time O(N) and O(D) auxiliary space, for N components in `circuit` and in
+/// each of its D distinct embedded definitions. `cache` holds the count
+/// inside each definition already visited. The Inspector calls it once per
+/// frame while a user subcircuit is selected.
 fn instance_count(
     circuit: &Circuit,
     target: &Arc<Module>,
@@ -982,5 +1289,165 @@ mod tests {
             round_trip.nodes[0].module.as_ref().unwrap().path,
             round_trip.nodes[1].module.as_ref().unwrap().path
         );
+    }
+
+    /// A definition with one eight-bit output and no inputs.
+    fn source(name: &str, parts: Vec<Node>) -> Arc<Module> {
+        let mut value = Node::new(Kind::Constant, Point(0, 0), "Level");
+        value.bits = 8;
+        let mut pin = Node::new(Kind::Output, Point(80, 0), "Q");
+        pin.bits = 8;
+        let output = value.positioned_pins().next().unwrap().1;
+        let mut nodes = vec![value, pin];
+        nodes.extend(parts);
+        let circuit = Circuit {
+            wires: vec![Wire(output, Point(80, 0))],
+            nodes,
+            ..Default::default()
+        };
+        let mut module = Module::from_circuit(name.into(), circuit).unwrap();
+        module.embedded = true;
+        Arc::new(module)
+    }
+
+    /// Two `Mid` blocks that each hold two `Leaf` blocks, and an unplaced
+    /// `Spare` definition.
+    fn nested_document() -> (Circuit, [Arc<Module>; 3]) {
+        let leaf = source("Leaf", Vec::new());
+        let mid = source(
+            "Mid",
+            vec![
+                component(leaf.clone(), Point(0, 200)),
+                component(leaf.clone(), Point(0, 400)),
+            ],
+        );
+        let spare = source("Spare", Vec::new());
+        let root = Circuit {
+            nodes: vec![
+                component(mid.clone(), Point(0, 0)),
+                component(mid.clone(), Point(0, 200)),
+            ],
+            subcircuits: vec![spare.clone()],
+            ..Default::default()
+        };
+        (root, [leaf, mid, spare])
+    }
+
+    #[test]
+    fn definition_usage_counts_nested_instances_and_removes_only_unused_definitions() {
+        let (root, [leaf, mid, spare]) = nested_document();
+        let ctx = Context::default();
+        let mut workbench = Workbench::headless(&ctx, None);
+        workbench.load(root.clone(), "Top".into(), None);
+        let usage = |workbench: &Workbench, module: &Arc<Module>| {
+            workbench
+                .definition_usage()
+                .into_iter()
+                .find(|usage| Arc::ptr_eq(&usage.module, module))
+                .map(|usage| (usage.instances, usage.removable))
+        };
+        assert_eq!(usage(&workbench, &mid), Some((2, false)));
+        assert_eq!(usage(&workbench, &leaf), Some((4, false)));
+        assert_eq!(usage(&workbench, &spare), Some((0, true)));
+        for module in [&leaf, &mid, &spare] {
+            assert_eq!(
+                usage(&workbench, module).unwrap().0,
+                workbench.definition_instances(module)
+            );
+        }
+
+        assert!(workbench.remove_unused_definition(&mid).is_err());
+        assert_eq!(workbench.circuit, root);
+        workbench.remove_unused_definition(&spare).unwrap();
+        assert_eq!(usage(&workbench, &spare), None);
+        workbench.undo(false);
+        assert_eq!(workbench.circuit, root);
+
+        // A definition placed only inside an unplaced one has no instances,
+        // and stays while that definition holds it.
+        let inner = source("Inner", Vec::new());
+        let holder = source("Holder", vec![component(inner.clone(), Point(0, 200))]);
+        let mut held = root;
+        held.subcircuits.extend([inner.clone(), holder.clone()]);
+        workbench.load(held, "Top".into(), None);
+        assert_eq!(usage(&workbench, &inner), Some((0, false)));
+        assert_eq!(usage(&workbench, &holder), Some((0, true)));
+        let error = workbench.remove_unused_definition(&inner).unwrap_err();
+        assert!(error.contains("Another definition"), "{error}");
+    }
+
+    #[test]
+    fn a_nested_live_view_names_its_path_and_returns_to_its_parent() {
+        let (root, _) = nested_document();
+        let ctx = Context::default();
+        let mut workbench = Workbench::headless(&ctx, None);
+        workbench.load(root, "Top".into(), None);
+        assert!(workbench.module_view_trail().is_empty());
+        assert_eq!(workbench.parent_view(), None);
+
+        workbench.inspect_module_tab(1);
+        // The two leaf blocks follow the constant and the output of `Mid`.
+        workbench.inspect_module_tab(3);
+        assert_eq!(workbench.module_view_trail(), ["Mid", "Leaf"]);
+        assert_eq!(workbench.parent_view(), Some(1));
+
+        workbench.show_in_parent();
+        assert_eq!(workbench.active_tab(), 1);
+        assert!(matches!(workbench.selected, Some(Selected::Node(3))));
+        assert_eq!(workbench.module_view_trail(), ["Mid"]);
+        workbench.show_in_parent();
+        assert_eq!(workbench.active_tab(), 0);
+        assert!(matches!(workbench.selected, Some(Selected::Node(1))));
+    }
+
+    #[test]
+    fn the_extraction_dialog_proposes_a_free_name_and_reports_unusable_names() {
+        let mut taken = Module::from_circuit(
+            "Subcircuit".into(),
+            Circuit {
+                nodes: vec![Node::new(Kind::Output, Point(0, 0), "Q")],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        taken.embedded = true;
+        let inverter = Node::new(Kind::Not, Point(20, 0), "Invert");
+        let [input, output] = inverter
+            .positioned_pins()
+            .map(|(_, at)| at)
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("expected two inverter pins");
+        };
+        let root = Circuit {
+            nodes: vec![
+                Node::new(Kind::Input, Point(-140, 0), "A"),
+                Node::new(Kind::Output, Point(180, 0), "Y"),
+                inverter,
+            ],
+            wires: vec![Wire(Point(-140, 0), input), Wire(output, Point(180, 0))],
+            subcircuits: vec![Arc::new(taken)],
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        let mut workbench = Workbench::headless(&ctx, None);
+        workbench.load(root, "Top".into(), None);
+        workbench.select(Some(Selected::Node(2)));
+        workbench.start_extraction();
+        let dialog = workbench.extraction.as_mut().unwrap();
+        assert_eq!(dialog.name, "Subcircuit 2");
+        assert_eq!((dialog.components, dialog.wires), (1, 0));
+        assert_eq!(dialog.names, ["A", "Y"]);
+        assert_eq!(dialog.issue(), None);
+
+        dialog.names[1] = " A ".into();
+        assert!(dialog.issue().unwrap().contains("Two pins are named A"));
+        dialog.names[1] = " ".into();
+        assert_eq!(dialog.issue().as_deref(), Some("Name every pin."));
+        dialog.names[1] = "Y".into();
+        for name in ["", "a/b", "a\\b"] {
+            dialog.name = name.into();
+            assert!(dialog.issue().is_some(), "{name:?}");
+        }
     }
 }

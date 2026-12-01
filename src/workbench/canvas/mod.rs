@@ -767,6 +767,26 @@ impl Workbench {
                     self.inspect_module_tab(i);
                     ui.close();
                 }
+                if editable
+                    && let Some(Selected::Node(i)) = self.selected
+                    && let Some(module) = self.circuit.nodes.get(i).and_then(|node| {
+                        node.module.as_ref().filter(|module| module.embedded)
+                    })
+                    && ui.button("Edit definition").clicked()
+                {
+                    if let Err(error) = self.open_definition_editor(ui.ctx(), module.clone()) {
+                        self.notice = Some(error);
+                    }
+                    ui.close();
+                }
+                if editable
+                    && self.circuit.analog.is_none()
+                    && !self.selection().nodes.is_empty()
+                    && ui.button("Create subcircuit…").clicked()
+                {
+                    self.start_extraction();
+                    ui.close();
+                }
                 if self.has_selection() {
                     ui.separator();
                     if ui.button("Copy").clicked() {
@@ -1042,13 +1062,23 @@ impl Workbench {
             }
         }
         if !editable {
+            let mut trail = vec!["Circuit"];
+            trail.extend(self.module_view_trail());
             label(
                 &painter,
                 rect.min + vec2(21.0, 22.0),
                 Align2::LEFT_TOP,
-                "Subcircuit · live view",
+                &trail.join("  ›  "),
                 16.0,
                 TEXT,
+            );
+            label(
+                &painter,
+                rect.min + vec2(21.0, 45.0),
+                Align2::LEFT_TOP,
+                "Live view · read-only",
+                12.0,
+                MUTED,
             );
         }
         if self.visible_circuit().nodes.is_empty()
