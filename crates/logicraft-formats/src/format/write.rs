@@ -56,6 +56,9 @@ pub(super) struct Writer<'a> {
     pub(super) explicit: bool,
     pub(super) definitions: Vec<(String, Arc<Module>)>,
     pub(super) subcircuit_settings: bool,
+    /// A multiplexer, demultiplexer or decoder was written. Its select pin
+    /// is where only the current version places it.
+    pub(super) selectors: bool,
 }
 
 impl Writer<'_> {
@@ -479,6 +482,7 @@ impl Writer<'_> {
             object.push(("parameters", values.into()));
         }
         self.subcircuit_settings |= node.module_setting.is_some();
+        self.selectors |= node.kind.has_selector();
         object
     }
 
@@ -616,6 +620,7 @@ pub(super) fn write_document(circuit: &Circuit, destination: paths::Destination<
         explicit: false,
         definitions: Vec::new(),
         subcircuit_settings: false,
+        selectors: false,
     };
     let mut out = String::new();
     let _ = write!(out, "{{\n  \"format\": \"{FORMAT}\",\n  \"version\": ");
@@ -643,7 +648,7 @@ pub(super) fn write_document(circuit: &Circuit, destination: paths::Destination<
         out.push_str("  }\n");
     }
     out.push_str("}\n");
-    if writer.subcircuit_settings {
+    if writer.subcircuit_settings || writer.selectors {
         out.replace_range(version_at..version_at + 1, &VERSION.to_string());
     }
     out

@@ -445,7 +445,7 @@ fn router() -> Circuit {
             part(Kind::Input, "B", 0, 60, 4, 12),
             part(Kind::Input, "PICK", 60, 120, 1, 1),
             part(Kind::Mux, "", 160, 0, 4, 0),
-            part(Kind::Input, "SEND", 260, 120, 1, 0),
+            part(Kind::Input, "SEND", 320, 120, 1, 0),
             part(Kind::Demux, "", 340, 0, 4, 0),
             part(Kind::Output, "LEFT", 500, -20, 4, 0),
             part(Kind::Output, "RIGHT", 500, 60, 4, 0),
@@ -454,9 +454,9 @@ fn router() -> Circuit {
     };
     connect(&mut circuit, &[(0, -40), (100, -40), (100, 0), (160, 0)]);
     connect(&mut circuit, &[(0, 60), (100, 60), (100, 40), (160, 40)]);
-    connect(&mut circuit, &[(60, 120), (180, 120), (180, 40)]);
+    connect(&mut circuit, &[(60, 120), (180, 120), (180, 60)]);
     connect(&mut circuit, &[(200, 20), (340, 20)]);
-    connect(&mut circuit, &[(260, 120), (360, 120), (360, 40)]);
+    connect(&mut circuit, &[(320, 120), (360, 120), (360, 60)]);
     connect(&mut circuit, &[(380, 0), (440, 0), (440, -20), (500, -20)]);
     connect(&mut circuit, &[(380, 40), (440, 40), (440, 60), (500, 60)]);
     circuit

@@ -27,7 +27,10 @@ use std::{
 };
 
 pub const FORMAT: &str = "logicraft";
-pub const VERSION: u64 = 4;
+pub const VERSION: u64 = 5;
+/// The last version whose multiplexers, demultiplexers and decoders have the
+/// select pin inside the body. Later versions place it at the edge.
+const LAST_INNER_SELECTORS: u64 = 4;
 /// The last version in which a pin or a wire end anywhere along a wire of an
 /// analog circuit is connected to it. Later versions connect only at wire ends.
 const LAST_ANALOG_CONTACTS_ALONG_WIRES: u64 = 2;
@@ -225,6 +228,7 @@ pub fn component_json(node: &Node, explicit: bool) -> String {
         explicit,
         definitions: Vec::new(),
         subcircuit_settings: false,
+        selectors: false,
     };
     let mut out = String::new();
     write::inline_object(&mut out, &writer.node(node));

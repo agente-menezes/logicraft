@@ -1307,6 +1307,38 @@ impl Node {
         self.pins_in(false)
     }
 
+    /// The row of the last channel of a multiplexer, demultiplexer or decoder.
+    /// Two channels stand two grid steps apart.
+    pub fn last_channel_row(&self) -> i32 {
+        let count = self.channel_count();
+        if count == 2 { 2 * GRID } else { (count - 1) * GRID }
+    }
+
+    /// Offset of the select pin of a multiplexer, demultiplexer or decoder:
+    /// one grid step below the last channel, or above the first when flipped,
+    /// so that it lies outside the body. `inside` gives the position of
+    /// format versions up to 4 and of Digital, which is inside the body.
+    fn selector_offset(&self, inside: bool) -> Point {
+        let count = self.channel_count();
+        let y = match (inside, self.flip_selector) {
+            (true, true) => 0,
+            (true, false) if self.kind == Kind::Decoder && count > 2 => (count - 1) * GRID,
+            (true, false) => count * GRID,
+            (false, true) => -GRID,
+            (false, false) => self.last_channel_row() + GRID,
+        };
+        Point(GRID, y)
+    }
+
+    /// Where the select pin was inside the body and where it is now, when the
+    /// two differ.
+    fn moved_selector(&self) -> Option<(Point, Point)> {
+        let old = self.transform(self.selector_offset(true));
+        let new = self.transform(self.selector_offset(false));
+        (self.kind.has_selector() && self.pin_layout_columns().is_none() && old != new)
+            .then_some((old, new))
+    }
+
     /// Where each pin that left its version 1 position was, and where it is.
     fn moved_pins(&self) -> Vec<(Point, Point)> {
         if self.async_invert == 0 {
@@ -2049,21 +2081,8 @@ impl Node {
         if self.kind.has_selector() {
             let count = self.channel_count();
             let center = count / 2 * GRID;
-            let selector_row = if self.kind == Kind::Decoder && count > 2 {
-                count - 1
-            } else {
-                count
-            };
-            let selector = input(
-                GRID,
-                if self.flip_selector {
-                    0
-                } else {
-                    selector_row * GRID
-                },
-                "Select",
-                Some(self.selector_bits),
-            );
+            let Point(x, y) = self.selector_offset(false);
+            let selector = input(x, y, "Select", Some(self.selector_bits));
             let row = |i| if count == 2 { i * 2 * GRID } else { i * GRID };
             let channel = |i| Some(i as u16);
             if self.kind == Kind::Mux {
@@ -2528,6 +2547,38 @@ impl Circuit {
         }
     }
 
+    /// Reconnects each select pin that moved from inside its body to the edge
+    /// to what was attached at its old position. A wire that reached the old
+    /// position through the new one is cut back to the new one. Anything else
+    /// attached there gets a wire between the two positions.
+    ///
+    /// Time O(S · (N + W)) for S moved select pins, N components and W wires.
+    /// Runs once when a document of an older version or a Digital file is read.
+    pub fn connect_moved_selectors(&mut self) {
+        let moved: Vec<_> = self.nodes.iter().filter_map(Node::moved_selector).collect();
+        for (old, new) in moved {
+            for wire in &mut self.wires {
+                if wire.contains(new) {
+                    if wire.0 == old {
+                        wire.0 = new;
+                    } else if wire.1 == old {
+                        wire.1 = new;
+                    }
+                }
+            }
+            self.wires.retain(|wire| wire.0 != wire.1);
+            let pins = self
+                .nodes
+                .iter()
+                .flat_map(Node::positioned_pins)
+                .filter(|(_, at)| *at == old)
+                .count();
+            if pins > 0 || self.wires.iter().any(|wire| wire.contains(old)) {
+                self.wire_path(&[old, new]);
+            }
+        }
+    }
+
     fn node_wire_remap(&self, index: usize, replacement: &Node) -> HashMap<Point, Point> {
         let old = &self.nodes[index];
         let new_pins = replacement.pins();
@@ -2779,6 +2830,86 @@ mod inverted_pin_tests {
                 .collect();
             assert_eq!(moved, [(true, Point(-GRID, 0))], "{:?}", part.kind);
         }
+    }
+
+    #[test]
+    fn select_pins_stand_outside_the_body_in_every_configuration() {
+        for kind in [Kind::Mux, Kind::Demux, Kind::Decoder] {
+            for selector_bits in 1..=3 {
+                for flip_selector in [false, true] {
+                    let mut node = Node::new(kind, Point(0, 0), "");
+                    node.selector_bits = selector_bits;
+                    node.flip_selector = flip_selector;
+                    let pins = node.pins();
+                    let select = pins.iter().find(|pin| pin.name == "Select").unwrap();
+                    let rows: Vec<_> = pins
+                        .iter()
+                        .filter(|pin| pin.name != "Select")
+                        .map(|pin| pin.offset.1)
+                        .collect();
+                    let expected = if flip_selector {
+                        rows.iter().min().unwrap() - GRID
+                    } else {
+                        node.last_channel_row() + GRID
+                    };
+                    assert_eq!(select.offset, Point(GRID, expected), "{kind:?} {selector_bits}");
+                    assert!(rows.iter().all(|&row| (row - expected).abs() >= GRID));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn moved_select_pins_keep_what_was_attached_in_any_orientation() {
+        for (rotation, mirrored) in [(0, false), (1, false), (2, true), (3, true)] {
+            for flip_selector in [false, true] {
+                let mut decoder = Node::new(Kind::Decoder, Point(100, 100), "");
+                decoder.selector_bits = 2;
+                decoder.flip_selector = flip_selector;
+                decoder.rotation = rotation;
+                decoder.mirrored = mirrored;
+                let (old, new) = decoder.moved_selector().unwrap();
+                let beyond = Point(2 * new.0 - old.0, 2 * new.1 - old.1) + (new - old);
+                let aside = old + Point(new.1 - old.1, new.0 - old.0);
+
+                // A wire that came in through the new position is cut back to it.
+                let mut through = Circuit {
+                    nodes: vec![decoder.clone()],
+                    wires: vec![Wire(beyond, old)],
+                    ..Default::default()
+                };
+                through.connect_moved_selectors();
+                assert_eq!(through.wires, [Wire(beyond, new)], "{rotation} {flip_selector}");
+
+                // A wire that came in from the side keeps its end and gains a link.
+                let mut sideways = Circuit {
+                    nodes: vec![decoder.clone()],
+                    wires: vec![Wire(aside, old)],
+                    ..Default::default()
+                };
+                sideways.connect_moved_selectors();
+                assert_eq!(sideways.wires.len(), 2, "{rotation} {flip_selector}");
+                assert!(sideways.wires.contains(&Wire(aside, old)));
+                assert!(
+                    sideways
+                        .wires
+                        .iter()
+                        .any(|wire| wire.contains(old) && wire.contains(new))
+                );
+
+                // Nothing attached: nothing added.
+                let mut alone = Circuit {
+                    nodes: vec![decoder],
+                    ..Default::default()
+                };
+                alone.connect_moved_selectors();
+                assert!(alone.wires.is_empty());
+            }
+        }
+        // A multiplexer with more than two channels keeps its select position.
+        let mut mux = Node::new(Kind::Mux, Point(0, 0), "");
+        mux.selector_bits = 2;
+        assert_eq!(mux.moved_selector(), None);
     }
 
     #[test]

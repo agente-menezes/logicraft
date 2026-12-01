@@ -160,7 +160,7 @@ fn subcircuit_tools_share_extraction_definition_edits_and_undo() {
         .collect();
     session.call("remove_items", json!({"components":placements}));
     let saved = session.editor.mcp_document();
-    assert!(saved.contains("\"version\": 4"));
+    assert!(saved.contains(&format!("\"version\": {}", crate::format::VERSION)));
     session.call("replace_circuit", json!({"document":saved}));
     let library = session.call("subcircuit", json!({}));
     assert_eq!(library["definitions"][0]["definition"], "Half adder");

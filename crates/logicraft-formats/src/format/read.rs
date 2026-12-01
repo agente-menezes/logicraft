@@ -904,6 +904,9 @@ impl Scope<'_> {
         if self.version <= LAST_OFFSET_INVERTED_PINS {
             circuit.connect_moved_pins();
         }
+        if self.version <= LAST_INNER_SELECTORS {
+            circuit.connect_moved_selectors();
+        }
         if self.version <= LAST_ANALOG_CONTACTS_ALONG_WIRES && circuit.analog.is_some() {
             // Keep what was connected: split each wire where something touched it.
             circuit.join_contacts();

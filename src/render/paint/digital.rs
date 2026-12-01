@@ -551,7 +551,7 @@ impl Component<'_> {
         }
     }
 
-    /// Connection markers: a diamond on selector pins, a small solid dot elsewhere.
+    /// Connection markers: a small solid dot on every pin.
     fn pin_markers(&self) {
         let (painter, view, node) = (self.painter, self.view, self.node);
         let kind = node.kind;
@@ -563,21 +563,6 @@ impl Component<'_> {
             } else {
                 signal_color((self.pin_signal)(point))
             };
-            if (kind.has_selector() || kind == Kind::BitSelect) && pin.name == "Select" {
-                let r = (3.4 * z).clamp(3.0, 6.5);
-                let center = view.at(point);
-                painter.add(Shape::convex_polygon(
-                    vec![
-                        center + vec2(0.0, -r),
-                        center + vec2(r, 0.0),
-                        center + vec2(0.0, r),
-                        center + vec2(-r, 0.0),
-                    ],
-                    BG,
-                    Stroke::new(1.45, tint),
-                ));
-                continue;
-            }
             let radius = (2.0 * z).min(3.5);
             let radius = if pin.inverted || pin.output && kind.inverted() {
                 // Keep the connection marker clear of the inversion bubble when zoomed out.
@@ -1467,6 +1452,19 @@ impl Component<'_> {
         for pin in node.pins() {
             let Point(x, y) = pin.offset;
             if !configured && kind.has_selector() && pin.name == "Select" {
+                // The select pin stands off the top or bottom edge. Its lead
+                // runs to that edge and its name sits just inside it.
+                let (edge, inward) = if y < top { (top, 6) } else { (bottom, -6) };
+                self.line((x, y), (x, edge), outline);
+                if z >= 0.7 {
+                    painter.text(
+                        self.at(x, edge + inward),
+                        Align2::CENTER_CENTER,
+                        "S",
+                        FontId::monospace(self.font(7.0)),
+                        MUTED,
+                    );
+                }
                 continue;
             }
             if !configured && kind == Kind::BitSelect && pin.name == "Select" {

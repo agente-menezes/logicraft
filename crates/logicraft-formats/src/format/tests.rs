@@ -98,6 +98,7 @@ fn explicit_defaults() -> Vec<String> {
         explicit: true,
         definitions: Vec::new(),
         subcircuit_settings: false,
+        selectors: false,
     };
     all_kinds()
         .filter(|&kind| kind != Kind::Subcircuit)
@@ -838,4 +839,27 @@ fn an_unconnected_inverted_input_of_a_version_1_document_gets_no_wire() {
     let circuit = Circuit::from_json(text).unwrap();
     // The tunnel sat on the old position of input 1; input 0 had nothing.
     assert_eq!(circuit.wires, [Wire(Point(180, 40), Point(200, 40))]);
+}
+
+/// A decoder whose select pin was wired from below at its version 4 position,
+/// inside the body on the row of the last output.
+#[test]
+fn a_select_pin_inside_the_body_moves_to_the_edge_and_is_saved_as_the_current_version() {
+    let text = r#"{"format":"logicraft","version":4,"domain":"digital",
+        "components":[{"kind":"decoder","at":[0,0],"selectorBits":2},
+                      {"kind":"input","at":[20,200],"label":"INDEX","bits":2}],
+        "wires":[[20,200,20,60]]}"#;
+    let circuit = Circuit::from_json(text).unwrap();
+    // The wire is cut back to the pin's new position below the body.
+    assert_eq!(circuit.wires, [Wire(Point(20, 200), Point(20, 80))]);
+    let saved = circuit.to_json();
+    assert!(saved.contains(&format!("\"version\": {VERSION}")), "{saved}");
+    assert_eq!(Circuit::from_json(&saved).unwrap(), circuit);
+
+    // A document without such a part keeps the version older builds read.
+    let plain = Circuit {
+        nodes: vec![Node::new(Kind::Input, Point(0, 0), "A")],
+        ..Default::default()
+    };
+    assert!(plain.to_json().contains("\"version\": 3"));
 }
