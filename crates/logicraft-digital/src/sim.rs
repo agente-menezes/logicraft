@@ -764,6 +764,7 @@ impl Kernel {
             Kernel::FullScan => "Full scan",
             Kernel::Dirty => "Changed signals",
             Kernel::Planned => "Combinational plan",
+            Kernel::Execute => "Subcircuit execution",
         }
     }
 }
