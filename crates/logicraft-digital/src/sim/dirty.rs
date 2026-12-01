@@ -1,6 +1,6 @@
 use super::{
     GateFold, Kernel, Lanes, NetBias, NetDrivers, OSCILLATION_LIMIT, Piece, Signal, Simulator,
-    plan::Plan,
+    execute::ExecutePlan, plan::Plan,
 };
 use crate::circuit::{Kind, OSCILLATION_GRACE, mask, ram};
 
@@ -251,6 +251,7 @@ struct Fanout {
     changed_kept: Vec<u64>,
     pending: Pending,
     plan: Option<Plan>,
+    execute: Option<ExecutePlan>,
 }
 
 impl Fanout {
@@ -329,6 +330,9 @@ impl Fanout {
         let old = std::mem::replace(&mut sim.view.nets[net], value);
         if let Some(plan) = &mut self.plan {
             plan.net_changed(net);
+        }
+        if let Some(execute) = &mut self.execute {
+            execute.net_changed(net);
         }
         let fan = self.fans[net];
         if !matches!(fan.readers, Readers::None) {
@@ -656,6 +660,8 @@ impl DirtyScheduler {
         }
         let plan =
             (kernel == Kernel::Planned).then(|| Plan::build(sim, &mut nets, &mut active_nodes));
+        let execute = (kernel == Kernel::Execute)
+            .then(|| ExecutePlan::build(sim, &mut nets, &mut active_nodes));
         // The plan needs every reader to keep delta timing. Scheduling needs
         // only the readers that a change of the net can affect.
         for (index, net) in nets.iter_mut().enumerate() {
@@ -868,6 +874,7 @@ impl DirtyScheduler {
                 changed_kept: vec![0; kept.len().div_ceil(64)],
                 kept,
                 plan,
+                execute,
             },
             drivers: Drivers {
                 parts,
@@ -886,7 +893,9 @@ impl DirtyScheduler {
     }
 
     pub(super) fn kernel(&self) -> Kernel {
-        if self.fanout.plan.is_some() {
+        if self.fanout.execute.is_some() {
+            Kernel::Execute
+        } else if self.fanout.plan.is_some() {
             Kernel::Planned
         } else {
             Kernel::Dirty
@@ -1098,6 +1107,9 @@ impl DirtyScheduler {
                 if let Some(plan) = &mut self.fanout.plan {
                     plan.run(sim);
                 }
+                if let Some(execute) = &mut self.fanout.execute {
+                    execute.run(sim);
+                }
                 return;
             }
         }
@@ -1175,6 +1187,80 @@ mod tests {
                     "{context}: bank data"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn execute_compiles_each_leaf_and_preserves_its_independent_nets() {
+        use logicraft_circuit::subcircuit::{Module, component};
+        use std::sync::Arc;
+
+        let first = Node::new(Kind::Not, Point(0, 0), "");
+        let second = Node::new(Kind::Not, Point(100, 0), "");
+        let input = |node: &Node| {
+            node.positioned_pins()
+                .find(|(pin, _)| !pin.output)
+                .unwrap()
+                .1
+        };
+        let output = |node: &Node| {
+            node.positioned_pins()
+                .find(|(pin, _)| pin.output)
+                .unwrap()
+                .1
+        };
+        let inner = Circuit {
+            wires: vec![Wire(output(&first), input(&second))],
+            nodes: vec![
+                Node::new(Kind::Input, input(&first), "A"),
+                Node::new(Kind::Output, output(&second), "Z"),
+                first,
+                second,
+            ],
+            ..Circuit::default()
+        };
+        let module = Arc::new(Module::from_circuit("chain.logicraft".into(), inner).unwrap());
+        let mut circuit = Circuit::default();
+        let endpoints = [0, 200].map(|y| {
+            let instance = component(Arc::clone(&module), Point(0, y));
+            let result = output(&instance);
+            circuit.nodes.extend([
+                Node::new(Kind::Input, input(&instance), ""),
+                Node::new(Kind::Output, result, ""),
+                instance,
+            ]);
+            result
+        });
+
+        let mut full = Simulator::with_kernel(&circuit, Kernel::FullScan);
+        let mut execute = Simulator::with_kernel(&circuit, Kernel::Execute);
+        let Scheduler::Dirty(scheduler) = &execute.scheduler else {
+            panic!("Execute should use the dirty scheduler");
+        };
+        assert_eq!(execute.scope_starts.len(), 2);
+        for &start in &execute.scope_starts {
+            for gate in [start + 2, start + 3] {
+                assert!(
+                    !scheduler.active_nodes.contains(&gate),
+                    "gate {gate} did not compile"
+                );
+            }
+        }
+        for (source, high, expected) in [
+            (0, 1, [1, 0]),
+            (3, 1, [1, 1]),
+            (0, 0, [0, 1]),
+            (3, 0, [0, 0]),
+        ] {
+            for sim in [&mut full, &mut execute] {
+                sim.set_source(source, bits(high, 1));
+                sim.settle();
+            }
+            assert_eq!(
+                endpoints.map(|point| execute.at(point)),
+                expected.map(|value| bits(value, 1))
+            );
+            assert_same(&full, &execute, "isolated leaf instances");
         }
     }
 

@@ -128,6 +128,47 @@ warmed CPU controls and compare cycles and retired instructions alongside
 wall time to assess whether the slowdown reproduces.
 [Experiment](https://github.com/hugoferreira/logicraft/commit/8b78045a28951097aab4ccb5bb152e03c7fc8912)
 
+## Sparse factorization evaluation (faer)
+
+Measured with `cargo bench --locked --bench faer --features faer
+-p logicraft-analog` on this VM (x86_64, shared CPU, Rust 1.100.1). Each
+figure is the median of nine samples per fixture, from two runs. The
+waveform check compares the faer solver against full Newton over the whole
+run. These figures compare factorizations on one machine and are not
+comparable with the M1 Pro figures above.
+
+| MOSFET/Zener fixture | Reduced setup, run 1 | Faer setup, run 1 | Reduced setup, run 2 | Faer setup, run 2 |
+| --- | ---: | ---: | ---: | ---: |
+| 24 stages | 127.4 µs | 152.0 µs | 97.5 µs | 145.5 µs |
+| 96 stages | 385.4 µs | 380.4 µs | 433.3 µs | 462.8 µs |
+| 384 stages | 8330.1 µs | 5380.0 µs | 3029.3 µs | 1221.7 µs |
+
+| MOSFET/Zener fixture | Reduced per step, run 1 | Faer per step, run 1 | Reduced per step, run 2 | Faer per step, run 2 |
+| --- | ---: | ---: | ---: | ---: |
+| 24 stages | 12.3 µs | 13.3 µs | 8.8 µs | 15.5 µs |
+| 96 stages | 22.2 µs | 22.0 µs | 46.1 µs | 155.7 µs |
+| 384 stages | 233.3 µs | 186.5 µs | 82.3 µs | 81.3 µs |
+
+| MOSFET/Zener fixture | Reduced factor | Faer factor |
+| --- | ---: | ---: |
+| 24 stages | 67 entries, 1840 bytes | 93 entries, 1888 bytes |
+| 96 stages | 283 entries, 7600 bytes | 381 entries, 7648 bytes |
+| 384 stages | 1147 entries, 30640 bytes | 1533 entries, 30688 bytes |
+
+Waveform agreement is exact for practical purposes: max ΔV ≈ 1.5e-15 V and
+max ΔI ≈ 1.8e-16 A on all three fixtures, far below the 1e-8 comparison
+tolerance. A faer solve that fails residual certification falls back to the
+portable kernel, and a singular linear block falls back to full Newton.
+
+The per-step comparison is inconclusive on this VM: the two runs disagree
+on every fixture (faer is slower at 24 stages in both runs, but the 96- and
+384-stage medians swing too widely between runs to call). The reliable
+signals are the factor fill (faer stores ~35% more entries at every size,
+for the same memory) and setup (faer faster only at 384 stages, in both
+runs). Not adopted: faer offers no reliable per-step win on these fixtures
+and worse fill. The faer path stays behind the `faer` feature for further
+evaluation.
+
 ## Digital kernel changes since the bit-plane merge
 
 This comparison uses the same installed Digital fixtures (build `5e3e6e4`)

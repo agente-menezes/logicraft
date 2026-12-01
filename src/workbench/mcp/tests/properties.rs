@@ -345,6 +345,10 @@ fn hostile_call() -> impl Strategy<Value = (String, Value)> {
                         // A memory write takes words or a file, and no file exists here.
                         ("memory_write", "words") => 0.9,
                         ("memory_write", "file") => 0.05,
+                        // Listing the catalog needs no fields. The other
+                        // actions take different sets of arguments.
+                        ("model_library", "action") => 0.25,
+                        ("model_library", _) => 0.1,
                         _ if required.contains(&key.as_str()) => 0.95,
                         _ => 0.4,
                     };
