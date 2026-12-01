@@ -182,6 +182,11 @@ pub enum Command {
     ToggleInput(usize),
     ToggleBit(usize, u8),
     ButtonPressed(usize, bool),
+    InstanceButtonPressed {
+        instance: Vec<usize>,
+        node: usize,
+        pressed: bool,
+    },
     KeypadTone(usize, Option<u8>),
     SetInput(usize, Signal),
     PeripheralBytes(usize, Vec<u8>),
@@ -722,6 +727,15 @@ impl Engine {
             Command::ButtonPressed(index, pressed) => {
                 self.sim.press_button(index, pressed);
                 self.settle(now);
+            }
+            Command::InstanceButtonPressed {
+                instance,
+                node,
+                pressed,
+            } => {
+                if self.sim.press_instance_button(&instance, node, pressed) {
+                    self.settle(now);
+                }
             }
             Command::KeypadTone(index, key) => {
                 self.peripherals.keypad_button(

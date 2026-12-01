@@ -508,7 +508,7 @@ pub fn definitions() -> Vec<Value> {
             "Press a control",
             "Operate a control as a click on the canvas does: press or release a button, pulse a clock, toggle a \
              one-bit input, flip a DIP switch or bus keypad bit, tap, hold or release a tone keypad key, or throw \
-             an analog switch.",
+             an analog switch. Digital buttons also work in the active subcircuit instance.",
             object(
                 json!({
                     "component": integer("Index of the control, including an analog Momentary switch"),

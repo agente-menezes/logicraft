@@ -24,6 +24,7 @@ mod properties;
 mod scope_control;
 mod speaker_audio;
 mod scope_view;
+mod scoped_buttons;
 mod subcircuit_signals;
 mod view_options;
 

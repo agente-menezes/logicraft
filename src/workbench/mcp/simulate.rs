@@ -278,10 +278,9 @@ impl Workbench {
     }
 
     pub(super) fn tool_press(&mut self, a: &Args) -> Reply {
-        self.root_editable()?;
         let index = node_index(
             a.get("component").ok_or("missing `component`")?,
-            self.circuit.nodes.len(),
+            self.visible_circuit().nodes.len(),
         )?;
         let action = text(a, "action")?.unwrap_or("click");
         if !matches!(action, "click" | "press" | "release") {
@@ -289,11 +288,21 @@ impl Workbench {
                 "action must be click, press or release, not `{action}`"
             ));
         }
-        let node = &self.circuit.nodes[index];
-        let kind = node.kind;
-        if kind == Kind::Clock && node.bits != 1 {
-            return Err("A clock must be one bit wide to pulse.".into());
+        let kind = self.visible_circuit().nodes[index].kind;
+        let nested = self.module_view().is_some();
+        if nested {
+            if !kind.button() {
+                self.root_editable()?;
+            }
+            if !self.settle() || self.view_scope().is_none() {
+                return Err("The active subcircuit has no current simulation frame.".into());
+            }
         }
+        let node = &self.visible_circuit().nodes[index];
+        let scoped_output = nested
+            .then(|| node.positioned_pins().find(|(pin, _)| pin.output))
+            .flatten()
+            .map(|(_, point)| point);
         let bit = a
             .get("bit")
             .filter(|value| !value.is_null())
@@ -377,15 +386,15 @@ impl Workbench {
             }
             kind if kind.button() => {
                 let hold = node.button.mode == ButtonMode::Hold;
-                match action {
-                    "click" => {
-                        self.command(Command::ButtonPressed(index, true));
-                        if hold {
-                            self.settle();
-                            self.command(Command::ButtonPressed(index, false));
-                        }
-                    }
-                    held => self.command(Command::ButtonPressed(index, held == "press")),
+                let instance = self.module_view().map(|view| view.path.clone());
+                self.command(Self::button_command(
+                    instance.clone(),
+                    index,
+                    action != "release",
+                ));
+                if action == "click" && hold {
+                    self.settle();
+                    self.command(Self::button_command(instance, index, false));
                 }
                 "button"
             }
@@ -401,7 +410,9 @@ impl Workbench {
         if !sample_current {
             return Ok(reply);
         }
-        if self.circuit.analog.is_none() {
+        if let Some(point) = scoped_output {
+            reply["value"] = signal_value(self.visible_signal(point));
+        } else if self.circuit.analog.is_none() {
             reply["value"] = signal_value(self.signal(index));
         } else if let Some(position) = self
             .sample
