@@ -1,4 +1,7 @@
 //! Tool definitions and the instructions every client receives.
+use super::view::{ELECTRON_DISPLAY, VOLTAGE_DISPLAY, background_id};
+use crate::render::paint::CanvasBackground;
+use crate::workbench::analog_ui::ELECTRON_SPEED;
 use serde_json::{Value, json};
 use solidcraft_mcp_server::{Effect, object, string, tool};
 
@@ -77,9 +80,29 @@ pub fn definitions() -> Vec<Value> {
             "get_status",
             "Get status",
             "The open circuit and its simulation: title, file, domain, unsaved edits, counts, whether it runs, solver \
-             settings, conflicts, and the active view.",
+             settings, conflicts, and the active view. sample_current indicates whether simulation fields are available.",
             object(json!({}), &[]),
             Effect::ReadOnly,
+        ),
+        tool(
+            "model_library",
+            "Manage analog model libraries",
+            "List, create, import, export and reload saved model libraries. Save a new preset, revise an existing preset by its family, ID and revision, or apply a saved preset to an analog component as one circuit edit.",
+            object(json!({
+                "action": choice("List by default", &["list", "create", "import", "export", "reload", "save_preset", "apply_preset"]),
+                "library": string("Library name, case-insensitive. Omit for the catalog listing"),
+                "path": string("Path for import or export. Export requires an absolute path and replaces the destination file"),
+                "name": string("Name of the saved preset"),
+                "family": choice("Model family for filtering, applying, or revising. Also selects the default model for a new preset", &["opAmp", "diode", "bjt", "mosfet"]),
+                "preset_id": integer("ID to apply or revise, as returned by the library listing"),
+                "revision": integer("Expected current revision when revising"),
+                "component": integer("Component to apply the preset to, or source of the effective settings to save"),
+                "model": any_object("Native preset fields, as returned by list. Supply enabledEffects and parameters, with family and optional negative polarity"),
+                "offset": integer("First library or preset in the page, zero-based"),
+                "limit": integer("Page size, 64 by default and at most 128"),
+                "show": boolean("Show Model Libraries in the attached window after the operation succeeds"),
+            }), &[]),
+            Effect::Files,
         ),
         tool(
             "new_circuit",
@@ -147,6 +170,19 @@ pub fn definitions() -> Vec<Value> {
                 &["id"],
             ),
             Effect::Replaces,
+        ),
+        tool(
+            "set_example_folder",
+            "Choose an installed example folder",
+            "Select the Digital or CircuitJS1 installation or examples folder for this session. Use list_examples again after selecting a folder.",
+            object(
+                json!({
+                    "source": choice("Installed example library", &["digital-library", "circuitjs-library"]),
+                    "path": string("Absolute path of the installation or examples folder"),
+                }),
+                &["source", "path"],
+            ),
+            Effect::Files,
         ),
         tool(
             "get_circuit",
@@ -228,7 +264,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "move_items",
             "Move or rotate components and wires",
-            "Move components and wires together by an offset, rotate them a quarter turn about their centre, or both. \
+            "Move components and wires by an offset, rotate them a quarter turn, or do both in one undoable edit. \
              Wires attached to the moved items stretch to stay connected, as when dragging.",
             object(
                 json!({
@@ -330,7 +366,8 @@ pub fn definitions() -> Vec<Value> {
             "replace_circuit",
             "Replace the circuit's contents",
             "Replace every component, wire, embedded definition and the symbol with a native .logicraft document, as \
-             one undoable edit. The domain must match the open circuit.",
+             one undoable edit. The domain must match the open circuit. Absolute file links resolve directly. \
+             Relative links use the saved circuit's folder.",
             object(
                 json!({"document": json!({
                     "description": "The native document, as text or as an object",
@@ -338,19 +375,38 @@ pub fn definitions() -> Vec<Value> {
                 })}),
                 &["document"],
             ),
+            Effect::Files,
+        ),
+        tool(
+            "wiring",
+            "Convert an analog wire or apply a wiring preset",
+            "Convert an ideal wire into a physical wire at the same endpoints, or apply an Inspector preset to a physical wire or cable. Each change is one undoable edit. Presets preserve length and pin positions.",
+            object(
+                json!({
+                    "action": choice("Wiring operation", &["convert", "wire_preset", "cable_preset"]),
+                    "wire": integer("Convert the ideal wire at this index from get_circuit"),
+                    "component": integer("Apply a preset to this physical wire, cable, or distributed cable component"),
+                    "material": choice("Wire conductor", &["copper", "aluminium"]),
+                    "awg": integer("Wire gauge, an even number from 10 to 30 AWG"),
+                    "cable": choice("Belden cable model", &crate::analog::wiring::CABLES.each_ref().map(|preset| preset.number)),
+                }),
+                &["action"],
+            ),
             Effect::Edits,
         ),
         tool(
             "set_chip_layout",
             "Edit the chip pin layout",
-            "How this circuit is drawn when used as a subcircuit (File → Chip pin layout): turn the dual in-line \
-             package on or off and number its pins. Returns the resulting pin table.",
+            "Read or edit how the circuit is drawn as a subcircuit (File → Chip pin layout). Enable the dual in-line \
+             package before changing dimensions or pins. Disabling it preserves pin assignments. With no arguments, \
+             returns the pin table without an edit.",
             object(
                 json!({
                     "enabled": boolean("Draw the circuit as a chip package"),
-                    "pin_count": integer("Pins of the package (even)"),
-                    "width": integer("Body width in grid cells"),
-                    "pin_spacing": integer("Grid cells between pins"),
+                    "auto_number": boolean("Run Auto-number before applying any explicit settings or pin numbers"),
+                    "pin_count": integer("Even package pin count from 2 to 2048"),
+                    "width": integer("Body width from 2 to 100 grid cells"),
+                    "pin_spacing": integer("Pin spacing from 1 to 16 grid cells"),
                     "pins": list(
                         "Pin numbers of inputs, outputs and clocks",
                         json!({
@@ -367,19 +423,20 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "subcircuit",
             "Create, inspect, or edit subcircuit definitions",
-            "List embedded definitions and parameters, or extract components and wires into a block. `preview` shows the inferred ports before extraction. Edit opens a definition draft for the ordinary workbench tools. Apply saves it to the shared definition in one edit. Cancel drops the draft. Make unique embeds a separate definition for one instance. Set library remembers a folder of native circuits and library searches it for files to place.",
+            "List embedded definitions and parameters, or extract components and wires into a block. `preview` shows the inferred ports before extraction. Edit opens a definition draft for the ordinary workbench tools. Apply saves it to the shared definition in one edit. Cancel drops the draft. Open document opens a linked file or a standalone copy of an embedded definition in place of the current document. Make unique embeds a separate definition for one instance. Set library remembers a folder of native circuits and library searches it for files to place.",
             object(
                 json!({
-                    "action": choice("Default: list", &["list", "extract", "edit", "apply", "cancel", "make_unique", "library", "set_library"]),
+                    "action": choice("Default: list", &["list", "extract", "edit", "apply", "cancel", "open_document", "make_unique", "library", "set_library"]),
                     "components": indices("For extract, component indices. Omitting both lists uses the selection."),
                     "wires": indices("For extract, wire indices"),
                     "preview": boolean("Preview extraction without changing the document"),
                     "name": string("Name of the extracted definition"),
                     "port_names": list("Optional replacement names in the order returned by preview", json!({"type": "string"})),
-                    "component": integer("Subcircuit instance for edit or make_unique"),
+                    "component": integer("Subcircuit instance for edit, open_document, or make_unique"),
+                    "discard_changes": boolean("Allow open_document to replace a circuit with unsaved edits"),
                     "definition": string("An embedded definition name for edit, in place of a component index"),
                     "folder": string("Absolute local folder for set_library"),
-                    "query": string("File name search for library"),
+                    "query": string("Search file names and relative paths in the library"),
                 }),
                 &[],
             ),
@@ -403,7 +460,8 @@ pub fn definitions() -> Vec<Value> {
             "set_simulation",
             "Run, pause and configure the simulation",
             "Run or pause the simulation, restart it from its initial state, and choose the solver: the digital \
-             execution kernel, or the analog integration method and time step (saved with the circuit).",
+             execution kernel, or the analog integration method and time step (saved with the circuit). \
+             Read or change the display refresh rate without changing the simulation speed.",
             object(
                 json!({
                     "running": boolean("true runs, false pauses"),
@@ -411,6 +469,7 @@ pub fn definitions() -> Vec<Value> {
                     "kernel": choice("Digital execution kernel", &["changedSignals", "combinationalPlan", "fullScan"]),
                     "integration": choice("Analog integration method", &["trapezoidal", "backwardEuler", "hybrid"]),
                     "step_ns": integer("Analog time step in nanoseconds, 1 to 10,000,000"),
+                    "display_refresh_hz": integer("Display refresh in Hz (15, 30, 60, or 120)"),
                 }),
                 &[],
             ),
@@ -462,12 +521,13 @@ pub fn definitions() -> Vec<Value> {
             "press",
             "Press a control",
             "Operate a control as a click on the canvas does: press or release a button, pulse a clock, toggle a \
-             one-bit input, flip one DIP switch or keypad key (`bit`), or throw an analog switch.",
+             one-bit input, flip a DIP switch or bus keypad bit, tap, hold or release a tone keypad key, or throw \
+             an analog switch. Digital buttons also work in the active subcircuit instance.",
             object(
                 json!({
-                    "component": integer("Component index"),
+                    "component": integer("Index of the control, including an analog Momentary switch"),
                     "action": choice("Default click: press and release", &["click", "press", "release"]),
-                    "bit": integer("The switch of a DIP bank or the key of a keypad"),
+                    "bit": integer("DIP switch index or keypad key: 0–9 for digits, 10 for *, 11 for #. A tone keypad release can omit it."),
                 }),
                 &["component"],
             ),
@@ -476,7 +536,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "type_text",
             "Type on a keyboard or terminal",
-            "Type text on a keyboard component or a terminal with a transmit pin, as keyboard capture does.",
+            "Type text on a keyboard or transmitting terminal. PS/2 and matrix mode support the printable US layout. Use press_key for named keys and shortcuts.",
             object(
                 json!({
                     "component": integer("Component index"),
@@ -487,19 +547,55 @@ pub fn definitions() -> Vec<Value> {
             Effect::Edits,
         ),
         tool(
+            "press_key",
+            "Send a keystroke to a keyboard or terminal",
+            "Press and release a named key with optional modifiers. Supported keys depend on the keyboard mode. Use type_text for printable characters over UART.",
+            object(
+                json!({
+                    "component": integer("Keyboard or transmitting terminal component index"),
+                    "key": string("Key name, for example ArrowUp, Enter, F1, C, or Slash"),
+                    "modifiers": object(json!({
+                        "shift": boolean("Hold Shift"),
+                        "ctrl": boolean("Hold Control"),
+                        "alt": boolean("Hold Alt"),
+                        "super": boolean("Hold the left GUI key on PS/2"),
+                    }), &[]),
+                }),
+                &["component", "key"],
+            ),
+            Effect::Edits,
+        ),
+        tool(
             "read_signals",
             "Read live signals",
-            "Live values from the simulation. Digital: the value of components (default: every input, output and \
+            "Live values from the simulation in the active tab. Digital: the value of components (default: every input, output and \
              clock) and of the net at any point. Analog: part readings, branch currents and pin voltages of \
-             components (default: meters and probes), and the voltage at any point.",
+             components (default: meters and probes), point voltages, and current along a selected wire.",
             object(
                 json!({
                     "components": indices("Component indices"),
                     "points": list(&format!("Points to probe; each is {ENDPOINT}"), json!({})),
+                    "wire_currents": list("Analog wire-current probes. Choose a wire index from get_circuit and a point on that wire.",
+                        object(json!({"wire": integer("Wire index"),
+                            "at": list("Integer circuit coordinates [x, y]", json!({"type": "integer"}))}),
+                            &["wire", "at"])),
                 }),
                 &[],
             ),
             Effect::ReadOnly,
+        ),
+        tool(
+            "mount_sd_image",
+            "Insert an SD card image",
+            "Authorize the SD card in the active circuit view to read and write its configured image. An optional path chooses the image on an editable card. The simulator opens or creates the file on the first card command that needs it.",
+            object(
+                json!({
+                    "component": integer("SD card index in the active view"),
+                    "path": string("Absolute image path to set on an editable card. Omit to insert the existing path."),
+                }),
+                &["component"],
+            ),
+            Effect::Files,
         ),
         tool(
             "read_display",
@@ -508,8 +604,8 @@ pub fn definitions() -> Vec<Value> {
             object(
                 json!({
                     "component": integer("Component index"),
-                    "colors": boolean("Include pixel RGB colours. For a large CRT frame, give a row."),
-                    "row": integer("CRT row to read, zero based"),
+                    "colors": boolean("Include RGB colours. For a large CRT or LED matrix, request a row to limit the reply."),
+                    "row": integer("Zero-based CRT or LED matrix row. A matrix reply contains just that row's text, optional colours, and lit-pixel count."),
                 }),
                 &["component"],
             ),
@@ -553,6 +649,13 @@ pub fn definitions() -> Vec<Value> {
                 &[],
             ),
             Effect::ReadOnly,
+        ),
+        tool(
+            "export_truth_table",
+            "Export a truth table as CSV",
+            "Write the complete digital truth table to a CSV file with the desktop column and row order.",
+            object(json!({"path": string("Absolute CSV destination. Replaces the file on success.")}), &["path"]),
+            Effect::Files,
         ),
         tool(
             "scope_configure",
@@ -674,19 +777,31 @@ pub fn definitions() -> Vec<Value> {
             Effect::ReadOnly,
         ),
         tool(
+            "export_memory",
+            "Export a memory range",
+            "Write consecutive words of the memory in the active view. 8-bit words are raw bytes. Other widths use one hexadecimal word per line.",
+            object(json!({
+                "component": integer("Component index in the active view"),
+                "start": integer("First address (default 0)"),
+                "count": integer("Positive number of words to export"),
+                "path": string("Absolute destination. Replaces the file on success."),
+            }), &["component", "count", "path"]),
+            Effect::Files,
+        ),
+        tool(
             "memory_write",
             "Write a memory",
-            "Write words into a ROM or RAM from `start`. A ROM write, or a RAM write with `startup`, edits the \
-             circuit; another RAM write patches the running memory.",
+            "Write words into a ROM or RAM from `start`. A ROM write, or a RAM write with `startup`, edits an \
+             editable circuit. Other RAM writes patch the running memory in the active view, including a subcircuit instance.",
             object(
                 json!({
-                    "component": integer("Component index"),
+                    "component": integer("Memory component index in the active view"),
                     "start": integer("First address (default 0)"),
                     "words": json!({
                         "description": "Hexadecimal words as text (\"A9 01 8D\", with count*word runs) or as an array",
                         "anyOf": [{"type": "string"}, {"type": "array"}],
                     }),
-                    "file": string("Absolute path of a binary file, for 8-bit memories"),
+                    "file": string("Absolute binary file path for an 8-bit memory. The data must fit at the starting address."),
                     "startup": boolean("RAM: save the words as startup data"),
                 }),
                 &["component"],
@@ -708,6 +823,20 @@ pub fn definitions() -> Vec<Value> {
             Effect::Edits,
         ),
         tool(
+            "set_audio_capture",
+            "Set speaker capture",
+            "Enable or disable recent speaker capture in a session without a window. Capture uses the simulation and opens no playback device.",
+            object(json!({"enabled": boolean("Whether to capture speaker audio")}), &["enabled"]),
+            Effect::Edits,
+        ),
+        tool(
+            "export_audio",
+            "Export recent speaker audio",
+            "Save up to 30 seconds of recent speaker audio as a WAV file, using the same audio monitor as the desktop Inspector.",
+            object(json!({"path": string("Absolute destination WAV path")}), &["path"]),
+            Effect::Files,
+        ),
+        tool(
             "find_component",
             "Find components in the active view",
             "Search component labels and types in the active circuit or read-only subcircuit view. All \
@@ -724,11 +853,27 @@ pub fn definitions() -> Vec<Value> {
             Effect::ReadOnly,
         ),
         tool(
+            "view_tabs",
+            "Manage workbench view tabs",
+            "List, rename, duplicate or close a view tab. Duplicating selects a new tab with the source's \
+             camera, selection and subcircuit. Closing a background tab preserves the active view. Returns \
+             ordered titles and the zero-based active index.",
+            object(
+                json!({
+                    "action": choice("List by default", &["list", "rename", "duplicate", "close"]),
+                    "tab": integer("Zero-based tab to change. Omit to use the active tab"),
+                    "title": string("A single-line title when renaming. Empty uses Untitled view"),
+                }),
+                &[],
+            ),
+            Effect::Edits,
+        ),
+        tool(
             "next_conflict",
             "Jump to the next conflicting net",
-            "Select, centre, and highlight the next conflicting net in a top-level digital circuit view. \
-             Uses the window’s conflict cursor and wraps after the last conflict. Returns a null point when \
-             the circuit has no conflicting nets.",
+            "Select, centre, and highlight the next conflicting net in the active digital view. Uses the window’s \
+             cursor and wraps after the last conflict. Returns a null point when the view has no conflicts. \
+             A live subcircuit reply also includes the instance path.",
             object(json!({}), &[]),
             Effect::Edits,
         ),
@@ -736,8 +881,8 @@ pub fn definitions() -> Vec<Value> {
             "set_view",
             "Change the view",
             "What the window shows: the selection, the active tab (0 is the circuit; `open_subcircuit` opens a \
-             read-only tab inside a subcircuit), zoom, panels, the analysis panel and the active tool. Returns the \
-             view state.",
+             read-only tab inside a subcircuit), zoom, panels, canvas display options, the analysis panel and \
+             the active tool. Returns the view state.",
             object(
                 json!({
                     "select": json!({
@@ -754,6 +899,16 @@ pub fn definitions() -> Vec<Value> {
                     "close_tab": boolean("Close the active tab"),
                     "fit": boolean("Fit the circuit in the canvas"),
                     "show_symbol_labels": boolean("Show automatic names on digital gates, clocks and speakers"),
+                    "canvas_background": choice("Canvas background", &CanvasBackground::OPTIONS.map(|(background, _)| background_id(background))),
+                    "analog_display": object(
+                        json!({
+                            "mode": choice("Analog signal display", &[VOLTAGE_DISPLAY, ELECTRON_DISPLAY]),
+                            "show_voltage": boolean("Show voltage colours alongside moving electrons"),
+                            "speed": {"type": "number", "description": "Electron animation speed multiplier",
+                                "minimum": ELECTRON_SPEED.start(), "maximum": ELECTRON_SPEED.end()},
+                        }),
+                        &[],
+                    ),
                     "zoom": json!({"type": "number", "description": "Zoom factor, 1 is actual size"}),
                     "center": json!({"type": "array", "description": "Circuit point [x, y] to centre on"}),
                     "analysis": choice("Analysis panel", &["scope", "truth", "none"]),
@@ -771,7 +926,8 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "screenshot",
             "Take a screenshot",
-            "A picture of the whole window as it is now: canvas, library, inspector and any open analysis panel.",
+            "A picture of the whole window as it is now: canvas, library, inspector and any open analysis panel. \
+             The scaled image must fit the graphics device’s texture and readback limits.",
             object(
                 json!({
                     "path": string("Absolute path to also save the PNG to"),
@@ -783,6 +939,13 @@ pub fn definitions() -> Vec<Value> {
                 &[],
             ),
             Effect::Files,
+        ),
+        tool(
+            "keyboard_shortcuts",
+            "List keyboard shortcuts",
+            "Read the desktop View options shortcut list for the platform running Logicraft.",
+            object(json!({}), &[]),
+            Effect::ReadOnly,
         ),
     ]
 }
