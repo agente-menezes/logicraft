@@ -36,6 +36,7 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 - Each editing call is one step of undo.
 - For an analog **Momentary switch**, `press` with `{"action":"press"}` holds the switch. Use `{"action":"release"}` to release it or `{"action":"click"}` to press and release it in one call.
 - Tools that replace the open circuit refuse while it has unsaved edits, unless the call passes `discard_changes: true`.
+- `quit` acknowledges the request, then closes the workbench after the reply is delivered. It refuses while the circuit has unsaved edits unless the call passes `discard_changes: true`, and while a definition draft is open.
 - With a window, each reply ends with the person's current selection.
 - In `screenshot`, `width` and `height` specify the image size before applying `scale`. Small captures scale the desktop layout to fit.
 
@@ -46,7 +47,7 @@ Use `read_display` with a zero-based row to read one row of an LED matrix or CRT
 | Area | Tools |
 | --- | --- |
 | Presets | `model_library` |
-| Document | `get_status`, `new_circuit`, `open_circuit`, `save_circuit`, `list_examples`, `open_example` |
+| Document | `get_status`, `new_circuit`, `open_circuit`, `save_circuit`, `list_examples`, `open_example`, `quit` |
 | Wiring | `wiring` |
 | Models | `model_curve` |
 | Example libraries | `set_example_folder` |
@@ -71,6 +72,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | **Model libraries…** and the Inspector’s **Model preset** menu | `model_library` |
 | **File → New**, **Open…**, **Import…**, **Save**, **Save as…**, **Browse examples** | `new_circuit`, `open_circuit`, `save_circuit`, `list_examples`, `open_example` |
 | **Choose folder…** for an installed Digital or CircuitJS1 library | `set_example_folder` |
+| Quitting the application | `quit` |
 | Component library and its search | `list_components`, `describe_component`, `add_components` |
 | Wire tool | `connect`, `add_wires` |
 | Drag, arrow keys, rotate, delete, duplicate | `move_items`, `remove_items`, `duplicate_items` |
@@ -112,7 +114,6 @@ The tables list what a person can do in the window that no tool does, and the li
 | Feature | Status | Alternative |
 | --- | --- | --- |
 | **Remove from document** for an embedded definition without instances | None | None |
-| Quitting the application | None | Close the window, or close stdin of a session without one. |
 
 ### Limits of the tools
 
