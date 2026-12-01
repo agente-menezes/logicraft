@@ -213,6 +213,46 @@ fn a_circuit_is_built_simulated_saved_and_read_back() {
 }
 
 #[test]
+fn a_narrow_screenshot_preserves_the_canvas_and_side_panels() {
+    if std::env::var(GPU_ENV).as_deref() != Ok("1") {
+        eprintln!("skipped: set {GPU_ENV}=1 to draw screenshots");
+        return;
+    }
+    let mut server = Server::ready();
+    server.call("set_simulation", json!({"running":false}));
+    let document = server.call("get_circuit", json!({}));
+    let panels = server.call("set_view", json!({}))["panels"].clone();
+    assert_eq!(panels["library"], true);
+    assert_eq!(panels["inspector"], true);
+    let folder = tempfile::tempdir().unwrap();
+    let mut capture = |name: &str, width, height, scale| {
+        let path = folder.path().join(name);
+        let reply = server.result(
+            "screenshot",
+            json!({"width":width,"height":height,"scale":scale,"fit":true,"path":path}),
+        );
+        assert_ne!(reply["isError"], true, "{reply}");
+        image::open(path).unwrap().to_rgb8()
+    };
+    let regular = capture("regular.png", 940.0, 940.0, 1.0);
+    let narrow = capture("narrow.png", 480.0, 480.0, 1.0);
+    assert_eq!(narrow.dimensions(), (480, 480));
+    // At one quarter of the image height, these samples are inside the
+    // library, the left side of the canvas, and the Inspector. Compare the
+    // fills of the same layout in both images, away from text and wires.
+    for column in [20, 38, 92] {
+        let regular_fill = regular.get_pixel(regular.width() * column / 100, regular.height() / 4);
+        let narrow_fill = narrow.get_pixel(narrow.width() * column / 100, narrow.height() / 4);
+        assert_eq!(narrow_fill, regular_fill, "fill at {column}% of the width");
+    }
+    let scaled = capture("scaled.png", 960.5, 480.5, 1.5);
+    assert_eq!(scaled.dimensions(), (1441, 721));
+    assert_eq!(server.call("get_circuit", json!({})), document);
+    assert_eq!(server.call("set_view", json!({}))["panels"], panels);
+    assert!(server.finish());
+}
+
+#[test]
 fn a_file_argument_opens_at_startup_and_clocks_advance_on_the_worker() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("counter.logicraft");
