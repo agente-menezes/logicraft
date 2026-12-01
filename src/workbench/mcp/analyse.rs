@@ -582,6 +582,12 @@ impl Workbench {
         if !(kind.read_only_memory() || kind.writable_memory()) {
             return Err("This memory cannot be written from outside the circuit.".into());
         }
+        let start = u32::try_from(index_or(a, "start", 0)?).map_err(|_| "start is too large")?;
+        let length = 1u32 << node.address_bits;
+        let remaining = length
+            .checked_sub(start)
+            .filter(|&count| count != 0)
+            .ok_or("The data exceeds memory at this address.")?;
         let image = match (a.get("words"), text(a, "file")?) {
             (Some(Value::String(words)), None) => RomImage::from_text(words)?,
             (Some(Value::Array(words)), None) => RomImage::from_words(
@@ -603,8 +609,7 @@ impl Workbench {
                 if node.bits != 8 {
                     return Err("A binary file fills a memory with 8-bit words.".into());
                 }
-                let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
-                RomImage::from_bytes(&bytes)?
+                crate::workbench::memory::import_binary(file.as_ref(), remaining as usize)?
             }
             _ => {
                 return Err(
@@ -612,8 +617,6 @@ impl Workbench {
                 );
             }
         };
-        let start = u32::try_from(index_or(a, "start", 0)?).map_err(|_| "start is too large")?;
-        let length = 1u32 << node.address_bits;
         if image.is_empty() || !image.fits(start, length, mask(node.bits)) {
             return Err("The data is empty, too wide, or exceeds memory at this address.".into());
         }
