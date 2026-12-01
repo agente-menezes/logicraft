@@ -874,7 +874,11 @@ impl Workbench {
             });
         } else if self.has_selection() {
             let pivot = paint::snap_offset(self.selection().bounds(&self.scene).center().to_vec2());
-            self.transform_region(Transform::Rotate { pivot, turns });
+            self.transform_region(Transform::Rotate {
+                pivot,
+                turns,
+                delta: Point(0, 0),
+            });
         }
     }
 
@@ -906,6 +910,13 @@ impl Workbench {
         self.runtime.send(command);
         #[cfg(test)]
         self.sample_simulation();
+    }
+
+    fn insert_sd_image(&mut self, image: String) {
+        self.command(Command::MountSdImage {
+            image,
+            open: crate::sdcard::image_factory(),
+        });
     }
 
     fn release_control(&mut self) {

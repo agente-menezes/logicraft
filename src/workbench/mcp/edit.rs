@@ -3,6 +3,10 @@ use super::{
     Args, Reply, index_or, indices, integer, node_from_json, node_index, pins_value, point,
     select_one, selected_region, text,
 };
+use crate::analog::{
+    Part,
+    wiring::{AWG_PRESETS, CABLES, Conductor, awg_resistance},
+};
 use crate::circuit::{Circuit, Kind, Node, Point};
 use crate::format::CircuitDocument as _;
 use crate::package::Package;
@@ -376,35 +380,40 @@ impl Workbench {
                 dy.map_or(Ok(0), super::coordinate)?,
             )),
         };
-        let turns = match text(a, "rotate")? {
+        let reverse = match text(a, "rotate")? {
             None => None,
-            Some("clockwise") => Some(1),
-            Some("counterclockwise") => Some(3),
+            Some("clockwise") => Some(false),
+            Some("counterclockwise") => Some(true),
             Some(other) => {
                 return Err(format!(
                     "rotate must be clockwise or counterclockwise, not `{other}`"
                 ));
             }
         };
-        if delta.is_none() && turns.is_none() {
+        if delta.is_none() && reverse.is_none() {
             return Err("give `dx`/`dy`, `rotate`, or both".into());
         }
         self.change_tool(Tool::Select);
         self.select_region(region);
-        if let Some(delta) = delta.filter(|&delta| delta != Point(0, 0)) {
-            self.transform_region(Transform::Translate(delta));
-        }
-        if let Some(turns) = turns {
-            if let (Some(Selected::Node(index)), true) = (self.selected, self.region.is_empty()) {
-                self.edit(|circuit| {
-                    let node = &circuit.nodes[index];
-                    circuit.move_node(index, node.pos, (node.rotation + turns) % 4);
+        match (reverse, delta.unwrap_or(Point(0, 0))) {
+            (Some(reverse), Point(0, 0)) => self.rotate(reverse),
+            (Some(reverse), delta) => {
+                let pivot = if let Some(Selected::Node(index)) = self.selected {
+                    self.circuit.nodes[index].pos
+                } else {
+                    let center = self.selection().bounds(&self.scene).center().to_vec2();
+                    let offset = eframe::egui::vec2(delta.0 as f32, delta.1 as f32);
+                    // Snap in the destination grid and express the pivot in the original view.
+                    paint::snap_offset(center + offset) - delta
+                };
+                self.transform_region(Transform::Rotate {
+                    pivot,
+                    turns: if reverse { 3 } else { 1 },
+                    delta,
                 });
-            } else {
-                let pivot =
-                    paint::snap_offset(self.selection().bounds(&self.scene).center().to_vec2());
-                self.transform_region(Transform::Rotate { pivot, turns });
             }
+            (None, Point(0, 0)) => {}
+            (None, delta) => self.transform_region(Transform::Translate(delta)),
         }
         self.settle();
         let moved = self.selection();
@@ -442,6 +451,76 @@ impl Workbench {
             "wires": self.circuit.wires.len(),
             "note": "Indices above each removed item shifted down.",
         }))
+    }
+
+    pub(super) fn tool_wiring(&mut self, a: &Args) -> Reply {
+        self.root_editable()?;
+        let action = text(a, "action")?.ok_or("missing `action`")?;
+        let expected: &[&str] = match action {
+            "convert" => &["wire"],
+            "wire_preset" => &["component", "material", "awg"],
+            "cable_preset" => &["component", "cable"],
+            _ => return Err(format!("Unknown wiring action `{action}`.")),
+        };
+        if let Some((key, _)) = a.iter().find(|(key, value)| {
+            *key != "action" && !value.is_null() && !expected.contains(&key.as_str())
+        }) {
+            return Err(format!("`{key}` does not apply to `{action}`."));
+        }
+
+        let component = if action == "convert" {
+            let value = a.get("wire").ok_or("missing `wire`")?;
+            let wire = usize::try_from(integer(value, "a wire index")?)
+                .map_err(|_| "A wire index must be a non-negative integer.")?;
+            self.convert_physical_wire(wire)?
+        } else {
+            self.apply_wiring_preset(a, action)?
+        };
+        self.settle();
+        Ok(self.component_value(&self.circuit, component, true))
+    }
+
+    fn apply_wiring_preset(&mut self, a: &Args, action: &str) -> Result<usize, String> {
+        let index = node_index(
+            a.get("component").ok_or("missing `component`")?,
+            self.circuit.nodes.len(),
+        )?;
+        let mut node = self.circuit.nodes[index].clone();
+        match (action, node.kind) {
+            ("wire_preset", Kind::Analog(Part::PhysicalWire)) => {
+                let material = text(a, "material")?.ok_or("missing `material`")?;
+                let (conductor, _) = Conductor::ALL
+                    .into_iter()
+                    .find(|&(_, name)| name.eq_ignore_ascii_case(material))
+                    .ok_or("A wire conductor must be copper or aluminium.")?;
+                let gauge = a.get("awg").ok_or("missing `awg`")?;
+                let gauge = u8::try_from(integer(gauge, "a wire gauge")?)
+                    .ok()
+                    .filter(|gauge| AWG_PRESETS.contains(gauge))
+                    .ok_or("A wire preset uses an even gauge from 10 to 30 AWG.")?;
+                node.analog
+                    .set_extra(Part::PhysicalWire, 0, awg_resistance(gauge, conductor));
+            }
+            ("cable_preset", Kind::Analog(part @ (Part::Cable | Part::DistributedCable))) => {
+                let number = text(a, "cable")?.ok_or("missing `cable`")?;
+                let preset = CABLES
+                    .iter()
+                    .find(|preset| preset.number == number)
+                    .ok_or_else(|| format!("Unknown Belden cable `{number}`."))?;
+                preset.apply(part, &mut node.analog);
+            }
+            ("wire_preset", _) => return Err(format!("Component {index} is not a physical wire.")),
+            _ => {
+                return Err(format!(
+                    "Component {index} is not a cable or distributed cable."
+                ));
+            }
+        }
+        if node != self.circuit.nodes[index] {
+            self.edit_node(index, node);
+            self.property = None;
+        }
+        Ok(index)
     }
 
     pub(super) fn tool_duplicate_items(&mut self, a: &Args) -> Reply {
@@ -676,24 +755,12 @@ impl Workbench {
                 return Err("`document` must be a native document, as text or as an object".into());
             }
         };
-        let mut replacement = Circuit::from_json(&document)?;
+        let replacement =
+            crate::format::decode_replacement(&document, self.path.as_deref(), &self.circuit)?;
         if replacement.analog.is_some() != self.circuit.analog.is_some() {
             return Err(
                 "The document has the other simulation domain. Use new_circuit first.".into(),
             );
-        }
-        // An in-memory document cannot resolve files, so unchanged file
-        // references keep the definition that is already loaded.
-        for node in &mut replacement.nodes {
-            if node.kind == Kind::Subcircuit
-                && node.module.is_none()
-                && let Some(loaded) = self.circuit.nodes.iter().find(|loaded| {
-                    loaded.module.is_some() && loaded.original_id == node.original_id
-                })
-            {
-                node.module = loaded.module.clone();
-                node.module_error = loaded.module_error.clone();
-            }
         }
         self.select(None);
         self.edit(|circuit| *circuit = replacement);

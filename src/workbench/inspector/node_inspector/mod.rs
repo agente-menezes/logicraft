@@ -7,7 +7,7 @@
 use super::clock_inspector::{clock_settings, clock_status};
 use super::memory_inspector::{address_width, rom_contents, sd_image_choice, sd_image_status};
 use super::{
-    Action, AudioStatus, BORDER, ButtonMode, Command, KeyboardMode, KeypadMode, Kind, LIVE_SIGNALS,
+    Action, AudioStatus, BORDER, ButtonMode, KeyboardMode, KeypadMode, Kind, LIVE_SIGNALS,
     Node, NumberFormat, PROPERTIES, Property, PropertyDraft, RECTANGLE_SIZE, Response, Signal,
     Splitter, TEXT, Ui, Workbench, chip_inspector, chips, egui, entered, family, has_value_field,
     hint, inspector_card, inspector_section, keycapture, node_header, paint, section, signal_list,
@@ -494,10 +494,7 @@ impl Workbench {
             }
             Request::MountSdImage => {
                 let image = self.visible_circuit().nodes[index].sd_card.image.clone();
-                self.command(Command::MountSdImage {
-                    image,
-                    open: crate::sdcard::image_factory(),
-                });
+                self.insert_sd_image(image);
             }
             Request::PulseClock => self.pulse_clock(index),
         }
