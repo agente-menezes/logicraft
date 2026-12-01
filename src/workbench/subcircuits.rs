@@ -89,8 +89,11 @@ pub(super) struct Extraction {
 /// Distance between inferred terminals in a column. Their bodies are taller
 /// than one grid step, and a gap of a full step keeps them apart.
 const TERMINAL_PITCH: i32 = 3 * GRID;
-/// Distance from the selection to the column of inferred terminals.
-const TERMINAL_CHANNEL: i32 = 4 * GRID;
+/// Least distance from the selection to the column of inferred terminals.
+/// The channel grows by a track for each terminal in the column: the tracks
+/// in front of the terminals and of the selection's pins stay free for their
+/// stubs.
+const TERMINAL_CHANNEL: i32 = 3 * GRID;
 /// Width a pin name takes per character inside a block, in circuit units.
 const PIN_NAME_ADVANCE: usize = 6;
 /// Widest block body extraction asks for, in grid steps.
@@ -354,9 +357,16 @@ fn clear(
 ) -> bool {
     let (from, to) = (path[0], path[path.len() - 1]);
     let legs: Vec<_> = path.windows(2).map(|leg| Wire(leg[0], leg[1])).collect();
-    path[1..path.len() - 1]
-        .iter()
-        .all(|&bend| !circuit.wires.iter().any(|wire| wire.contains(bend)))
+    // The route does not fold back over itself or over its own ends.
+    let folded = legs.iter().enumerate().any(|(index, &leg)| {
+        (index > 0 && leg.contains(from))
+            || (index + 1 < legs.len() && leg.contains(to))
+            || legs[index + 1..].iter().any(|&later| overlapping(leg, later))
+    });
+    !folded
+        && path[1..path.len() - 1]
+            .iter()
+            .all(|&bend| !circuit.wires.iter().any(|wire| wire.contains(bend)))
         && on_circuit_grid_path(path)
         && !occupied
             .iter()
@@ -371,50 +381,136 @@ fn on_circuit_grid_path(path: &[Point]) -> bool {
     path.iter().all(|&point| on_circuit_grid(point))
 }
 
-/// Join one of `candidates`, the contacts of a net fragment, to the net of a
-/// pin. `targets` holds that pin first, then the grid points of the wires
-/// already routed to it, and gains those of the new route. Prefer the shortest
-/// wire that touches nothing else. A pair of tunnels preserves the net when
-/// no such route exists.
+/// Divide the wire that has `at` in its interior, so another can end there.
+fn split_at(circuit: &mut Circuit, at: Point) {
+    if let Some(index) = circuit
+        .wires
+        .iter()
+        .position(|wire| wire.contains(at) && wire.0 != at && wire.1 != at)
+    {
+        let Wire(start, end) = circuit.wires[index];
+        circuit.wires[index] = Wire(start, at);
+        circuit.wires.push(Wire(at, end));
+    }
+}
+
+/// The grid points strictly between the ends of an axis-aligned wire.
+fn interior(wire: Wire) -> Vec<Point> {
+    let Point(dx, dy) = wire.1 - wire.0;
+    let mut points = Vec::new();
+    if (dx == 0) != (dy == 0) && dx % GRID == 0 && dy % GRID == 0 {
+        let step = Point(dx.signum() * GRID, dy.signum() * GRID);
+        let mut at = wire.0 + step;
+        while at != wire.1 {
+            points.push(at);
+            at = at + step;
+        }
+    }
+    points
+}
+
+/// Drop the middle of three points in a line.
+fn straighten(path: &mut Vec<Point>) {
+    path.dedup();
+    let mut index = 1;
+    while index + 1 < path.len() {
+        let (a, b, c) = (path[index - 1], path[index], path[index + 1]);
+        if (a.0 == b.0 && b.0 == c.0) || (a.1 == b.1 && b.1 == c.1) {
+            path.remove(index);
+        } else {
+            index += 1;
+        }
+    }
+}
+
+/// Join a net fragment, given by its contacts in `candidates`, to the net of
+/// a pin. `targets` holds that pin first, then the grid points of the wires
+/// already routed to it, and gains those of the new route.
+///
+/// A route leaves and reaches a pin head-on, through a stub one grid step
+/// long. A pin that already has a wire is not joined again: the route starts
+/// or ends on the wire instead, which is divided there. The shortest route
+/// that touches nothing else is used. Routes without stubs are the second
+/// choice, and a pair of tunnels preserves the net when no route exists.
 fn attach(circuit: &mut Circuit, candidates: &[Point], targets: &mut Vec<Point>, label: &str) {
     let pin = targets[0];
     if candidates.is_empty() || candidates.iter().any(|point| targets.contains(point)) {
         return;
     }
-    let mut pairs: Vec<_> = candidates
+    let exits = lint::pin_exits(circuit);
+    let pins: HashSet<Point> = circuit
+        .nodes
         .iter()
-        .flat_map(|&from| targets.iter().map(move |&to| (from, to)))
+        .flat_map(|node| node.positioned_pins().map(|(_, at)| at))
+        .collect();
+    let wired: HashSet<Point> = circuit
+        .wires
+        .iter()
+        .flat_map(|wire| [wire.0, wire.1])
+        .collect();
+    let members: HashSet<Point> = candidates.iter().copied().collect();
+    let free = |point: &Point| !(pins.contains(point) && wired.contains(point));
+    let mut sources: Vec<Point> = candidates.iter().copied().filter(free).collect();
+    for &wire in &circuit.wires {
+        if members.contains(&wire.0) && members.contains(&wire.1) {
+            sources.extend(interior(wire));
+        }
+    }
+    if sources.is_empty() {
+        sources = candidates.to_vec();
+    }
+    let mut goals: Vec<Point> = targets.iter().copied().filter(free).collect();
+    if goals.is_empty() {
+        goals = targets.clone();
+    }
+    let mut pairs: Vec<_> = sources
+        .iter()
+        .flat_map(|&from| goals.iter().map(move |&to| (from, to)))
         .collect();
     pairs.sort_by_key(|&(from, to)| (manhattan(from, to), to != pin, from, to));
+    pairs.truncate(ROUTE_ATTEMPTS);
     let occupied = contacts(circuit);
     let bodies: Vec<_> = circuit.nodes.iter().filter_map(lint::body).collect();
-    for &(from, to) in pairs.iter().take(ROUTE_ATTEMPTS) {
-        if let Some(path) = routes(from, to)
-            .into_iter()
-            .find(|path| clear(circuit, &occupied, &bodies, path))
-        {
-            // Wires join only at their ends, so a route that meets the middle
-            // of an earlier one divides it there.
-            if let Some(index) = circuit
-                .wires
-                .iter()
-                .position(|wire| wire.contains(to) && wire.0 != to && wire.1 != to)
-            {
-                let Wire(start, end) = circuit.wires[index];
-                circuit.wires[index] = Wire(start, to);
-                circuit.wires.push(Wire(to, end));
-            }
+    let stub = |point: Point| {
+        exits
+            .get(&point)
+            .map(|exit| point + Point(exit.0 * GRID, exit.1 * GRID))
+    };
+    // The point in front of every pin is kept free for that pin's own stub.
+    let fronts: BTreeSet<Point> = exits.keys().filter_map(|&at| stub(at)).collect();
+    for head_on in [true, false] {
+        for &(from, to) in &pairs {
+            let (start, end) = if head_on {
+                (stub(from), stub(to))
+            } else {
+                (None, None)
+            };
+            let mut occupied = occupied.clone();
+            occupied.extend(
+                fronts
+                    .iter()
+                    .filter(|&&front| Some(front) != stub(from) && Some(front) != stub(to)),
+            );
+            let found = routes(start.unwrap_or(from), end.unwrap_or(to))
+                .into_iter()
+                .map(|middle| {
+                    let mut path = vec![from];
+                    path.extend(middle);
+                    path.push(to);
+                    straighten(&mut path);
+                    path
+                })
+                .find(|path| path.len() > 1 && clear(circuit, &occupied, &bodies, path));
+            let Some(path) = found else { continue };
+            // Wires join only at their ends.
+            split_at(circuit, from);
+            split_at(circuit, to);
             for leg in path.windows(2) {
-                circuit.wires.push(Wire(leg[0], leg[1]));
+                let wire = Wire(leg[0], leg[1]);
+                circuit.wires.push(wire);
                 // Later fragments may join anywhere along this route.
-                let Point(dx, dy) = leg[1] - leg[0];
-                let step = Point(dx.signum() * GRID, dy.signum() * GRID);
-                let mut at = leg[0];
-                // Off the grid the walk would step past the end.
-                while at != leg[1] && dx % GRID == 0 && dy % GRID == 0 {
-                    targets.push(at);
-                    at = at + step;
-                }
+                targets.push(leg[0]);
+                targets.extend(interior(wire));
             }
             return;
         }
@@ -588,40 +684,55 @@ impl Extraction {
             .map(|node| node.label.clone())
             .collect();
         // Inputs stand in a column left of the selection and outputs right of
-        // it, each centred on the contacts it joins. The channel beside the
-        // column leaves tracks for the routes.
-        let column = |output: bool| {
-            let rows: Vec<_> = self
-                .boundary
-                .iter()
-                .filter(|port| port.output == output)
+        // it. Each terminal is level with a pin it joins that faces its
+        // column, so the wire between them is straight, and moves down only
+        // to keep the pitch. The channel beside the column leaves tracks for
+        // the other routes.
+        let exits = lint::pin_exits(&self.inner);
+        let level: Vec<i32> = self
+            .boundary
+            .iter()
+            .map(|port| {
+                let facing = Point(if port.output { 1 } else { -1 }, 0);
+                let mut joined = port.inside.iter().flatten();
+                joined
+                    .clone()
+                    .find(|at| exits.get(at) == Some(&facing))
+                    .or_else(|| joined.next())
+                    .map_or((low.1 + high.1) / 2, |at| at.1)
+            })
+            .collect();
+        let mut rows = vec![0; self.boundary.len()];
+        for output in [false, true] {
+            let mut column: Vec<_> = (0..rows.len())
+                .filter(|&index| self.boundary[index].output == output)
                 .collect();
-            let joined: Vec<_> = rows
-                .iter()
-                .filter_map(|port| port.inside.first()?.first())
-                .map(|at| at.1)
-                .collect();
-            let centre = if joined.is_empty() {
-                (low.1 + high.1) / 2
-            } else {
-                joined.iter().sum::<i32>() / joined.len() as i32
-            };
-            snap(centre - (rows.len() as i32 - 1) * TERMINAL_PITCH / 2)
-        };
-        let mut next = [column(false), column(true)];
+            column.sort_by_key(|&index| (level[index], index));
+            let mut next = i32::MIN;
+            for index in column {
+                rows[index] = snap(level[index]).max(next);
+                next = rows[index] + TERMINAL_PITCH;
+            }
+        }
         // Every terminal is in place before any is wired, so a route cannot
         // run over the pin of a terminal that is added after it.
         let mut terminals = Vec::new();
         for (i, (port, label)) in self.boundary.iter().zip(names).enumerate() {
+            let channel = TERMINAL_CHANNEL
+                + GRID
+                    * self
+                        .boundary
+                        .iter()
+                        .filter(|other| other.output == port.output)
+                        .count() as i32;
             let at = Point(
                 if port.output {
-                    snap(high.0) + TERMINAL_CHANNEL
+                    snap(high.0) + channel
                 } else {
-                    snap(low.0) - TERMINAL_CHANNEL
+                    snap(low.0) - channel
                 },
-                next[usize::from(port.output)],
+                rows[i],
             );
-            next[usize::from(port.output)] += TERMINAL_PITCH;
             if !on_circuit_grid(at) {
                 return Err(
                     "There is no room for the inferred pins in the schematic coordinate range."
@@ -694,11 +805,17 @@ impl Extraction {
                 let Some(body) = lint::body(&block) else {
                     return false;
                 };
+                // A pin and the point in front of it, where its stub ends.
+                let centre = (body.min.0 + body.max.0) / 2;
+                let free = |at: Point| {
+                    on_circuit_grid(at)
+                        && !occupied.contains(&at)
+                        && !self.outer.wires.iter().any(|wire| wire.contains(at))
+                };
                 on_circuit_grid(position)
                     && block.positioned_pins().all(|(_, at)| {
-                        on_circuit_grid(at)
-                            && !occupied.contains(&at)
-                            && !self.outer.wires.iter().any(|wire| wire.contains(at))
+                        let front = Point(if at.0 < centre { -GRID } else { GRID }, 0);
+                        free(at) && free(at + front)
                     })
                     && !bodies.iter().any(|other| other.intersects(body.grow(GRID / 2)))
                     && !self

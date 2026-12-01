@@ -114,7 +114,7 @@ The tables list what a person can do in the window that no tool does, and the li
 | `scope_configure` | The analog scope holds four traces. `remove` takes an analog slot or a digital added-net channel, `clear` is analog-only, `depth` digital-only. Digital removals use the channel list before removal and ignore duplicate indices. If an index is invalid, the call removes no digital channels. Surviving channels keep their recorded rows. A trigger or decoder watching a removed channel is disarmed or turns off. |
 | `step` | At most 100,000 steps per call. |
 | `wait` | At most 30 seconds per call. |
-| `list_issues` | `count` and `issues` cover electrical problems. `layout` lists readability findings of a digital schematic for rules G1, G2, C1, and P5 of the [schematic lint rules](diagram-lint.md). The window does not show them. |
+| `list_issues` | `count` and `issues` cover electrical problems. `layout` lists readability findings of a digital schematic for rules G1, G2, C1, P5, R5, and R6 of the [schematic lint rules](diagram-lint.md), each with a `level` of `error` or `warning`. The window does not show them. |
 | `screenshot` | Draws the whole window, 480 to 4096 points on each side. A session without a window needs a graphics adapter. Floating dialogs of the real window are drawn in the copy, not captured from the screen. During a definition edit the picture includes the edit bar, and `fit` applies to the definition's canvas. |
 | `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |
 | Reading tools | A tool waits up to two seconds for the simulation worker. A reply after a longer delay carries the last frame received and is not marked as stale. |

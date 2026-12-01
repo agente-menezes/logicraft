@@ -14,6 +14,10 @@ pub(super) enum Rule {
     DanglingWire,
     /// P5: a pin lies in the interior of a wire segment.
     PinOnWire,
+    /// R5: a wire meets a pin from the side, along the edge of its body.
+    PinEnteredSideways,
+    /// R6: several wires end on one pin.
+    JunctionOnPin,
 }
 
 impl Rule {
@@ -23,7 +27,15 @@ impl Rule {
             Self::WireThroughBody => "G2",
             Self::DanglingWire => "C1",
             Self::PinOnWire => "P5",
+            Self::PinEnteredSideways => "R5",
+            Self::JunctionOnPin => "R6",
         }
+    }
+
+    /// Whether the defect makes part of the schematic unreadable or
+    /// ambiguous. The other rules report what makes it harder to read.
+    pub(super) fn is_error(self) -> bool {
+        !matches!(self, Self::PinEnteredSideways | Self::JunctionOnPin)
     }
 }
 
@@ -110,6 +122,38 @@ pub(super) fn body(node: &Node) -> Option<Bounds> {
     }
     let (first, second) = local_bounds(node);
     Some(Bounds::of(node.transform(first), node.transform(second)))
+}
+
+/// The unit step that leads away from the body at each pin: the direction a
+/// wire leaves it head-on. A pin inside the bounds takes its nearest edge.
+/// Pins of annotations, and a point where pins disagree, are left out.
+///
+/// Time and space O(P) for P pins.
+pub(super) fn pin_exits(circuit: &Circuit) -> HashMap<Point, Point> {
+    let mut exits = HashMap::new();
+    let mut contested = HashSet::new();
+    for node in &circuit.nodes {
+        let Some(body) = body(node) else { continue };
+        for (_, at) in node.positioned_pins() {
+            let exit = [
+                (at.0 - body.min.0, Point(-1, 0)),
+                (body.max.0 - at.0, Point(1, 0)),
+                (at.1 - body.min.1, Point(0, -1)),
+                (body.max.1 - at.1, Point(0, 1)),
+            ]
+            .into_iter()
+            .min_by_key(|&(depth, _)| depth)
+            .unwrap()
+            .1;
+            if exits.insert(at, exit).is_some_and(|other| other != exit) {
+                contested.insert(at);
+            }
+        }
+    }
+    for at in contested {
+        exits.remove(&at);
+    }
+    exits
 }
 
 fn describe(node: &Node) -> String {
@@ -224,6 +268,35 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
             }
         }
     }
+    let exits = pin_exits(circuit);
+    for (index, wire) in circuit.wires.iter().enumerate() {
+        for (end, other) in [(wire.0, wire.1), (wire.1, wire.0)] {
+            let Point(dx, dy) = other - end;
+            if exits
+                .get(&end)
+                .is_some_and(|&exit| Point(dx.signum(), dy.signum()) != exit)
+            {
+                findings.push(Finding {
+                    rule: Rule::PinEnteredSideways,
+                    at: end,
+                    components: Vec::new(),
+                    wire: Some(index),
+                    message: "a wire meets a pin from the side".into(),
+                });
+            }
+        }
+    }
+    for (&at, &count) in &ends {
+        if count > 1 && pins.contains(&at) {
+            findings.push(Finding {
+                rule: Rule::JunctionOnPin,
+                at,
+                components: Vec::new(),
+                wire: None,
+                message: format!("{count} wires end on one pin"),
+            });
+        }
+    }
     findings.sort_by_key(|finding| (finding.rule, finding.at.0, finding.at.1, finding.wire));
     findings
 }
@@ -232,6 +305,51 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
 mod tests {
     use super::*;
     use crate::circuit::Wire;
+
+    #[test]
+    fn a_wire_along_a_pin_column_and_a_branch_at_a_pin_are_reported() {
+        let gate = Node::new(Kind::And, Point(0, 0), "G");
+        let pins: Vec<_> = gate.positioned_pins().map(|(_, at)| at).collect();
+        let exits = pin_exits(&Circuit {
+            nodes: vec![gate.clone()],
+            ..Default::default()
+        });
+        assert_eq!(exits[&pins[0]], Point(-1, 0));
+        assert_eq!(exits[&pins[2]], Point(1, 0));
+
+        // The first input is entered from above, and the output branches at
+        // the pin.
+        let above = pins[0] + Point(0, -GRID);
+        let circuit = Circuit {
+            wires: vec![
+                Wire(Point(-200, above.1), above),
+                Wire(above, pins[0]),
+                Wire(Point(-200, pins[1].1), pins[1]),
+                Wire(pins[2], Point(200, pins[2].1)),
+                Wire(pins[2], pins[2] + Point(0, 100)),
+                Wire(pins[2] + Point(0, 100), Point(200, pins[2].1 + 100)),
+            ],
+            nodes: vec![
+                Node::new(Kind::Input, Point(-200, above.1), "A"),
+                Node::new(Kind::Input, Point(-200, pins[1].1), "B"),
+                Node::new(Kind::Output, Point(200, pins[2].1), "Y"),
+                Node::new(Kind::Output, Point(200, pins[2].1 + 100), "Z"),
+                gate,
+            ],
+            ..Default::default()
+        };
+        let findings = lint(&circuit);
+        assert!(findings.iter().all(|finding| !finding.rule.is_error()));
+        let found: Vec<_> = findings.iter().map(|finding| (finding.rule, finding.at)).collect();
+        assert_eq!(
+            found,
+            [
+                (Rule::PinEnteredSideways, pins[0]),
+                (Rule::PinEnteredSideways, pins[2]),
+                (Rule::JunctionOnPin, pins[2]),
+            ]
+        );
+    }
 
     fn rules(circuit: &Circuit) -> Vec<Rule> {
         lint(circuit).into_iter().map(|finding| finding.rule).collect()
@@ -289,7 +407,10 @@ mod tests {
             wires: vec![Wire(Point(0, 0), Point(200, 0))],
             ..Default::default()
         };
-        assert_eq!(rules(&circuit), [Rule::WireThroughBody]);
+        assert_eq!(
+            rules(&circuit),
+            [Rule::WireThroughBody, Rule::PinEnteredSideways]
+        );
     }
 
     /// Finding counts for the built-in examples, as a record of how the rules

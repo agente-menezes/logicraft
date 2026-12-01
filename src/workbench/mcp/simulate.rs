@@ -657,6 +657,7 @@ impl Workbench {
             .map(|finding| {
                 json!({
                     "rule": finding.rule.id(),
+                    "level": if finding.rule.is_error() { "error" } else { "warning" },
                     "at": [finding.at.0, finding.at.1],
                     "components": finding.components,
                     "wire": finding.wire,

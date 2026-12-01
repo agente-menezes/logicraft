@@ -487,7 +487,8 @@ pub fn definitions() -> Vec<Value> {
             "Problems in the circuit: conflicting drivers, width mismatches, oscillation, unusable subcircuits, \
              unsupported parts, analog solver errors and floating nodes. `layout` lists readability findings of a \
              digital schematic by rule: overlapping bodies (G1), a wire through a body or a tunnel label (G2), a \
-             wire end without a connection (C1) and a pin under a wire (P5).",
+             wire end without a connection (C1), a pin under a wire (P5), a wire that meets a pin from the side \
+             (R5) and several wires ending on one pin (R6). The last two are warnings.",
             object(json!({}), &[]),
             Effect::ReadOnly,
         ),
