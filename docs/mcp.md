@@ -109,7 +109,7 @@ The tables list what a person can do in the window that no tool does, and the li
 | `replace_circuit` | Reads the document in memory. A `file` reference resolves only when the circuit already holds a component with the same reference. A new one is marked unusable. The domain must match the open circuit. |
 | `remove_items` | Leaves the wires that were attached to a removed component, as **Delete** does. |
 | Editing tools | Live instance tabs are read-only. Use `subcircuit` with `{"action":"edit","component":0}` to open a definition draft, then `apply` or `cancel` through the same tool. |
-| `set_inputs` | Takes inputs and DIP switch banks. A constant changes with `update_component`. |
+| `set_inputs` | Takes inputs and DIP switch banks. A request saves all changed remembered DIP positions as one undoable edit. Other values are live. A constant changes with `update_component`. |
 | `type_text` | A PS/2 or matrix keyboard accepts letters, digits and the punctuation of an unshifted US layout. A UART keyboard or terminal accepts any ASCII text. |
 | `read_signals` | Component readings come from the main circuit. Inside a subcircuit tab, probe with `points`. |
 | `read_display` | For an analog CRT, set `colors: true` for the RGB values. Supply a zero-based `row` to read part of a large frame. |

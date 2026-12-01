@@ -2122,11 +2122,16 @@ pub struct Circuit {
 
 /// An inverse edit stores only the portions of a design that changed.
 pub struct CircuitEdit {
-    nodes: Option<Splice<Node>>,
+    nodes: Option<NodeEdit>,
     wires: Option<Splice<Wire>>,
     symbol: Option<Symbol>,
     analog: Option<Option<AnalogSettings>>,
     subcircuits: Option<Vec<Arc<Module>>>,
+}
+
+enum NodeEdit {
+    Splice(Splice<Node>),
+    InitialValues(Vec<(usize, u64)>),
 }
 
 /// Unchanged ends of a contiguous sequence edit. Same-length edits keep
@@ -2237,7 +2242,7 @@ impl<T: PartialEq> Splice<T> {
 
 impl CircuitEdit {
     pub fn between(previous: Circuit, current: &Circuit) -> Option<Self> {
-        let nodes = Splice::between(previous.nodes, &current.nodes);
+        let nodes = Splice::between(previous.nodes, &current.nodes).map(NodeEdit::Splice);
         let wires = Splice::between(previous.wires, &current.wires);
         let symbol = (previous.symbol != current.symbol).then_some(previous.symbol);
         let analog = (previous.analog != current.analog).then_some(previous.analog);
@@ -2259,11 +2264,23 @@ impl CircuitEdit {
 
     pub fn node(index: usize, previous: Node) -> Self {
         Self {
-            nodes: Some(Splice {
+            nodes: Some(NodeEdit::Splice(Splice {
                 start: index,
                 replaced: 1,
                 values: vec![previous],
-            }),
+            })),
+            wires: None,
+            symbol: None,
+            analog: None,
+            subcircuits: None,
+        }
+    }
+
+    /// Records the previous startup values at distinct existing node indices.
+    /// Applying the edit swaps K values in O(K) time and O(1) auxiliary space.
+    pub fn initial_values(previous: Vec<(usize, u64)>) -> Self {
+        Self {
+            nodes: Some(NodeEdit::InitialValues(previous)),
             wires: None,
             symbol: None,
             analog: None,
@@ -2273,7 +2290,15 @@ impl CircuitEdit {
 
     pub fn apply(self, circuit: &mut Circuit) -> Self {
         Self {
-            nodes: self.nodes.map(|change| change.apply(&mut circuit.nodes)),
+            nodes: self.nodes.map(|change| match change {
+                NodeEdit::Splice(change) => NodeEdit::Splice(change.apply(&mut circuit.nodes)),
+                NodeEdit::InitialValues(mut values) => {
+                    for (index, initial) in &mut values {
+                        std::mem::swap(initial, &mut circuit.nodes[*index].initial);
+                    }
+                    NodeEdit::InitialValues(values)
+                }
+            }),
             wires: self.wires.map(|change| change.apply(&mut circuit.wires)),
             symbol: self
                 .symbol
@@ -2288,7 +2313,7 @@ impl CircuitEdit {
     }
 
     pub fn node_positions(&self, len: usize) -> EditPositions {
-        if let Some(change) = &self.nodes {
+        if let Some(NodeEdit::Splice(change)) = &self.nodes {
             EditPositions {
                 before: len - change.replaced + change.values.len(),
                 after: len,

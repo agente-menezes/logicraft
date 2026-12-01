@@ -12,6 +12,7 @@ mod model_curves;
 mod equivalence;
 mod navigation;
 mod properties;
+mod remembered_inputs;
 mod scope_control;
 mod scope_view;
 

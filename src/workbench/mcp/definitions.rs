@@ -423,9 +423,8 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "set_inputs",
             "Set digital inputs",
-            "Set the live value of inputs and DIP switch banks, as clicking them does. A live value is not saved with \
-             the circuit and returns to the stored one when the simulation restarts. The stored starting value is the \
-             `initial` property, set with `update_component`.",
+            "Set digital inputs and DIP banks in order. Remembered DIP positions are saved as one undoable edit. \
+             Other values are live and reset to their startup settings when the simulation restarts.",
             object(
                 json!({
                     "values": list(
