@@ -64,6 +64,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Analog characteristic curves and plot conditions | `model_curve` |
 | **File → Chip pin layout…** | `set_chip_layout` |
 | **Create subcircuit**, **Edit definition**, **Make unique**, **Document subcircuits** | `subcircuit`, `add_components`, `update_component` |
+| **Remove from document** for an unused embedded definition | `subcircuit` with `action: "remove_definition"` |
 | **Subcircuit library…** | `subcircuit`, `add_components` |
 | Undo and redo | `undo`, `redo` |
 | Run, pause, step, **Solver** settings | `set_simulation`, `step`, `wait` |
@@ -94,7 +95,6 @@ The tables list what a person can do in the window that no tool does, and the li
 | Audio | A session without a window runs with audio off. No tool reads speaker output. | Record the speaker's net with `scope_configure`. |
 | Wire current in an analog circuit | `read_signals` gives the voltage at a point and the branch current of a component, not the current in a wire segment. | Read the current of the component the wire feeds. |
 | **Voltage colour** or **Moving electrons** display, canvas background, **Keyboard shortcuts** | None | None |
-| **Remove from document** for an embedded definition without instances | None | None |
 | **Choose folder…** for an installed Digital or CircuitJS1 library | None | Set `DIGITAL_EXAMPLES` or `CIRCUITJS_EXAMPLES` before starting. |
 | Truth table CSV and memory range export to a file | None | `truth_table` and `memory_read` return the data. |
 | Quitting the application | None | Close the window, or close stdin of a session without one. |
@@ -123,6 +123,12 @@ The tables list what a person can do in the window that no tool does, and the li
 | `screenshot` | Draws the whole window, 480 to 4096 points on each side. A session without a window needs a graphics adapter. Floating dialogs of the real window are drawn in the copy, not captured from the screen. During a definition edit the picture includes the edit bar, and `fit` applies to the definition's canvas. |
 | `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |
 | Reading tools | A tool waits up to two seconds for the simulation worker. A reply after a longer delay carries the last frame received and is not marked as stale. |
+
+### Remove an embedded definition
+
+Call `subcircuit {}` to list definitions with their `instances` count and `removable` flag. The count includes nested instances. A definition may have zero instances and still be kept by another unplaced definition.
+
+Call `subcircuit {"action":"remove_definition","definition":"Half adder"}` from an editable tab to remove the named definition as one undoable edit. The name must be unique in the open circuit. Save and reopen to disambiguate definitions with the same name. Save the document after removal to keep the change on disk.
 
 ### Scope capture controls
 
