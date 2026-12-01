@@ -910,7 +910,8 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "screenshot",
             "Take a screenshot",
-            "A picture of the whole window as it is now: canvas, library, inspector and any open analysis panel.",
+            "A picture of the whole window as it is now: canvas, library, inspector and any open analysis panel. \
+             The scaled image must fit the graphics device’s texture and readback limits.",
             object(
                 json!({
                     "path": string("Absolute path to also save the PNG to"),
