@@ -3,7 +3,7 @@ use super::{
     Args, Reply, flag, index_or, indices, integer, integration_id, kernel_id, node_index,
     signal_value, text,
 };
-use crate::analog::{Integration, Settings, TraceTarget, format_quantity};
+use crate::analog::{Integration, Part as AnalogPart, Settings, TraceTarget, format_quantity};
 use crate::circuit::{ButtonMode, Kind, Point, Signal, mask};
 use crate::runtime::Command;
 use crate::sim::Kernel;
@@ -211,6 +211,15 @@ impl Workbench {
             .map(|bit| u8::try_from(bit).map_err(|_| "`bit` is out of range".to_owned()))
             .transpose()?;
         let did = match kind {
+            Kind::Analog(AnalogPart::PushSwitch) => {
+                if action != "release" {
+                    self.command(Command::AnalogSwitchPressed(index, true));
+                }
+                if action != "press" {
+                    self.command(Command::AnalogSwitchPressed(index, false));
+                }
+                "switch"
+            }
             Kind::Analog(part) if node.analog.toggle_positions(part) > 0 => {
                 match action {
                     "click" => self.command(Command::ToggleAnalogSwitch(index)),

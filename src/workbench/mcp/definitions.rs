@@ -451,7 +451,7 @@ pub fn definitions() -> Vec<Value> {
              one-bit input, flip one DIP switch or keypad key (`bit`), or throw an analog switch.",
             object(
                 json!({
-                    "component": integer("Component index"),
+                    "component": integer("Index of the control, including an analog Momentary switch"),
                     "action": choice("Default click: press and release", &["click", "press", "release"]),
                     "bit": integer("The switch of a DIP bank or the key of a keypad"),
                 }),
