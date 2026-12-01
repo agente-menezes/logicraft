@@ -469,6 +469,19 @@ pub fn definitions() -> Vec<Value> {
             Effect::ReadOnly,
         ),
         tool(
+            "mount_sd_image",
+            "Insert an SD card image",
+            "Authorize the SD card in the active circuit view to read and write its configured image. An optional path chooses the image on an editable card. The simulator opens or creates the file on the first card command that needs it.",
+            object(
+                json!({
+                    "component": integer("SD card index in the active view"),
+                    "path": string("Absolute image path to set on an editable card. Omit to insert the existing path."),
+                }),
+                &["component"],
+            ),
+            Effect::Files,
+        ),
+        tool(
             "read_display",
             "Read a display",
             "What a display component shows: the text of a terminal, or the pixels of an LED matrix or screen.",

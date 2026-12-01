@@ -128,6 +128,7 @@ impl Workbench {
             "undo" => self.tool_undo(a, false),
             "redo" => self.tool_undo(a, true),
             "set_simulation" => self.tool_set_simulation(a),
+            "mount_sd_image" => self.tool_mount_sd_image(a),
             "step" => self.tool_step(a),
             "set_inputs" => self.tool_set_inputs(a),
             "press" => self.tool_press(a),

@@ -11,10 +11,63 @@ use crate::terminal::KeyboardMode;
 use crate::workbench::{Workbench, keycapture};
 use eframe::egui;
 use serde_json::{Value, json};
+use std::path::Path;
 
 const MAX_STEPS: usize = 100_000;
 
 impl Workbench {
+    pub(super) fn tool_mount_sd_image(&mut self, a: &Args) -> Reply {
+        if self.view_scope().is_none() && (!self.settle() || self.view_scope().is_none()) {
+            return Err("The active subcircuit is not running.".into());
+        }
+        let circuit = self.visible_circuit();
+        let component = node_index(
+            a.get("component").ok_or("Missing `component`.")?,
+            circuit.nodes.len(),
+        )?;
+        let card = &circuit.nodes[component];
+        if card.kind != Kind::SdCard {
+            return Err(format!("Component {component} is not an SD card."));
+        }
+        let path = text(a, "path")?;
+        if path.is_some() {
+            self.root_editable()?;
+        }
+        let image = path.unwrap_or(&card.sd_card.image);
+        if !Path::new(image).is_absolute() {
+            return Err("Choose an absolute SD image path before inserting the card.".into());
+        }
+        if image.contains('\0') {
+            return Err("An SD image path cannot contain a NUL character.".into());
+        }
+        let image = image.to_owned();
+        let capacity_mib = card.sd_card.size_mib;
+        let path_changed = image != card.sd_card.image;
+        if path_changed {
+            let mut replacement = card.clone();
+            replacement.sd_card.image.clone_from(&image);
+            self.edit_node(component, replacement);
+            self.property = None;
+        }
+        self.insert_sd_image(image.clone());
+        if !self.settle() {
+            return Err("The simulation worker has not confirmed SD image insertion yet.".into());
+        }
+        let scope = self.view_scope().ok_or("The active subcircuit is not running.")?;
+        let signals = &self.sample.signals;
+        if !signals.sd_image_mounted(&image) {
+            return Err("The simulation worker did not insert the SD image.".into());
+        }
+        Ok(json!({
+            "component": component,
+            "path": image,
+            "capacity_mib": capacity_mib,
+            "inserted": true,
+            "path_changed": path_changed,
+            "storage_error": signals.sd_card_error(scope, component),
+        }))
+    }
+
     fn simulation_summary(&mut self) -> Value {
         self.settle();
         let mut summary = json!({"running": self.running, "updates": self.sample.updates});

@@ -382,13 +382,7 @@ fn an_i2c_transaction_decodes_from_the_scope(
     }
 }
 
-#[test]
-fn an_spi_command_and_its_reply_decode_from_the_scope() {
-    use crate::runtime::Command;
-    use crate::storage::sdcard::image_factory;
-
-    let folder = tempfile::tempdir().unwrap();
-    let image = folder.path().join("card.img");
+fn sd_card_with_spi(image: &std::path::Path) -> Session {
     let mut session = Session::new();
     session.call("new_circuit", json!({"discard_changes": true}));
     session.call(
@@ -408,11 +402,37 @@ fn an_spi_command_and_its_reply_decode_from_the_scope() {
             {"from": {"component": 3}, "to": {"component": 0, "pin": "CS#"}},
         ]}),
     );
-    session.editor.command(Command::MountSdImage {
-        image: image.to_str().unwrap().into(),
-        open: image_factory(),
-    });
-    session.editor.settle();
+    session
+}
+
+fn clock_sd_byte(session: &mut Session, byte: u8) {
+    for shift in (0..u8::BITS).rev() {
+        clock_rising_bit(session, 2, 1, byte & (1 << shift) != 0);
+    }
+}
+
+fn reset_sd_card(session: &mut Session) {
+    set_input(session, 3, false);
+    // CMD0 with the reset CRC. Unlike CMD8, reset attempts to open the image.
+    for byte in [0x40, 0, 0, 0, 0, 0x95] {
+        clock_sd_byte(session, byte);
+    }
+    set_input(session, 3, true);
+}
+
+#[test]
+fn an_spi_command_and_its_reply_decode_from_the_scope() {
+    let folder = tempfile::tempdir().unwrap();
+    let image = folder.path().join("card.img");
+    let mut session = sd_card_with_spi(&image);
+    let history = session.editor.history.undo_len();
+    let insert = json!({"component": 0});
+    let mounted = session.call("mount_sd_image", insert.clone());
+    assert_eq!(mounted["inserted"], true);
+    assert_eq!(mounted["path_changed"], false);
+    assert_eq!(session.call("mount_sd_image", insert.clone()), mounted);
+    assert_eq!(session.editor.history.undo_len(), history);
+    assert!(!image.exists());
     let scope = session.call(
         "scope_configure",
         json!({"open": true, "depth": 2048, "add": [
@@ -433,19 +453,14 @@ fn an_spi_command_and_its_reply_decode_from_the_scope() {
     );
     assert_eq!(miso_high["points"][0]["value"]["value"], 1, "{miso_high}");
 
-    let clock_byte = |session: &mut Session, byte: u8| {
-        for shift in (0..u8::BITS).rev() {
-            clock_rising_bit(session, 2, 1, byte & (1 << shift) != 0);
-        }
-    };
     // CMD8 (0x48, argument 0x000001AA, CRC 0x87), then six dummy bytes to read
     // the reply. The card answers R7: a leading 0xFF, then the status 0x01
     // and the echoed argument 0x000001AA.
     for byte in [0x48, 0x00, 0x00, 0x01, 0xAA, 0x87] {
-        clock_byte(&mut session, byte);
+        clock_sd_byte(&mut session, byte);
     }
     for _ in 0..6 {
-        clock_byte(&mut session, 0xFF);
+        clock_sd_byte(&mut session, 0xFF);
     }
     set_input(&mut session, 3, true);
 
@@ -476,6 +491,68 @@ fn an_spi_command_and_its_reply_decode_from_the_scope() {
         "MOSI and MISO must share clock edges"
     );
     assert!(sent_spans.iter().all(|(first, last)| first < last));
+    assert!(!image.exists());
+    reset_sd_card(&mut session);
+    assert_eq!(image.metadata().unwrap().len(), 1 << 20);
+    assert_eq!(session.call("mount_sd_image", insert)["storage_error"], Value::Null);
+}
+
+#[test]
+fn an_inserted_sd_card_reports_a_storage_error_without_resizing_the_image() {
+    let folder = tempfile::tempdir().unwrap();
+    let image = folder.path().join("wrong-size.img");
+    std::fs::write(&image, [1, 2, 3]).unwrap();
+    let mut session = sd_card_with_spi(&image);
+    let insert = json!({"component": 0});
+    assert_eq!(session.call("mount_sd_image", insert.clone())["storage_error"], Value::Null);
+    reset_sd_card(&mut session);
+    let status = session.call("mount_sd_image", insert);
+    assert_eq!(status["inserted"], true);
+    let error = status["storage_error"].as_str().unwrap();
+    assert!(error.contains("3 bytes") && error.contains("1048576 bytes"), "{error}");
+    assert_eq!(std::fs::read(image).unwrap(), [1, 2, 3]);
+}
+
+#[test]
+fn sd_image_path_selection_is_undoable_and_live_subcircuits_keep_their_path() {
+    let folder = tempfile::tempdir().unwrap();
+    let image = folder.path().join("card.img");
+    let other = folder.path().join("other.img");
+    let document = folder.path().join("device.logicraft");
+    let mut session = Session::new();
+    session.call("new_circuit", json!({}));
+    session.call("add_components", json!({"components": [
+        {"kind": "sdCard", "at": [200, 0], "sdSizeMiB": 1},
+        {"kind": "input", "at": [0, 0]},
+    ]}));
+    let history = session.editor.history.undo_len();
+    for arguments in [json!({"component": 0}), json!({"component": 0, "path": "relative.img"})] {
+        assert!(session.error("mount_sd_image", arguments).contains("absolute"));
+    }
+    assert!(session.error("mount_sd_image", json!({"component": 1, "path": image})).contains("not an SD card"));
+    assert_eq!(session.editor.history.undo_len(), history);
+
+    let mounted = session.call("mount_sd_image", json!({"component": 0, "path": image}));
+    assert_eq!(mounted["capacity_mib"], 1);
+    assert_eq!(mounted["path_changed"], true);
+    assert_eq!(session.editor.history.undo_len(), history + 1);
+    session.call("undo", json!({}));
+    assert!(session.editor.circuit.nodes[0].sd_card.image.is_empty());
+    session.call("redo", json!({}));
+    assert_eq!(session.editor.circuit.nodes[0].sd_card.image, image.to_str().unwrap());
+
+    let block = session.call("subcircuit", json!({"action": "extract", "components": [0], "name": "Storage"}));
+    session.call("save_circuit", json!({"path": document}));
+    session.call("open_circuit", json!({"path": document}));
+    session.call("set_view", json!({"open_subcircuit": block["index"]}));
+    assert!(!session.editor.sample.signals.sd_image_mounted(image.to_str().unwrap()));
+    assert!(session.error("mount_sd_image", json!({"component": 0, "path": other})).contains("read-only"));
+    let mounted = session.call("mount_sd_image", json!({"component": 0}));
+    assert_eq!(mounted["path"], image.to_str().unwrap());
+    assert_eq!(mounted["inserted"], true);
+    assert!(!session.editor.dirty());
+    assert!(!image.exists());
+    assert!(!other.exists());
 }
 
 #[test]

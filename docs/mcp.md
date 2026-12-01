@@ -49,6 +49,8 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 
 The resource `logicraft://circuit` is the open circuit as a native document.
 
+`mount_sd_image` authorizes the simulator to use a raw SD-card image.
+
 ### Window actions and their tools
 
 | In the window | Tool |
@@ -64,6 +66,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Undo and redo | `undo`, `redo` |
 | Run, pause, step, **Solver** settings | `set_simulation`, `step`, `wait` |
 | Clicking inputs, buttons, DIP switches, keypads, clocks and analog switches | `set_inputs`, `press` |
+| SD card **Choose image…**, **New image…**, and **Insert image** | `mount_sd_image` |
 | Keyboard capture | `type_text` |
 | Signals tab, wire and pin tooltips, analog readings | `read_signals` |
 | Terminal, matrix, and analog CRT displays | `read_display`, `screenshot` |
@@ -85,7 +88,6 @@ The tables list what a person can do in the window that no tool does, and the li
 | Scope cursors and markers, zoom and pan, hiding a channel, the floating scope window, the digital time axis choice | None | `scope_read` with `last` selects the latest samples of the current capture. |
 | **Model libraries…**: creating, importing, reloading and saving preset libraries | None | Set a part's model with the `opAmp` or `semiconductor` property. |
 | Characteristic curves and plot conditions in the model Inspector | None | None |
-| **Insert image** for an SD card | None. `sdImage` and `sdSizeMiB` can be set, but the image is never mounted. | None |
 | Tone-mode digit keypad keys | `press` refuses them. | Bus-mode keypads work with `press` and `bit`. |
 | Audio | A session without a window runs with audio off. No tool reads speaker output. | Record the speaker's net with `scope_configure`. |
 | Wire current in an analog circuit | `read_signals` gives the voltage at a point and the branch current of a component, not the current in a wire segment. | Read the current of the component the wire feeds. |
@@ -158,3 +160,9 @@ No automated test or manual run covers these paths: the installed Digital and Ci
 The tools are methods of `Workbench`. The session without a window owns a workbench that no window draws. The HTTP thread of a window forwards each call to the interface thread, which answers between frames. A tool waits up to two seconds for the simulation worker to apply its commands before it reads signals.
 
 `tools/call` checks arguments against the listed schema before a tool runs. A failed tool returns a result with `isError` and a message that names the argument or component at fault.
+
+## SD card images
+
+Call `mount_sd_image` with an SD card’s `component` index in the active view to insert its configured image. On an editable card an absolute `path` also sets the image in one undoable edit. Use `update_component` to set `sdSizeMiB` before inserting it. In a live subcircuit tab, omit `path` to use the definition’s configured image.
+
+Insertion authorizes read and write access for the simulation session. It leaves the file unopened until a card command needs storage. The reply confirms insertion and reports any `storage_error` already observed by the simulator. Listing or reopening a circuit does not insert its images, and undoing a path edit does not roll back writes to the image file.

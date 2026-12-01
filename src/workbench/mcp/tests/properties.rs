@@ -214,7 +214,10 @@ fn plausible(tool: &str, key: &str, schema: &Value) -> BoxedStrategy<Value> {
     }
     match key {
         "components" if schema["items"]["type"] == "object" => {
-            prop::collection::vec(component_object(), 1..4).prop_map(Value::from).boxed()
+            prop_oneof![
+                point_value().prop_map(|at| json!([{"kind": "input", "at": at}])),
+                prop::collection::vec(component_object(), 1..4).prop_map(Value::from),
+            ].boxed()
         }
         "components" | "wires" | "remove" => indices().boxed(),
         "links" => prop::collection::vec(
@@ -599,9 +602,8 @@ proptest! {
     }
 }
 
-/// The tools a generated call cannot complete: they need a file on disk or
-/// a graphics device.
-const UNREACHED: [&str; 3] = ["open_circuit", "save_circuit", "screenshot"];
+/// These tools have dedicated workflows for file paths or a graphics device.
+const UNREACHED: [&str; 4] = ["open_circuit", "save_circuit", "mount_sd_image", "screenshot"];
 
 #[test]
 fn generated_calls_complete_every_tool_that_needs_no_file_or_device() {
@@ -612,6 +614,7 @@ fn generated_calls_complete_every_tool_that_needs_no_file_or_device() {
     for round in 0..600 {
         let mut session = Session::new();
         open_start(&mut session, round % STARTS.len());
+        session.call("scope_configure", json!({"open": true}));
         for _ in 0..4 {
             let (name, arguments) = hostile_call().new_tree(&mut runner).unwrap().current();
             let result = session.unchecked(&name, &arguments);
