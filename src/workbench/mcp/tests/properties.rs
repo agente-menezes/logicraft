@@ -610,6 +610,11 @@ const UNREACHED: [&str; 3] = ["open_circuit", "save_circuit", "screenshot"];
 // generated arguments with a suitable fixture when the mixed workflow fails.
 fn completes_in_fixture(name: &str, arguments: &Value) -> bool {
     let mut session = match name {
+        "type_text" => {
+            let mut session = Session::new();
+            open_start(&mut session, 3);
+            session
+        }
         "model_curve" => super::model_curves::fixture(),
         "memory_write" => {
             let mut session = Session::new();
