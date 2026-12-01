@@ -676,24 +676,12 @@ impl Workbench {
                 return Err("`document` must be a native document, as text or as an object".into());
             }
         };
-        let mut replacement = Circuit::from_json(&document)?;
+        let replacement =
+            crate::format::decode_replacement(&document, self.path.as_deref(), &self.circuit)?;
         if replacement.analog.is_some() != self.circuit.analog.is_some() {
             return Err(
                 "The document has the other simulation domain. Use new_circuit first.".into(),
             );
-        }
-        // An in-memory document cannot resolve files, so unchanged file
-        // references keep the definition that is already loaded.
-        for node in &mut replacement.nodes {
-            if node.kind == Kind::Subcircuit
-                && node.module.is_none()
-                && let Some(loaded) = self.circuit.nodes.iter().find(|loaded| {
-                    loaded.module.is_some() && loaded.original_id == node.original_id
-                })
-            {
-                node.module = loaded.module.clone();
-                node.module_error = loaded.module_error.clone();
-            }
         }
         self.select(None);
         self.edit(|circuit| *circuit = replacement);

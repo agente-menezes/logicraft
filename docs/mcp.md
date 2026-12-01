@@ -106,7 +106,7 @@ The tables list what a person can do in the window that no tool does, and the li
 | `update_component` | Refuses `file`. Remove the part and place it again to change the file it refers to. |
 | `find_component` | Searches the active view. Use `offset` and `limit` to page through matches, then pass the index as `focus_component` to `set_view`. |
 | `next_conflict` | Uses the current cursor in a top-level digital view. The point is null when there are no conflicts. |
-| `replace_circuit` | Reads the document in memory. A `file` reference resolves only when the circuit already holds a component with the same reference. A new one is marked unusable. The domain must match the open circuit. |
+| `replace_circuit` | The domain must match the open circuit. Absolute file links resolve directly, and relative links start from the open circuit's saved folder. Existing top-level links retain their loaded definitions by path. MCP document exports use absolute paths for resolved links. |
 | `remove_items` | Leaves the wires that were attached to a removed component, as **Delete** does. |
 | Editing tools | Live instance tabs are read-only. Use `subcircuit` with `{"action":"edit","component":0}` to open a definition draft, then `apply` or `cancel` through the same tool. |
 | `set_inputs` | Takes inputs and DIP switch banks. A constant changes with `update_component`. |
