@@ -598,7 +598,7 @@ impl Workbench {
     pub(super) fn tool_list_issues(&mut self) -> Reply {
         self.settle();
         let mut issues = Vec::new();
-        for (index, node) in self.circuit.nodes.iter().enumerate() {
+        for (index, node) in self.visible_circuit().nodes.iter().enumerate() {
             let problem = if let Some(error) = &node.module_error {
                 Some(error.clone())
             } else if node.kind == Kind::Other {
@@ -625,21 +625,26 @@ impl Workbench {
             }
         } else {
             let signals = &self.sample.signals;
-            let mut seen = std::collections::HashSet::new();
-            let mut note = |at: Point| {
-                if let Some(issue) = signals.issue_at(at)
-                    && signals.scoped_net(0, at).is_none_or(|net| seen.insert(net))
-                {
-                    issues.push(json!({"at": [at.0, at.1], "issue": issue}));
-                }
-            };
-            for at in signals.visible_conflict_points() {
-                note(at);
-            }
-            for node in &self.circuit.nodes {
-                for (_, at) in node.positioned_pins() {
+            if let Some(scope) = self.view_scope() {
+                let mut seen = std::collections::HashSet::new();
+                let mut note = |at: Point| {
+                    if let Some(net) = signals.read_net(scope, at)
+                        && let Some(issue) = net.issue()
+                        && seen.insert(net.index)
+                    {
+                        issues.push(json!({"at": [at.0, at.1], "issue": issue}));
+                    }
+                };
+                for at in signals.scoped_conflict_points(scope) {
                     note(at);
                 }
+                for node in &self.visible_circuit().nodes {
+                    for (_, at) in node.positioned_pins() {
+                        note(at);
+                    }
+                }
+            } else {
+                issues.push(json!({"issue": "The active subcircuit instance is not simulated."}));
             }
             if signals.oscillating {
                 issues.push(json!({"issue": "The circuit is oscillating."}));

@@ -136,7 +136,13 @@ impl Workbench {
             "type_text" => self.tool_type_text(a),
             "read_signals" => self.tool_read_signals(a),
             "read_display" => self.tool_read_display(a),
-            "list_issues" => self.tool_list_issues(),
+            "list_issues" => {
+                let mut reply = self.tool_list_issues()?;
+                if let Some(view) = self.module_view() {
+                    reply["subcircuit_path"] = json!(view.path);
+                }
+                Ok(reply)
+            }
             "model_curve" => self.tool_model_curve(env, a),
             "truth_table" => self.tool_truth_table(a),
             "scope_configure" => self.tool_scope_configure(a),
