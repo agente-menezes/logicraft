@@ -43,6 +43,7 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 | Presets | `model_library` |
 | Document | `get_status`, `new_circuit`, `open_circuit`, `save_circuit`, `list_examples`, `open_example` |
 | Models | `model_curve` |
+| Example libraries | `set_example_folder` |
 | Read | `get_circuit`, `list_components`, `describe_component`, `list_issues` |
 | Edit | `add_components`, `update_component`, `move_items`, `remove_items`, `duplicate_items`, `clipboard`, `connect`, `add_wires`, `replace_circuit`, `set_chip_layout`, `subcircuit`, `undo`, `redo` |
 | Simulate | `set_simulation`, `step`, `wait`, `set_inputs`, `press`, `type_text`, `read_signals`, `read_display` |
@@ -61,6 +62,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | --- | --- |
 | **Model libraries…** and the Inspector’s **Model preset** menu | `model_library` |
 | **File → New**, **Open…**, **Import…**, **Save**, **Save as…**, **Browse examples** | `new_circuit`, `open_circuit`, `save_circuit`, `list_examples`, `open_example` |
+| **Choose folder…** for an installed Digital or CircuitJS1 library | `set_example_folder` |
 | Component library and its search | `list_components`, `describe_component`, `add_components` |
 | Wire tool | `connect`, `add_wires` |
 | Drag, arrow keys, rotate, delete, duplicate | `move_items`, `remove_items`, `duplicate_items` |
@@ -97,7 +99,6 @@ The tables list what a person can do in the window that no tool does, and the li
 | Feature | Status | Alternative |
 | --- | --- | --- |
 | Audio | A session without a window runs with audio off. No tool reads speaker output. | Record the speaker's net with `scope_configure`. |
-| **Choose folder…** for an installed Digital or CircuitJS1 library | None | Set `DIGITAL_EXAMPLES` or `CIRCUITJS_EXAMPLES` before starting. |
 | Quitting the application | None | Close the window, or close stdin of a session without one. |
 
 ### Limits of the tools
@@ -163,7 +164,7 @@ Use `apply_preset` with `library`, `family`, `preset_id`, and `component` to cop
 
 ### Not yet exercised
 
-No automated test or manual run covers these paths: the installed Digital and CircuitJS1 example libraries, and the stdio session on Linux and Windows. The window endpoint is tested with a thread in place of the interface thread and was run once by hand against a real window. [MCP tests](testing.md#mcp-server)
+The stdio session on Linux and Windows has yet to be exercised. The window endpoint is tested with a thread in place of the interface thread and was run once by hand against a real window. [MCP tests](testing.md#mcp-server)
 
 ## View options
 
@@ -186,6 +187,12 @@ Pass an absolute `path` to `export_truth_table` for the complete CSV shown in th
 Call `model_curve {"component": 0}` to read the default curve and list the plots applicable to the selected op-amp, diode, BJT, or MOSFET model. The reply lists each plot's condition IDs, units, defaults, and ranges. Choose a plot with `plot` and supply condition values by ID. The reply gives sampled series, axis units, and any fixture status.
 
 For example, `model_curve {"component": 0, "plot": "full_power", "conditions": {"load_ohms": 1000}, "show": true}` reads an op-amp response and displays it in the attached window's Inspector. Use `reference: true` to include the datasheet overlay when the model and conditions support it. Curve samples and the optional reference both use the stated axis units.
+
+## Installed example folders
+
+Call `set_example_folder` with `source` set to `digital-library` or `circuitjs-library` and an absolute `path` to the installation or its examples folder. The choice updates the corresponding desktop browser for the session. An unusable folder leaves the current catalog available.
+
+Call `list_examples` with the same source to get the current IDs, then pass an ID to `open_example`. List again after choosing a folder in either interface. Opening follows the usual unsaved-changes check. Without an explicit folder choice, the existing environment and platform defaults still apply.
 
 ## Implementation
 

@@ -342,6 +342,8 @@ fn hostile_call() -> impl Strategy<Value = (String, Value)> {
                     let value =
                         prop_oneof![4 => plausible(&name, key, schema), 1 => hostile_value()];
                     let present = match (name.as_str(), key.as_str()) {
+                        // A view update usually sets one or two of the many options.
+                        ("set_view", _) => 0.15,
                         // A memory write takes words or a file, and no file exists here.
                         ("memory_write", "words") => 0.9,
                         ("memory_write", "file") => 0.05,

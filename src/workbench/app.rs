@@ -141,13 +141,21 @@ impl Workbench {
         if self.pending.is_none() {
             if let Some(index) = self.example_browser.show(&ctx) {
                 self.action(
-                    Action::InstalledExample(ExampleLibrary::Digital, index),
+                    Action::InstalledExample {
+                        library: ExampleLibrary::Digital,
+                        index,
+                        revision: self.example_browser.revision(),
+                    },
                     &ctx,
                 );
             }
             if let Some(index) = self.circuitjs_browser.show(&ctx) {
                 self.action(
-                    Action::InstalledExample(ExampleLibrary::CircuitJs, index),
+                    Action::InstalledExample {
+                        library: ExampleLibrary::CircuitJs,
+                        index,
+                        revision: self.circuitjs_browser.revision(),
+                    },
                     &ctx,
                 );
             }
