@@ -105,6 +105,34 @@ higher steps/s are faster. A paced worker may stay near its configured target
 even when the raw solver gets faster.
 [Measured release checkpoints](../benches/release-performance.md)
 
+### Profile-guided optimization
+
+`benches/pgo.py` builds comparable ThinLTO and PGO benchmark binaries from
+the same source, trains the PGO build on a fixed corpus, and compares the two
+on held-out digital, analog, and application workloads. It is opt-in: it is
+not part of `cargo test` or CI.
+
+```sh
+python3 benches/pgo.py --offline   # needs `rustup component add llvm-tools`
+```
+
+The training corpus is fixed in the script: the default digital fixtures,
+the analog-speed fixtures, and six application fixtures (native decode and
+encode, legacy import, canvas scene and candidates, flat edit rebuild). The
+holdout is never executed while collecting profiles: the 6502 kernel and
+worker, the Newton solves, and four application fixtures (nested edit
+rebuild, 16k RAM patch, CircuitJS import, canvas junctions). When
+`DIGITAL_EXAMPLES` is set, the Crazy Small CPU runs as an additional digital
+holdout. The report (`target/pgo/pgo-report.json`, plus a table on stdout)
+records the revision, toolchain, host, and every fixture's per-round medians
+and ranges. A delta counts only when the per-round medians do not overlap;
+with overlapping ranges the verdict is noise. The checked-in report lives in
+[benches/release-performance.md](../benches/release-performance.md).
+
+The application harness accepts `--only a,b,c` after `--` to run only the
+named fixtures; `pgo.py` uses it to split the application suite into
+training and holdout.
+
 ## Source layout
 
 The [workspace package map](workspace-architecture.md#dependency-graph) lists library ownership and production dependencies.
