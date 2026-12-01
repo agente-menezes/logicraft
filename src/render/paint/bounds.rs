@@ -170,15 +170,23 @@ fn default_local_bounds(node: &Node) -> (Point, Point) {
         return (Point(-25, -9), Point(-4, 9));
     }
     if node.kind == Kind::Subcircuit {
+        // Computing the bounds takes O(P) time and space for P schematic pins.
         let pins = node.schematic_pins();
+        let min_pin_span = 55;
         let x = pins
             .iter()
             .map(|pin| pin.offset.0)
             .max()
             .unwrap_or(70)
-            .max(55);
+            .max(min_pin_span);
         let y = pins.iter().map(|pin| pin.offset.1).max().unwrap_or(24);
-        let left = pins.iter().map(|pin| pin.offset.0).min().unwrap_or(0);
+        // A block with outputs only still needs a body to the left of the pins.
+        let left = pins
+            .iter()
+            .map(|pin| pin.offset.0)
+            .min()
+            .unwrap_or(0)
+            .min(x - min_pin_span);
         let top = pins.iter().map(|pin| pin.offset.1).min().unwrap_or(0);
         return (
             Point(left + 5, top - 11),

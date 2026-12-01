@@ -3,7 +3,7 @@
 //! worker, and scope.
 use super::{
     Action, Circuit, Context, Example, ExampleLibrary, Kernel, Kind, Node, PathBuf, Point,
-    Selected, Signal, Workbench, document,
+    Selected, Signal, Workbench, document, example_browser::Browser,
 };
 use crate::format::CircuitDocument as _;
 use eframe::egui_wgpu::wgpu;
@@ -15,9 +15,11 @@ use std::time::{Duration, Instant};
 mod analyse;
 mod definitions;
 mod edit;
+mod model_library;
 mod scope_control;
 mod scope_view;
 mod simulate;
+mod speaker_audio;
 mod view;
 
 pub use definitions::{INSTRUCTIONS, definitions};
@@ -88,6 +90,11 @@ impl Workbench {
     }
 
     fn mcp_dispatch(&mut self, env: &Env<'_>, name: &str, a: &Args) -> Result<Outcome, String> {
+        // Model libraries belong to the window, including while a digital
+        // definition draft is open in the window's embedded editor.
+        if name == "model_library" {
+            return self.tool_model_library(env, a).map(Outcome::Json);
+        }
         let closing_definition = name == "subcircuit"
             && matches!(
                 a.get("action").and_then(Value::as_str),
@@ -97,10 +104,11 @@ impl Workbench {
             return edit.editor.mcp_dispatch(env, name, a);
         }
         if self.editing_definition
-            && matches!(
+            && (matches!(
                 name,
                 "new_circuit" | "open_circuit" | "open_example" | "save_circuit"
-            )
+            ) || (name == "subcircuit"
+                && a.get("action").and_then(Value::as_str) == Some("open_document")))
         {
             return Err(
                 "Apply or cancel the definition edit before opening or saving a document.".into(),
@@ -112,6 +120,7 @@ impl Workbench {
             "open_circuit" => self.tool_open(a),
             "save_circuit" => self.tool_save(a),
             "list_examples" => self.tool_list_examples(a),
+            "set_example_folder" => self.tool_set_example_folder(a),
             "open_example" => self.tool_open_example(env, a),
             "get_circuit" => self.tool_get_circuit(a),
             "list_components" => self.tool_list_components(a),
@@ -126,29 +135,44 @@ impl Workbench {
             "connect" => self.tool_connect(a),
             "replace_circuit" => self.tool_replace_circuit(a),
             "set_chip_layout" => self.tool_chip_layout(a),
-            "subcircuit" => self.tool_subcircuit(env.ctx, a),
+            "wiring" => self.tool_wiring(a),
+            "subcircuit" => self.tool_subcircuit(env, a),
             "undo" => self.tool_undo(a, false),
             "redo" => self.tool_undo(a, true),
             "set_simulation" => self.tool_set_simulation(a),
+            "mount_sd_image" => self.tool_mount_sd_image(a),
             "step" => self.tool_step(a),
             "set_inputs" => self.tool_set_inputs(a),
             "press" => self.tool_press(a),
             "type_text" => self.tool_type_text(a),
+            "press_key" => self.tool_press_key(a),
             "read_signals" => self.tool_read_signals(a),
             "read_display" => self.tool_read_display(a),
-            "list_issues" => self.tool_list_issues(),
+            "list_issues" => {
+                let mut reply = self.tool_list_issues()?;
+                if let Some(view) = self.module_view() {
+                    reply["subcircuit_path"] = json!(view.path);
+                }
+                Ok(reply)
+            }
             "model_curve" => self.tool_model_curve(env, a),
             "truth_table" => self.tool_truth_table(a),
+            "export_truth_table" => self.tool_export_truth_table(a),
             "scope_configure" => self.tool_scope_configure(a),
             "scope_control" => self.tool_scope_control(env, a),
             "scope_view" => self.tool_scope_view(env, a),
             "scope_read" => self.tool_scope_read(env, a),
             "memory_read" => self.tool_memory_read(a),
+            "export_memory" => self.tool_export_memory(a),
             "memory_write" => self.tool_memory_write(a),
             "cpu_trace" => self.tool_cpu_trace(a),
+            "set_audio_capture" => self.tool_set_audio_capture(env, a),
+            "export_audio" => self.tool_export_audio(a),
             "find_component" => self.tool_find_component(a),
+            "view_tabs" => self.tool_view_tabs(a),
             "next_conflict" => self.tool_next_conflict(),
             "set_view" => self.tool_set_view(a),
+            "keyboard_shortcuts" => Ok(view::tool_keyboard_shortcuts()),
             "screenshot" => return self.tool_screenshot(env, a),
             _ => Err(format!("unknown tool `{name}`")),
         }?;
@@ -160,17 +184,24 @@ impl Workbench {
     fn settle(&mut self) -> bool {
         let deadline = Instant::now() + SETTLE_TIMEOUT;
         loop {
-            if let Some(sample) = self.runtime.sample() {
-                let current = self.runtime.is_current(&sample);
+            if let Some(sample) = self.runtime.sample()
+                && self.runtime.is_current(&sample)
+            {
                 self.sample = sample;
-                if current {
-                    return true;
-                }
+                return true;
             }
             if Instant::now() >= deadline {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn require_current_sample(&mut self) -> Result<(), String> {
+        if self.settle() {
+            Ok(())
+        } else {
+            Err("Timed out waiting for a current simulation frame.".into())
         }
     }
 
@@ -209,9 +240,8 @@ impl Workbench {
     }
 
     fn tool_status(&mut self, env: &Env<'_>) -> Reply {
-        self.settle();
+        let sample_current = self.settle();
         let analog = self.circuit.analog;
-        let signals = &self.sample.signals;
         let mut status = json!({
             "title": self.title,
             "path": self.path.as_ref().map(|path| path.display().to_string()),
@@ -220,7 +250,7 @@ impl Workbench {
             "components": self.circuit.nodes.len(),
             "wires": self.circuit.wires.len(),
             "running": self.running,
-            "updates": self.sample.updates,
+            "sample_current": sample_current,
             "can_undo": self.history.can_undo(),
             "can_redo": self.history.can_redo(),
             "notice": self.notice,
@@ -239,16 +269,21 @@ impl Workbench {
                 "step_ns": settings.step_ns,
                 "integration": integration_id(settings.integration),
             });
+        } else {
+            status["kernel"] = json!(kernel_id(self.kernel));
+        }
+        if sample_current {
+            status["updates"] = json!(self.sample.updates);
             if let Some(sample) = &self.sample.analog {
                 status["time_s"] = json!(sample.time);
                 status["solver_error"] = json!(sample.error);
                 status["floating_nodes"] = json!(sample.floating);
+            } else {
+                let signals = &self.sample.signals;
+                status["conflicts"] = json!(signals.conflicts());
+                status["oscillating"] = json!(signals.oscillating);
+                status["clock_limited"] = json!(self.sample.clock_limited);
             }
-        } else {
-            status["kernel"] = json!(kernel_id(self.kernel));
-            status["conflicts"] = json!(signals.conflicts());
-            status["oscillating"] = json!(signals.oscillating);
-            status["clock_limited"] = json!(self.sample.clock_limited);
         }
         let unsupported = self.circuit.unsupported();
         if unsupported > 0 {
@@ -271,26 +306,20 @@ impl Workbench {
     fn tool_open(&mut self, a: &Args) -> Reply {
         self.confirm_discard(a)?;
         let path = PathBuf::from(required_text(a, "path")?);
-        let opened = crate::import::open(&path)?;
-        let native = opened.format == crate::import::Format::Native;
-        let report = opened.report.lines();
-        let title = document::file_title(&path);
-        self.load(opened.circuit, title, native.then_some(path));
-        if !native {
-            self.notice = Some(format!(
-                "Imported from {}. Save to keep it as a Logicraft circuit.",
-                opened.format.name()
-            ));
-            self.import_report =
-                (!report.is_empty()).then(|| (opened.format.name(), report.clone()));
-        }
-        self.settle();
+        let format = self.open_document(path)?;
+        let sample_current = self.settle();
+        let report = self
+            .import_report
+            .as_ref()
+            .map(|(_, lines)| lines.as_slice())
+            .unwrap_or_default();
         Ok(json!({
             "title": self.title,
-            "format": opened.format.name(),
+            "format": format.name(),
             "domain": if self.circuit.analog.is_some() { "analog" } else { "digital" },
             "components": self.circuit.nodes.len(),
             "wires": self.circuit.wires.len(),
+            "sample_current": sample_current,
             "import_report": report,
             "notice": self.notice,
         }))
@@ -324,20 +353,23 @@ impl Workbench {
         Ok(json!({"saved": path.display().to_string()}))
     }
 
-    fn installed_catalog(
-        &mut self,
-        library: ExampleLibrary,
-    ) -> Option<&logicraft_formats::example_catalog::Catalog> {
-        let browser = match library {
+    fn installed_browser(&mut self, library: ExampleLibrary) -> &mut Browser {
+        match library {
             ExampleLibrary::Digital => &mut self.example_browser,
             ExampleLibrary::CircuitJs => &mut self.circuitjs_browser,
-        };
-        if browser.catalog().is_none()
-            && let Some(catalog) = logicraft_formats::example_catalog::Catalog::discover(library)
-        {
-            browser.set_catalog(catalog);
         }
-        browser.catalog()
+    }
+
+    fn tool_set_example_folder(&mut self, a: &Args) -> Reply {
+        let source = required_text(a, "source")?;
+        let library = installed_example_library(source)
+            .ok_or("source must be digital-library or circuitjs-library")?;
+        let folder = std::path::Path::new(required_text(a, "path")?);
+        if !folder.is_absolute() {
+            return Err("path must be absolute".into());
+        }
+        let total = self.installed_browser(library).choose_folder(folder)?;
+        Ok(json!({"source": source, "folder": folder, "total": total}))
     }
 
     fn tool_list_examples(&mut self, a: &Args) -> Reply {
@@ -378,29 +410,28 @@ impl Workbench {
                     }
                 }
             }
-            "digital-library" | "circuitjs-library" => {
-                let library = if source == "digital-library" {
-                    ExampleLibrary::Digital
-                } else {
-                    ExampleLibrary::CircuitJs
-                };
-                let catalog = self.installed_catalog(library).ok_or_else(|| {
-                    format!("No installed copy was found. {}", library.folder_hint())
+            source => {
+                let library = installed_example_library(source).ok_or_else(|| {
+                    format!("source must be builtin, digital-library or circuitjs-library, not `{source}`")
                 })?;
+                let (revision, catalog) =
+                    self.installed_browser(library).discover().ok_or_else(|| {
+                        format!("No installed copy was found. {}", library.folder_hint())
+                    })?;
                 for (index, entry) in catalog.entries.iter().enumerate() {
                     if entry.matches(&terms) {
+                        let id = if revision == 0 {
+                            format!("{source}:{index}")
+                        } else {
+                            format!("{source}:{revision}:{index}")
+                        };
                         examples.push(json!({
-                            "id": format!("{source}:{index}"),
+                            "id": id,
                             "title": entry.display_title,
                             "category": entry.display_category,
                         }));
                     }
                 }
-            }
-            other => {
-                return Err(format!(
-                    "source must be builtin, digital-library or circuitjs-library, not `{other}`"
-                ));
             }
         }
         let total = examples.len();
@@ -432,20 +463,29 @@ impl Workbench {
                     .find(|example| example.id == key)
                     .ok_or_else(unknown)?,
             ),
-            "digital-library" | "circuitjs-library" => {
-                let library = if source == "digital-library" {
-                    ExampleLibrary::Digital
-                } else {
-                    ExampleLibrary::CircuitJs
-                };
-                let index: usize = key.parse().map_err(|_| unknown())?;
-                let catalog = self.installed_catalog(library).ok_or_else(unknown)?;
+            source => {
+                let library = installed_example_library(source).ok_or_else(unknown)?;
+                let (revision, index) = key.split_once(':').unwrap_or(("0", key));
+                let revision: u64 = revision.parse().map_err(|_| unknown())?;
+                let index: usize = index.parse().map_err(|_| unknown())?;
+                let (current_revision, catalog) = self
+                    .installed_browser(library)
+                    .discover()
+                    .ok_or_else(unknown)?;
+                if current_revision != revision {
+                    return Err(
+                        "The example library has changed. Use list_examples for fresh IDs.".into(),
+                    );
+                }
                 if index >= catalog.entries.len() {
                     return Err(unknown());
                 }
-                Action::InstalledExample(library, index)
+                Action::InstalledExample {
+                    library,
+                    index,
+                    revision,
+                }
             }
-            _ => return Err(unknown()),
         };
         self.notice = None;
         self.perform(action, env.ctx);
@@ -467,6 +507,9 @@ impl Workbench {
         value["index"] = json!(index);
         value["name"] = json!(node.name());
         value["pins"] = pins_value(node);
+        if value.get("file").is_some() && let Some(module) = &node.module {
+            value["file"] = json!(module.path.to_string_lossy());
+        }
         if let Some(error) = &node.module_error {
             value["error"] = json!(error);
         }
@@ -481,7 +524,7 @@ impl Workbench {
             None => (0..circuit.nodes.len()).collect(),
         };
         if flag(a, "document") {
-            return Ok(json!({"document": circuit.to_json()}));
+            return Ok(json!({"document": crate::format::encode_with_links(&circuit)}));
         }
         let mut reply = json!({
             "domain": if circuit.analog.is_some() { "analog" } else { "digital" },
@@ -588,9 +631,10 @@ impl Workbench {
 
     /// The open circuit as a native document.
     pub fn mcp_document(&self) -> String {
-        self.definition_edit
-            .as_ref()
-            .map_or_else(|| self.circuit.to_json(), |edit| edit.editor.mcp_document())
+        self.definition_edit.as_ref().map_or_else(
+            || crate::format::encode_with_links(&self.circuit),
+            |edit| edit.editor.mcp_document(),
+        )
     }
 
     fn tabs_summary(&self) -> Value {
@@ -604,6 +648,14 @@ impl Workbench {
 // ---------------------------------------------------------------------------
 // Argument and value helpers
 // ---------------------------------------------------------------------------
+
+fn installed_example_library(source: &str) -> Option<ExampleLibrary> {
+    match source {
+        "digital-library" => Some(ExampleLibrary::Digital),
+        "circuitjs-library" => Some(ExampleLibrary::CircuitJs),
+        _ => None,
+    }
+}
 
 fn flag(a: &Args, key: &str) -> bool {
     a.get(key).and_then(Value::as_bool).unwrap_or(false)
@@ -645,7 +697,7 @@ fn coordinate(value: &Value) -> Result<i32, String> {
     let value = integer(value, "a coordinate")?;
     i32::try_from(value)
         .ok()
-        .filter(|v| v.abs() <= 10_000_000)
+        .filter(|&v| i64::from(v).abs() <= crate::format::MAX_COORDINATE)
         .ok_or_else(|| "coordinates must be within ±10,000,000".into())
 }
 
@@ -729,6 +781,7 @@ fn kernel_id(kernel: Kernel) -> &'static str {
         Kernel::Dirty => "changedSignals",
         Kernel::Planned => "combinationalPlan",
         Kernel::FullScan => "fullScan",
+        Kernel::Execute => "execute",
     }
 }
 
