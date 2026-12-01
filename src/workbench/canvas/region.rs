@@ -321,21 +321,30 @@ fn embed_modules(circuit: &mut Circuit) {
 #[derive(Clone, Copy)]
 pub(in crate::workbench) enum Transform {
     Translate(Point),
-    Rotate { pivot: Point, turns: u8 },
+    Rotate {
+        pivot: Point,
+        turns: u8,
+        delta: Point,
+    },
 }
 
 impl Transform {
+    // A rigid transform of one point uses O(1) time and space.
     fn point(self, point: Point) -> Point {
         match self {
             Self::Translate(delta) => point + delta,
-            Self::Rotate { pivot, turns } => {
+            Self::Rotate {
+                pivot,
+                turns,
+                delta,
+            } => {
                 let Point(x, y) = point - pivot;
-                pivot
-                    + if turns == 1 {
-                        Point(y, -x)
-                    } else {
-                        Point(-y, x)
-                    }
+                let rotated = if turns == 1 {
+                    Point(y, -x)
+                } else {
+                    Point(-y, x)
+                };
+                pivot + rotated + delta
             }
         }
     }

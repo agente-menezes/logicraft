@@ -69,6 +69,8 @@ fn open_block(session: &mut Session, index: usize) {
 fn mcp_truth_tables_use_public_inputs_and_the_active_instances_parameters() {
     let mut session = parameterized_blocks();
     let document = session.editor.mcp_document();
+    let folder = tempfile::tempdir().unwrap();
+    let csv = folder.path().join("truth.csv");
     for (index, outputs) in [(0, ["0", "1"]), (1, ["1", "0"])] {
         open_block(&mut session, index);
         let table = session.call("truth_table", json!({"show": true}));
@@ -80,6 +82,10 @@ fn mcp_truth_tables_use_public_inputs_and_the_active_instances_parameters() {
             table["rows"],
             json!([[["0"], [outputs[0]]], [["1"], [outputs[1]]]])
         );
+        let exported = session.call("export_truth_table", json!({"path": csv}));
+        assert_eq!(exported["row_count"], 2);
+        let expected = format!("A,Q\r\n0,{}\r\n1,{}\r\n", outputs[0], outputs[1]);
+        assert_eq!(std::fs::read_to_string(&csv).unwrap(), expected);
     }
     session.call("set_view", json!({"tab": 0}));
     assert!(

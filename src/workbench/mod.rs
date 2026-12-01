@@ -8,7 +8,7 @@ use crate::circuit::{
 };
 use crate::examples::Example;
 use crate::keypad::KeypadMode;
-use crate::package::Package;
+use crate::package::{MAX_PACKAGE_PINS, MAX_PIN_SPACING, Package};
 use crate::render::paint::{
     self, BG, BLUE, BORDER, CanvasBackground, DIM, Icon, MINT, MINT_BG, MUTED, ORANGE, PANEL, RED,
     SURFACE, TEXT, TOP, View, icon, label, mono, signal_color,
@@ -92,7 +92,11 @@ enum Selected {
 }
 
 enum HeldControl {
-    Button(usize),
+    Button {
+        index: usize,
+        instance: Option<Vec<usize>>,
+        hold: bool,
+    },
     AnalogButton(usize),
     ToneKey(usize),
 }
@@ -159,9 +163,42 @@ impl ChipEditor {
         }
     }
 
+    /// Numbers P ports in signal order in O(P) time and O(1) extra space.
+    fn auto_number(&mut self) {
+        for (index, port) in self.ports.iter_mut().enumerate() {
+            port.number = (index + 1).min(usize::from(MAX_PACKAGE_PINS)) as u16;
+        }
+        self.package.count = self
+            .package
+            .count
+            .max(self.ports.len().min(usize::from(MAX_PACKAGE_PINS)) as u16)
+            .next_multiple_of(2);
+    }
+
+    fn apply(&self, circuit: &mut Circuit) {
+        let pins = if self.enabled {
+            self.ports
+                .iter()
+                .map(|port| (port.index, port.number))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        circuit.configure_chip(self.enabled, self.package, &pins);
+    }
+
     fn issue(&self) -> Option<&'static str> {
         if !self.enabled {
             return None;
+        }
+        if !logicraft_circuit::Symbol::WIDTH.contains(&self.package.width) {
+            return Some("Package width must be between 2 and 100 grid steps.");
+        }
+        if !(1..=MAX_PIN_SPACING).contains(&self.package.spacing) {
+            return Some("Pin spacing must be between 1 and 16 grid steps.");
+        }
+        if !(2..=MAX_PACKAGE_PINS).contains(&self.package.count) {
+            return Some("The package must have between 2 and 2048 pins.");
         }
         if !self
             .ports
@@ -230,6 +267,7 @@ impl ComponentFinder {
     }
 }
 
+#[derive(Clone, Copy)]
 struct WorkspacePanels {
     library: bool,
     inspector: bool,
@@ -252,6 +290,12 @@ impl Default for WorkspacePanels {
             background: CanvasBackground::default(),
         }
     }
+}
+
+struct ScopeNetPoints {
+    scope: usize,
+    revision: u64,
+    points: Vec<Point>,
 }
 
 pub struct Workbench {
@@ -302,6 +346,7 @@ pub struct Workbench {
     analog_signals: analog_ui::SignalList,
     inspector_pin: Option<Point>,
     conflict_cursor: Option<Point>,
+    scope_net_points: Option<ScopeNetPoints>,
     finder: Option<ComponentFinder>,
     tabs: Tabs,
     scene: Scene,
@@ -443,6 +488,7 @@ impl Workbench {
             analog_signals: analog_ui::SignalList::default(),
             inspector_pin: None,
             conflict_cursor: None,
+            scope_net_points: None,
             finder: None,
             tabs: Tabs::default(),
             scene,
@@ -757,31 +803,64 @@ impl Workbench {
         self.center_canvas(center);
     }
 
+    // Reuses the index for this view and simulation revision. Building it
+    // scans the topology and stores one point per visible net.
+    fn prepare_conflict_scope(&mut self) -> Option<usize> {
+        let scope = self.view_scope()?;
+        let revision = self.runtime.revision();
+        if self
+            .scope_net_points
+            .as_ref()
+            .is_none_or(|index| index.scope != scope || index.revision != revision)
+        {
+            if !self.runtime.is_current(&self.sample) {
+                return None;
+            }
+            self.scope_net_points = Some(ScopeNetPoints {
+                scope,
+                revision,
+                points: self.sample.signals.scope_net_points(scope),
+            });
+        }
+        Some(scope)
+    }
+
+    /// Iterates the prepared view in O(V * T) time and O(1) extra space,
+    /// for V visible nets and T time to read a net signal.
+    fn conflict_points(&self, scope: usize) -> impl Iterator<Item = Point> + '_ {
+        self.scope_net_points
+            .as_ref()
+            .into_iter()
+            .flat_map(|index| index.points.iter().copied())
+            .filter(move |&point| self.sample.signals.scoped_at(scope, point) == Signal::Conflict)
+    }
+
     // In addition to finding the conflict locations, scans up to W wires
     // and N nodes with K pins in O(W + N + K) time. At most one node's
     // pins are materialized at once.
     fn next_conflict(&mut self) -> Option<Point> {
-        let points = self.sample.signals.visible_conflict_points();
-        let Some(first) = points.first().copied() else {
+        let scope = self.prepare_conflict_scope()?;
+        let point = {
+            let order = |point: Point| (point.1, point.0);
+            let mut conflicts = self.conflict_points(scope);
+            conflicts.next().map(|first| match self.conflict_cursor {
+                Some(previous) if order(first) <= order(previous) => conflicts
+                    .find(|&point| order(point) > order(previous))
+                    .unwrap_or(first),
+                _ => first,
+            })
+        };
+        let Some(point) = point else {
             self.notice = Some("No conflicting connection is visible in this circuit.".into());
             return None;
         };
-        let point = self
-            .conflict_cursor
-            .and_then(|previous| {
-                points
-                    .iter()
-                    .copied()
-                    .find(|&point| (point.1, point.0) > (previous.1, previous.0))
-            })
-            .unwrap_or(first);
-        let wire = self
-            .circuit
+        let circuit = self.visible_circuit();
+        let wire = circuit
             .wires
             .iter()
             .position(|wire| wire.0 == point || wire.1 == point);
         let selected = wire.map(Selected::Wire).or_else(|| {
-            self.circuit
+            circuit
                 .nodes
                 .iter()
                 .position(|node| {
@@ -795,21 +874,27 @@ impl Workbench {
         self.select(selected);
         self.conflict_cursor = Some(point);
         self.center_canvas(pos2(point.0 as f32, point.1 as f32));
-        self.notice = self.sample.signals.issue_at(point).map(str::to_owned);
+        self.notice = self
+            .sample
+            .signals
+            .scoped_issue(scope, point)
+            .map(str::to_owned);
         Some(point)
     }
 
+    fn highlighted_point(&self) -> Option<Point> {
+        self.inspector_pin.or_else(|| {
+            let scope = self.view_scope()?;
+            self.conflict_cursor
+                .filter(|&point| self.sample.signals.scoped_issue(scope, point).is_some())
+        })
+    }
+
     fn highlighted_net(&self) -> Option<usize> {
-        let point = self
-            .inspector_pin
-            .or_else(|| {
-                self.conflict_cursor
-                    .filter(|&point| self.sample.signals.issue_at(point).is_some())
-            })
-            .or_else(|| match self.selected {
-                Some(Selected::Wire(index)) => self.circuit.wires.get(index).map(|wire| wire.0),
-                _ => None,
-            })?;
+        let point = self.highlighted_point().or_else(|| match self.selected {
+            Some(Selected::Wire(index)) => self.visible_circuit().wires.get(index).map(|wire| wire.0),
+            _ => None,
+        })?;
         self.sample.signals.scoped_net(self.view_scope()?, point)
     }
 
@@ -874,7 +959,11 @@ impl Workbench {
             });
         } else if self.has_selection() {
             let pivot = paint::snap_offset(self.selection().bounds(&self.scene).center().to_vec2());
-            self.transform_region(Transform::Rotate { pivot, turns });
+            self.transform_region(Transform::Rotate {
+                pivot,
+                turns,
+                delta: Point(0, 0),
+            });
         }
     }
 
@@ -908,17 +997,31 @@ impl Workbench {
         self.sample_simulation();
     }
 
+    fn button_command(instance: Option<Vec<usize>>, index: usize, pressed: bool) -> Command {
+        match instance {
+            None => Command::ButtonPressed(index, pressed),
+            Some(instance) => Command::InstanceButtonPressed {
+                instance,
+                node: index,
+                pressed,
+            },
+        }
+    }
+
+    fn insert_sd_image(&mut self, image: String) {
+        self.command(Command::MountSdImage {
+            image,
+            open: crate::sdcard::image_factory(),
+        });
+    }
+
     fn release_control(&mut self) {
         match self.held_control.take() {
-            Some(HeldControl::Button(index))
-                if self
-                    .circuit
-                    .nodes
-                    .get(index)
-                    .is_some_and(|node| node.button.mode == ButtonMode::Hold) =>
-            {
-                self.command(Command::ButtonPressed(index, false));
-            }
+            Some(HeldControl::Button {
+                index,
+                instance,
+                hold: true,
+            }) => self.command(Self::button_command(instance, index, false)),
             Some(HeldControl::AnalogButton(index)) => {
                 self.command(Command::AnalogSwitchPressed(index, false))
             }
@@ -928,18 +1031,36 @@ impl Workbench {
     }
 
     fn send_keys(&mut self, index: usize, output: keycapture::Output) {
-        if !output.bytes.is_empty() {
-            self.command(Command::PeripheralBytes(index, output.bytes));
-        }
-        if let Some(mask) = output.matrix {
-            self.command(Command::SetInput(index, Signal::Bits(mask, 64)));
+        let instance = self.keyboard_instance();
+        self.send_instance_keys(instance, index, output);
+    }
+
+    fn keyboard_instance(&self) -> Vec<usize> {
+        self.module_view()
+            .map_or_else(Vec::new, |view| view.path.clone())
+    }
+
+    fn send_instance_keys(
+        &mut self,
+        instance: Vec<usize>,
+        component: usize,
+        output: keycapture::Output,
+    ) {
+        if !output.bytes.is_empty() || output.matrix.is_some() {
+            self.command(Command::KeyboardInput {
+                instance,
+                component,
+                bytes: output.bytes,
+                matrix: output.matrix,
+            });
         }
     }
 
     fn release_keyboard(&mut self) {
-        if let Some(capture) = self.keyboard_capture.take() {
+        if let Some(mut capture) = self.keyboard_capture.take() {
+            let instance = std::mem::take(&mut capture.instance);
             let index = capture.index;
-            self.send_keys(index, capture.release());
+            self.send_instance_keys(instance, index, capture.release());
         }
     }
 
@@ -1030,6 +1151,10 @@ impl Workbench {
     }
 
     fn pulse_clock(&mut self, index: usize) {
+        if self.circuit.nodes[index].bits != 1 {
+            self.notice = Some("Replace this clock with a one-bit clock.".into());
+            return;
+        }
         self.command(Command::Pulse(index));
     }
 

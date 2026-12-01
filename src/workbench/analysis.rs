@@ -47,7 +47,6 @@ impl Workbench {
         analysis: Analysis,
         output: &mut dyn Write,
     ) -> io::Result<()> {
-        let mut csv = csv_writer(output);
         match analysis {
             Analysis::Truth => {
                 let table = self
@@ -55,16 +54,14 @@ impl Workbench {
                     .as_ref()
                     .and_then(|table| table.as_ref().ok())
                     .ok_or_else(|| io::Error::other("The truth table is unavailable."))?;
-                csv.write_record(table.inputs.iter().chain(&table.outputs))?;
-                for (inputs, outputs) in &table.rows {
-                    csv.write_record(inputs.iter().chain(outputs).map(|signal| signal.display()))?;
-                }
+                write_truth_csv(table, output)
             }
             Analysis::Timing => {
                 let frame = self.timing_view.frame(&self.sample);
                 if frame.trace_channels.is_empty() || frame.trace.is_empty() {
                     return Err(io::Error::other("The timing capture is empty."));
                 }
+                let mut csv = csv_writer(output);
                 csv.write_record(
                     std::iter::once("Update").chain(
                         frame
@@ -81,9 +78,9 @@ impl Workbench {
                             .chain(sample.iter().map(|signal| signal.display())),
                     )?;
                 }
+                csv.flush()
             }
         }
-        csv.flush()
     }
 
     fn save_analysis_csv(&mut self, analysis: Analysis) {
@@ -413,6 +410,17 @@ fn truth_rows(ui: &mut Ui, table: &TruthTable) {
                 },
             );
         });
+}
+
+// Streams B CSV bytes in O(B) time. Each formatted signal uses constant
+// scratch space because signal widths are bounded, and the writer buffers a fixed block.
+pub(super) fn write_truth_csv(table: &TruthTable, output: &mut dyn Write) -> io::Result<()> {
+    let mut csv = csv_writer(output);
+    csv.write_record(table.inputs.iter().chain(&table.outputs))?;
+    for (inputs, outputs) in &table.rows {
+        csv.write_record(inputs.iter().chain(outputs).map(|signal| signal.display()))?;
+    }
+    csv.flush()
 }
 
 pub(super) fn csv_writer(output: &mut dyn Write) -> csv::Writer<&mut dyn Write> {

@@ -215,11 +215,11 @@ impl Workbench {
     }
 
     pub(super) fn close_active_view(&mut self) -> bool {
-        if self.tabs.active == 0 {
-            return false;
-        }
-        self.close_tab(self.tabs.active);
-        true
+        self.close_tab(self.tabs.active)
+    }
+
+    pub(super) fn rename_tab(&mut self, index: usize, title: &str) {
+        title.clone_into(&mut self.tabs.entries[index].title);
     }
 
     #[cfg(test)]
@@ -232,8 +232,27 @@ impl Workbench {
     }
 
     pub(super) fn visible_circuit(&self) -> &Circuit {
-        self.module_view()
+        self.circuit_in_tab(self.active_tab())
+    }
+
+    pub(super) fn circuit_in_tab(&self, tab: usize) -> &Circuit {
+        self.tabs.entries[tab]
+            .target
+            .as_ref()
             .map_or(&self.circuit, |view| &view.module.circuit)
+    }
+
+    // O(T * D) time for T tabs and maximum instance path depth D, with O(1) auxiliary space.
+    pub(super) fn module_tab_index(&self, parent: usize, component: usize) -> Option<usize> {
+        let parent_path: &[usize] = self.tabs.entries[parent]
+            .target
+            .as_ref()
+            .map_or(&[], |view| &view.path);
+        self.tabs.entries.iter().position(|tab| {
+            tab.target
+                .as_ref()
+                .is_some_and(|target| target.path.strip_prefix(parent_path) == Some(&[component]))
+        })
     }
 
     pub(super) fn visible_scene(&self) -> &Scene {
@@ -278,6 +297,7 @@ impl Workbench {
         self.region = region;
         self.canvas_bounds = None;
         self.property = None;
+        self.conflict_cursor = None;
         self.change_tool(Tool::Select);
         self.observe_active_scope();
     }
@@ -303,9 +323,9 @@ impl Workbench {
         self.restore_tab(self.tabs.entries.len() - 1);
     }
 
-    fn close_tab(&mut self, index: usize) {
+    pub(super) fn close_tab(&mut self, index: usize) -> bool {
         if index == 0 {
-            return;
+            return false;
         }
         self.save_tab();
         self.tabs.entries.remove(index);
@@ -314,6 +334,7 @@ impl Workbench {
         } else if self.tabs.active > index {
             self.tabs.active -= 1;
         }
+        true
     }
 
     pub(super) fn inspect_module_tab(&mut self, index: usize) {
@@ -325,18 +346,14 @@ impl Workbench {
         else {
             return;
         };
+        if let Some(existing) = self.module_tab_index(self.active_tab(), index) {
+            self.switch_tab(existing);
+            return;
+        }
         let mut path = self
             .module_view()
             .map_or_else(Vec::new, |view| view.path.clone());
         path.push(index);
-        if let Some(existing) = self.tabs.entries.iter().position(|tab| {
-            tab.target
-                .as_ref()
-                .is_some_and(|target| target.path == path)
-        }) {
-            self.switch_tab(existing);
-            return;
-        }
         let module = node.module.as_ref().unwrap().clone();
         let scene = self
             .tabs
@@ -522,7 +539,9 @@ impl Workbench {
             match action {
                 TabAction::Activate(index) => self.switch_tab(index),
                 TabAction::Duplicate(index) => self.duplicate_tab(index),
-                TabAction::Close(index) => self.close_tab(index),
+                TabAction::Close(index) => {
+                    self.close_tab(index);
+                }
             }
             ui.ctx().request_repaint();
         }

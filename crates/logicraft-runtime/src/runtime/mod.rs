@@ -28,7 +28,8 @@ const CLOCK_SLICE: Duration = Duration::from_millis(3);
 const MAX_CLOCK_LAG: Duration = Duration::from_millis(100);
 pub const HISTORY_LENGTH: usize = 96;
 pub const MAX_HISTORY_LENGTH: usize = 2048;
-const MAX_ADDED_NET_TRACES: usize = 128;
+/// Maximum additional digital scope channels beyond the automatic traces.
+pub const MAX_ADDED_NET_TRACES: usize = 128;
 
 #[derive(Clone)]
 pub struct TraceChannel {
@@ -67,7 +68,15 @@ impl TraceChannel {
     /// Whether this channel is a net added through the scope, rather than
     /// an input, output or clock recorded from the circuit.
     pub fn is_added_net(&self) -> bool {
-        matches!(self.target, TraceTarget::Net { .. })
+        self.added_net().is_some()
+    }
+
+    /// The instance scope and net index of a custom channel.
+    pub fn added_net(&self) -> Option<(usize, usize)> {
+        match self.target {
+            TraceTarget::Root(_) => None,
+            TraceTarget::Net { scope, net } => Some((scope, net)),
+        }
     }
 
     pub fn value(&self, signal: Signal) -> String {
@@ -149,6 +158,7 @@ pub enum Command {
     },
     UpdateRectangle(usize, Box<Node>),
     Run(bool),
+    CaptureAudio(Option<Arc<AudioMonitor>>),
     SetKernel(Kernel),
     /// Frames published per second while the simulation changes.
     SampleRate(u32),
@@ -173,9 +183,20 @@ pub enum Command {
     ToggleInput(usize),
     ToggleBit(usize, u8),
     ButtonPressed(usize, bool),
+    InstanceButtonPressed {
+        instance: Vec<usize>,
+        node: usize,
+        pressed: bool,
+    },
     KeypadTone(usize, Option<u8>),
     SetInput(usize, Signal),
     PeripheralBytes(usize, Vec<u8>),
+    KeyboardInput {
+        instance: Vec<usize>,
+        component: usize,
+        bytes: Vec<u8>,
+        matrix: Option<u64>,
+    },
     ShowTrace(bool),
     ObserveScope(Vec<usize>),
     TraceDepth(usize),
@@ -281,6 +302,14 @@ impl Runtime {
         &self.audio_monitor
     }
 
+    /// Controls speaker capture without opening a host device. A running
+    /// playback stream keeps its own monitor and ignores this command.
+    pub fn set_audio_capture(&mut self, enabled: bool) {
+        self.send(Command::CaptureAudio(
+            enabled.then(|| Arc::clone(&self.audio_monitor)),
+        ));
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -310,6 +339,7 @@ impl Runtime {
         let engine = self.manual.as_mut().unwrap();
         engine.now = now;
         let delay = engine.advance(now, None);
+        engine.refill_audio(now, delay);
         publish(&self.latest, engine.frame());
         engine.trigger.release();
         delay
@@ -565,6 +595,17 @@ impl Engine {
         match request.command {
             Command::Replace { circuit, preserve } => self.replace(circuit, preserve, now),
             Command::SetKernel(kernel) => self.sim.set_kernel(kernel),
+            Command::CaptureAudio(monitor) => match monitor {
+                Some(monitor) if self.audio.is_none() => {
+                    self.audio = Some(SpeakerOutput::capture_only(monitor));
+                    self.configure_audio(now);
+                }
+                None if self.audio.as_ref().is_some_and(SpeakerOutput::is_capture_only) => {
+                    self.audio = None;
+                    self.analog_speakers.clear();
+                }
+                _ => {}
+            },
             Command::SampleRate(hz) => {
                 self.sample_interval = Duration::from_secs(1) / hz.clamp(1, MAX_SAMPLE_RATE_HZ);
             }
@@ -670,7 +711,9 @@ impl Engine {
                 self.restart_audio(now);
             }
             Command::Pulse(index) => {
-                self.toggle_input(index);
+                if !self.toggle_input(index) {
+                    return;
+                }
                 if let Some(slot) = self.clocks.index_of(index) {
                     let clock = &mut self.clocks.paced[slot];
                     clock.deadline = self
@@ -681,7 +724,9 @@ impl Engine {
                 self.restart_clock_audio(now, index);
             }
             Command::ToggleInput(index) => {
-                self.toggle_input(index);
+                if !self.toggle_input(index) {
+                    return;
+                }
                 self.settle(now);
                 self.restart_clock_audio(now, index);
             }
@@ -708,6 +753,15 @@ impl Engine {
             Command::ButtonPressed(index, pressed) => {
                 self.sim.press_button(index, pressed);
                 self.settle(now);
+            }
+            Command::InstanceButtonPressed {
+                instance,
+                node,
+                pressed,
+            } => {
+                if self.sim.press_instance_button(&instance, node, pressed) {
+                    self.settle(now);
+                }
             }
             Command::KeypadTone(index, key) => {
                 self.peripherals.keypad_button(
@@ -771,6 +825,26 @@ impl Engine {
             Command::RemoveDigitalTrace(column) => self.remove_digital_trace(column),
             Command::PeripheralBytes(index, bytes) => {
                 self.peripherals.enqueue(&mut self.sim, index, &bytes);
+            }
+            Command::KeyboardInput {
+                instance,
+                component,
+                bytes,
+                matrix,
+            } => {
+                let scope = if instance.is_empty() {
+                    Some(0)
+                } else {
+                    self.sim.scope(&instance)
+                };
+                if let Some(scope) = scope
+                    && let Some(index) =
+                        self.peripherals
+                            .send_keys(&mut self.sim, (scope, component), &bytes, matrix)
+                {
+                    self.settle(now);
+                    self.restart_clock_audio(now, index);
+                }
             }
             Command::UpdateRectangle(index, node) => {
                 // Keep the edit baseline current without disturbing the running circuit.
@@ -871,16 +945,22 @@ impl Engine {
             self.network,
             preserve,
         );
-        self.configure_audio(now);
         self.circuit = circuit;
+        self.configure_audio(now);
         self.updates = 0;
         self.clock_limited = false;
         self.reset_trace(now);
     }
 
-    fn toggle_input(&mut self, index: usize) {
-        let value = self.circuit.nodes[index].next_single_bit_value(self.sim.source_value(index));
+    /// Queues a single-bit input change in amortized O(1) time with one extra queue slot.
+    fn toggle_input(&mut self, index: usize) -> bool {
+        let node = &self.circuit.nodes[index];
+        if node.bits != 1 {
+            return false;
+        }
+        let value = node.next_single_bit_value(self.sim.source_value(index));
         self.sim.set_source(index, value);
+        true
     }
 
     fn settle(&mut self, now: f64) {
@@ -1979,6 +2059,112 @@ mod tests {
         let expected = replay(Kernel::FullScan);
         assert_eq!(replay(Kernel::Dirty), expected);
         assert_eq!(replay(Kernel::Planned), expected);
+        assert_eq!(replay(Kernel::Execute), expected);
+    }
+
+    #[test]
+    fn keyboard_to_stateful_subcircuit_to_terminal_has_identical_timed_transitions() {
+        use crate::subcircuit;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("stateful-box.dig");
+        // A T flip-flop (Q feeds back through a NOT to D) gates the serial
+        // line: the AND is the only gate the executor may compile, the NOT
+        // feeds flip-flop state and the flip-flop itself stay dirty.
+        let mut clock = Node::new(Kind::Clock, Point(0, 0), "CLK");
+        clock.frequency = 1000;
+        let mut dff = Node::new(Kind::Dff, Point(140, 40), "");
+        dff.initial = 1;
+        let mut inner = Circuit {
+            nodes: vec![
+                Node::new(Kind::Input, Point(0, 120), "RX"),
+                clock,
+                dff,
+                Node::new(Kind::Not, Point(140, 120), ""),
+                Node::new(Kind::And, Point(280, 100), ""),
+                Node::new(Kind::Output, Point(420, 120), "TX"),
+            ],
+            ..Circuit::default()
+        };
+        inner.wire_path(&[Point(0, 0), Point(0, 60), Point(140, 60)]);
+        inner.wire_path(&[
+            Point(200, 40),
+            Point(260, 40),
+            Point(260, 100),
+            Point(280, 100),
+        ]);
+        inner.wire_path(&[
+            Point(200, 40),
+            Point(220, 40),
+            Point(220, 160),
+            Point(140, 160),
+            Point(140, 120),
+        ]);
+        inner.wire_path(&[
+            Point(180, 120),
+            Point(180, 180),
+            Point(120, 180),
+            Point(120, 40),
+            Point(140, 40),
+        ]);
+        inner.wire_path(&[
+            Point(0, 120),
+            Point(0, 200),
+            Point(280, 200),
+            Point(280, 140),
+        ]);
+        inner.wire_path(&[Point(340, 120), Point(420, 120)]);
+        inner.save(&path).unwrap();
+        let module = crate::import::module(&path).unwrap();
+        let box_node = subcircuit::component(module, Point(170, 0));
+        let mut circuit = Example::TerminalKeyboard.circuit();
+        let keyboard = circuit.nodes[0].transform(circuit.nodes[0].pins()[0].offset);
+        let terminal = circuit.nodes[1].pos;
+        let pins = box_node.pins();
+        circuit.wires.clear();
+        circuit.wire_path(&[keyboard, box_node.transform(pins[0].offset)]);
+        circuit.wire_path(&[box_node.transform(pins[2].offset), terminal]);
+        circuit.nodes.push(box_node);
+
+        let replay = |kernel| {
+            let mut runtime = Runtime::manual(circuit.clone());
+            runtime.send(Command::SetKernel(kernel));
+            runtime.send(Command::ShowTrace(true));
+            runtime.send(Command::TraceNet {
+                instance: vec![2],
+                point: Point(420, 120),
+                label: "stateful box TX".into(),
+            });
+            runtime.send(Command::PeripheralBytes(0, b"A".to_vec()));
+            runtime.advance(0.0);
+            runtime.advance(0.01);
+            let frame = current(&runtime);
+            let rows: Vec<_> = frame
+                .trace_times
+                .iter()
+                .copied()
+                .zip(frame.trace.iter().map(|row| *row.last().unwrap()))
+                .collect();
+            assert!(
+                rows.windows(2)
+                    .filter(|pair| pair[0].1 != pair[1].1)
+                    .count()
+                    >= 5
+            );
+            let bytes: Vec<_> = frame
+                .signals
+                .terminal(0, 1)
+                .unwrap()
+                .screen
+                .cells
+                .iter()
+                .map(|cell| cell.byte)
+                .collect();
+            (rows, bytes)
+        };
+        let expected = replay(Kernel::FullScan);
+        assert_eq!(replay(Kernel::Dirty), expected);
+        assert_eq!(replay(Kernel::Planned), expected);
+        assert_eq!(replay(Kernel::Execute), expected);
     }
 
     #[test]
@@ -2210,6 +2396,41 @@ mod tests {
         assert_eq!(runtime.advance(1.125), Some(0.25));
         assert_eq!(runtime.advance(1.375), Some(0.75));
         assert_eq!(current(&runtime).updates, 4);
+    }
+
+    #[test]
+    fn wide_clocks_do_not_pulse_or_stop_valid_clocks() {
+        let mut wide = Node::new(Kind::Clock, Point(0, 0), "Wide");
+        wide.bits = 4;
+        wide.realtime = true;
+        let mut wide_unpaced = wide.clone();
+        wide_unpaced.pos = Point(0, 60);
+        wide_unpaced.frequency = i32::MAX as u32;
+        let mut clock = Node::new(Kind::Clock, Point(0, 120), "Valid");
+        clock.realtime = true;
+        let output = wide.positioned_pins().next().unwrap().1;
+        let mut circuit = Circuit::default();
+        circuit.nodes.extend([wide, wide_unpaced, clock]);
+        let mut runtime = Runtime::manual(circuit);
+
+        runtime.send(Command::Run(false));
+        runtime.send(Command::Step);
+        let frame = current(&runtime);
+        assert_eq!(frame.signals.at(output), Signal::Unknown);
+        assert_eq!(frame.signals.source_value(2), Signal::Bits(1, 1));
+
+        runtime.send(Command::Pulse(0));
+        runtime.send(Command::ToggleInput(1));
+        assert_eq!(current(&runtime).updates, frame.updates);
+        assert_eq!(current(&runtime).signals.source_value(0), Signal::Bits(0, 4));
+        assert_eq!(current(&runtime).signals.source_value(1), Signal::Bits(0, 4));
+
+        runtime.send(Command::Run(true));
+        assert_eq!(runtime.advance(0.0), Some(0.5));
+        assert_eq!(runtime.advance(0.5), Some(0.5));
+        let frame = current(&runtime);
+        assert_eq!(frame.signals.at(output), Signal::Unknown);
+        assert_eq!(frame.signals.source_value(2), Signal::Bits(0, 1));
     }
 
     #[test]
