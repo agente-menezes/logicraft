@@ -376,35 +376,40 @@ impl Workbench {
                 dy.map_or(Ok(0), super::coordinate)?,
             )),
         };
-        let turns = match text(a, "rotate")? {
+        let reverse = match text(a, "rotate")? {
             None => None,
-            Some("clockwise") => Some(1),
-            Some("counterclockwise") => Some(3),
+            Some("clockwise") => Some(false),
+            Some("counterclockwise") => Some(true),
             Some(other) => {
                 return Err(format!(
                     "rotate must be clockwise or counterclockwise, not `{other}`"
                 ));
             }
         };
-        if delta.is_none() && turns.is_none() {
+        if delta.is_none() && reverse.is_none() {
             return Err("give `dx`/`dy`, `rotate`, or both".into());
         }
         self.change_tool(Tool::Select);
         self.select_region(region);
-        if let Some(delta) = delta.filter(|&delta| delta != Point(0, 0)) {
-            self.transform_region(Transform::Translate(delta));
-        }
-        if let Some(turns) = turns {
-            if let (Some(Selected::Node(index)), true) = (self.selected, self.region.is_empty()) {
-                self.edit(|circuit| {
-                    let node = &circuit.nodes[index];
-                    circuit.move_node(index, node.pos, (node.rotation + turns) % 4);
+        match (reverse, delta.unwrap_or(Point(0, 0))) {
+            (Some(reverse), Point(0, 0)) => self.rotate(reverse),
+            (Some(reverse), delta) => {
+                let pivot = if let Some(Selected::Node(index)) = self.selected {
+                    self.circuit.nodes[index].pos
+                } else {
+                    let center = self.selection().bounds(&self.scene).center().to_vec2();
+                    let offset = eframe::egui::vec2(delta.0 as f32, delta.1 as f32);
+                    // Snap in the destination grid and express the pivot in the original view.
+                    paint::snap_offset(center + offset) - delta
+                };
+                self.transform_region(Transform::Rotate {
+                    pivot,
+                    turns: if reverse { 3 } else { 1 },
+                    delta,
                 });
-            } else {
-                let pivot =
-                    paint::snap_offset(self.selection().bounds(&self.scene).center().to_vec2());
-                self.transform_region(Transform::Rotate { pivot, turns });
             }
+            (None, Point(0, 0)) => {}
+            (None, delta) => self.transform_region(Transform::Translate(delta)),
         }
         self.settle();
         let moved = self.selection();

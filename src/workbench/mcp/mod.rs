@@ -645,7 +645,7 @@ fn coordinate(value: &Value) -> Result<i32, String> {
     let value = integer(value, "a coordinate")?;
     i32::try_from(value)
         .ok()
-        .filter(|v| v.abs() <= 10_000_000)
+        .filter(|&v| i64::from(v).abs() <= crate::format::MAX_COORDINATE)
         .ok_or_else(|| "coordinates must be within ±10,000,000".into())
 }
 
