@@ -61,6 +61,109 @@ fn every_bundled_example_survives_reading_and_writing_back_through_the_tools() {
     }
 }
 
+#[test]
+fn circuit_pages_return_original_indices_and_independent_continuations() {
+    let mut session = Session::new();
+    session.half_adder();
+    let full = session.call("get_circuit", json!({}));
+    let components = full["components"].as_array().unwrap();
+    let wires = full["wires"].as_array().unwrap();
+    let page = session.call(
+        "get_circuit",
+        json!({"component_page": {"offset": 2, "limit": 2},
+               "wire_page": {"offset": 1, "limit": 3}}),
+    );
+    assert_eq!(page["components"], json!(components[2..4]));
+    assert_eq!(page["wires"], json!(wires[1..4]));
+    assert_eq!(page["component_count"], components.len());
+    assert_eq!(page["wire_count"], wires.len());
+    assert_eq!(page["next_component_offset"], 4);
+    assert_eq!(page["next_wire_offset"], 4);
+    assert_eq!(page["wire_offset"], 1);
+
+    let tail = session.call(
+        "get_circuit",
+        json!({"component_page": {"offset": page["next_component_offset"]},
+               "wire_page": {"offset": page["next_wire_offset"]}}),
+    );
+    assert_eq!(tail["components"], json!(components[4..]));
+    assert_eq!(tail["wires"], json!(wires[4..]));
+    assert!(tail.get("next_component_offset").is_none());
+    assert!(tail.get("next_wire_offset").is_none());
+
+    let wire_index = page["wire_offset"].as_u64().unwrap() as usize + 2;
+    session.call("remove_items", json!({"wires": [wire_index]}));
+    let mut expected_wires = wires.clone();
+    expected_wires.remove(wire_index);
+    let edited = session.call("get_circuit", json!({"components": []}));
+    assert_eq!(edited["wires"], json!(expected_wires));
+    session.call("undo", json!({}));
+    assert_eq!(session.call("get_circuit", json!({})), full);
+}
+
+#[test]
+fn circuit_page_reads_keep_the_active_subcircuit_indices() {
+    let mut session = Session::new();
+    session.half_adder();
+    let extracted = session.call(
+        "subcircuit",
+        json!({"action": "extract", "components": [2, 3], "name": "Gates"}),
+    );
+    session.call("set_view", json!({"open_subcircuit": extracted["index"]}));
+    let full = session.call("get_circuit", json!({}));
+    let page = session.call(
+        "get_circuit",
+        json!({"component_page": {"offset": 1, "limit": 1}, "wires": false}),
+    );
+    assert_eq!(page["components"], json!([full["components"][1]]));
+    assert_eq!(page["subcircuit_path"], json!([extracted["index"]]));
+    assert_eq!(page["wire_count"], full["wires"].as_array().unwrap().len());
+    assert!(page.get("wires").is_none());
+}
+
+#[test]
+fn circuit_pages_validate_limits_and_read_empty_tails() {
+    let mut session = Session::new();
+    session.half_adder();
+    for (args, expected) in [
+        (
+            json!({"component_page": {"offset": -1}}),
+            "must not be negative",
+        ),
+        (json!({"wire_page": {"limit": 0}}), "between 1 and 4096"),
+        (json!({"wire_page": {"limit": 4097}}), "between 1 and 4096"),
+        (
+            json!({"components": [1], "component_page": {}}),
+            "Choose either",
+        ),
+        (json!({"wires": false, "wire_page": {}}), "requires `wires`"),
+        (
+            json!({"document": true, "wire_page": {}}),
+            "apply to listing",
+        ),
+    ] {
+        assert!(session.error("get_circuit", args).contains(expected));
+    }
+    let tail = session.call(
+        "get_circuit",
+        json!({"component_page": {"offset": 100_000}, "wire_page": {"offset": 100_000}}),
+    );
+    assert_eq!(tail["components"], json!([]));
+    assert_eq!(tail["wires"], json!([]));
+    assert_eq!(tail["wire_offset"], tail["wire_count"]);
+    assert!(tail.get("next_component_offset").is_none());
+    assert!(tail.get("next_wire_offset").is_none());
+    let by_index = session.call(
+        "get_circuit",
+        json!({"components": [3, 1, 3], "wires": false}),
+    );
+    assert_eq!(by_index["components"][0]["index"], 1);
+    assert_eq!(by_index["components"][1]["index"], 3);
+    assert_eq!(by_index["components"].as_array().unwrap().len(), 2);
+    assert!(by_index.get("wires").is_none());
+    assert!(session.call("get_circuit", json!({"document": true}))["document"].is_string());
+}
+
 /// Backticked tool-like words in `text`.
 fn named_tools(text: &str) -> BTreeSet<&str> {
     text.split('`')

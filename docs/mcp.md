@@ -153,6 +153,14 @@ Set `cursor_a` and `cursor_b` to zero-based sample indices in the frame. Placing
 
 No automated test or manual run covers these paths: the installed Digital and CircuitJS1 example libraries, and the stdio session on Linux and Windows. The window endpoint is tested with a thread in place of the interface thread and was run once by hand against a real window. [MCP tests](testing.md#mcp-server)
 
+## Read large schematics
+
+Use `get_circuit {"component_page":{"offset":128,"limit":64},"wire_page":{"offset":0,"limit":64}}` to read both lists in pages. Each page starts at a zero-based offset. Omit the offset to start at 0 and omit the limit to read up to 128 items. Each limit can be 1 to 4096.
+
+The response gives the total `component_count` and `wire_count` for the visible circuit. Use `next_component_offset` and `next_wire_offset` to continue each list. The corresponding field is absent on the last page. Components carry their original `index`. Add `wire_offset` to each wire's position in the returned array to get its circuit index.
+
+Use `"wires":false` for a component-only response and `"components":[]` for a wire-only response. Leave both page arguments out to keep the existing full response or request specific component indices. Use `"document":true` by itself to get the complete native document. In a live subcircuit tab, the counts and indices refer to that tab.
+
 ## Clipboard
 
 Use `clipboard {"action":"copy","components":[0,1],"wires":[0]}` to get a portable `fragment`. Omit both lists to use the current selection. The fragment uses the same text as the window clipboard and includes any resolved subcircuit definitions needed by the selection. Select `cut` to remove the copied items in one undo step.
