@@ -128,6 +128,61 @@ warmed CPU controls and compare cycles and retired instructions alongside
 wall time to assess whether the slowdown reproduces.
 [Experiment](https://github.com/hugoferreira/logicraft/commit/8b78045a28951097aab4ccb5bb152e03c7fc8912)
 
+## Spatial index: BoundsIndex versus rstar
+
+The canvas hit-testing index (`BoundsIndex`, `src/render/scene.rs`) was
+compared against an rstar 0.12.2 `RTree` on grid schematics of 48, 768, and
+12,288 nodes, measuring construction, full rebuild, single-item update,
+query latency, and retained memory. Queries mix viewport windows with
+hit-test points (about one exact hit per query on average). The bench
+(`benches/spatial_index.rs`) asserts exact membership and ascending hit
+order against the baseline on every query — 5,135 queries across the three
+fixtures — and the rstar adapter returns the same exact ordered set the
+baseline's callers filter for. Figures are medians of three round medians;
+the range in brackets is the range of the three round medians.
+
+Conditions: Linux x86_64, rustc 1.100.1, `developer` at `b6d14fa`, release
+profile, nine samples per row. The runs shared a VM with parallel builds,
+so wall-clock figures on the large fixture are noisy: single-query samples
+span an order of magnitude and the large query rows invert between rounds.
+Only gaps far larger than that noise are reported as wins.
+
+| Parts measure | Tiny (48) BoundsIndex | Tiny rstar | Small (768) BoundsIndex | Small rstar | Large (12,288) BoundsIndex | Large rstar |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Build | 2 ns | 34.8 µs | 912 µs [554 µs–1.00 ms] | 758 µs [461 µs–1.47 ms] | 15.6 ms [6.55–18.6 ms] | 16.1 ms [9.36–28.3 ms] |
+| Rebuild | 2 ns | 19.0 µs | 113 µs [111–529 µs] | 380 µs [336–487 µs] | 18.6 ms [6.72–21.1 ms] | 10.7 ms [8.76–24.8 ms] |
+| Single-item update | 2 ns | 2.6 µs | 468 µs [376–910 µs] | 1.5 µs [1.4–8.9 µs] | 12.8 ms [6.13–24.1 ms] | 12.2 µs [11.3–14.0 µs] |
+| Query | 76 ns | 810 ns | 458 ns [167–470 ns] | 632 ns [259–828 ns] | 1.5 µs [0.88–2.8 µs] | 8.0 µs [0.89–8.5 µs] |
+| Retained memory | 0 B | 2,720 B | 11,264 B | 39,200 B | 180,224 B | 628,000 B |
+
+| Wires measure | Tiny (32) BoundsIndex | Tiny rstar | Small (512) BoundsIndex | Small rstar | Large (8,192) BoundsIndex | Large rstar |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Build | 2 ns | 1.9 µs | 50.5 µs [43.5–56.0 µs] | 93.8 µs [56.7–119.6 µs] | 12.1 ms [3.07–12.5 ms] | 12.3 ms [9.50–19.4 ms] |
+| Rebuild | 2 ns | 1.9 µs | 395 µs [111–395 µs] | 77.7 µs [72.3–343.5 µs] | 16.4 ms [4.31–18.8 ms] | 18.4 ms [3.54–25.4 ms] |
+| Single-item update | 2 ns | 7.7 µs | 374 µs [40.4–407.8 µs] | 8.8 µs [1.5–10.7 µs] | 17.9 ms [8.94–19.5 ms] | 14.0 µs [13.0–20.0 µs] |
+| Query | 61 ns | 1.0 µs | 89 ns [83–376 ns] | 582 ns [211 ns–1.4 µs] | 1.0 µs [0.94–3.8 µs] | 2.3 µs [2.2–8.4 µs] |
+| Retained memory | 0 B | 1,920 B | 9,216 B | 31,520 B | 147,456 B | 505,120 B |
+
+Below the 128-item threshold `BoundsIndex` builds nothing and returns every
+item as a candidate, so its build and memory are zero and its query is a
+linear scan — which is why it wins outright on the tiny fixture. Above the
+threshold it returns whole leaves whose branch bounds intersect the query,
+so callers filter a superset: 15.6 raw candidates per query against 1.0
+exact hits on the large parts fixture, 6.1 against 0.6 on wires. That small
+superset is why the baseline's query stays competitive: the tree's pruning
+saves little when the average query returns one item, and the tree pays
+traversal, allocation, and an index sort per query.
+
+Verdict: keep `BoundsIndex`. Build and rebuild are a wash at large size,
+query shows no reliable rstar advantage (the large rows invert between
+rounds within the noise), and rstar retains about 3.5× the memory plus a new
+dependency. rstar's one decisive win is the single-item update — about
+1000× faster at large size — but the app has no incremental-update path:
+`Scene::new` rebuilds both indexes wholesale on every circuit change, so
+that win has no consumer today. If incremental scene updates ever become a
+need, rstar is the verified candidate: same membership and hit order,
+measured here. [Spatial index bench](../benches/spatial_index.rs)
+
 ## Sparse factorization evaluation (faer)
 
 Measured with `cargo bench --locked --bench faer --features faer
