@@ -1,5 +1,6 @@
 //! Readability checks over a digital schematic. [Rules](../../docs/diagram-lint.md)
 use super::{Circuit, GRID, Kind, Node, Point};
+use crate::circuit::Wire;
 use crate::render::paint::local_bounds;
 use std::collections::{HashMap, HashSet};
 
@@ -18,6 +19,8 @@ pub(super) enum Rule {
     PinEnteredSideways,
     /// R6: several wires end on one pin.
     JunctionOnPin,
+    /// R7: two wires of one net cross without joining.
+    NetCrossesItself,
 }
 
 impl Rule {
@@ -29,13 +32,17 @@ impl Rule {
             Self::PinOnWire => "P5",
             Self::PinEnteredSideways => "R5",
             Self::JunctionOnPin => "R6",
+            Self::NetCrossesItself => "R7",
         }
     }
 
     /// Whether the defect makes part of the schematic unreadable or
     /// ambiguous. The other rules report what makes it harder to read.
     pub(super) fn is_error(self) -> bool {
-        !matches!(self, Self::PinEnteredSideways | Self::JunctionOnPin)
+        !matches!(
+            self,
+            Self::PinEnteredSideways | Self::JunctionOnPin | Self::NetCrossesItself
+        )
     }
 }
 
@@ -112,6 +119,20 @@ impl Bounds {
         let [y0, y1] = [self.min.1, self.max.1].map(|y| y.div_euclid(CELL));
         (x0..=x1).flat_map(move |x| (y0..=y1).map(move |y| (x, y)))
     }
+}
+
+/// Whether two axis-aligned segments cross at a point inside both.
+pub(super) fn crossing(a: Wire, b: Wire) -> bool {
+    let inside = |value: i32, from: i32, to: i32| from.min(to) < value && value < from.max(to);
+    let (horizontal, vertical) = if a.0.1 == a.1.1 && b.0.0 == b.1.0 {
+        (a, b)
+    } else if b.0.1 == b.1.1 && a.0.0 == a.1.0 {
+        (b, a)
+    } else {
+        return false;
+    };
+    inside(vertical.0.0, horizontal.0.0, horizontal.1.0)
+        && inside(horizontal.0.1, vertical.0.1, vertical.1.1)
 }
 
 /// The box a component is drawn in, with a tunnel's label. `None` for
@@ -268,6 +289,53 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
             }
         }
     }
+    // Wires joined end to end are one group. A group that crosses itself took
+    // a detour around its own trunk.
+    let mut group = HashMap::<Point, usize>::new();
+    let mut parent: Vec<usize> = Vec::new();
+    fn root(parent: &mut [usize], mut index: usize) -> usize {
+        while parent[index] != index {
+            parent[index] = parent[parent[index]];
+            index = parent[index];
+        }
+        index
+    }
+    let mut wire_cells = HashMap::<(i32, i32), Vec<usize>>::new();
+    for (index, wire) in circuit.wires.iter().enumerate() {
+        let [a, b] = [wire.0, wire.1].map(|end| {
+            *group.entry(end).or_insert_with(|| {
+                parent.push(parent.len());
+                parent.len() - 1
+            })
+        });
+        let (a, b) = (root(&mut parent, a), root(&mut parent, b));
+        parent[a] = b;
+        for cell in Bounds::of(wire.0, wire.1).cells() {
+            wire_cells.entry(cell).or_default().push(index);
+        }
+    }
+    let mut crossed = HashSet::new();
+    for members in wire_cells.values() {
+        for (position, &first) in members.iter().enumerate() {
+            for &second in &members[position + 1..] {
+                let (a, b) = (circuit.wires[first], circuit.wires[second]);
+                if crossing(a, b)
+                    && root(&mut parent, group[&a.0]) == root(&mut parent, group[&b.0])
+                    && crossed.insert((first.min(second), first.max(second)))
+                {
+                    let (horizontal, vertical) = if a.0.1 == a.1.1 { (a, b) } else { (b, a) };
+                    findings.push(Finding {
+                        rule: Rule::NetCrossesItself,
+                        at: Point(vertical.0.0, horizontal.0.1),
+                        components: Vec::new(),
+                        wire: Some(first.min(second)),
+                        message: "a net crosses its own wire without joining it".into(),
+                    });
+                }
+            }
+        }
+    }
+
     let exits = pin_exits(circuit);
     for (index, wire) in circuit.wires.iter().enumerate() {
         for (end, other) in [(wire.0, wire.1), (wire.1, wire.0)] {
@@ -304,7 +372,6 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::circuit::Wire;
 
     #[test]
     fn a_wire_along_a_pin_column_and_a_branch_at_a_pin_are_reported() {
@@ -349,6 +416,32 @@ mod tests {
                 (Rule::JunctionOnPin, pins[2]),
             ]
         );
+    }
+
+    #[test]
+    fn a_net_that_loops_over_its_own_wire_is_reported() {
+        // A branch leaves the trunk backwards and crosses it on the way down.
+        let circuit = Circuit {
+            nodes: vec![
+                Node::new(Kind::Input, Point(-200, 0), "A"),
+                Node::new(Kind::Output, Point(200, 0), "Y"),
+                Node::new(Kind::Output, Point(200, 100), "Z"),
+            ],
+            wires: vec![
+                Wire(Point(-200, 0), Point(100, 0)),
+                Wire(Point(100, 0), Point(200, 0)),
+                Wire(Point(100, 0), Point(100, -40)),
+                Wire(Point(100, -40), Point(0, -40)),
+                Wire(Point(0, -40), Point(0, 100)),
+                Wire(Point(0, 100), Point(200, 100)),
+            ],
+            ..Default::default()
+        };
+        let found: Vec<_> = lint(&circuit)
+            .into_iter()
+            .map(|finding| (finding.rule, finding.at))
+            .collect();
+        assert_eq!(found, [(Rule::NetCrossesItself, Point(0, 0))]);
     }
 
     fn rules(circuit: &Circuit) -> Vec<Rule> {

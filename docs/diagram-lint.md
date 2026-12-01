@@ -1,6 +1,6 @@
 # Proposed schematic lint rules
 
-Status: six rules are implemented: G1 (intersection only), G2, C1, and the error case of P5 as errors, and R5 and R6 as warnings. The MCP `list_issues` tool returns their findings under `layout`, and the extraction tests assert that generated circuits are clean under them. The other rules are proposals. [Lint](../src/workbench/lint.rs) · [MCP tools](mcp.md#tools)
+Status: seven rules are implemented: G1 (intersection only), G2, C1, and the error case of P5 as errors, and R5, R6, and R7 as warnings. The MCP `list_issues` tool returns their findings under `layout`, and the extraction tests assert that generated circuits are clean under them. The other rules are proposals. [Lint](../src/workbench/lint.rs) · [MCP tools](mcp.md#tools)
 
 Across the built-in examples the four error rules report eight findings: six wires through a body in three circuits, and two overlapping bodies in the 6502 example. Three of the six, at a select pin on the bottom edge of a multiplexer-style body, look like false positives and were not checked against the pin geometry. Print the counts with `cargo test --release --locked --lib built_in_examples_are_linted -- --nocapture`.
 
@@ -31,7 +31,7 @@ A lint rule applies regardless of the source.
 
 ### After the first rules
 
-The same steps with the implemented rules applied to extraction: [parent](screenshots/diagram-lint/after-parent.png), [definition](screenshots/diagram-lint/after-definition.png), and [nested extraction](screenshots/diagram-lint/after-nested-extraction.png). Structural problems 1 to 9, 11, and 12 no longer appear, and no tunnel is generated. Extraction also satisfies R5 and R6: a route leaves and reaches a pin through a stub one grid step long, the point in front of every pin is kept free for that stub, a later branch joins the wire and not the pin, and a terminal is level with a pin it joins. Still visible: one-step jogs where a terminal could not be levelled (V2), parallel wires one step apart (V3), and placeholder pin names (15).
+The same steps with the implemented rules applied to extraction: [parent](screenshots/diagram-lint/after-parent.png), [definition](screenshots/diagram-lint/after-definition.png), and [nested extraction](screenshots/diagram-lint/after-nested-extraction.png). Structural problems 1 to 9, 11, and 12 no longer appear, and no tunnel is generated. Extraction also satisfies R5 and R6: a route leaves and reaches a pin through a stub one grid step long, the point in front of every pin is kept free for that stub, a later branch joins the wire and not the pin, a terminal is level with a pin it joins, and the cheapest clear route by length, bends, and crossings is taken over every pair of contact and join point. Still visible: one-step jogs where a terminal could not be levelled (V2), parallel wires one step apart (V3), and placeholder pin names (15).
 
 One defect in the captures changed behaviour and is fixed. In Nested extraction, a generated wire ran along the edge of the Half adder block and joined its two output pins, because each boundary connection was routed before the block was in the circuit. Six of eight truth-table rows read unknown and `list_issues` reported nothing. Rule P5 describes the general case.
 
@@ -120,6 +120,7 @@ Lengths are in grid steps, `g`, of 20 units. A body is the bounding box of a com
 | R3 | Crossings are limited and unambiguous | Crossings number at most half the nets. Three segments that meet carry a junction dot. No four-way junctions. | Warning | 14 |
 | R5 | Wires meet pins head-on | The segment that ends on a pin runs along the pin's outward direction, the side of the body the pin is on. A pin on the left edge is entered from the left, never from above or below. | Warning | V6 |
 | R6 | Pins are not junctions | At most one wire end touches a pin. A net that fans out branches on the wire, at least 1g from the pin. | Warning | V6 |
+| R7 | A net does not cross itself | Two wires joined end to end into one group do not cross. A crossing means a branch went around its own trunk when it could have joined it. | Warning | None in the first captures |
 | R4 | Routes are direct | A connection between two pins has at most two bends and is at most 1.5 times their Manhattan distance. | Warning | 19 |
 
 ### Flow
@@ -221,7 +222,7 @@ T2 and E1 depend on renderer constants. Each needs one renderer test, not a chec
 
 ## Order of work
 
-1. Done: G1, G2, C1, the error case of P5, R5, and R6, reported through `list_issues`, and extraction made clean under them. G3 is covered only where a tunnel label is involved, because the label is part of the tunnel's bounds. R2 no longer arises in the fixture because no tunnel is generated.
+1. Done: G1, G2, C1, the error case of P5, R5, R6, and R7, reported through `list_issues`, and extraction made clean under them. G3 is covered only where a tunnel label is involved, because the label is part of the tunnel's bounds. R2 no longer arises in the fixture because no tunnel is generated.
 2. G3 for component names, which needs their label boxes, and N3.
 3. P2 for subcircuit blocks. The default block layout puts pins one grid step apart, and changing it moves the pins of every existing instance, so it needs a migration or a per-definition setting.
 4. Show the findings in the window, beside conflict navigation.

@@ -381,6 +381,17 @@ fn on_circuit_grid_path(path: &[Point]) -> bool {
     path.iter().all(|&point| on_circuit_grid(point))
 }
 
+/// What a route costs to read: its length, two grid steps for each bend, and
+/// four for each wire it crosses.
+fn route_cost(circuit: &Circuit, path: &[Point]) -> i32 {
+    let legs = path.windows(2).map(|leg| Wire(leg[0], leg[1]));
+    let length: i32 = legs.clone().map(|leg| manhattan(leg.0, leg.1)).sum();
+    let crossings = legs
+        .flat_map(|leg| circuit.wires.iter().filter(move |&&wire| lint::crossing(leg, wire)))
+        .count() as i32;
+    length + 2 * GRID * (path.len() as i32 - 2) + 4 * GRID * crossings
+}
+
 /// Divide the wire that has `at` in its interior, so another can end there.
 fn split_at(circuit: &mut Circuit, at: Point) {
     if let Some(index) = circuit
@@ -409,13 +420,18 @@ fn interior(wire: Wire) -> Vec<Point> {
     points
 }
 
-/// Drop the middle of three points in a line.
+/// Drop a point that lies on the straight line between its neighbours.
 fn straighten(path: &mut Vec<Point>) {
     path.dedup();
     let mut index = 1;
     while index + 1 < path.len() {
         let (a, b, c) = (path[index - 1], path[index], path[index + 1]);
-        if (a.0 == b.0 && b.0 == c.0) || (a.1 == b.1 && b.1 == c.1) {
+        // Only a point between its neighbours: a route that doubles back
+        // keeps its corner and is rejected as folded.
+        let between = |a: i32, b: i32, c: i32| a.min(c) < b && b < a.max(c);
+        if (a.0 == b.0 && b.0 == c.0 && between(a.1, b.1, c.1))
+            || (a.1 == b.1 && b.1 == c.1 && between(a.0, b.0, c.0))
+        {
             path.remove(index);
         } else {
             index += 1;
@@ -479,6 +495,9 @@ fn attach(circuit: &mut Circuit, candidates: &[Point], targets: &mut Vec<Point>,
     // The point in front of every pin is kept free for that pin's own stub.
     let fronts: BTreeSet<Point> = exits.keys().filter_map(|&at| stub(at)).collect();
     for head_on in [true, false] {
+        // The cheapest clear route over every pair, not the first one found:
+        // the nearest pair may only be joined by a detour.
+        let mut best: Option<(i32, Vec<Point>)> = None;
         for &(from, to) in &pairs {
             let (start, end) = if head_on {
                 (stub(from), stub(to))
@@ -491,17 +510,24 @@ fn attach(circuit: &mut Circuit, candidates: &[Point], targets: &mut Vec<Point>,
                     .iter()
                     .filter(|&&front| Some(front) != stub(from) && Some(front) != stub(to)),
             );
-            let found = routes(start.unwrap_or(from), end.unwrap_or(to))
-                .into_iter()
-                .map(|middle| {
-                    let mut path = vec![from];
-                    path.extend(middle);
-                    path.push(to);
-                    straighten(&mut path);
-                    path
-                })
-                .find(|path| path.len() > 1 && clear(circuit, &occupied, &bodies, path));
-            let Some(path) = found else { continue };
+            for middle in routes(start.unwrap_or(from), end.unwrap_or(to)) {
+                let mut path = vec![from];
+                path.extend(middle);
+                path.push(to);
+                straighten(&mut path);
+                if path.len() < 2 {
+                    continue;
+                }
+                let cost = route_cost(circuit, &path);
+                if best.as_ref().is_none_or(|(least, _)| cost < *least)
+                    && clear(circuit, &occupied, &bodies, &path)
+                {
+                    best = Some((cost, path));
+                }
+            }
+        }
+        if let Some((_, path)) = best {
+            let (from, to) = (path[0], path[path.len() - 1]);
             // Wires join only at their ends.
             split_at(circuit, from);
             split_at(circuit, to);
