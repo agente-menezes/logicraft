@@ -31,6 +31,8 @@ static DEALLOCATED: AtomicUsize = AtomicUsize::new(0);
 
 struct CountingAllocator;
 
+// SAFETY: every allocation and deallocation is forwarded to the system
+// allocator with the caller's layout; the counters only record sizes.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the allocation is forwarded to the system allocator, and
