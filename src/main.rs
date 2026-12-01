@@ -2,8 +2,6 @@ use eframe::egui;
 use logic_workbench::{mcp, snapshot, workbench};
 use std::path::PathBuf;
 
-const MIN_WINDOW_SIZE: [f32; 2] = [940.0, 650.0];
-
 fn main() -> eframe::Result {
     let mut screenshot = None;
     let mut file = None;
@@ -43,7 +41,7 @@ fn main() -> eframe::Result {
     let background = screenshot.is_some();
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size(snapshot::WINDOW_SIZE)
-        .with_min_inner_size(MIN_WINDOW_SIZE)
+        .with_min_inner_size(snapshot::MIN_WINDOW_SIZE)
         .with_active(!background);
     #[cfg(target_os = "macos")]
     let viewport = viewport

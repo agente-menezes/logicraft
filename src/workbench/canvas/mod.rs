@@ -2,8 +2,8 @@
 pub(super) mod region;
 
 use super::{
-    Align2, AnalogPart, AnalogTraceTarget, Analysis, Arc, BG, BLUE, BORDER, Circuit, Color32,
-    Command, Context, DIM, GRID, HashMap, HashSet, HeldControl, Icon, KeyboardMode, KeypadMode,
+    Align2, AnalogPart, AnalogTraceTarget, Analysis, Arc, BG, BLUE, BORDER, ButtonMode, Circuit,
+    Color32, Command, Context, DIM, GRID, HashMap, HashSet, HeldControl, Icon, KeyboardMode, KeypadMode,
     Kind, MINT, MUTED, Module, Node, ORANGE, Painter, Point, PointerButton, Pos2, RECTANGLE_SIZE,
     RED, Rect, Region, RichText, SURFACE, Scene, Selected, Sense, Signal, Stroke, StrokeKind, TEXT,
     TOP, TimingView, Tool, Transform, Ui, Vec2, View, Workbench, analog_ui, egui, fast_clock, icon,
@@ -329,21 +329,23 @@ impl Workbench {
                         self.command(Command::ToggleBit(index, digit));
                         return;
                     }
-                    if editable
-                        && (node.kind == Kind::Keyboard
-                            || node.kind == Kind::Terminal && node.terminal.tx)
+                    if (node.kind == Kind::Keyboard
+                        || node.kind == Kind::Terminal && node.terminal.tx)
                         && self.keyboard_capture.is_none()
+                        && self.view_scope().is_some()
                     {
                         let mode = if node.kind == Kind::Terminal {
                             KeyboardMode::Uart
                         } else {
                             node.terminal.keyboard_mode
                         };
-                        self.keyboard_capture = Some(keycapture::Capture::new(
+                        let mut capture = keycapture::Capture::new(
                             index,
                             mode,
                             paint::node_rect(view, node),
-                        ));
+                        );
+                        capture.instance = self.keyboard_instance();
+                        self.keyboard_capture = Some(capture);
                         return;
                     }
                     if editable
@@ -351,8 +353,8 @@ impl Workbench {
                         && body == Some(index)
                     {
                         self.command(Command::ToggleAnalogSwitch(index));
-                    } else if editable && node.kind == Kind::Clock && body == Some(index) {
-                        self.pulse_clock(index);
+                    } else if node.kind == Kind::Clock && body == Some(index) {
+                        self.pulse_visible_clock(index);
                     } else if editable && self.running && node.kind == Kind::Input {
                         self.activate_source(index);
                     }
@@ -434,7 +436,7 @@ impl Workbench {
         let can_resize = editable && self.tool == Tool::Select;
         let shift = ui.input(|i| i.modifiers.shift);
         let mut button_gesture = self.held_control.is_some();
-        if can_resize {
+        if self.tool == Tool::Select {
             let events = ui.input(|input| {
                 input
                     .events
@@ -460,30 +462,37 @@ impl Workbench {
                     && let Some(index) = self.hit_node(&view, pos)
                     && !self.region.contains(Selected::Node(index))
                 {
-                    let node = &self.circuit.nodes[index];
-                    let control = if node.kind.button()
-                        && paint::button_face(&view, node).contains(pos)
-                    {
-                        Some((
-                            HeldControl::Button(index),
-                            Command::ButtonPressed(index, true),
-                        ))
-                    } else if node.kind == Kind::Analog(AnalogPart::PushSwitch) {
-                        Some((
-                            HeldControl::AnalogButton(index),
-                            Command::AnalogSwitchPressed(index, true),
-                        ))
-                    } else if node.kind == Kind::DigitKeypad && node.keypad_mode == KeypadMode::Tone
-                    {
-                        paint::keypad_digit_at(&view, node, pos).map(|key| {
-                            (
-                                HeldControl::ToneKey(index),
-                                Command::KeypadTone(index, Some(key)),
-                            )
-                        })
-                    } else {
-                        None
-                    };
+                    let node = &self.visible_circuit().nodes[index];
+                    let control =
+                        if node.kind.button() && paint::button_face(&view, node).contains(pos) {
+                            let instance = self.module_view().map(|view| view.path.clone());
+                            let command = Self::button_command(instance.clone(), index, true);
+                            Some((
+                                HeldControl::Button {
+                                    index,
+                                    instance,
+                                    hold: node.button.mode == ButtonMode::Hold,
+                                },
+                                command,
+                            ))
+                        } else if editable && node.kind == Kind::Analog(AnalogPart::PushSwitch) {
+                            Some((
+                                HeldControl::AnalogButton(index),
+                                Command::AnalogSwitchPressed(index, true),
+                            ))
+                        } else if editable
+                            && node.kind == Kind::DigitKeypad
+                            && node.keypad_mode == KeypadMode::Tone
+                        {
+                            paint::keypad_digit_at(&view, node, pos).map(|key| {
+                                (
+                                    HeldControl::ToneKey(index),
+                                    Command::KeypadTone(index, Some(key)),
+                                )
+                            })
+                        } else {
+                            None
+                        };
                     if let Some((held, command)) = control {
                         self.select(Some(Selected::Node(index)));
                         self.held_control = Some(held);
@@ -900,8 +909,14 @@ impl Workbench {
                 }
             }
         }
-        if let Some(capture) = &mut self.keyboard_capture {
-            let bounds = paint::node_rect(&view, &self.circuit.nodes[capture.index]);
+        let keyboard_bounds = self
+            .keyboard_capture
+            .as_ref()
+            .and_then(|capture| self.visible_circuit().nodes.get(capture.index))
+            .map(|node| paint::node_rect(&view, node));
+        if let Some(bounds) = keyboard_bounds
+            && let Some(capture) = &mut self.keyboard_capture
+        {
             capture.bounds = bounds;
             painter.rect_stroke(
                 bounds.expand(2.0),
@@ -918,10 +933,7 @@ impl Workbench {
                 ORANGE,
             );
         }
-        if let Some(point) = self.inspector_pin.or(self
-            .conflict_cursor
-            .filter(|&point| self.sample.signals.issue_at(point).is_some()))
-        {
+        if let Some(point) = self.highlighted_point() {
             let center = view.at(point);
             painter.circle_filled(center, 10.0, MINT.gamma_multiply(0.20));
             painter.circle_stroke(center, 8.0, Stroke::new(1.5, MINT));
