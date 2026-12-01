@@ -6,7 +6,10 @@
 
 use super::{Kernel, Simulator};
 use crate::circuit::{Circuit, Kind, Signal, mask};
-use program::{Value, VectorTable, parse_table};
+use crate::rom::RomImage;
+use program::{Initializer, Target, Value, VectorTable, parse_table};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 #[path = "vectors/program.rs"]
 mod program;
@@ -44,19 +47,35 @@ enum Column {
     },
     Check {
         name: String,
-        index: usize,
+        index: Option<usize>,
         bits: u8,
     },
 }
 
 // For N circuit nodes and C columns, resolving costs O(N * C) label
 // comparisons and O(C) column records, plus the bytes of the copied labels.
-fn resolve_columns(circuit: &Circuit, columns: &[&str]) -> Result<Vec<Column>, String> {
-    let mut resolved = Vec::with_capacity(columns.len());
-    for name in columns {
+fn resolve_columns(circuit: &Circuit, table: &VectorTable<'_>) -> Result<Vec<Column>, String> {
+    let mut resolved = Vec::with_capacity(table.columns.len());
+    let mut used = HashSet::with_capacity(table.columns.len());
+    for &name in &table.columns {
+        let pin = name
+            .strip_prefix('/')
+            .and_then(|pin| pin.parse::<u16>().ok());
         let mut matches = circuit.nodes.iter().enumerate().filter(|(_, node)| {
-            node.label == *name && (node.kind.live_source() || node.kind.sink())
+            let named = pin.map_or_else(|| node.label == name, |pin| node.pin_number == Some(pin));
+            named && (node.kind.live_source() || node.kind.sink())
         });
+        if table.declares(name) {
+            if matches.next().is_some() {
+                return Err(format!("declared output '{name}' also names a circuit pin"));
+            }
+            resolved.push(Column::Check {
+                name: name.into(),
+                index: None,
+                bits: 64,
+            });
+            continue;
+        }
         let Some((index, node)) = matches.next() else {
             return Err(format!("pin '{name}' is not an input or output"));
         };
@@ -71,16 +90,21 @@ fn resolve_columns(circuit: &Circuit, columns: &[&str]) -> Result<Vec<Column>, S
                 )
             });
         }
+        if !used.insert(index) {
+            return Err(format!(
+                "pin '{name}' references a component already listed in the header"
+            ));
+        }
         resolved.push(if drive {
             Column::Drive {
-                name: (*name).to_owned(),
+                name: name.to_owned(),
                 index,
                 bits: node.bits,
             }
         } else {
             Column::Check {
-                name: (*name).to_owned(),
-                index,
+                name: name.to_owned(),
+                index: Some(index),
                 bits: node.bits,
             }
         });
@@ -99,44 +123,160 @@ fn run_case(
     kernel: Kernel,
     table: &VectorTable<'_>,
 ) -> Result<VectorOutcome, String> {
-    let columns = resolve_columns(circuit, &table.columns)?;
-    let sim = Simulator::with_kernel(circuit, kernel);
+    let columns = resolve_columns(circuit, table)?;
+    let sim = if table.initializers.is_empty() {
+        Simulator::with_kernel(circuit, kernel)
+    } else {
+        initialize(circuit, kernel, &table.initializers)?
+    };
     if sim.hierarchy_truncated {
         return Err("this circuit has too many nested parts to run".to_string());
+    }
+    let mut outputs = HashMap::new();
+    for (index, node) in circuit.nodes.iter().enumerate() {
+        if node.kind.sink() && !node.label.is_empty() {
+            outputs
+                .entry(node.label.as_str())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(index));
+        }
     }
     let mut runner = RowRunner {
         simulator: sim,
         circuit,
         columns,
+        outputs,
         drives: Vec::new(),
         clocks: Vec::new(),
         wildcards: Vec::new(),
         checks: Vec::new(),
         compared: false,
     };
-    let outcome = table.run(|step, row| runner.run(step, row))?;
+    let outcome = table.run(&mut runner)?;
     if !runner.compared {
         return Err("the test data must check at least one output".into());
     }
     Ok(outcome)
 }
 
+fn initialize(
+    circuit: &Circuit,
+    kernel: Kernel,
+    initializers: &[Initializer<'_>],
+) -> Result<Simulator, String> {
+    // Apply test-specific state before reset propagation or scheduler compilation.
+    let mut sim = Simulator::unsettled(circuit, Kernel::FullScan);
+    if sim.hierarchy_truncated {
+        return Err("this circuit has too many nested parts to run".into());
+    }
+    for initializer in initializers {
+        match initializer {
+            Initializer::Signal(name, value) => {
+                let index = initialization_target(&sim, &format!("signal '{name}'"), |node| {
+                    node.label == *name
+                        && (node.kind.live_source() || initializes_storage(node.kind))
+                })?;
+                let node = &sim.nodes[index].node;
+                let signal = Signal::Bits(value & mask(node.bits), node.bits);
+                if node.kind.live_source() {
+                    sim.set_source(index, signal);
+                } else {
+                    sim.memory[index] = signal;
+                }
+            }
+            Initializer::Memory(name, address, value) => {
+                let index = initialization_target(&sim, &format!("memory '{name}'"), |node| {
+                    node.label == *name && node.kind.writable_memory()
+                })?;
+                let entry = &sim.nodes[index];
+                if *address >= 1u32 << entry.node.address_bits {
+                    return Err(format!("address {address} is outside memory '{name}'"));
+                }
+                let (scope, node) = entry.scoped_index();
+                let image = RomImage::from_words([value & mask(entry.node.bits)])?;
+                sim.patch_ram(scope, node, *address, &image);
+            }
+            Initializer::Program(words) => {
+                let index = initialization_target(&sim, "program ROM", |node| {
+                    node.kind.read_only_memory() && node.program_memory
+                })?;
+                let node = &mut sim.nodes[index].node;
+                let image = RomImage::from_words(words.iter().map(|word| word & mask(node.bits)))?;
+                if !image.fits(0, 1u32 << node.address_bits, mask(node.bits)) {
+                    return Err("program data does not fit the program ROM".into());
+                }
+                node.rom = Some(Arc::new(image));
+            }
+        }
+    }
+    sim.set_kernel(kernel);
+    sim.settle();
+    if sim.release_startup_resets() {
+        sim.settle();
+    }
+    Ok(sim)
+}
+
+fn initializes_storage(kind: Kind) -> bool {
+    kind.initial_storage_value()
+        || matches!(kind, Kind::Register | Kind::Counter | Kind::CounterPreset)
+}
+
+fn initialization_target(
+    simulator: &Simulator,
+    description: &str,
+    matches: impl Fn(&crate::circuit::Node) -> bool,
+) -> Result<usize, String> {
+    let mut nodes = simulator
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| matches(&entry.node));
+    let Some((index, _)) = nodes.next() else {
+        return Err(format!("no {description} to initialize"));
+    };
+    if nodes.next().is_some() {
+        return Err(format!("more than one {description} to initialize"));
+    }
+    Ok(index)
+}
+
 struct RowRunner<'a> {
     simulator: Simulator,
     circuit: &'a Circuit,
     columns: Vec<Column>,
+    outputs: HashMap<&'a str, Option<usize>>,
     drives: Vec<(usize, Signal)>,
     clocks: Vec<usize>,
     wildcards: Vec<(usize, u8)>,
-    checks: Vec<(usize, usize, Signal)>,
+    checks: Vec<(usize, Option<usize>, Signal)>,
     compared: bool,
 }
 
-impl RowRunner<'_> {
+impl Target for &mut RowRunner<'_> {
+    fn read_output(&self, name: &str) -> Result<i64, String> {
+        match self.outputs.get(name) {
+            Some(Some(index)) => match self
+                .simulator
+                .read_node(*index, &self.circuit.nodes[*index])
+            {
+                Signal::Bits(value, _) => Ok(value as i64),
+                _ => Err(format!("test output '{name}' has no fully driven value")),
+            },
+            Some(None) => Err(format!("more than one test output is named '{name}'")),
+            None => Err(format!("unknown variable or test output '{name}'")),
+        }
+    }
+
     // For C columns, X wildcard inputs and a settle cost of S, a row takes
     // O(C + X log(X) + 2^X * (C + S)) time and O(C) reusable row storage.
     // The simulator has its own circuit-dependent state and scratch space.
-    fn run(&mut self, step: usize, row: &[Value]) -> Result<Option<VectorFailure>, String> {
+    fn drive_row(
+        &mut self,
+        step: usize,
+        row: &[Value],
+        mut declared: impl FnMut(&Self, &str) -> Result<i64, String>,
+    ) -> Result<Option<VectorFailure>, String> {
         self.drives.clear();
         self.clocks.clear();
         self.wildcards.clear();
@@ -185,11 +325,17 @@ impl RowRunner<'_> {
             }
             self.simulator.settle();
             for &(column_index, index, expected) in &self.checks {
-                let actual = self.simulator.read_node(index, &self.circuit.nodes[index]);
+                let Column::Check { name, .. } = &self.columns[column_index] else {
+                    unreachable!();
+                };
+                let actual = if let Some(index) = index {
+                    self.simulator.read_node(index, &self.circuit.nodes[index])
+                } else {
+                    let value = declared(self, name)
+                        .map_err(|error| format!("step {step}, output '{name}': {error}"))?;
+                    Signal::Bits(value as u64, 64)
+                };
                 if actual != expected {
-                    let Column::Check { name, .. } = &self.columns[column_index] else {
-                        unreachable!();
-                    };
                     return Ok(Some(VectorFailure {
                         step,
                         pin: name.clone(),
@@ -307,7 +453,7 @@ mod tests {
     fn emitted_rows(table: &VectorTable<'_>) -> Vec<Vec<u64>> {
         let mut rows = Vec::new();
         table
-            .run(|_, row| {
+            .run(|_: usize, row: &[Value]| {
                 rows.push(
                     row.iter()
                         .map(|value| match value {
@@ -358,6 +504,102 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn initialized_signal_is_available_before_first_clock_and_resets_between_cases() {
+        let mut circuit = dff_circuit("D C Q\ninit FF = 1;\n0 0 1\n");
+        let mut baseline = circuit.nodes.last().unwrap().clone();
+        baseline.label = "Fresh flip-flop".into();
+        baseline.test_data = Some("D C Q\n0 0 0\n".into());
+        circuit.nodes.push(baseline);
+        for kernel in kernels() {
+            let cases = run_test_cases(&circuit, kernel).unwrap();
+            assert_eq!(cases.len(), 2);
+            assert!(
+                cases
+                    .iter()
+                    .all(|case| case.outcome == VectorOutcome::Passed { steps: 1 }),
+                "{cases:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn program_and_ram_initializers_are_visible_only_in_their_own_case() {
+        let mut ram = Node::new(Kind::Sram, Point(0, 0), "Storage");
+        ram.bits = 8;
+        ram.address_bits = 2;
+        let ram_out = ram.positioned_pins().last().unwrap().1;
+        let mut rom = Node::new(Kind::Rom, Point(400, 0), "Program");
+        rom.bits = 8;
+        rom.address_bits = 2;
+        rom.program_memory = true;
+        rom.rom = Some(Arc::new(RomImage::from_words([10, 20]).unwrap()));
+        let rom_out = rom.positioned_pins().last().unwrap().1;
+        let mut address = Node::new(Kind::Input, Point(-100, 0), "A");
+        address.bits = 2;
+        let mut memory_result = Node::new(Kind::Output, Point(200, 20), "R");
+        memory_result.bits = 8;
+        memory_result.pin_number = Some(7);
+        let mut program_result = Node::new(Kind::Output, Point(600, 20), "P");
+        program_result.bits = 8;
+        let mut low = Node::new(Kind::Constant, Point(-100, 40), "");
+        low.initial = 0;
+        let high = Node::new(Kind::Constant, Point(-100, 80), "");
+        let mut test = Node::new(Kind::Test, Point(0, 140), "Initialized");
+        test.test_data = Some(
+            "A /7 P\nmemory Storage(1) = 0x5a;\nprogram(0x12, 0x34)\n0 0 0x12\n1 0x5a 0x34\n"
+                .into(),
+        );
+        let mut baseline = test.clone();
+        baseline.label = "Fresh memory".into();
+        baseline.test_data = Some("A R P\n0 0 10\n1 0 20\n".into());
+        let circuit = Circuit {
+            nodes: vec![
+                ram,
+                rom,
+                address,
+                memory_result,
+                program_result,
+                low,
+                high,
+                test,
+                baseline,
+            ],
+            wires: vec![
+                Wire(Point(-100, 0), Point(0, 0)),
+                Wire(Point(0, 0), Point(400, 0)),
+                Wire(Point(-100, 40), Point(0, 40)),
+                Wire(Point(0, 40), Point(0, 60)),
+                Wire(Point(-100, 80), Point(0, 80)),
+                Wire(Point(-100, 80), Point(400, 40)),
+                Wire(ram_out, Point(200, 20)),
+                Wire(rom_out, Point(600, 20)),
+            ],
+            ..Circuit::default()
+        };
+        for kernel in kernels() {
+            let cases = run_test_cases(&circuit, kernel).unwrap();
+            assert_eq!(cases.len(), 2);
+            assert!(
+                cases
+                    .iter()
+                    .all(|case| case.outcome == VectorOutcome::Passed { steps: 2 }),
+                "{cases:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn random_reset_repeats_the_sequence_and_numeric_forms_preserve_bits() {
+        let table = parse_table("A B C D E F\nlet a = random(256);\nlet b = random(256);\nresetRandom;\n(a) (b) (random(256)) (random(256)) 010 1.5:2\n0 0 0 0 1.0 1.0d\n").unwrap();
+        let rows = emitted_rows(&table);
+        assert_eq!(rows[0], [56, 190, 56, 190, 8, 6]);
+        assert_eq!(
+            rows[1][4..],
+            [u64::from(1.0f32.to_bits()), 1.0f64.to_bits()]
+        );
     }
 
     #[test]
@@ -414,7 +656,7 @@ mod tests {
         }
         let table = parse_table("A Y\n0 (1 / 0)").unwrap();
         assert_eq!(
-            table.run(|_, _| Ok(None)).unwrap_err(),
+            table.run(|_: usize, _: &[Value]| Ok(None)).unwrap_err(),
             "step 1: division by zero"
         );
     }

@@ -1,6 +1,7 @@
 //! Runs the shipped `.dig` vector fixtures through the importer and the
 //! vector runner on every kernel.
 use logic_workbench::circuit::Signal;
+use logic_workbench::format::CircuitDocument;
 use logic_workbench::import;
 use logic_workbench::sim::Kernel;
 use logic_workbench::sim::vectors::{self, VectorOutcome};
@@ -48,4 +49,24 @@ fn the_sequential_fail_fixture_reports_the_first_failing_step() {
         assert_eq!(failure.expected, Signal::Bits(0, 1));
         assert_eq!(failure.actual, Signal::Bits(1, 1));
     }
+}
+
+#[test]
+fn a_digital_program_rom_remains_marked_after_saving_as_logicraft() {
+    let dir = tempfile::tempdir().unwrap();
+    let digital = dir.path().join("program-rom.dig");
+    let native = dir.path().join("program-rom.logicraft");
+    std::fs::write(
+        &digital,
+        "<circuit><version>1</version><visualElements><visualElement>\
+        <elementName>ROM</elementName><elementAttributes>\
+        <entry><string>isProgramMemory</string><boolean>true</boolean></entry>\
+        </elementAttributes><pos x=\"20\" y=\"0\"/>\
+        </visualElement></visualElements><wires/></circuit>",
+    )
+    .unwrap();
+    let circuit = import::load(&digital).unwrap();
+    assert!(circuit.nodes[0].program_memory);
+    circuit.save(&native).unwrap();
+    assert!(import::load(&native).unwrap().nodes[0].program_memory);
 }

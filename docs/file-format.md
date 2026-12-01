@@ -94,6 +94,7 @@ A component stores `kind`, `at`, and the properties that differ from the default
 - A seven-segment display can put its packed input on one edge with `segmentBus` set to `left`, `right`, `top`, or `bottom`. `decimalPoint: false` removes the eighth bit. `segmentsActiveLow: true` selects active-low inputs when the common pin is disabled.
 - A DIP switch bank with `rememberSwitches: true` writes its current positions as `initial` when saved.
 - Memory contents (`rom`, `ram`) are comma-separated hexadecimal words with `count*word` runs.
+- `programMemory` on a ROM marks the target of a Digital test case's `program(...)` directive.
 - Integers above 2⁵³ − 1 are written as `"0x…"` strings, because other JSON tools read numbers as doubles. Both forms are accepted.
 - An SD card image is a path, relative to the file when the image is in the same folder tree.
 
@@ -139,7 +140,7 @@ text. For other non-XML input, detection falls back to the `.logicraft`,
 - Reads the version-1 and version-2 XML structure. [MECHANICS.md](../MECHANICS.md) lists the component rules.
 - Referenced `.dig` files, including those of a Digital installation, become embedded definitions.
 - An import looks for its dependencies beside the source and within the source library first. For a standalone copy, unresolved chip filenames are also looked up in Digital's `lib` folder using `DIGITAL_EXAMPLES` or the default macOS installation.
-- Test-case vectors are kept as `testData`.
+- Test-case vectors are kept as `testData`. A ROM marked `isProgramMemory` retains that flag as `programMemory`.
 - Clock frequencies above Digital's 500 kHz pacing threshold import in
   maximum-speed mode. A native clock can be set to a paced frequency up to
   10 MHz. [Clock controls](user-guide.md#configure-simulation)

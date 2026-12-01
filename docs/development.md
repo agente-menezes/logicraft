@@ -34,17 +34,23 @@ cargo run --release --locked -- crates/logicraft-formats/examples/analog/fullrec
   --screenshot /tmp/logicraft-rectifier.png --screenshot-view node=0,measure
 ```
 
-The vector runner accepts a header of unique input and output labels. Rows can
-contain numbers, parenthesized integer expressions, `bits(width, expression)`,
-clock pulses (`C`), wildcards (`X`), and high-impedance values (`Z`). It expands
-`loop (variable, count)` through `end loop` and one-row `repeat(count)` in
-Digital's order and masks driven and expected numbers to each pin's bit width.
-`#` starts a comment. Input wildcards try both 0 and 1 while an output wildcard
-skips that comparison. Each wildcard combination keeps the step number of its
-emitted row. A case must compare at least one output.
+Test headers name inputs and outputs by label or package pin number (`/N`).
+Rows accept numbers, parenthesized expressions, `bits(width, expression)`,
+clock pulses (`C`), wildcards (`X`), and high-impedance values (`Z`). Driven and
+expected numbers are masked to each pin's width. `#` starts a comment. An input
+wildcard tries both 0 and 1. An output wildcard skips that comparison. Wildcard
+combinations share the step number of their row. Each case must compare an output.
 
-Variable assignments, conditional loops, built-in expression functions, and
-signal and memory initialization directives are still unsupported.
+Scripts support assignments (`let`), `loop` and `repeat`, `while` conditions,
+and calculated outputs (`declare`). Expressions can read fully driven outputs
+and use `ite`, `signExt`, and `random`. Each case starts with the same random
+seed across kernels, and `resetRandom;` restarts that sequence. A counted or
+conditional loop can run up to 16,777,216 iterations each time it is entered.
+
+Test setup applies before the first simulation step. `init NAME = VALUE;`
+sets a named input or storage signal. `memory NAME(ADDRESS) = VALUE;` writes
+one word to a named RAM. `program(WORDS)` loads the ROM marked as program
+memory. Each test starts a fresh simulation with its own setup.
 
 [Argument parsing](../src/main.rs) · [Screenshot view selection](../src/workbench/screenshot.rs)
 

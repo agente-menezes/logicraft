@@ -127,6 +127,7 @@ impl Writer<'_> {
             shift_right,
             shift_mode,
             rom,
+            program_memory,
             ram_image,
             sd_card,
             pin_layout,
@@ -438,6 +439,9 @@ impl Writer<'_> {
         );
         if let Some(image) = rom {
             object.push(("rom", image.to_text().into()));
+        }
+        if *program_memory && kind.read_only_memory() {
+            object.push(("programMemory", true.into()));
         }
         if let Some(image) = ram_image {
             object.push(("ram", image.to_text().into()));
