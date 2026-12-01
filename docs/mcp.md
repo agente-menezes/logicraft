@@ -49,6 +49,7 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 | Analyse | `truth_table`, `export_truth_table`, `scope_configure`, `scope_control`, `scope_view`, `scope_read`, `memory_read`, `export_memory`, `memory_write`, `cpu_trace` |
 | View | `set_view`, `screenshot` |
 | Navigate | `find_component`, `next_conflict` |
+| Reference | `keyboard_shortcuts` |
 
 The resource `logicraft://circuit` is the open circuit as a native document.
 
@@ -84,6 +85,8 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | **Browse memory…**, **Export range…**, and **Instruction trace…** | `memory_read`, `export_memory`, `memory_write`, `cpu_trace` |
 | Tabs, subcircuit views, zoom, panels, selection | `set_view`, `get_circuit` |
 | **Find component…** and centre a result | `find_component`, `set_view` |
+| **View options** canvas background and analog signal display | `set_view` |
+| **Keyboard shortcuts** reference | `keyboard_shortcuts` |
 
 ## Not covered
 
@@ -94,7 +97,6 @@ The tables list what a person can do in the window that no tool does, and the li
 | Feature | Status | Alternative |
 | --- | --- | --- |
 | Audio | A session without a window runs with audio off. No tool reads speaker output. | Record the speaker's net with `scope_configure`. |
-| **Voltage colour** or **Moving electrons** display, canvas background, **Keyboard shortcuts** | None | None |
 | **Choose folder…** for an installed Digital or CircuitJS1 library | None | Set `DIGITAL_EXAMPLES` or `CIRCUITJS_EXAMPLES` before starting. |
 | Quitting the application | None | Close the window, or close stdin of a session without one. |
 
@@ -162,6 +164,10 @@ Use `apply_preset` with `library`, `family`, `preset_id`, and `component` to cop
 ### Not yet exercised
 
 No automated test or manual run covers these paths: the installed Digital and CircuitJS1 example libraries, and the stdio session on Linux and Windows. The window endpoint is tested with a thread in place of the interface thread and was run once by hand against a real window. [MCP tests](testing.md#mcp-server)
+
+## View options
+
+Call `set_view {}` to read the display settings. Set `canvas_background` to `dotted`, `grid`, or `none`. In an analog circuit, set `analog_display.mode` to `voltage` or `electrons`. The optional `show_voltage` overlay and `speed` multiplier (0.25–4) are kept when you switch modes. These view settings belong to the current workbench session.
 
 ## Clipboard
 

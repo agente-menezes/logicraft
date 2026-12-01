@@ -15,11 +15,11 @@ const VIEW: View = View {
 
 /// A session driven as a person would and one driven through the tools,
 /// both holding the half adder.
-fn pair() -> (Session, Session) {
+pub(super) fn pair() -> (Session, Session) {
     (Session::new(), Session::new())
 }
 
-fn assert_same(person: &Session, agent: &Session) {
+pub(super) fn assert_same(person: &Session, agent: &Session) {
     assert_eq!(person.editor.circuit, agent.editor.circuit);
     assert_eq!(
         person.editor.history.undo_len(),

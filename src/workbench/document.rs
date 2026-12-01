@@ -68,6 +68,7 @@ impl Workbench {
         self.history = History::default();
         self.fit = true;
         self.rebuild(false, None);
+        self.update_analog_flow_sampling(false);
         self.observe_active_scope();
         let unsupported = self.circuit.unsupported();
         self.notice = (unsupported > 0).then(|| {
