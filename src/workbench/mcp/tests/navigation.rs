@@ -1,5 +1,5 @@
 use super::Session;
-use crate::circuit::{Circuit, Kind, Node, Point};
+use crate::circuit::{Circuit, Kind, Node, Point, Wire};
 use crate::render::paint::{self, View};
 use crate::subcircuit::Module;
 use crate::workbench::{Selected, Tool, tests::conflicting_circuit};
@@ -186,6 +186,72 @@ fn view_navigation_validates_the_destination_before_changing_tabs() {
     assert_eq!(closed["active_tab"], 0);
     assert_eq!(closed["tabs"], json!(["Circuit", "Leaf"]));
     assert_eq!(closed["selection"]["components"], json!([0]));
+}
+
+#[test]
+fn list_issues_reports_the_active_nested_instances_components_and_nets() {
+    let mut low = Node::new(Kind::Constant, Point(0, 0), "Low");
+    low.initial = 0;
+    let high = Node::new(Kind::Constant, Point(0, 60), "High");
+    let low_pin = low.positioned_pins().next().unwrap().1;
+    let high_pin = high.positioned_pins().next().unwrap().1;
+    let leaf = Circuit {
+        nodes: vec![
+            low,
+            high,
+            Node::new(Kind::Output, Point(200, 120), "Y"),
+            Node::new(Kind::Other, Point(200, 200), "Leaf warning"),
+        ],
+        wires: vec![Wire(low_pin, high_pin)],
+        ..Circuit::default()
+    };
+    let leaf = Arc::new(Module::from_circuit("Leaf".into(), leaf).unwrap());
+    let outer = Circuit {
+        nodes: vec![
+            crate::subcircuit::component(leaf, Point(0, 0)),
+            Node::new(Kind::Output, Point(200, 140), "Outer output"),
+        ],
+        ..Circuit::default()
+    };
+    let outer = Arc::new(Module::from_circuit("Outer".into(), outer).unwrap());
+    let root = Circuit {
+        nodes: vec![
+            crate::subcircuit::component(outer, Point(0, 0)),
+            Node::new(Kind::Other, Point(200, 140), "Parent warning"),
+        ],
+        ..Circuit::default()
+    };
+    let mut session = Session::new();
+    session.editor.load(root, "Scoped diagnostics".into(), None);
+    let before = session.editor.mcp_document();
+    let parent = session.call("list_issues", json!({}));
+    assert_eq!(parent["count"], 1);
+    assert_eq!(parent["issues"][0]["label"], "Parent warning");
+    assert!(parent.get("subcircuit_path").is_none());
+
+    session.call("set_view", json!({"open_subcircuit": 0}));
+    let outer = session.call("list_issues", json!({}));
+    assert_eq!(outer["count"], 0);
+    assert_eq!(outer["subcircuit_path"], json!([0]));
+
+    session.call("set_view", json!({"open_subcircuit": 0}));
+    let leaf = session.call("list_issues", json!({}));
+    assert_eq!(leaf["subcircuit_path"], json!([0, 0]));
+    assert_eq!(leaf["count"], 2);
+    assert_eq!(leaf["issues"][0]["component"], 3);
+    assert_eq!(leaf["issues"][0]["label"], "Leaf warning");
+    assert_eq!(leaf["issues"][1]["at"], json!([low_pin.0, low_pin.1]));
+    assert!(
+        leaf["issues"][1]["issue"]
+            .as_str()
+            .unwrap()
+            .contains("drive different values")
+    );
+
+    session.call("set_view", json!({"tab": 0}));
+    assert_eq!(session.call("list_issues", json!({})), parent);
+    assert_eq!(session.editor.mcp_document(), before);
+    assert_eq!(session.editor.history.undo_len(), 0);
 }
 
 #[test]

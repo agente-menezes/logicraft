@@ -2462,13 +2462,19 @@ impl SignalView {
     }
 
     /// Finds each conflicting root net's first point in row order.
-    /// For P scoped points and C conflicting root nets, expected time is
-    /// O(P + C log(C + 1)), with O(C) scratch and returned space.
     pub fn visible_conflict_points(&self) -> Vec<Point> {
+        self.scoped_conflict_points(ROOT_SCOPE)
+    }
+
+    /// Finds each conflicting net's first point inside the requested scope.
+    /// For P scanned topology slots, V points in this scope, C conflicts,
+    /// and T time to read a net signal, expected time is
+    /// O(P + V * T + C log(C + 1)), using O(C) scratch and returned space.
+    pub fn scoped_conflict_points(&self, scope: usize) -> Vec<Point> {
         let position = |point: Point| (point.1, point.0);
         let mut locations = HashMap::new();
-        for (&(scope, point), &net) in &self.connections.topology.points {
-            if scope == ROOT_SCOPE && self.net(net) == Signal::Conflict {
+        for (&(owner, point), &net) in &self.connections.topology.points {
+            if owner == scope && self.net(net) == Signal::Conflict {
                 locations
                     .entry(net)
                     .and_modify(|first| {

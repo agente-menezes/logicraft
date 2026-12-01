@@ -112,6 +112,8 @@ The tables list what a person can do in the window that no tool does, and the li
 
 ### Limits of the tools
 
+In a live subcircuit tab, `list_issues` reports electrical problems using the active instance's component indices and net coordinates. The reply includes `subcircuit_path`. Oscillation and hierarchy limits are circuit-wide warnings.
+
 | Tool | Limit |
 | --- | --- |
 | `add_components` | To place a subcircuit, choose one of `builtin`, `file`, or a `definition` from `subcircuit`. |
