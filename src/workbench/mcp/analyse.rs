@@ -485,31 +485,52 @@ impl Workbench {
             self.digital_capture(a, frame, record, selection)?
         };
         if matches!(format, "csv" | "vcd") {
-            let mut bytes = Vec::new();
-            let written = if format == "vcd" {
-                let frame = self.timing_view.frame(&self.sample);
-                let range = self.timing_view.export_range(frame.trace.len());
-                scope::write_vcd(&mut bytes, frame, range)
-            } else if analog.is_some() {
-                self.write_analog_scope_csv(&mut bytes)
-            } else {
-                self.write_analysis_csv(Analysis::Timing, &mut bytes)
+            use std::io::{BufWriter, Write};
+
+            // Encoding takes O(R * C + B) time for R samples, C channels and B output bytes.
+            // The destination adds O(1) file buffering or O(min(B, MAX_TEXT_BYTES)) inline
+            // storage to the scratch space used by the existing scope encoders.
+            let export = |output: &mut dyn Write| {
+                if format == "vcd" {
+                    let frame = self.timing_view.frame(&self.sample);
+                    let range = self.timing_view.export_range(frame.trace.len());
+                    scope::write_vcd(output, frame, range)
+                } else if analog.is_some() {
+                    self.write_analog_scope_csv(output)
+                } else {
+                    self.write_analysis_csv(Analysis::Timing, output)
+                }
             };
-            written.map_err(|error| error.to_string())?;
             match path {
                 Some(path) => {
-                    crate::atomic_file::write(&path, &bytes, crate::atomic_file::Publish::Replace)
-                        .map_err(|error| error.source.to_string())?;
+                    let mut bytes = 0;
+                    crate::atomic_file::write_with(
+                        &path,
+                        crate::atomic_file::Publish::Replace,
+                        |file| {
+                            let mut output = BufWriter::new(file);
+                            export(&mut output)?;
+                            output.flush()?;
+                            let staged = output.get_ref();
+                            bytes = staged.metadata()?.len();
+                            staged.sync_all()
+                        },
+                    )
+                    .map_err(|error| error.source.to_string())?;
                     reply["saved"] = json!(path.display().to_string());
-                    reply["bytes"] = json!(bytes.len());
+                    reply["bytes"] = json!(bytes);
                 }
-                None if bytes.len() > MAX_TEXT_BYTES => {
-                    return Err(format!(
-                        "The export is {} bytes. Pass `path` to write it to a file.",
-                        bytes.len()
-                    ));
+                None => {
+                    let mut output = InlineScopeExport::default();
+                    export(&mut output).map_err(|error| error.to_string())?;
+                    if output.total > MAX_TEXT_BYTES {
+                        return Err(format!(
+                            "The export is {} bytes. Pass `path` to write it to a file.",
+                            output.total
+                        ));
+                    }
+                    reply[format] = json!(String::from_utf8_lossy(&output.bytes));
                 }
-                None => reply[format] = json!(String::from_utf8_lossy(&bytes)),
             }
         }
         Ok(reply)
@@ -703,5 +724,45 @@ impl Workbench {
                 .collect::<Vec<_>>(),
             "note": "Instructions are recorded while the simulation advances.",
         }))
+    }
+}
+
+/// Counts every byte so an oversized inline request can report its exact file size.
+#[derive(Default)]
+struct InlineScopeExport {
+    bytes: Vec<u8>,
+    total: usize,
+}
+
+impl std::io::Write for InlineScopeExport {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let keep = data.len().min(MAX_TEXT_BYTES - self.bytes.len());
+        self.bytes.extend_from_slice(&data[..keep]);
+        self.total = self.total.saturating_add(data.len());
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::{InlineScopeExport, MAX_TEXT_BYTES};
+    use std::io::Write as _;
+
+    #[test]
+    fn oversized_inline_exports_count_all_bytes_and_retain_only_the_prefix() {
+        let mut output = InlineScopeExport::default();
+        for _ in 0..MAX_TEXT_BYTES / 4096 {
+            output.write_all(&[b'a'; 4096]).unwrap();
+        }
+        assert_eq!(output.total, MAX_TEXT_BYTES);
+        assert_eq!(output.bytes.len(), MAX_TEXT_BYTES);
+        output.write_all(b"discarded output").unwrap();
+        assert_eq!(output.total, MAX_TEXT_BYTES + b"discarded output".len());
+        assert_eq!(output.bytes.len(), MAX_TEXT_BYTES);
+        assert!(output.bytes.iter().all(|byte| *byte == b'a'));
     }
 }

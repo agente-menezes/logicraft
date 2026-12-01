@@ -138,7 +138,7 @@ For example, `scope_control {"mode":"single","channel":0,"edge":"rising","sample
 
 With the scope open, `scope_view {}` reports the visible interval as a zero-based start and an exclusive end in the stored frame. Set `zoom` to `in`, `out`, or `fit`. The signed `pan` offset moves by samples, and a pan that moves the view freezes its frame. Use `visible_channels` to set exactly which channel IDs are shown. Set the digital `axis` to `auto`, `time`, or `updates`. A window-attached session can set `floating` to undock or dock the scope.
 
-Set `cursor_a` and `cursor_b` to zero-based sample indices in the frame. Placing a cursor freezes that frame. Use `clear_cursors: true` to remove both. Read the visible interval with `scope_read {"format":"measurements","range":"visible"}`, or use `"range":"cursors"` for the inclusive A/B interval. Both ranges measure visible channels only and use the entire interval by default. Pass `last` to limit the interval's tail. CSV and VCD exports use the full capture.
+Set `cursor_a` and `cursor_b` to zero-based sample indices in the frame. Placing a cursor freezes that frame. Use `clear_cursors: true` to remove both. Read the visible interval with `scope_read {"format":"measurements","range":"visible"}`, or use `"range":"cursors"` for the inclusive A/B interval. Both ranges measure visible channels only and use the entire interval by default. Pass `last` to limit the interval's tail. CSV and VCD exports use the full capture. With `path`, they stream into a staged file and replace the destination after the write succeeds.
 
 ### Protocol and session
 
