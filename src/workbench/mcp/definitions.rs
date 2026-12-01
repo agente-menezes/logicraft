@@ -509,7 +509,7 @@ pub fn definitions() -> Vec<Value> {
              an analog switch.",
             object(
                 json!({
-                    "component": integer("Component index"),
+                    "component": integer("Index of the control, including an analog Momentary switch"),
                     "action": choice("Default click: press and release", &["click", "press", "release"]),
                     "bit": integer("DIP switch index or keypad key: 0–9 for digits, 10 for *, 11 for #. A tone keypad release can omit it."),
                 }),

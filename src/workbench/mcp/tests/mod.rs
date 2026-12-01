@@ -415,6 +415,38 @@ fn an_analog_example_reports_voltages_and_scope_measurements(mut session: Sessio
 }
 
 #[rstest]
+fn momentary_switches_hold_release_and_click_without_editing_the_document(mut session: Session) {
+    session.call(
+        "new_circuit",
+        json!({"domain":"analog","discard_changes":true}),
+    );
+    session.call("set_simulation", json!({"running":false}));
+    session.call(
+        "add_components",
+        json!({"components":[{"kind":"analog.pushSwitch","at":[0,0]}]}),
+    );
+    let document = session.editor.mcp_document();
+    let undo = session.editor.history.undo_len();
+
+    let held = session.call("press", json!({"component":0,"action":"press"}));
+    assert_eq!(held["position"], 1);
+    let released = session.call("press", json!({"component":0,"action":"release"}));
+    assert_eq!(released["position"], 0);
+
+    let before_click = session.call("get_status", json!({}))["updates"]
+        .as_u64()
+        .unwrap();
+    let clicked = session.call("press", json!({"component":0}));
+    assert_eq!(clicked["position"], 0);
+    assert_eq!(
+        session.call("get_status", json!({}))["updates"],
+        before_click + 2
+    );
+    assert_eq!(session.editor.mcp_document(), document);
+    assert_eq!(session.editor.history.undo_len(), undo);
+}
+
+#[rstest]
 fn rom_contents_are_written_as_an_edit_and_read_back(mut session: Session) {
     session.call("new_circuit", json!({"discard_changes": true}));
     session.call(

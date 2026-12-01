@@ -33,6 +33,7 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 - An endpoint is a point `[x, y]` or a pin `{"component": index, "pin": name or index}`.
 - Component properties use the names of the [native file format](file-format.md#components). `describe_component` lists every property of a kind with its default.
 - Each editing call is one step of undo.
+- For an analog **Momentary switch**, `press` with `{"action":"press"}` holds the switch. Use `{"action":"release"}` to release it or `{"action":"click"}` to press and release it in one call.
 - Tools that replace the open circuit refuse while it has unsaved edits, unless the call passes `discard_changes: true`.
 - With a window, each reply ends with the person's current selection.
 - In `screenshot`, `width` and `height` specify the image size before applying `scale`. Small captures scale the desktop layout to fit.
