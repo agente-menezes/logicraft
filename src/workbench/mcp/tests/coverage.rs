@@ -1,6 +1,8 @@
 //! Round trips over the bundled examples, agreement between the tool list,
 //! its sources and its documentation, and the tools with a single scenario.
 use super::Session;
+use crate::analog::Part;
+use crate::circuit::{Circuit, Kind, Node, Point, Wire};
 use crate::circuit::SymbolLayout;
 use crate::examples::Example;
 use crate::workbench::mcp::definitions;
@@ -19,6 +21,104 @@ const TOOL_SOURCES: [&str; 8] = [
     include_str!("../scope_view.rs"),
     include_str!("../view.rs"),
 ];
+
+fn resistor_junction(rail_voltage: f64, parallel_route: bool) -> Session {
+    let mut circuit = Circuit::analog_circuit();
+    let wire = Wire(Point(0, 0), Point(200, 0));
+    let mut rail = Node::new(Kind::Analog(Part::DcRail), wire.0, "Supply");
+    rail.analog.set_value(Part::DcRail, rail_voltage);
+    circuit.nodes.push(rail);
+    for x in [80, 200] {
+        let mut load = Node::new(Kind::Analog(Part::Resistor), Point(x, 0), "Load");
+        load.rotation = 3;
+        load.analog.set_value(Part::Resistor, 1000.0);
+        circuit.nodes.push(load);
+        circuit.nodes.push(Node::new(Kind::Analog(Part::Ground), Point(x, 80), ""));
+    }
+    circuit.wires.push(wire);
+    if parallel_route {
+        circuit.wires.extend([
+            Wire(Point(0, 0), Point(0, -40)),
+            Wire(Point(0, -40), Point(80, -40)),
+            Wire(Point(80, -40), Point(80, 0)),
+        ]);
+    }
+    assert!(circuit.join_contacts());
+    let mut session = Session::new();
+    session.editor.load(circuit, "Resistor junction".into(), None);
+    session
+}
+
+fn horizontal_wire_probes(session: &Session) -> [Value; 2] {
+    [30, 130].map(|x| {
+        let wire = session.editor.circuit.wires.iter()
+            .position(|wire| wire.contains(Point(x, 0))).unwrap();
+        json!({"wire": wire, "at": [x, 0]})
+    })
+}
+
+#[rstest]
+#[case::positive(5.0)]
+#[case::negative(-5.0)]
+#[case::zero(0.0)]
+fn wire_probes_measure_the_signed_load_split_without_enabling_flow_display(
+    #[case] voltage: f64,
+) {
+    let mut session = resistor_junction(voltage, false);
+    let circuit = session.editor.circuit.clone();
+    let probes = horizontal_wire_probes(&session);
+    assert!(session.editor.sample.analog.as_ref().unwrap().wire_flow.is_empty());
+    let reply = session.call("read_signals", json!({"wire_currents": probes, "points": [[0, 0]]}));
+    let readings = reply["wire_currents"].as_array().unwrap();
+    assert_eq!(readings.len(), 2);
+    for (reading, expected, endpoints) in [
+        (&readings[0], 2.0 * voltage / 1000.0, [0, 80]),
+        (&readings[1], voltage / 1000.0, [80, 200]),
+    ] {
+        assert_eq!(reading["from"], json!([endpoints[0], 0]));
+        assert_eq!(reading["to"], json!([endpoints[1], 0]));
+        let measured = reading["current_a"].as_f64().expect("a unique current, including zero");
+        assert!((measured - expected).abs() < 1e-12, "{reading}");
+        assert_eq!(reading["voltage"], reply["points"][0]["voltage"]);
+    }
+    assert_eq!(session.editor.circuit, circuit);
+    assert_eq!(session.editor.history.undo_len(), 0);
+    assert!(!session.editor.analog_flow_sampling);
+    assert!(session.editor.sample.analog.as_ref().unwrap().wire_flow.is_empty());
+}
+
+#[test]
+fn wire_probes_distinguish_loop_current_and_keep_active_flow_sampling() {
+    let mut session = resistor_junction(5.0, true);
+    session.editor.update_analog_flow_sampling(true);
+    let probes = horizontal_wire_probes(&session);
+    let reply = session.call("read_signals", json!({"wire_currents": probes}));
+    assert_eq!(reply["wire_currents"][0]["current_a"], Value::Null);
+    assert_eq!(reply["wire_currents"][0]["voltage"], 5.0);
+    let downstream = reply["wire_currents"][1]["current_a"].as_f64().unwrap();
+    assert!((downstream - 0.005).abs() < 1e-12);
+    assert!(session.editor.analog_flow_sampling);
+    assert!(!session.editor.sample.analog.as_ref().unwrap().wire_flow.is_empty());
+}
+
+#[test]
+fn wire_probes_validate_the_domain_index_and_position_before_sampling() {
+    let mut digital = Session::new();
+    let error = digital.error("read_signals", json!({"wire_currents": [{"wire": 0, "at": [0, 0]}]}));
+    assert!(error.contains("only in an analog circuit"));
+    let mut analog = resistor_junction(5.0, false);
+    let [valid, _] = horizontal_wire_probes(&analog);
+    for (invalid, reason) in [
+        (json!({"wire": 1000, "at": [0, 0]}), "No wire"),
+        (json!({"wire": valid["wire"], "at": [30, 1]}), "not on wire"),
+        (json!({"wire": valid["wire"]}), "needs `at`"),
+    ] {
+        let error = analog.error("read_signals", json!({"wire_currents": [valid, invalid]}));
+        assert!(error.contains(reason), "{error}");
+    }
+    assert!(!analog.editor.analog_flow_sampling);
+    assert!(analog.editor.sample.analog.as_ref().unwrap().wire_flow.is_empty());
+}
 
 fn example_ids() -> Vec<String> {
     let digital = Example::GROUPS

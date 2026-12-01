@@ -217,6 +217,8 @@ impl Sample {
         )
     }
 
+    /// Signed conventional current toward the lexicographically larger endpoint.
+    /// Scans F measured flow segments in O(F) time and O(1) auxiliary space.
     pub fn wire_current(&self, wire: Wire, coordinate: f32) -> Option<f64> {
         let Point(dx, dy) = wire.1 - wire.0;
         let axis = |Point(x, y)| if dx.abs() >= dy.abs() { x } else { y };

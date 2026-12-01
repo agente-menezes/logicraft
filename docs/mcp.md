@@ -69,7 +69,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Run, pause, step, **Solver** settings | `set_simulation`, `step`, `wait` |
 | Clicking inputs, buttons, DIP switches, keypads, clocks and analog switches | `set_inputs`, `press` |
 | Keyboard capture | `type_text` |
-| Signals tab, wire and pin tooltips, analog readings | `read_signals` |
+| Signals tab, wire and pin tooltips, analog voltage and current | `read_signals` |
 | Terminal, matrix, and analog CRT displays | `read_display`, `screenshot` |
 | Conflict navigation and warnings | `next_conflict`, `list_issues` |
 | Truth table (**F9**) and its CSV export | `truth_table` |
@@ -92,7 +92,6 @@ The tables list what a person can do in the window that no tool does, and the li
 | **Insert image** for an SD card | None. `sdImage` and `sdSizeMiB` can be set, but the image is never mounted. | None |
 | Tone-mode digit keypad keys | `press` refuses them. | Bus-mode keypads work with `press` and `bit`. |
 | Audio | A session without a window runs with audio off. No tool reads speaker output. | Record the speaker's net with `scope_configure`. |
-| Wire current in an analog circuit | `read_signals` gives the voltage at a point and the branch current of a component, not the current in a wire segment. | Read the current of the component the wire feeds. |
 | **Voltage colour** or **Moving electrons** display, canvas background, **Keyboard shortcuts** | None | None |
 | **Choose folder…** for an installed Digital or CircuitJS1 library | None | Set `DIGITAL_EXAMPLES` or `CIRCUITJS_EXAMPLES` before starting. |
 | Truth table CSV and memory range export to a file | None | `truth_table` and `memory_read` return the data. |
@@ -112,6 +111,7 @@ The tables list what a person can do in the window that no tool does, and the li
 | `set_inputs` | Takes inputs and DIP switch banks. A constant changes with `update_component`. |
 | `type_text` | A PS/2 or matrix keyboard accepts letters, digits and the punctuation of an unshifted US layout. A UART keyboard or terminal accepts any ASCII text. |
 | `read_signals` | Component readings come from the main circuit. Inside a subcircuit tab, probe with `points`. |
+| Analog wire current | Pass `wire_currents` with entries such as `{"wire":0,"at":[40,0]}`. The wire index comes from `get_circuit`. Positive `current_a` flows from the returned `from` endpoint toward `to`. A segment with no unique current returns null. |
 | `read_display` | For an analog CRT, set `colors: true` for the RGB values. Supply a zero-based `row` to read part of a large frame. |
 | `model_curve` | Uses the component's configurable model and the Inspector's fixture. `show` requires a window-attached session and changes preview controls without editing the circuit. |
 | `memory_write` | Writes the main circuit. `memory_read` and `cpu_trace` also read inside a subcircuit tab. |
