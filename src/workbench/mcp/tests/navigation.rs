@@ -280,6 +280,7 @@ fn list_issues_reports_the_active_nested_instances_components_and_nets() {
     let before = session.editor.mcp_document();
     let parent = session.call("list_issues", json!({}));
     assert_eq!(parent["count"], 1);
+    assert_eq!(parent["layout_metrics"]["wire_length"], 0);
     assert_eq!(parent["issues"][0]["label"], "Parent warning");
     assert!(parent.get("subcircuit_path").is_none());
 
@@ -292,6 +293,8 @@ fn list_issues_reports_the_active_nested_instances_components_and_nets() {
     let leaf = session.call("list_issues", json!({}));
     assert_eq!(leaf["subcircuit_path"], json!([0, 0]));
     assert_eq!(leaf["count"], 2);
+    let wire_length = (low_pin.0 - high_pin.0).abs() + (low_pin.1 - high_pin.1).abs();
+    assert_eq!(leaf["layout_metrics"]["wire_length"], wire_length);
     assert_eq!(leaf["issues"][0]["component"], 3);
     assert_eq!(leaf["issues"][0]["label"], "Leaf warning");
     assert_eq!(leaf["issues"][1]["at"], json!([low_pin.0, low_pin.1]));

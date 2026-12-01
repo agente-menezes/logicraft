@@ -1145,7 +1145,28 @@ impl Component<'_> {
         } else {
             self.polyline(&[(-12, -6), (-22, 0), (-12, 6)], line);
         }
-        self.label_above(5.0, 10.0);
+        // A symbol turned to point down or up has its wire where the label
+        // would stand above it. The label goes past the tip of the symbol.
+        let tip = self.at(-25, 0);
+        let along = tip - self.at(0, 0);
+        let y = along.y;
+        if self.node.label.is_empty() || y.abs() <= along.x.abs() {
+            self.label_above(5.0, 10.0);
+        } else {
+            let (offset, align) = if y > 0.0 {
+                (vec2(0.0, 3.0), Align2::CENTER_TOP)
+            } else {
+                (vec2(0.0, -3.0), Align2::CENTER_BOTTOM)
+            };
+            label(
+                self.painter,
+                tip + offset,
+                align,
+                &self.node.label,
+                self.font(10.0),
+                TEXT,
+            );
+        }
     }
 
     fn pull(&self) {
