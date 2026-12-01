@@ -1,11 +1,66 @@
 use super::Session;
-use crate::circuit::{Circuit, Kind, Node, Point};
+use crate::circuit::{Circuit, Kind, Node, Point, Wire};
 use crate::render::paint::{self, View};
 use crate::subcircuit::Module;
-use crate::workbench::{Selected, tests::conflicting_circuit};
+use crate::workbench::{Selected, Tool, tests::conflicting_circuit};
 use eframe::egui::vec2;
 use serde_json::json;
 use std::sync::Arc;
+
+#[test]
+fn select_all_uses_the_resulting_view_and_preserves_its_tool_and_document() {
+    let mut session = Session::new();
+    let leaf = Circuit {
+        nodes: vec![
+            Node::new(Kind::Input, Point(20, 40), "Drive"),
+            Node::new(Kind::Output, Point(120, 40), "Signal"),
+        ],
+        wires: vec![Wire(Point(20, 40), Point(120, 40))],
+        ..Circuit::default()
+    };
+    let leaf = Arc::new(Module::from_circuit("Leaf".into(), leaf).unwrap());
+    let root = Circuit {
+        nodes: vec![crate::subcircuit::component(leaf, Point(0, 0))],
+        ..Circuit::default()
+    };
+    session.editor.load(root, "Select all".into(), None);
+
+    let root_selection = session.call("set_view", json!({"select":{"all":true}}));
+    assert_eq!(
+        root_selection["selection"],
+        json!({"components":[0],"wires":[]})
+    );
+    let opened = session.call(
+        "set_view",
+        json!({"open_subcircuit":0,"tool":"pan","select":{"all":true}}),
+    );
+    assert_eq!(opened["active_tab"], 1);
+    assert_eq!(opened["read_only"], true);
+    assert_eq!(opened["selection"], json!({"components":[0,1],"wires":[0]}));
+    assert!(matches!(session.editor.tool, Tool::Pan));
+
+    for (select, message) in [
+        (json!({"all":1}), "must be a boolean"),
+        (json!({"all":true,"components":[0]}), "cannot be combined"),
+        (json!({"all":true,"wires":[]}), "cannot be combined"),
+    ] {
+        let error = session.error("set_view", json!({"tab":0,"select":select}));
+        assert!(error.contains(message), "{error}");
+        assert_eq!(session.editor.active_tab(), 1);
+        assert_eq!(
+            session.call("set_view", json!({}))["selection"],
+            opened["selection"]
+        );
+    }
+    let cleared = session.call("set_view", json!({"select":{}}));
+    assert_eq!(cleared["selection"], json!({"components":[],"wires":[]}));
+    assert_eq!(
+        session.call("set_view", json!({"tab":0}))["selection"],
+        root_selection["selection"]
+    );
+    assert!(!session.editor.dirty());
+    assert_eq!(session.editor.history.undo_len(), 0);
+}
 
 #[test]
 fn finder_matches_labels_and_types_and_focuses_the_window_result() {

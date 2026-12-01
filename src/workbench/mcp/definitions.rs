@@ -728,8 +728,9 @@ pub fn definitions() -> Vec<Value> {
                 json!({
                     "select": json!({
                         "type": "object",
-                        "description": "Select these items; empty lists clear the selection",
+                        "description": "Select all or select explicit items; empty lists clear the selection",
                         "properties": {
+                            "all": boolean("Select every component and wire in the resulting tab. Omit components and wires when true"),
                             "components": {"type": "array", "items": {"type": "integer"}},
                             "wires": {"type": "array", "items": {"type": "integer"}},
                         },

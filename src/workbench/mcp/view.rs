@@ -1,8 +1,10 @@
 //! Tools that change what the window shows, and screenshots of it.
-use super::{Args, Env, Outcome, Reply, index_or, indices, node_index, point, selected_region, text};
+use super::{
+    Args, Env, Outcome, Reply, index_or, indices, node_index, point, selected_region, text,
+};
 use crate::circuit::Point;
 use crate::render::snapshot;
-use crate::workbench::{Analysis, ComponentFinder, Selected, Tool, Workbench, configure};
+use crate::workbench::{Analysis, ComponentFinder, Region, Selected, Tool, Workbench, configure};
 use eframe::egui::{self, Context, Pos2, Rect, Vec2, pos2};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -15,6 +17,19 @@ const MAX_FINDER_RESULTS: usize = 4096;
 
 impl Workbench {
     pub(super) fn tool_set_view(&mut self, a: &Args) -> Reply {
+        let select = a.get("select").and_then(Value::as_object);
+        let all = select.and_then(|fields| fields.get("all"));
+        let select_all = match all {
+            Some(value) => value.as_bool().ok_or("select.all must be a boolean")?,
+            None => false,
+        };
+        if select_all
+            && select.is_some_and(|fields| {
+                fields.contains_key("components") || fields.contains_key("wires")
+            })
+        {
+            return Err("select.all cannot be combined with components or wires.".into());
+        }
         if let Some(tab) = a.get("tab").filter(|value| !value.is_null()) {
             let tab = node_index(tab, self.tab_len())
                 .map_err(|_| format!("tab must be below {}", self.tab_len()))?;
@@ -88,7 +103,9 @@ impl Workbench {
         if let Some(show) = a.get("show_symbol_labels").and_then(Value::as_bool) {
             self.panels.show_symbol_labels = show;
         }
-        if let Some(select) = a.get("select").and_then(Value::as_object) {
+        if select_all {
+            self.select_region(Region::all(self.visible_circuit()));
+        } else if let Some(select) = select {
             let circuit = self.visible_circuit();
             let nodes = indices(select, "components", circuit.nodes.len())?.unwrap_or_default();
             let wires = indices(select, "wires", circuit.wires.len())?.unwrap_or_default();
