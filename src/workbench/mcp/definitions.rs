@@ -475,7 +475,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "read_signals",
             "Read live signals",
-            "Live values from the simulation. Digital: the value of components (default: every input, output and \
+            "Live values from the simulation in the active tab. Digital: the value of components (default: every input, output and \
              clock) and of the net at any point. Analog: part readings, branch currents and pin voltages of \
              components (default: meters and probes), and the voltage at any point.",
             object(

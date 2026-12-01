@@ -358,8 +358,8 @@ impl Workbench {
         Ok(json!({"component": index, "characters": typed.chars().count(), "bytes_sent": sent}))
     }
 
-    fn node_reading(&self, index: usize) -> Value {
-        let node = &self.circuit.nodes[index];
+    fn node_reading(&self, index: usize, scope: usize) -> Value {
+        let node = &self.visible_circuit().nodes[index];
         let mut reading = json!({
             "component": index,
             "kind": crate::format::kind_id(node.kind),
@@ -387,7 +387,28 @@ impl Workbench {
                 })
                 .collect();
         } else {
-            let signal = self.signal(index);
+            let signal = if self.module_view().is_some() {
+                let scene = self.visible_scene();
+                let signal_at = |at| self.sample.signals.scoped_at(scope, at);
+                // The scene caches pin positions. P pins take expected O(P)
+                // time and O(P) reply space, using the one resolved instance.
+                reading["pins"] = scene
+                    .pins(index)
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, (pin, at))| {
+                        json!({
+                            "pin": slot,
+                            "name": node.pin_name(pin),
+                            "at": [at.0, at.1],
+                            "value": signal_value(signal_at(*at)),
+                        })
+                    })
+                    .collect();
+                scene.parts[index].primary_pin.map_or(Signal::Z, signal_at)
+            } else {
+                self.signal(index)
+            };
             reading["value"] = signal_value(signal);
             if matches!(signal, Signal::Bits(_, _)) {
                 reading["shown"] = json!(node.format_signal(signal));
@@ -396,15 +417,12 @@ impl Workbench {
         reading
     }
 
-    fn point_reading(&self, at: Point) -> Value {
+    fn point_reading(&self, at: Point, scope: usize) -> Value {
         let mut reading = json!({"at": [at.0, at.1]});
         if let Some(sample) = &self.sample.analog {
             reading["voltage"] = json!(sample.voltage(at));
             return reading;
         }
-        let Some(scope) = self.view_scope() else {
-            return reading;
-        };
         match self.sample.signals.read_net(scope, at) {
             Some(net) => {
                 reading["value"] = signal_value(net.signal());
@@ -422,7 +440,10 @@ impl Workbench {
 
     pub(super) fn tool_read_signals(&mut self, a: &Args) -> Reply {
         self.settle();
-        let listed = indices(a, "components", self.circuit.nodes.len())?;
+        let scope = self
+            .view_scope()
+            .ok_or("this subcircuit is not simulated")?;
+        let listed = indices(a, "components", self.visible_circuit().nodes.len())?;
         let points = a
             .get("points")
             .and_then(Value::as_array)
@@ -447,15 +468,21 @@ impl Workbench {
                     })
                 })
                 .collect(),
-            None => self.scene.signals.clone(),
+            None => self.visible_scene().signals.clone(),
         };
         let mut reply = json!({
             "running": self.running,
             "updates": self.sample.updates,
-            "components": nodes.iter().map(|&index| self.node_reading(index)).collect::<Vec<_>>(),
+            "components": nodes.iter().map(|&index| self.node_reading(index, scope)).collect::<Vec<_>>(),
         });
+        if let Some(view) = self.module_view() {
+            reply["subcircuit_path"] = json!(view.path);
+        }
         if !points.is_empty() {
-            reply["points"] = points.iter().map(|&at| self.point_reading(at)).collect();
+            reply["points"] = points
+                .iter()
+                .map(|&at| self.point_reading(at, scope))
+                .collect();
         }
         if let Some(sample) = &self.sample.analog {
             reply["time_s"] = json!(sample.time);
@@ -590,7 +617,7 @@ impl Workbench {
         if self.module_view().is_some() {
             return Err("Switch to the main tab to read this component.".into());
         }
-        let mut reading = self.node_reading(index);
+        let mut reading = self.node_reading(index, scope);
         reading["note"] = json!("This part has no screen; its value is shown instead.");
         Ok(reading)
     }

@@ -111,7 +111,7 @@ The tables list what a person can do in the window that no tool does, and the li
 | Editing tools | Live instance tabs are read-only. Use `subcircuit` with `{"action":"edit","component":0}` to open a definition draft, then `apply` or `cancel` through the same tool. |
 | `set_inputs` | Takes inputs and DIP switch banks. A constant changes with `update_component`. |
 | `type_text` | A PS/2 or matrix keyboard accepts letters, digits and the punctuation of an unshifted US layout. A UART keyboard or terminal accepts any ASCII text. |
-| `read_signals` | Component readings come from the main circuit. Inside a subcircuit tab, probe with `points`. |
+| `read_signals` | Component indices and point probes refer to the active tab. In a live subcircuit tab, the reply includes the instance's `subcircuit_path` and the value at each requested component pin. The component value uses its first output pin, or its first pin if it has no output. |
 | `read_display` | For an analog CRT, set `colors: true` for the RGB values. Supply a zero-based `row` to read part of a large frame. |
 | `model_curve` | Uses the component's configurable model and the Inspector's fixture. `show` requires a window-attached session and changes preview controls without editing the circuit. |
 | `memory_write` | Writes the main circuit. `memory_read` and `cpu_trace` also read inside a subcircuit tab. |
