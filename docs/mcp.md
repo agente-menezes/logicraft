@@ -163,6 +163,10 @@ In another circuit of the same domain, call `clipboard {"action":"paste","fragme
 
 `open_circuit`, `save_circuit`, `scope_read` with `path`, `memory_write` with `file`, and `screenshot` with `path` read or write the paths they are given, with the permissions of the Logicraft process. Paths must be absolute. MCP clients show these tools as able to change files.
 
+## Subcircuit libraries
+
+Call `subcircuit {"action":"set_library","folder":"/path/to/library"}` to remember a folder of native Logicraft files across launches. The catalog includes subfolders. Use `subcircuit {"action":"library","query":"Gate"}` to search file names and relative paths without regard to case. Each result includes the base `name`, the `relative_path` for telling same-named files apart, and the absolute `file` to pass to `add_components` with `kind` set to `subcircuit`.
+
 ## Analog model curves
 
 Call `model_curve {"component": 0}` to read the default curve and list the plots applicable to the selected op-amp, diode, BJT, or MOSFET model. The reply lists each plot's condition IDs, units, defaults, and ranges. Choose a plot with `plot` and supply condition values by ID. The reply gives sampled series, axis units, and any fixture status.

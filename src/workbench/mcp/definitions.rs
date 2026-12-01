@@ -365,7 +365,7 @@ pub fn definitions() -> Vec<Value> {
                     "component": integer("Subcircuit instance for edit or make_unique"),
                     "definition": string("An embedded definition name for edit, in place of a component index"),
                     "folder": string("Absolute local folder for set_library"),
-                    "query": string("File name search for library"),
+                    "query": string("Search file names and relative paths in the library"),
                 }),
                 &[],
             ),
