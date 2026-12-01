@@ -665,7 +665,17 @@ impl Workbench {
                 })
             })
             .collect();
-        Ok(json!({"count": issues.len(), "issues": issues, "layout": layout}))
+        let metrics = crate::workbench::lint::metrics(&self.circuit);
+        Ok(json!({
+            "count": issues.len(),
+            "issues": issues,
+            "layout": layout,
+            "layout_metrics": {
+                "bends": metrics.bends,
+                "crossings": metrics.crossings,
+                "wire_length": metrics.wire_length,
+            },
+        }))
     }
 }
 

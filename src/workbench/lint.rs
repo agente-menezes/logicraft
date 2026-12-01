@@ -22,6 +22,16 @@ pub(super) enum Rule {
     JunctionOnPin,
     /// R7: two wires of one net cross without joining.
     NetCrossesItself,
+    /// S7: a wire runs beside a body, closer than one grid step.
+    WireCrowdsBody,
+    /// A1: a terminal is off the axis of the only pin it joins.
+    TerminalOffAxis,
+    /// A2: two terminals side by side or stacked are almost aligned.
+    NearMissAlignment,
+    /// O1: a ground does not point down, or a power symbol up.
+    SupplyOrientation,
+    /// O2: a supply symbol is far from every pin it serves.
+    SupplyFarAway,
 }
 
 impl Rule {
@@ -34,15 +44,20 @@ impl Rule {
             Self::PinEnteredSideways => "R5",
             Self::JunctionOnPin => "R6",
             Self::NetCrossesItself => "R7",
+            Self::WireCrowdsBody => "S7",
+            Self::TerminalOffAxis => "A1",
+            Self::NearMissAlignment => "A2",
+            Self::SupplyOrientation => "O1",
+            Self::SupplyFarAway => "O2",
         }
     }
 
     /// Whether the defect makes part of the schematic unreadable or
     /// ambiguous. The other rules report what makes it harder to read.
     pub(super) fn is_error(self) -> bool {
-        !matches!(
+        matches!(
             self,
-            Self::PinEnteredSideways | Self::JunctionOnPin | Self::NetCrossesItself
+            Self::BodyOverlap | Self::WireThroughBody | Self::DanglingWire | Self::PinOnWire
         )
     }
 }
@@ -67,6 +82,10 @@ pub(super) struct Bounds {
 
 /// A wire may overlap a body by this much where it meets a pin.
 const PIN_REACH: i32 = 4;
+/// A supply symbol serves a pin within this distance.
+const SUPPLY_REACH: i32 = 4 * GRID;
+/// Terminals further apart than this are not compared for alignment.
+const ALIGNMENT_REACH: i32 = 10 * GRID;
 /// Side of a bucket of the spatial index.
 const CELL: i32 = 8 * GRID;
 
@@ -93,6 +112,23 @@ impl Bounds {
     /// the reach of a pin on its edge.
     pub(super) fn blocks(self, from: Point, to: Point) -> bool {
         self.shrink(2).covered(from, to) > PIN_REACH
+    }
+
+    /// Whether a wire from `from` to `to` runs beside the box for more than a
+    /// grid step, closer than one step and without entering it.
+    pub(super) fn crowds(self, from: Point, to: Point) -> bool {
+        !self.blocks(from, to) && self.grow(GRID - 1).covered(from, to) > GRID + PIN_REACH
+    }
+
+    fn centre(self) -> Point {
+        Point((self.min.0 + self.max.0) / 2, (self.min.1 + self.max.1) / 2)
+    }
+
+    fn shifted(self, by: Point) -> Self {
+        Self {
+            min: self.min + by,
+            max: self.max + by,
+        }
     }
 
     pub(super) fn intersects(self, other: Self) -> bool {
@@ -293,6 +329,31 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
     }
     for (index, wire) in circuit.wires.iter().enumerate() {
         let mut through = HashSet::new();
+        let mut beside = HashSet::new();
+        for cell in Bounds::of(wire.0, wire.1).grow(GRID).cells() {
+            for &component in buckets.get(&cell).into_iter().flatten() {
+                // A wire that ends on a pin of the body is judged by how it
+                // meets the pin, not by its distance.
+                let own = circuit.nodes[component]
+                    .positioned_pins()
+                    .any(|(_, at)| at == wire.0 || at == wire.1);
+                if !own
+                    && bodies[component].unwrap().crowds(wire.0, wire.1)
+                    && beside.insert(component)
+                {
+                    findings.push(Finding {
+                        rule: Rule::WireCrowdsBody,
+                        at: wire.0,
+                        components: vec![component],
+                        wire: Some(index),
+                        message: format!(
+                            "a wire runs closer than one grid step to {}",
+                            describe(&circuit.nodes[component])
+                        ),
+                    });
+                }
+            }
+        }
         let Point(dx, dy) = wire.1 - wire.0;
         let direction = Point(dx.signum(), dy.signum());
         let pin_approaches = [
@@ -393,12 +454,20 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
     }
 
     let exits = pin_exits(circuit);
+    // A pull resistor has one pin, which sits on the wire it pulls.
+    let on_wire: HashSet<Point> = circuit
+        .nodes
+        .iter()
+        .filter(|node| node.kind.pull())
+        .flat_map(|node| node.positioned_pins().map(|(_, at)| at))
+        .collect();
     for (index, wire) in circuit.wires.iter().enumerate() {
         for (end, other) in [(wire.0, wire.1), (wire.1, wire.0)] {
             let Point(dx, dy) = other - end;
-            if exits
-                .get(&end)
-                .is_some_and(|&exit| Point(dx.signum(), dy.signum()) != exit)
+            if !on_wire.contains(&end)
+                && exits
+                    .get(&end)
+                    .is_some_and(|&exit| Point(dx.signum(), dy.signum()) != exit)
             {
                 findings.push(Finding {
                     rule: Rule::PinEnteredSideways,
@@ -411,7 +480,7 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
         }
     }
     for (&at, &count) in &ends {
-        if count > 1 && pins.contains(&at) {
+        if count > 1 && pins.contains(&at) && !on_wire.contains(&at) {
             findings.push(Finding {
                 rule: Rule::JunctionOnPin,
                 at,
@@ -421,12 +490,203 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
             });
         }
     }
+    // The pins on each group of joined wires.
+    let mut joined = HashMap::<usize, Vec<Point>>::new();
+    for &at in &pins {
+        if let Some(&index) = group.get(&at) {
+            joined.entry(root(&mut parent, index)).or_default().push(at);
+        }
+    }
+    let mut peers = |at: Point| -> Vec<Point> {
+        group
+            .get(&at)
+            .map(|&index| root(&mut parent, index))
+            .and_then(|index| joined.get(&index))
+            .map_or_else(Vec::new, |pins| {
+                pins.iter().copied().filter(|&pin| pin != at).collect()
+            })
+    };
+
+    // A terminal with one pin, and the only pin it joins when the two face
+    // each other. `None` for a terminal that joins several pins or none.
+    let terminal = |node: &Node| matches!(node.kind, Kind::Input | Kind::Output | Kind::Clock);
+    let mut level = vec![false; circuit.nodes.len()];
+    let mut terminals = Vec::new();
+    for (index, node) in circuit.nodes.iter().enumerate() {
+        let (Some(body), true) = (bodies[index], terminal(node)) else {
+            continue;
+        };
+        terminals.push(index);
+        let mut own = node.positioned_pins().map(|(_, at)| at);
+        let (Some(pin), None) = (own.next(), own.next()) else {
+            continue;
+        };
+        let others = peers(pin);
+        let (&[peer], Some(&exit), 1) = (&others[..], exits.get(&pin), ends.get(&pin).copied().unwrap_or(0))
+        else {
+            continue;
+        };
+        if exits.get(&peer) != Some(&Point(-exit.0, -exit.1)) {
+            continue;
+        }
+        // Across the direction the two pins face.
+        let offset = if exit.0 != 0 {
+            Point(0, peer.1 - pin.1)
+        } else {
+            Point(peer.0 - pin.0, 0)
+        };
+        if offset == Point(0, 0) {
+            level[index] = true;
+        } else if !bodies.iter().enumerate().any(|(other, bounds)| {
+            // With the gap of a grid step that stacked bodies need.
+            other != index
+                && bounds.is_some_and(|bounds| bounds.intersects(body.shifted(offset).grow(GRID)))
+        }) {
+            findings.push(Finding {
+                rule: Rule::TerminalOffAxis,
+                at: pin,
+                components: vec![index],
+                wire: None,
+                message: format!(
+                    "{} could be level with the pin it joins",
+                    describe(node)
+                ),
+            });
+        }
+    }
+
+    // Terminals of one kind that share part of a row or a column without
+    // sharing its line. One that is level with its pin has a reason.
+    terminals.sort_by_key(|&index| bodies[index].unwrap().min.0);
+    for (position, &first) in terminals.iter().enumerate() {
+        let a = bodies[first].unwrap();
+        for &second in &terminals[position + 1..] {
+            let b = bodies[second].unwrap();
+            if b.min.0 - a.max.0 > ALIGNMENT_REACH {
+                break;
+            }
+            let (one, two) = (&circuit.nodes[first], &circuit.nodes[second]);
+            if one.kind != two.kind || one.rotation != two.rotation || level[first] || level[second]
+            {
+                continue;
+            }
+            let rows = a.min.1 < b.max.1 && b.min.1 < a.max.1;
+            let columns = a.min.0 < b.max.0 && b.min.0 < a.max.0;
+            let gap = (b.min.1 - a.max.1).max(a.min.1 - b.max.1);
+            let staggered = (rows && !columns && one.pos.1 != two.pos.1)
+                || (columns && !rows && one.pos.0 != two.pos.0 && gap <= ALIGNMENT_REACH);
+            if staggered {
+                findings.push(Finding {
+                    rule: Rule::NearMissAlignment,
+                    at: two.pos,
+                    components: vec![first, second],
+                    wire: None,
+                    message: format!(
+                        "{} and {} are almost aligned",
+                        describe(one),
+                        describe(two)
+                    ),
+                });
+            }
+        }
+    }
+
+    for (index, node) in circuit.nodes.iter().enumerate() {
+        let (Some(body), true) = (bodies[index], matches!(node.kind, Kind::Ground | Kind::Power))
+        else {
+            continue;
+        };
+        let Some((_, pin)) = node.positioned_pins().next() else {
+            continue;
+        };
+        let Point(dx, dy) = body.centre() - pin;
+        let upright = dx.abs() < dy.abs() && (dy > 0) == (node.kind == Kind::Ground);
+        if !upright {
+            findings.push(Finding {
+                rule: Rule::SupplyOrientation,
+                at: pin,
+                components: vec![index],
+                wire: None,
+                message: if node.kind == Kind::Ground {
+                    "a ground symbol does not point down".into()
+                } else {
+                    "a power symbol does not point up".into()
+                },
+            });
+        }
+        let served = peers(pin);
+        if !served.is_empty()
+            && served
+                .iter()
+                .all(|&at| (at.0 - pin.0).abs() + (at.1 - pin.1).abs() > SUPPLY_REACH)
+        {
+            findings.push(Finding {
+                rule: Rule::SupplyFarAway,
+                at: pin,
+                components: vec![index],
+                wire: None,
+                message: format!("{} is far from the pin it serves", describe(node)),
+            });
+        }
+    }
     findings.sort_by(|a, b| {
         (a.rule, a.at.0, a.at.1, a.wire)
             .cmp(&(b.rule, b.at.0, b.at.1, b.wire))
             .then_with(|| a.components.cmp(&b.components))
     });
     findings
+}
+
+/// Totals that let two layouts of one circuit be compared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Metrics {
+    /// Corners where two wires meet at a right angle away from any pin.
+    pub(super) bends: usize,
+    /// Points where two wires cross without joining.
+    pub(super) crossings: usize,
+    /// Total wire length in circuit units.
+    pub(super) wire_length: i64,
+}
+
+/// Bends, crossings and wire length of a digital schematic.
+///
+/// Time O(W + K) expected and O(W) auxiliary space, for W wire segments and K
+/// pairs of wires that share a bucket of the spatial index. Runs on request.
+pub(super) fn metrics(circuit: &Circuit) -> Metrics {
+    let mut metrics = Metrics::default();
+    let pins: HashSet<Point> = circuit
+        .nodes
+        .iter()
+        .flat_map(|node| node.positioned_pins().map(|(_, at)| at))
+        .collect();
+    let mut ends = HashMap::<Point, Vec<bool>>::new();
+    let mut cells = HashMap::<(i32, i32), Vec<usize>>::new();
+    for (index, wire) in circuit.wires.iter().enumerate() {
+        let Point(dx, dy) = wire.1 - wire.0;
+        metrics.wire_length += i64::from(dx.abs()) + i64::from(dy.abs());
+        for end in [wire.0, wire.1] {
+            ends.entry(end).or_default().push(dy == 0);
+        }
+        for cell in Bounds::of(wire.0, wire.1).cells() {
+            cells.entry(cell).or_default().push(index);
+        }
+    }
+    metrics.bends = ends
+        .iter()
+        .filter(|(at, flat)| flat.len() == 2 && flat[0] != flat[1] && !pins.contains(at))
+        .count();
+    let mut crossed = HashSet::new();
+    for members in cells.values() {
+        for (position, &first) in members.iter().enumerate() {
+            for &second in &members[position + 1..] {
+                if crossing(circuit.wires[first], circuit.wires[second]) {
+                    crossed.insert((first.min(second), first.max(second)));
+                }
+            }
+        }
+    }
+    metrics.crossings = crossed.len();
+    metrics
 }
 
 #[cfg(test)]
