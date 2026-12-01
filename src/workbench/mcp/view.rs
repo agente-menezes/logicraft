@@ -1,8 +1,14 @@
 //! Tools that change what the window shows, and screenshots of it.
-use super::{Args, Env, Outcome, Reply, index_or, indices, node_index, point, selected_region, text};
+use super::{
+    Args, Env, Outcome, Reply, index_or, indices, node_index, point, selected_region, text,
+};
 use crate::circuit::Point;
+use crate::render::paint::CanvasBackground;
 use crate::render::snapshot;
-use crate::workbench::{Analysis, ComponentFinder, Selected, Tool, Workbench, configure};
+use crate::workbench::{
+    Analysis, ComponentFinder, Selected, Tool, Workbench, analog_ui::ELECTRON_SPEED,
+    app::keyboard_shortcuts, configure,
+};
 use eframe::egui::{self, Context, Pos2, Rect, Vec2, pos2};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -13,8 +19,96 @@ const WARMUP_FRAMES: u32 = 2;
 const SCREENSHOT_SCALE: std::ops::RangeInclusive<f64> = 0.5..=3.0;
 const MAX_FINDER_RESULTS: usize = 4096;
 
+pub(super) fn background_id(background: CanvasBackground) -> &'static str {
+    match background {
+        CanvasBackground::Dotted => "dotted",
+        CanvasBackground::Grid => "grid",
+        CanvasBackground::None => "none",
+    }
+}
+
+pub(super) const VOLTAGE_DISPLAY: &str = "voltage";
+pub(super) const ELECTRON_DISPLAY: &str = "electrons";
+
+#[derive(Default)]
+struct AnalogDisplayOptions {
+    electrons: Option<bool>,
+    show_voltage: Option<bool>,
+    speed: Option<f32>,
+}
+
+impl AnalogDisplayOptions {
+    fn parse(value: &Value) -> Result<Self, String> {
+        let fields = value
+            .as_object()
+            .ok_or("analog_display must be an object")?;
+        let mut options = Self::default();
+        for (key, value) in fields {
+            match key.as_str() {
+                "mode" => {
+                    options.electrons = Some(match value.as_str() {
+                        Some(VOLTAGE_DISPLAY) => false,
+                        Some(ELECTRON_DISPLAY) => true,
+                        _ => return Err("analog_display.mode must be voltage or electrons".into()),
+                    });
+                }
+                "show_voltage" => {
+                    options.show_voltage = Some(
+                        value
+                            .as_bool()
+                            .ok_or("analog_display.show_voltage must be a boolean")?,
+                    );
+                }
+                "speed" => {
+                    let speed = value
+                        .as_f64()
+                        .ok_or("analog_display.speed must be a number")?;
+                    let range =
+                        f64::from(*ELECTRON_SPEED.start())..=f64::from(*ELECTRON_SPEED.end());
+                    if !range.contains(&speed) {
+                        return Err(format!(
+                            "analog_display.speed must be between {} and {}",
+                            range.start(),
+                            range.end()
+                        ));
+                    }
+                    options.speed = Some(speed as f32);
+                }
+                _ => return Err("analog_display only accepts mode, show_voltage and speed".into()),
+            }
+        }
+        Ok(options)
+    }
+}
+
+pub(super) fn tool_keyboard_shortcuts() -> Value {
+    let shortcuts: Vec<_> = keyboard_shortcuts()
+        .map(|(action, keys)| json!({"action": action, "keys": keys}))
+        .collect();
+    json!({"shortcuts": shortcuts})
+}
+
 impl Workbench {
     pub(super) fn tool_set_view(&mut self, a: &Args) -> Reply {
+        let background = text(a, "canvas_background")?
+            .map(|id| {
+                CanvasBackground::OPTIONS
+                    .into_iter()
+                    .map(|(background, _)| background)
+                    .find(|&background| id == background_id(background))
+                    .ok_or("canvas_background must be dotted, grid or none")
+            })
+            .transpose()?;
+        let analog_display = a
+            .get("analog_display")
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                if self.circuit.analog.is_none() {
+                    return Err("analog_display applies to analog circuits.".into());
+                }
+                AnalogDisplayOptions::parse(value)
+            })
+            .transpose()?;
         if let Some(tab) = a.get("tab").filter(|value| !value.is_null()) {
             let tab = node_index(tab, self.tab_len())
                 .map_err(|_| format!("tab must be below {}", self.tab_len()))?;
@@ -119,6 +213,31 @@ impl Workbench {
             self.finder = None;
             self.center_node(index);
         }
+        if let Some(background) = background {
+            self.panels.background = background;
+        }
+        if let Some(options) = analog_display {
+            if let Some(show_voltage) = options.show_voltage {
+                self.electron_display.show_voltage = show_voltage;
+            }
+            if let Some(speed) = options.speed {
+                self.electron_display.speed = speed;
+            }
+            if let Some(electrons) = options.electrons {
+                self.set_electron_display(electrons);
+            }
+        }
+        let analog_display = self.circuit.analog.as_ref().map(|_| {
+            json!({
+                "mode": if self.electron_display.enabled {
+                    ELECTRON_DISPLAY
+                } else {
+                    VOLTAGE_DISPLAY
+                },
+                "show_voltage": self.electron_display.show_voltage,
+                "speed": self.electron_display.speed,
+            })
+        });
         let selection = self.selection();
         Ok(json!({
             "tabs": self.tab_titles(),
@@ -132,6 +251,8 @@ impl Workbench {
             "zoom": self.zoom,
             "fit": self.fit,
             "show_symbol_labels": self.panels.show_symbol_labels,
+            "canvas_background": background_id(self.panels.background),
+            "analog_display": analog_display,
             "selection": {"components": selection.nodes, "wires": selection.wires},
             "panels": {
                 "library": self.panels.library,

@@ -4,7 +4,10 @@
 
 use circuit::{Circuit, Kind, Node, Point, Signal, Wire};
 use examples::Example;
-use logic_workbench::{analog, circuit, examples, import, peripherals, rom, runtime, sim};
+use logic_workbench::format::CircuitDocument;
+use logic_workbench::{
+    analog, circuit, examples, import, peripherals, rom, runtime, sim, subcircuit,
+};
 use peripherals::Peripherals;
 use sim::{Kernel, Simulator};
 use std::hint::black_box;
@@ -201,6 +204,107 @@ fn clocked_counter() -> Workload {
             .map(|update| Event {
                 writes: vec![(clock, bits(((update + 1) & 1) as u64, 1))],
                 expected: vec![bits(((update / 2 + 1) & 15) as u64, 4)],
+            })
+            .collect(),
+    }
+}
+
+/// A subcircuit with a stateful feedback loop and a long gate chain inside,
+/// driving a top-level output. The chain compiles under Execute but stays
+/// dirty under Planned, so the workload separates the two kernels.
+fn subcircuit_execute_workload(
+    name: &'static str,
+    chain: usize,
+    instances: usize,
+    updates: usize,
+) -> Workload {
+    let directory = tempfile::tempdir().expect("tempdir for subcircuit fixture");
+    let path = directory.path().join("execute-box.logicraft");
+    let mut clock = Node::new(Kind::Clock, Point(0, 0), "CLK");
+    clock.frequency = 1000;
+    let mut dff = Node::new(Kind::Dff, Point(140, 40), "");
+    dff.initial = 1;
+    let mut inner = Circuit {
+        nodes: vec![
+            Node::new(Kind::Input, Point(0, 120), "RX"),
+            clock,
+            dff,
+            Node::new(Kind::Not, Point(140, 120), ""),
+            Node::new(Kind::And, Point(280, 100), ""),
+            Node::new(Kind::Output, Point(440 + chain as i32 * 100, 100), "TX"),
+        ],
+        ..Circuit::default()
+    };
+    for index in 0..chain {
+        inner.nodes.push(Node::new(
+            Kind::Not,
+            Point(400 + index as i32 * 100, 100),
+            "",
+        ));
+    }
+    inner.wire_path(&[Point(0, 0), Point(0, 60), Point(140, 60)]);
+    inner.wire_path(&[
+        Point(200, 40),
+        Point(260, 40),
+        Point(260, 100),
+        Point(280, 100),
+    ]);
+    inner.wire_path(&[
+        Point(200, 40),
+        Point(220, 40),
+        Point(220, 160),
+        Point(140, 160),
+        Point(140, 120),
+    ]);
+    inner.wire_path(&[
+        Point(180, 120),
+        Point(180, 180),
+        Point(120, 180),
+        Point(120, 40),
+        Point(140, 40),
+    ]);
+    inner.wire_path(&[
+        Point(0, 120),
+        Point(0, 200),
+        Point(280, 200),
+        Point(280, 140),
+    ]);
+    inner.wire_path(&[Point(340, 120), Point(400, 100)]);
+    for index in 0..chain - 1 {
+        let left = Point(440 + index as i32 * 100, 100);
+        let right = Point(400 + (index + 1) as i32 * 100, 100);
+        inner.wires.push(Wire(left, right));
+    }
+    inner.wire_path(&[
+        Point(440 + (chain - 1) as i32 * 100, 100),
+        inner.nodes[5].pos,
+    ]);
+    inner.save(&path).expect("save subcircuit fixture");
+    let module = import::module(&path).expect("load subcircuit fixture");
+    let mut circuit = Circuit::default();
+    for index in 0..instances {
+        let y = index as i32 * 200;
+        let box_node = subcircuit::component(Arc::clone(&module), Point(0, y));
+        let input = part(Kind::Input, Point(0, y), 1);
+        let output = part(Kind::Output, Point(170, y), 1);
+        let pins = box_node.pins();
+        circuit.wires.extend([
+            Wire(pin(&input, 0), box_node.transform(pins[0].offset)),
+            Wire(box_node.transform(pins[2].offset), pin(&output, 0)),
+        ]);
+        circuit.nodes.extend([input, output, box_node]);
+    }
+    // Only the first instance changes. The other instances are present at
+    // construction, then remain idle during the sparse replay.
+    let endpoint = pin(&circuit.nodes[1], 0);
+    Workload {
+        name,
+        circuit,
+        endpoints: vec![Endpoint::Net(endpoint)],
+        events: (0..updates)
+            .map(|update| Event {
+                writes: vec![(0, bits((update & 1) as u64, 1))],
+                expected: vec![bits((update & 1) as u64, 1)],
             })
             .collect(),
     }
@@ -1293,6 +1397,94 @@ fn analog_op_amp_dynamic_workloads() {
             if integration == Integration::ExactRcRl {
                 assert!(error <= 1e-12, "{name}: {error} V");
             }
+            println!("{name} validation: max error {error:.3e} V");
+            measure(&name, circuit.nodes.len(), setup, |solver| {
+                for _ in 0..1024 {
+                    assert!(
+                        solver.advance(),
+                        "{name}: {:?}",
+                        solver.sample_with_flow(false).error
+                    );
+                }
+                black_box(solver.sample_with_flow(false));
+                1024
+            });
+        }
+    }
+}
+
+fn analog_op_amp_current_limit_workloads() {
+    use analog::op_amp::{Effect, OpAmpSettings, Parameter, Preset};
+    use analog::{Integration, Part, Solver};
+
+    print_columns();
+    for stages in [1, 96, 384] {
+        let mut circuit = Circuit::analog_circuit();
+        let make = |part, point| Node::new(Kind::Analog(part), point, "");
+        let mut source = make(Part::DcRail, Point(-160, 0));
+        source.analog.set_value(Part::DcRail, 10.0);
+        let mut amplifier = make(Part::ConfigurableOpAmp, Point(-80, 0));
+        amplifier.analog.set_geometry(
+            Part::ConfigurableOpAmp,
+            &[
+                Point(80, 0),
+                Point(-80, 0),
+                Point(80, 0),
+                Point(40, -40),
+                Point(40, 40),
+            ],
+        );
+        // Generic preset with a 25 mA source limit: a 10 V follower step
+        // into a 100 ohm load binds the limit at 2.5 V out, 2.5 us into the
+        // first 5 us step, so every step falls back to the numerical path.
+        let mut model = OpAmpSettings::from_preset(Preset::Generic);
+        model.set_enabled(Effect::FiniteGain, false);
+        model.set_enabled(Effect::Bandwidth, true);
+        model.set_enabled(Effect::SlewRate, true);
+        model
+            .set_value(Parameter::UnityGainBandwidth, 1e6 / std::f64::consts::TAU)
+            .unwrap();
+        model.set_value(Parameter::PositiveSlewRate, 1.0).unwrap();
+        model.set_value(Parameter::NegativeSlewRate, 1.0).unwrap();
+        amplifier.analog.set_op_amp(model);
+        let mut positive = make(Part::DcRail, Point(-40, -40));
+        positive.analog.set_value(Part::DcRail, 12.0);
+        let mut negative = make(Part::DcRail, Point(-40, 40));
+        negative.analog.set_value(Part::DcRail, -12.0);
+        circuit
+            .nodes
+            .extend([source, amplifier, positive, negative]);
+        for stage in 0..stages {
+            let mut resistor = make(Part::Resistor, Point(stage * 80, 0));
+            resistor
+                .analog
+                .set_value(Part::Resistor, 100.0 / f64::from(stages));
+            circuit.nodes.push(resistor);
+        }
+        circuit
+            .nodes
+            .push(make(Part::Ground, Point(stages * 80, 0)));
+        for (integration, suffix) in [
+            (Integration::Trapezoidal, "numeric"),
+            (Integration::ExactRcRl, "hybrid"),
+        ] {
+            let mut settings = circuit.analog.unwrap();
+            settings.integration = integration;
+            let setup = || Solver::new(black_box(&circuit), settings);
+            let name = format!("opamp-current-limit-{stages}-{suffix}");
+            let mut solver = setup();
+            let mut error = 0.0_f64;
+            for _ in 1..=64 {
+                assert!(
+                    solver.advance(),
+                    "{name}: {:?}",
+                    solver.sample_with_flow(false).error
+                );
+                let sample = solver.sample_with_flow(false);
+                // The output is pinned at the 25 mA limit through 100 ohms.
+                error = error.max((sample.voltage(Point(0, 0)).unwrap() - 2.5).abs());
+            }
+            assert!(error <= 1e-12, "{name}: {error} V");
             println!("{name} validation: max error {error:.3e} V");
             measure(&name, circuit.nodes.len(), setup, |solver| {
                 for _ in 0..1024 {
@@ -2566,6 +2758,28 @@ fn print_columns() {
     );
 }
 
+/// Measures a subcircuit with a stateful feedback loop and a long gate
+/// chain inside, in each shipped kernel and under whole-subcircuit
+/// execution.
+fn subcircuit_execute() {
+    let workloads = [
+        subcircuit_execute_workload("subcircuit-execute", 64, 1, UPDATES),
+        subcircuit_execute_workload("subcircuit-execute-many", 16, 64, 1024),
+    ];
+    for kernel in [
+        Kernel::FullScan,
+        Kernel::Dirty,
+        Kernel::Planned,
+        Kernel::Execute,
+    ] {
+        println!("\n{kernel:?}");
+        print_columns();
+        for workload in &workloads {
+            workload.measure(kernel);
+        }
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip_while(|arg| arg != "--circuitjs-fidelity");
     if args.next().is_some() {
@@ -2661,6 +2875,10 @@ fn main() {
         analog_op_amp_dynamic_workloads();
         return;
     }
+    if std::env::args().any(|arg| arg == "--analog-op-amp-current-limit") {
+        analog_op_amp_current_limit_workloads();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--analog-rlc") {
         analog_rlc_workloads(None);
         return;
@@ -2751,6 +2969,10 @@ fn main() {
     }
     if std::env::args().any(|arg| arg == "--analog-rlc-pulse-off-grid") {
         analog_rlc_workloads(Some(86_000.0));
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--subcircuit-execute") {
+        subcircuit_execute();
         return;
     }
     let workloads = [
