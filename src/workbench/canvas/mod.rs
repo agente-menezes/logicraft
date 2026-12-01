@@ -926,10 +926,7 @@ impl Workbench {
                 ORANGE,
             );
         }
-        if let Some(point) = self.inspector_pin.or(self
-            .conflict_cursor
-            .filter(|&point| self.sample.signals.issue_at(point).is_some()))
-        {
+        if let Some(point) = self.highlighted_point() {
             let center = view.at(point);
             painter.circle_filled(center, 10.0, MINT.gamma_multiply(0.20));
             painter.circle_stroke(center, 8.0, Stroke::new(1.5, MINT));

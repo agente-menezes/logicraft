@@ -16,6 +16,8 @@ use std::sync::{Arc, OnceLock};
 
 #[path = "sim/dirty.rs"]
 mod dirty;
+#[path = "sim/execute.rs"]
+mod execute;
 #[path = "sim/feed.rs"]
 mod feed;
 #[path = "sim/instructions.rs"]
@@ -746,6 +748,9 @@ pub enum Kernel {
     FullScan,
     Dirty,
     Planned,
+    /// Whole-subcircuit execution. Optimizes each subcircuit instance as
+    /// one unit; not listed in the UI or the MCP kernel names.
+    Execute,
 }
 
 enum Scheduler {
@@ -1073,7 +1078,9 @@ impl Simulator {
                 self.next_nets.clone_from(&self.view.nets);
                 self.scheduler = Scheduler::FullScan;
             }
-            Kernel::Dirty | Kernel::Planned if self.kernel() != kernel => {
+            Kernel::Dirty | Kernel::Planned | Kernel::Execute
+                if self.kernel() != kernel =>
+            {
                 self.scheduler = if kernel == Kernel::Planned
                     && let Some(plan) = FeedForward::build(self)
                 {
@@ -1083,7 +1090,7 @@ impl Simulator {
                 };
                 self.next_nets = Vec::new();
             }
-            Kernel::Dirty | Kernel::Planned => {}
+            Kernel::Dirty | Kernel::Planned | Kernel::Execute => {}
         }
     }
 
@@ -1256,20 +1263,28 @@ impl Simulator {
         self.view.sources[index] = value;
     }
 
-    /// Clocks that drive their own nets. A clock exposed as an input is
-    /// driven by the parent, even when it is a clock in the definition editor.
+    /// One-bit clocks that drive their own nets. The parent drives clocks
+    /// exposed as inputs. Traversal takes O(n) time for n expanded nodes
+    /// and uses O(1) auxiliary space.
     pub fn clock_nodes(&self) -> impl Iterator<Item = (usize, &Node)> {
         self.nodes
             .iter()
             .enumerate()
-            .filter(|(_, entry)| entry.node.kind == Kind::Clock && !entry.driven_in_parent())
+            .filter(|(_, entry)| {
+                entry.node.kind == Kind::Clock && entry.node.bits == 1 && !entry.driven_in_parent()
+            })
             .map(|(index, entry)| (index, &entry.node))
     }
 
+    /// Queues a clock edge in amortized O(1) time with one extra queue slot.
+    /// A malformed clock keeps its source value.
     pub fn toggle_clock(&mut self, index: usize) -> Signal {
-        let value = self.nodes[index]
-            .node
-            .next_single_bit_value(self.view.sources[index]);
+        let node = &self.nodes[index].node;
+        let source = self.view.sources[index];
+        if node.bits != 1 {
+            return source;
+        }
+        let value = node.next_single_bit_value(source);
         self.set_source(index, value);
         value
     }
@@ -2427,6 +2442,29 @@ impl SignalView {
         self.scoped_width(ROOT_SCOPE, point)
     }
 
+    /// One representative point per net in a scope, in row order.
+    /// For P scanned topology slots and V visible nets, expected time is
+    /// O(P + V log(V + 1)) with O(V) scratch and returned space.
+    pub fn scope_net_points(&self, scope: usize) -> Vec<Point> {
+        let order = |point: Point| (point.1, point.0);
+        let mut locations = HashMap::new();
+        for (&(owner, point), &net) in &self.connections.topology.points {
+            if owner == scope {
+                locations
+                    .entry(net)
+                    .and_modify(|first| {
+                        if order(point) < order(*first) {
+                            *first = point;
+                        }
+                    })
+                    .or_insert(point);
+            }
+        }
+        let mut points: Vec<_> = locations.into_values().collect();
+        points.sort_unstable_by_key(|&point| order(point));
+        points
+    }
+
     pub fn scoped_width(&self, scope: usize, point: Point) -> Option<u8> {
         self.read_net(scope, point)?.width()
     }
@@ -2447,13 +2485,19 @@ impl SignalView {
     }
 
     /// Finds each conflicting root net's first point in row order.
-    /// For P scoped points and C conflicting root nets, expected time is
-    /// O(P + C log(C + 1)), with O(C) scratch and returned space.
     pub fn visible_conflict_points(&self) -> Vec<Point> {
+        self.scoped_conflict_points(ROOT_SCOPE)
+    }
+
+    /// Finds each conflicting net's first point inside the requested scope.
+    /// For P scanned topology slots, V points in this scope, C conflicts,
+    /// and T time to read a net signal, expected time is
+    /// O(P + V * T + C log(C + 1)), using O(C) scratch and returned space.
+    pub fn scoped_conflict_points(&self, scope: usize) -> Vec<Point> {
         let position = |point: Point| (point.1, point.0);
         let mut locations = HashMap::new();
-        for (&(scope, point), &net) in &self.connections.topology.points {
-            if scope == ROOT_SCOPE && self.net(net) == Signal::Conflict {
+        for (&(owner, point), &net) in &self.connections.topology.points {
+            if owner == scope && self.net(net) == Signal::Conflict {
                 locations
                     .entry(net)
                     .and_modify(|first| {

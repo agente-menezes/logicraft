@@ -61,6 +61,14 @@ fn mcp_typing_echoes_in_only_the_active_nested_terminal() {
         let screen = session.call("read_display", json!({"component": 0}));
         assert_eq!(screen["lines"], json!([text]));
     }
+    let key = session.call("press_key", json!({"component": 0, "key": "Backspace"}));
+    assert_eq!(key["bytes_sent"], 1);
+    session.call("type_text", json!({"component": 0, "text": "!"}));
+    assert_eq!(
+        session.call("read_display", json!({"component": 0}))["lines"],
+        json!(["Righ!"])
+    );
+
     open_terminal_view(&mut session, 0);
     assert_eq!(
         session.call("read_display", json!({"component": 0}))["lines"],
