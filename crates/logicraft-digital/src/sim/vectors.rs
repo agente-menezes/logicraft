@@ -1,8 +1,8 @@
 //! Runs imported Digital test-case vectors (`testData`) on a digital kernel.
 //!
-//! A test case is the table Digital stores on a `Test` component: a header
-//! naming the circuit pins, then one whitespace-separated row of values per
-//! step. Each row drives the input pins, settles the circuit, and checks the
+//! The runner accepts numeric tables stored by Digital on a `Test`
+//! component. Each table has a header naming the circuit pins and one
+//! whitespace-separated row of values per step. Each row drives the input pins, settles the circuit, and checks the
 //! output pins, so sequential circuits are covered by the rows that toggle
 //! their clock. A run reports the first step that disagrees.
 
@@ -18,12 +18,15 @@ pub struct VectorTable {
     pub rows: Vec<Vec<u64>>,
 }
 
-/// Parses Digital's test-data table syntax: a header line naming the pins,
-/// then one whitespace-separated row of values per step. Blank lines are
-/// ignored. Values use the circuit number syntax (decimal, `0x`, `0b`, `0o`,
-/// negative decimals as two's-complement bits).
+/// Parses a Digital numeric test-data table. Blank lines and `#` comments
+/// are ignored. Use decimal, `0x`, `0b`, or `0o` values that fit the pin width.
+/// For B input bytes, parsing takes expected O(B) time and O(B) space for
+/// the returned table and column names used to check for duplicates.
 pub fn parse_table(text: &str) -> Result<VectorTable, String> {
-    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let mut lines = text.lines().filter_map(|line| {
+        let content = line.split_once('#').map_or(line, |(before, _)| before);
+        (!content.trim().is_empty()).then_some(content)
+    });
     let Some(header) = lines.next() else {
         return Err("the test data is empty".to_string());
     };
@@ -118,33 +121,46 @@ impl Column {
 }
 
 fn resolve_columns(circuit: &Circuit, columns: &[String]) -> Result<Vec<Column>, String> {
-    columns
-        .iter()
-        .map(|name| {
-            let drive = circuit
-                .nodes
-                .iter()
-                .position(|node| node.label == *name && node.kind.live_source());
-            let check = circuit
-                .nodes
-                .iter()
-                .position(|node| node.label == *name && node.kind.sink());
-            match (drive, check) {
-                (Some(_), Some(_)) => Err(format!("pin '{name}' is both an input and an output")),
-                (Some(index), None) => Ok(Column::Drive {
-                    name: name.clone(),
-                    index,
-                    bits: circuit.nodes[index].bits,
-                }),
-                (None, Some(index)) => Ok(Column::Check {
-                    name: name.clone(),
-                    index,
-                    bits: circuit.nodes[index].bits,
-                }),
-                (None, None) => Err(format!("pin '{name}' is not an input or output")),
+    let mut resolved = Vec::with_capacity(columns.len());
+    for name in columns {
+        let mut matches = circuit.nodes.iter().enumerate().filter(|(_, node)| {
+            node.label == *name && (node.kind.live_source() || node.kind.sink())
+        });
+        let Some((index, node)) = matches.next() else {
+            return Err(format!("pin '{name}' is not an input or output"));
+        };
+        let drive = node.kind.live_source();
+        if let Some((_, duplicate)) = matches.next() {
+            return Err(if drive != duplicate.kind.live_source() {
+                format!("pin '{name}' is both an input and an output")
+            } else {
+                format!(
+                    "pin '{name}' matches more than one {}",
+                    if drive { "input" } else { "output" }
+                )
+            });
+        }
+        resolved.push(if drive {
+            Column::Drive {
+                name: name.clone(),
+                index,
+                bits: node.bits,
             }
-        })
-        .collect()
+        } else {
+            Column::Check {
+                name: name.clone(),
+                index,
+                bits: node.bits,
+            }
+        });
+    }
+    if !resolved
+        .iter()
+        .any(|column| matches!(column, Column::Check { .. }))
+    {
+        return Err("the test data must check at least one output".to_owned());
+    }
+    Ok(resolved)
 }
 
 fn run_case(
@@ -274,7 +290,8 @@ mod tests {
 
     #[test]
     fn parse_table_reads_the_header_and_rows() {
-        let table = parse_table("A B Y\n0 0 0\n1 0 1\n").unwrap();
+        let table =
+            parse_table("# truth table\nA B Y # pins\n0 0 0\n# second step\n1 0 1\n").unwrap();
         assert_eq!(table.columns, ["A", "B", "Y"]);
         assert_eq!(table.rows, [[0, 0, 0], [1, 0, 1]]);
     }
@@ -403,6 +420,29 @@ mod tests {
             run_test_cases(&bare, Kernel::FullScan).unwrap_err(),
             "the circuit has no test vectors"
         );
+    }
+
+    #[test]
+    fn a_table_with_no_outputs_cannot_pass() {
+        let circuit = dff_circuit("D C\n0 0\n");
+        let error = run_test_cases(&circuit, Kernel::FullScan).unwrap_err();
+        assert_eq!(
+            error,
+            "D flip-flop: the test data must check at least one output"
+        );
+    }
+
+    #[test]
+    fn a_duplicate_input_or_output_label_is_an_error() {
+        for (kind, name, role) in [(Kind::Input, "D", "input"), (Kind::Output, "Q", "output")] {
+            let mut circuit = dff_circuit(PASS_TABLE);
+            circuit.nodes.push(Node::new(kind, Point(300, 80), name));
+            let error = run_test_cases(&circuit, Kernel::FullScan).unwrap_err();
+            assert_eq!(
+                error,
+                format!("D flip-flop: pin '{name}' matches more than one {role}")
+            );
+        }
     }
 
     #[test]

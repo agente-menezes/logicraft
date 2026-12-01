@@ -125,7 +125,7 @@ The tables list what a person can do in the window that no tool does, and the li
 - Calls run one at a time. With a window, a call is answered between frames and fails after 120 seconds if the window draws none.
 - With a window, the selection in each reply is the current one, including a selection a tool made.
 - File tools are not confined to a folder. See [Files](#files).
-- Test-case components keep their `testData`. The command line runs them: `logic-workbench --test-vectors FILE` reports the first failing step, pin, expected value, and actual value per kernel. Neither the window nor a tool runs them.
+- Test-case components keep their `testData`. The command `logic-workbench --test-vectors FILE` runs [numeric tables](development.md#command-line) and reports the first failing step, pin, expected value, and actual value per kernel. Neither the window nor an MCP tool runs them.
 
 ### Not yet exercised
 

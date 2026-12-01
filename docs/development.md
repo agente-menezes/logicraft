@@ -26,13 +26,20 @@ cargo run --release --locked -- [FILE] [--screenshot OUT.png] [--screenshot-view
 | `--mcp` | Serves the [MCP tools](mcp.md) over stdin and stdout without opening a window. |
 | `--mcp-http[=ADDRESS]` | Opens the window and serves the MCP tools for it on a loopback address, by default `127.0.0.1:8347`. Prints the endpoint and bearer token to standard error. |
 | `--screenshot-view VIEW` | Applies comma-separated selectors in order. Use `node=N` or `wire=N` with zero-based indices, `signals` for the Signals tab, and `measure` to open scope measurements. For analog terminal traces, select the node before `measure`. |
-| `--test-vectors FILE` | Runs the imported test-case vectors in `FILE` without opening a window, on all three kernels, and exits 0 when every case passes, 1 when any case fails. |
+| `--test-vectors FILE` | Runs imported numeric test-case tables in `FILE` without opening a window, on all three kernels. Exits 0 when every case passes, 1 for a mismatch, or 2 for a usage or input error. |
 | `--kernel NAME` | With `--test-vectors`, runs only one kernel: `full-scan`, `changed-signals`, or `combinational-plan`. |
 
 ```sh
 cargo run --release --locked -- crates/logicraft-formats/examples/analog/fullrectf.logicraft \
   --screenshot /tmp/logicraft-rectifier.png --screenshot-view node=0,measure
 ```
+
+The vector runner accepts a header of unique input and output labels,
+then one row of numeric values per step. Include an output column.
+Rows can set explicit clock levels, and `#` starts a comment. Digital
+clock commands (`C`), wildcards (`X`), high-impedance values (`Z`),
+expressions and loops require expansion into supported numeric rows
+where possible.
 
 [Argument parsing](../src/main.rs) · [Screenshot view selection](../src/workbench/screenshot.rs)
 
