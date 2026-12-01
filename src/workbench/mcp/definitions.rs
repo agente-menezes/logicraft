@@ -710,6 +710,22 @@ pub fn definitions() -> Vec<Value> {
             Effect::ReadOnly,
         ),
         tool(
+            "view_tabs",
+            "Manage workbench view tabs",
+            "List, rename, duplicate or close a view tab. Duplicating selects a new tab with the source's \
+             camera, selection and subcircuit. Closing a background tab preserves the active view. Returns \
+             ordered titles and the zero-based active index.",
+            object(
+                json!({
+                    "action": choice("List by default", &["list", "rename", "duplicate", "close"]),
+                    "tab": integer("Zero-based tab to change. Omit to use the active tab"),
+                    "title": string("A single-line title when renaming. Empty uses Untitled view"),
+                }),
+                &[],
+            ),
+            Effect::Edits,
+        ),
+        tool(
             "next_conflict",
             "Jump to the next conflicting net",
             "Select, centre, and highlight the next conflicting net in a top-level digital circuit view. \

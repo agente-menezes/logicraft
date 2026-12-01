@@ -186,6 +186,43 @@ impl Workbench {
         }))
     }
 
+    pub(super) fn tool_view_tabs(&mut self, a: &Args) -> Reply {
+        let action = text(a, "action")?.unwrap_or("list");
+        let title = text(a, "title")?;
+        if action != "rename" && title.is_some() {
+            return Err("`title` applies only when renaming a view tab.".into());
+        }
+        let tab = a.get("tab").filter(|value| !value.is_null());
+        if action == "list" && tab.is_some() {
+            return Err("`tab` applies only when changing a view tab.".into());
+        }
+        let target = tab
+            .map(|value| {
+                node_index(value, self.tab_len())
+                    .map_err(|_| format!("No view tab {value}; there are {} tabs.", self.tab_len()))
+            })
+            .transpose()?
+            .unwrap_or_else(|| self.active_tab());
+        match action {
+            "list" => {}
+            "rename" => {
+                let title = title.ok_or("Renaming a view tab requires `title`.")?;
+                if title.contains(['\r', '\n']) {
+                    return Err("A view tab title must be a single line.".into());
+                }
+                self.rename_tab(target, title);
+            }
+            "duplicate" => self.duplicate_tab(target),
+            "close" => {
+                if !self.close_tab(target) {
+                    return Err("The main tab cannot be closed.".into());
+                }
+            }
+            _ => return Err("action must be list, rename, duplicate or close".into()),
+        }
+        Ok(self.tabs_summary())
+    }
+
     pub(super) fn tool_screenshot(&mut self, env: &Env<'_>, a: &Args) -> Result<Outcome, String> {
         let gpu = env
             .gpu
