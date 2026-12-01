@@ -984,6 +984,26 @@ took 2.45 ms, compared with 0.21 ms for the numerical path. Over the
 first 64 steps the numerical path had a peak error of 450 mV. Hybrid
 matched the analytic reference at the precision of the comparison.
 
+Run `cargo bench --locked --bench execution -- --analog-op-amp-current-limit`
+for a follower with the same 1 µs time constant and 1 V/µs slew limit
+driving a 100 Ω load, where the 25 mA source limit binds at 2.5 V out:
+the 10 V step crosses the limit 2.5 µs into the first 5 µs step, so
+every step falls back to the numerical path and exact stepping resumes
+only after the drive reenters the verified region. On Linux x86_64
+with 384 series load resistors, the numerical companion took 27–31 ms
+per step and Hybrid took 0.29 ms, using the median of nine samples in
+each of two runs. Hybrid setup took 17–25 ms, compared with 0.3–0.4 ms
+for the numerical path. With a single load resistor both paths took
+5–8 µs per step: the guard and fallback overhead dominates a trivial
+circuit. Over the first 64 steps both paths sit on the 2.5 V limit. A
+100 ns trapezoidal reference locates the crossing at 2.5 µs, and the
+reentry at 57.6 µs after the input drops to zero; the fallback agrees
+with a run that starts on the numerical path at every 5 µs sample.
+The largest Hybrid deviation from the analytic endpoint is 0.47 V at
+the reentry step, the backward-Euler companion's own error; after
+exact stepping resumes, the inherited error decays with the 1 µs time
+constant.
+
 #### Configurable diode, BJT, and MOSFET
 
 The three configurable devices stamp their shared model's terminal currents

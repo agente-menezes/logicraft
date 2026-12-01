@@ -1,33 +1,91 @@
 //! Tools that run the simulation, drive its inputs, and read its signals.
 use super::{
-    Args, Reply, flag, index_or, indices, integer, integration_id, kernel_id, node_index,
+    Args, Reply, flag, index_or, indices, integer, integration_id, kernel_id, node_index, point,
     signal_value, text,
 };
 use crate::analog::{Integration, Settings, TraceTarget, format_quantity};
 use crate::circuit::{ButtonMode, Kind, Point, Signal, mask};
+use crate::keypad::{KEY_BITS, KeypadMode};
 use crate::runtime::Command;
 use crate::sim::Kernel;
 use crate::terminal::KeyboardMode;
 use crate::workbench::{Workbench, keycapture};
 use eframe::egui;
 use serde_json::{Value, json};
+use std::path::Path;
 
 const MAX_STEPS: usize = 100_000;
 
 impl Workbench {
+    pub(super) fn tool_mount_sd_image(&mut self, a: &Args) -> Reply {
+        if self.view_scope().is_none() && (!self.settle() || self.view_scope().is_none()) {
+            return Err("The active subcircuit is not running.".into());
+        }
+        let circuit = self.visible_circuit();
+        let component = node_index(
+            a.get("component").ok_or("Missing `component`.")?,
+            circuit.nodes.len(),
+        )?;
+        let card = &circuit.nodes[component];
+        if card.kind != Kind::SdCard {
+            return Err(format!("Component {component} is not an SD card."));
+        }
+        let path = text(a, "path")?;
+        if path.is_some() {
+            self.root_editable()?;
+        }
+        let image = path.unwrap_or(&card.sd_card.image);
+        if !Path::new(image).is_absolute() {
+            return Err("Choose an absolute SD image path before inserting the card.".into());
+        }
+        if image.contains('\0') {
+            return Err("An SD image path cannot contain a NUL character.".into());
+        }
+        let image = image.to_owned();
+        let capacity_mib = card.sd_card.size_mib;
+        let path_changed = image != card.sd_card.image;
+        if path_changed {
+            let mut replacement = card.clone();
+            replacement.sd_card.image.clone_from(&image);
+            self.edit_node(component, replacement);
+            self.property = None;
+        }
+        self.insert_sd_image(image.clone());
+        if !self.settle() {
+            return Err("The simulation worker has not confirmed SD image insertion yet.".into());
+        }
+        let scope = self.view_scope().ok_or("The active subcircuit is not running.")?;
+        let signals = &self.sample.signals;
+        if !signals.sd_image_mounted(&image) {
+            return Err("The simulation worker did not insert the SD image.".into());
+        }
+        Ok(json!({
+            "component": component,
+            "path": image,
+            "capacity_mib": capacity_mib,
+            "inserted": true,
+            "path_changed": path_changed,
+            "storage_error": signals.sd_card_error(scope, component),
+        }))
+    }
+
     fn simulation_summary(&mut self) -> Value {
-        self.settle();
-        let mut summary = json!({"running": self.running, "updates": self.sample.updates});
+        let sample_current = self.settle();
+        let mut summary = json!({"running": self.running, "sample_current": sample_current});
         if let Some(settings) = self.circuit.analog {
             summary["step_ns"] = json!(settings.step_ns);
             summary["integration"] = json!(integration_id(settings.integration));
+        } else {
+            summary["kernel"] = json!(kernel_id(self.kernel));
+        }
+        if sample_current {
+            summary["updates"] = json!(self.sample.updates);
             if let Some(sample) = &self.sample.analog {
                 summary["time_s"] = json!(sample.time);
                 summary["solver_error"] = json!(sample.error);
+            } else {
+                summary["oscillating"] = json!(self.sample.signals.oscillating);
             }
-        } else {
-            summary["kernel"] = json!(kernel_id(self.kernel));
-            summary["oscillating"] = json!(self.sample.signals.oscillating);
         }
         summary
     }
@@ -164,7 +222,7 @@ impl Workbench {
         for &(index, signal) in &writes {
             self.set_live_input(index, signal);
         }
-        self.settle();
+        let sample_current = self.settle();
         let unsaved = writes.iter().any(|&(index, signal)| {
             let node = &self.circuit.nodes[index];
             signal != Signal::Bits(node.initial & mask(node.bits), node.bits)
@@ -175,10 +233,11 @@ impl Workbench {
                 .map(|&(index, _)| json!({
                     "component": index,
                     "label": self.circuit.nodes[index].label,
-                    "value": signal_value(self.sample.signals.source_value(index)),
+                    "value": sample_current.then(|| signal_value(self.sample.signals.source_value(index))),
                 }))
                 .collect::<Vec<_>>(),
             "running": self.running,
+            "sample_current": sample_current,
         });
         if unsaved {
             reply["note"] = json!(
@@ -222,18 +281,26 @@ impl Workbench {
                 self.pulse_clock(index);
                 "clock pulse"
             }
-            Kind::DigitKeypad if node.keypad_mode == crate::keypad::KeypadMode::Tone => {
-                return Err(
-                    "Tone-mode keypad keys are not available through press. Bus-mode keypads are."
-                        .into(),
-                );
+            Kind::DigitKeypad if node.keypad_mode == KeypadMode::Tone => {
+                if bit.is_some_and(|key| key >= KEY_BITS) {
+                    return Err(format!("`bit` must be below {KEY_BITS}"));
+                }
+                if action != "release" {
+                    let key = bit.ok_or("name the key with `bit`")?;
+                    self.command(Command::KeypadTone(index, Some(key)));
+                }
+                if action != "press" {
+                    // The runtime gives a short tap its minimum tone duration.
+                    self.command(Command::KeypadTone(index, None));
+                }
+                "tone key"
             }
             Kind::DipSwitch | Kind::DigitKeypad => {
                 let bit = bit.ok_or("name the switch or key with `bit`")?;
                 let limit = if kind == Kind::DipSwitch {
                     node.bits
                 } else {
-                    16
+                    KEY_BITS
                 };
                 if bit >= limit {
                     return Err(format!("`bit` must be below {limit}"));
@@ -271,8 +338,11 @@ impl Workbench {
                 ));
             }
         };
-        self.settle();
-        let mut reply = json!({"component": index, "did": did, "action": action});
+        let sample_current = self.settle();
+        let mut reply = json!({"component": index, "did": did, "action": action, "sample_current": sample_current});
+        if !sample_current {
+            return Ok(reply);
+        }
         if self.circuit.analog.is_none() {
             reply["value"] = signal_value(self.signal(index));
         } else if let Some(position) = self
@@ -341,8 +411,9 @@ impl Workbench {
                 sent += self.send_keystroke(&mut capture, key, modifiers);
             }
         }
-        self.settle();
-        Ok(json!({"component": index, "characters": typed.chars().count(), "bytes_sent": sent}))
+        let sample_current = self.settle();
+        Ok(json!({"component": index, "characters": typed.chars().count(), "bytes_sent": sent,
+            "sample_current": sample_current}))
     }
 
     pub(super) fn tool_press_key(&mut self, a: &Args) -> Reply {
@@ -461,8 +532,32 @@ impl Workbench {
         reading
     }
 
+    // Validate P probes in O(P) time and auxiliary space. Each wire is indexed directly.
+    fn wire_current_probes(&self, a: &Args) -> Result<Vec<(usize, Point)>, String> {
+        let Some(value) = a.get("wire_currents").filter(|value| !value.is_null()) else {
+            return Ok(Vec::new());
+        };
+        let probes = value.as_array().ok_or("`wire_currents` must be an array.")?;
+        if !probes.is_empty() && self.circuit.analog.is_none() {
+            return Err("Wire current is available only in an analog circuit.".into());
+        }
+        probes
+            .iter()
+            .map(|probe| {
+                let wire_id = probe.get("wire").ok_or("Each wire current needs `wire`.")?;
+                let index = node_index(wire_id, self.circuit.wires.len())
+                    .map_err(|_| format!("No wire {wire_id} in the circuit."))?;
+                let wire = self.circuit.wires[index];
+                let at = point(probe.get("at").ok_or("Each wire current needs `at`.")?)?;
+                if !wire.contains(at) {
+                    return Err(format!("Point [{}, {}] is not on wire {index}.", at.0, at.1));
+                }
+                Ok((index, at))
+            })
+            .collect()
+    }
+
     pub(super) fn tool_read_signals(&mut self, a: &Args) -> Reply {
-        self.settle();
         let listed = indices(a, "components", self.circuit.nodes.len())?;
         let points = a
             .get("points")
@@ -475,10 +570,33 @@ impl Workbench {
             })
             .transpose()?
             .unwrap_or_default();
+        let wires = self.wire_current_probes(a)?;
+        let temporary_flow = !wires.is_empty() && !self.analog_flow_sampling;
+        if temporary_flow {
+            self.command(Command::ShowAnalogFlow(true));
+        }
+        let reply = self.require_current_sample().and_then(|()| {
+            if !wires.is_empty() && self.sample.analog.is_none() {
+                return Err("The simulation worker has not published the wire currents yet.".into());
+            }
+            Ok(self.signal_readings(listed, &points, &wires))
+        });
+        if temporary_flow {
+            self.command(Command::ShowAnalogFlow(false));
+        }
+        reply
+    }
+
+    fn signal_readings(
+        &self,
+        listed: Option<Vec<usize>>,
+        points: &[Point],
+        wires: &[(usize, Point)],
+    ) -> Value {
         let analog = self.circuit.analog.is_some();
         let nodes = match listed {
             Some(nodes) => nodes,
-            None if !points.is_empty() => Vec::new(),
+            None if !points.is_empty() || !wires.is_empty() => Vec::new(),
             None if analog => (0..self.circuit.nodes.len())
                 .filter(|&index| {
                     self.sample.analog.as_ref().is_some_and(|sample| {
@@ -499,6 +617,24 @@ impl Workbench {
             reply["points"] = points.iter().map(|&at| self.point_reading(at)).collect();
         }
         if let Some(sample) = &self.sample.analog {
+            if !wires.is_empty() {
+                // The P probes scan F measured flow segments each, in O(P × F)
+                // time and O(P) reply space. Each lookup uses constant scratch.
+                reply["wire_currents"] = wires.iter().map(|&(index, at)| {
+                    let wire = self.circuit.wires[index];
+                    let from = wire.0.min(wire.1);
+                    let to = wire.0.max(wire.1);
+                    let coordinate = if from.0.abs_diff(to.0) >= from.1.abs_diff(to.1) {
+                        at.0
+                    } else {
+                        at.1
+                    };
+                    json!({"wire": index, "at": [at.0, at.1],
+                        "from": [from.0, from.1], "to": [to.0, to.1],
+                        "current_a": sample.wire_current(wire, coordinate as f32),
+                        "voltage": sample.voltage(wire.0)})
+                }).collect();
+            }
             reply["time_s"] = json!(sample.time);
             if let Some(error) = sample.error {
                 reply["solver_error"] = json!(error);
@@ -506,11 +642,11 @@ impl Workbench {
         } else if self.sample.signals.oscillating {
             reply["oscillating"] = json!(true);
         }
-        Ok(reply)
+        reply
     }
 
     pub(super) fn tool_read_display(&mut self, a: &Args) -> Reply {
-        self.settle();
+        self.require_current_sample()?;
         let circuit = self.visible_circuit();
         let index = node_index(
             a.get("component").ok_or("missing `component`")?,
@@ -637,7 +773,7 @@ impl Workbench {
     }
 
     pub(super) fn tool_list_issues(&mut self) -> Reply {
-        self.settle();
+        self.require_current_sample()?;
         let mut issues = Vec::new();
         for (index, node) in self.circuit.nodes.iter().enumerate() {
             let problem = if let Some(error) = &node.module_error {
