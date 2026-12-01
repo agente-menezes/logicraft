@@ -19,7 +19,7 @@ static ONLY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 fn wanted(name: &str) -> bool {
     ONLY.get()
-        .map_or(true, |only| only.iter().any(|item| item == name))
+        .is_none_or(|only| only.iter().any(|item| item == name))
 }
 
 /// Collect the `--only a,b,c` fixture lists from the argument stream,
