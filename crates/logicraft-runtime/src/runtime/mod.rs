@@ -169,6 +169,10 @@ pub enum Command {
     ClearAnalogTraces,
     ShowAnalogFlow(bool),
     Pulse(usize),
+    InstanceClockPulse {
+        instance: Vec<usize>,
+        node: usize,
+    },
     ToggleInput(usize),
     ToggleBit(usize, u8),
     ButtonPressed(usize, bool),
@@ -645,14 +649,12 @@ impl Engine {
             }
             Command::Pulse(index) => {
                 self.toggle_input(index);
-                if let Some(slot) = self.clocks.index_of(index) {
-                    let clock = &mut self.clocks.paced[slot];
-                    clock.deadline = self
-                        .running
-                        .then(|| now + clock.duration(self.sim.source_value(index)));
+                self.finish_clock_pulse(now, index, self.sim.source_value(index));
+            }
+            Command::InstanceClockPulse { instance, node } => {
+                if let Some((index, level)) = self.sim.pulse_instance_clock(&instance, node) {
+                    self.finish_clock_pulse(now, index, level);
                 }
-                self.settle(now);
-                self.restart_clock_audio(now, index);
             }
             Command::ToggleInput(index) => {
                 self.toggle_input(index);
@@ -917,6 +919,17 @@ impl Engine {
                 self.clocks.deadline_for(index)
             });
         }
+    }
+
+    /// For C paced clocks, finds and sets the next deadline in O(log(C + 1))
+    /// time and O(1) space before settling and updating audio.
+    fn finish_clock_pulse(&mut self, now: f64, index: usize, level: Signal) {
+        if let Some(slot) = self.clocks.index_of(index) {
+            let clock = &mut self.clocks.paced[slot];
+            clock.deadline = self.running.then(|| now + clock.duration(level));
+        }
+        self.settle(now);
+        self.restart_clock_audio(now, index);
     }
 
     fn restart_clock_audio(&mut self, now: f64, index: usize) {
@@ -2233,6 +2246,58 @@ mod tests {
         runtime.send(Command::Run(false));
         assert_eq!(runtime.advance(1.0), None);
         assert_eq!(current(&runtime).updates, 3);
+    }
+
+    #[test]
+    fn stepping_an_instance_clock_reschedules_only_its_next_edge() {
+        use logicraft_circuit::subcircuit::{Module, ModuleSetting, component};
+
+        let mut clock = Node::new(Kind::Clock, Point(0, 0), "Internal");
+        clock.frequency = 100;
+        clock.realtime = true;
+        let durations = clock.clock_durations();
+        let mut definition = Circuit {
+            nodes: vec![clock, Node::new(Kind::Output, Point(100, 0), "Q")],
+            ..Circuit::default()
+        };
+        definition.symbol.explicit_ports = true;
+        definition.nodes[1].module_setting = Some(Arc::new(
+            ModuleSetting::Port(1),
+        ));
+        let module = Arc::new(Module::from_circuit("Clock block".into(), definition).unwrap());
+        let root = Circuit {
+            nodes: vec![
+                component(module.clone(), Point(0, 0)),
+                component(module, Point(0, 140)),
+            ],
+            ..Circuit::default()
+        };
+        let mut engine = Engine::new(root, false);
+        assert_eq!(engine.advance(0.0, None), Some(durations[0]));
+        let start = 0.001;
+        engine.handle(
+            Request {
+                command: Command::InstanceClockPulse {
+                    instance: vec![0],
+                    node: 0,
+                },
+                revision: 0,
+                serial: 1,
+            },
+            start,
+        );
+        let first = engine.sim.scope(&[0]).unwrap();
+        let second = engine.sim.scope(&[1]).unwrap();
+        assert_eq!(
+            engine.sim.scoped_at(first, Point(0, 0)),
+            Signal::Bits(1, 1)
+        );
+        assert_eq!(
+            engine.sim.scoped_at(second, Point(0, 0)),
+            Signal::Bits(0, 1)
+        );
+        assert_eq!(engine.clocks.paced[0].deadline, Some(start + durations[1]));
+        assert_eq!(engine.clocks.paced[1].deadline, Some(durations[0]));
     }
 
     #[test]

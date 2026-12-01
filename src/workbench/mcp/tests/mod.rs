@@ -9,6 +9,7 @@ use solidcraft_mcp_server::check_arguments;
 mod clipboard;
 mod coverage;
 mod model_curves;
+mod instance_clocks;
 mod equivalence;
 mod navigation;
 mod properties;

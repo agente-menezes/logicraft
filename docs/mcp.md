@@ -123,6 +123,10 @@ The tables list what a person can do in the window that no tool does, and the li
 | `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |
 | Reading tools | A tool waits up to two seconds for the simulation worker. A reply after a longer delay carries the last frame received and is not marked as stale. |
 
+### Step a clock inside a subcircuit
+
+In a digital subcircuit tab, click an internal clock, use its Inspector's **Step edge** button, or press **C** with that clock selected. MCP uses `press {"component":0}` with the clock's index in the tab. The action flips one edge in that instance even while the simulation is paused. A public clock input is driven by the parent circuit.
+
 ### Scope capture controls
 
 Open the scope with `scope_configure {"open": true}` before calling `scope_control`.

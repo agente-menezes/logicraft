@@ -1033,21 +1033,57 @@ impl Workbench {
         self.command(Command::Pulse(index));
     }
 
-    fn pulse_clock_shortcut(&mut self) {
-        if let Some(Selected::Node(index)) = self.selected
-            && self.circuit.nodes[index].kind == Kind::Clock
+    /// Checks the instance's P public ports and a path of depth D in expected
+    /// O(P + D) time and O(D) maximum scratch for path remapping.
+    fn instance_clock_path(&self, index: usize) -> Result<&[usize], &'static str> {
+        let view = self
+            .module_view()
+            .ok_or("Open a subcircuit tab to step a local clock.")?;
+        if view.module.circuit.nodes[index].bits != 1 {
+            return Err("A clock must be one bit wide to pulse.");
+        }
+        if view
+            .module
+            .ports
+            .iter()
+            .any(|port| port.node == index && !port.output)
         {
+            return Err("The parent drives this clock through its public input.");
+        }
+        self.view_scope()
+            .map(|_| view.path.as_slice())
+            .ok_or("The active subcircuit is not simulated.")
+    }
+
+    fn pulse_visible_clock(&mut self, index: usize) {
+        if self.module_view().is_none() {
             self.pulse_clock(index);
+        } else {
+            match self.instance_clock_path(index) {
+                Ok(instance) => self.command(Command::InstanceClockPulse {
+                    instance: instance.to_vec(),
+                    node: index,
+                }),
+                Err(message) => self.notice = Some(message.into()),
+            }
+        }
+    }
+
+    fn pulse_clock_shortcut(&mut self) {
+        let circuit = self.visible_circuit();
+        if let Some(Selected::Node(index)) = self.selected
+            && circuit.nodes[index].kind == Kind::Clock
+        {
+            self.pulse_visible_clock(index);
             return;
         }
-        let mut clocks = self
-            .circuit
+        let mut clocks = circuit
             .nodes
             .iter()
             .enumerate()
             .filter_map(|(index, node)| (node.kind == Kind::Clock).then_some(index));
         match (clocks.next(), clocks.next()) {
-            (Some(index), None) => self.pulse_clock(index),
+            (Some(index), None) => self.pulse_visible_clock(index),
             (Some(_), Some(_)) => self.notice = Some("Select a clock to pulse it with C.".into()),
             _ => {}
         }
@@ -1215,7 +1251,7 @@ impl Workbench {
         if editable && (on(Key::Delete) || on(Key::Backspace)) {
             self.delete();
         }
-        if editable && on(Key::C) {
+        if on(Key::C) {
             self.pulse_clock_shortcut();
         }
         if editable && on(Key::F6) {
