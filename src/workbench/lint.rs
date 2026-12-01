@@ -275,9 +275,12 @@ fn describe(node: &Node) -> String {
 /// For N components, P pins, W wires, C cell visits, K candidate-pair
 /// visits, S wire grid steps, U union-find path steps, F findings and B
 /// formatted message bytes, expected time is
-/// O(N + P + W + C + K + S + U + F log(F + 1) + B). Space is
-/// O(N + P + W + C + F + B). Repeated
-/// visits count separately in C and K. Runs on request.
+/// O(N + P + W + C + K + S + U + F log(F + 1) + B + T log T + A + NL).
+/// Space is O(N + P + W + C + F + B). Repeated visits count separately in C
+/// and K. T is the number of terminals, A the pairs of terminals within the
+/// alignment reach of each other along x, and L the terminals that face a
+/// single pin off their axis, each checked against every body. Runs on
+/// request.
 pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
     let mut findings = Vec::new();
     if circuit.analog.is_some() {
