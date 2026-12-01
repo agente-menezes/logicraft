@@ -91,7 +91,7 @@ fn mcp_toggles_only_the_active_instances_live_switches_and_key_bus() {
             json!({"component": 0, "bit": 0, "action": "press"}),
             "Use `click`",
         ),
-        (json!({"component": 3, "bit": 0}), "read-only"),
+        (json!({"component": 3, "bit": 12}), "must be below 12"),
     ] {
         assert!(session.error("press", args).contains(expected));
     }

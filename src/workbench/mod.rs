@@ -98,7 +98,10 @@ enum HeldControl {
         hold: bool,
     },
     AnalogButton(usize),
-    ToneKey(usize),
+    ToneKey {
+        index: usize,
+        instance: Option<Vec<usize>>,
+    },
 }
 
 struct LiveInput {
@@ -998,6 +1001,21 @@ impl Workbench {
         self.sample_simulation();
     }
 
+    fn tone_key_command(
+        instance: Option<Vec<usize>>,
+        index: usize,
+        key: Option<u8>,
+    ) -> Command {
+        match instance {
+            Some(instance) => Command::InstanceKeypadTone {
+                instance,
+                node: index,
+                key,
+            },
+            None => Command::KeypadTone(index, key),
+        }
+    }
+
     fn button_command(instance: Option<Vec<usize>>, index: usize, pressed: bool) -> Command {
         match instance {
             None => Command::ButtonPressed(index, pressed),
@@ -1026,7 +1044,9 @@ impl Workbench {
             Some(HeldControl::AnalogButton(index)) => {
                 self.command(Command::AnalogSwitchPressed(index, false))
             }
-            Some(HeldControl::ToneKey(index)) => self.command(Command::KeypadTone(index, None)),
+            Some(HeldControl::ToneKey { index, instance }) => {
+                self.command(Self::tone_key_command(instance, index, None));
+            }
             _ => {}
         }
     }

@@ -172,6 +172,12 @@ With a live instance tab open, click an unexported input or use the Inspector's 
 
 These changes affect the running instance. Edit the definition to change startup values, including remembered DIP positions.
 
+### Play a tone keypad inside a subcircuit
+
+In the active digital subcircuit tab, click a tone keypad key on the canvas. MCP `press` uses `bit` 0–9 for the digits, 10 for `*`, and 11 for `#`. Use `click` for a tap, or use `press` and `release` in the same instance to hold a key. A release can omit `bit`.
+
+The tone produces PWM while the simulation runs. Changing tabs with a canvas key held releases that key in its original instance.
+
 ### Scope capture controls
 
 Open the scope with `scope_configure {"open": true}` before calling `scope_control`.

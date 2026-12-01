@@ -466,24 +466,26 @@ impl Workbench {
                                 },
                                 command,
                             ))
-                        } else if editable && node.kind == Kind::Analog(AnalogPart::PushSwitch) {
-                            Some((
-                                HeldControl::AnalogButton(index),
-                                Command::AnalogSwitchPressed(index, true),
-                            ))
-                        } else if editable
-                            && node.kind == Kind::DigitKeypad
-                            && node.keypad_mode == KeypadMode::Tone
-                        {
-                            paint::keypad_digit_at(&view, node, pos).map(|key| {
-                                (
-                                    HeldControl::ToneKey(index),
-                                    Command::KeypadTone(index, Some(key)),
-                                )
-                            })
-                        } else {
-                            None
-                        };
+                    } else if editable && node.kind == Kind::Analog(AnalogPart::PushSwitch) {
+                        Some((
+                            HeldControl::AnalogButton(index),
+                            Command::AnalogSwitchPressed(index, true),
+                        ))
+                    } else if node.kind == Kind::DigitKeypad && node.keypad_mode == KeypadMode::Tone
+                    {
+                        paint::keypad_digit_at(&view, node, pos).map(|key| {
+                            let instance = self.module_view().map(|view| view.path.clone());
+                            (
+                                HeldControl::ToneKey {
+                                    index,
+                                    instance: instance.clone(),
+                                },
+                                Self::tone_key_command(instance, index, Some(key)),
+                            )
+                        })
+                    } else {
+                        None
+                    };
                     if let Some((held, command)) = control {
                         self.select(Some(Selected::Node(index)));
                         self.held_control = Some(held);
@@ -1299,6 +1301,11 @@ impl Workbench {
             }
             let signal = if scope == Some(0) && node.kind == Kind::DigitKeypad {
                 self.sample.signals.source_value(index)
+            } else if node.kind == Kind::DigitKeypad
+                && node.keypad_mode == KeypadMode::Tone
+                && let Some(scope) = scope
+            {
+                self.sample.signals.tone_key_value(scope, index)
             } else if scope == Some(0) {
                 self.signal(index)
             } else {

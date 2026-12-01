@@ -197,6 +197,11 @@ pub enum Command {
         pressed: bool,
     },
     KeypadTone(usize, Option<u8>),
+    InstanceKeypadTone {
+        instance: Vec<usize>,
+        node: usize,
+        key: Option<u8>,
+    },
     SetInput(usize, Signal),
     InstanceInputs {
         instance: Vec<usize>,
@@ -782,15 +787,13 @@ impl Engine {
                     self.settle(now);
                 }
             }
-            Command::KeypadTone(index, key) => {
-                self.peripherals.keypad_button(
-                    &mut self.sim,
-                    index,
-                    key,
-                    self.paused_at.unwrap_or(now),
-                    self.running,
-                );
-                self.settle(now);
+            Command::KeypadTone(index, key) => self.play_keypad_tone(index, key, now),
+            Command::InstanceKeypadTone { instance, node, key } => {
+                if let Some(scope) = self.sim.scope(&instance)
+                    && let Some(index) = self.sim.runtime_index((scope, node))
+                {
+                    self.play_keypad_tone(index, key, now);
+                }
             }
             Command::ShowTrace(show) => {
                 if show && !self.capture_trace {
@@ -1042,6 +1045,17 @@ impl Engine {
                 self.clocks.deadline_for(index)
             });
         }
+    }
+
+    fn play_keypad_tone(&mut self, index: usize, key: Option<u8>, now: f64) {
+        self.peripherals.keypad_button(
+            &mut self.sim,
+            index,
+            key,
+            self.paused_at.unwrap_or(now),
+            self.running,
+        );
+        self.settle(now);
     }
 
     /// For C paced clocks, finds and sets the next deadline in O(log(C + 1))
