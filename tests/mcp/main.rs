@@ -162,6 +162,36 @@ fn the_handshake_names_the_server_and_lists_every_tool() {
 }
 
 #[test]
+fn an_oversized_screenshot_returns_an_error_and_leaves_the_session_open() {
+    if std::env::var(GPU_ENV).as_deref() != Ok("1") {
+        eprintln!("skipped: set {GPU_ENV}=1 to draw screenshots");
+        return;
+    }
+    let mut server = Server::ready();
+    server.call("set_simulation", json!({"running":false}));
+    let document = server.call("get_circuit", json!({}));
+    let failed = server.result("screenshot", json!({"width":4096,"height":480,"scale":3}));
+    assert_eq!(failed["isError"], true);
+    let message = failed["content"][0]["text"].as_str().unwrap();
+    assert!(
+        message.contains("12288") && message.contains("texture limit"),
+        "{message}"
+    );
+    assert_eq!(server.call("get_circuit", json!({})), document);
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("after-rejection.png");
+    let captured = server.result(
+        "screenshot",
+        json!({"width":960,"height":650,"scale":0.5,"path":path}),
+    );
+    assert_ne!(captured["isError"], true, "{captured}");
+    assert_eq!(captured["content"][0]["mimeType"], "image/png");
+    assert_eq!(image::image_dimensions(path).unwrap(), (480, 325));
+    assert!(server.finish());
+}
+
+#[test]
 fn a_circuit_is_built_simulated_saved_and_read_back() {
     let mut server = Server::ready();
     server.call("new_circuit", json!({"discard_changes": true}));
