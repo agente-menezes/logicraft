@@ -9,13 +9,16 @@ use crate::keypad::{KEY_BITS, KeypadMode};
 use crate::matrix::{MatrixEffect, MatrixProtocol, MatrixState};
 use crate::sdcard::{Card, ImageFactory};
 use crate::terminal::{KeyboardMode, Screen, TelnetStatus, TerminalSettings};
-use logicraft_circuit::bus::BitRange;
+use logicraft_circuit::{bus::BitRange, subcircuit::Module};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
 use std::sync::{Arc, OnceLock};
 
 #[path = "sim/dirty.rs"]
 mod dirty;
+#[path = "sim/execute.rs"]
+mod execute;
 #[path = "sim/feed.rs"]
 mod feed;
 #[path = "sim/instructions.rs"]
@@ -655,6 +658,7 @@ pub struct SignalView {
     banks: Arc<Vec<Arc<RegisterWords>>>,
     bank_keys: Arc<Vec<ScopedNode>>,
     matrices: Arc<HashMap<ScopedNode, MatrixFrame>>,
+    tone_keys: Arc<HashMap<ScopedNode, u8>>,
     terminals: Arc<HashMap<ScopedNode, TerminalView>>,
     mounted_sd_images: Arc<HashMap<String, ImageFactory>>,
     sd_errors: Arc<HashMap<ScopedNode, Arc<str>>>,
@@ -746,6 +750,9 @@ pub enum Kernel {
     FullScan,
     Dirty,
     Planned,
+    /// Whole-subcircuit execution. Optimizes each subcircuit instance as
+    /// one unit; not listed in the UI or the MCP kernel names.
+    Execute,
 }
 
 enum Scheduler {
@@ -1018,6 +1025,7 @@ impl Simulator {
                 banks: Arc::new(banks),
                 bank_keys: Arc::new(bank_keys),
                 matrices: Arc::default(),
+                tone_keys: Arc::default(),
                 terminals: Arc::default(),
                 mounted_sd_images: Arc::default(),
                 sd_errors: Arc::default(),
@@ -1073,7 +1081,9 @@ impl Simulator {
                 self.next_nets.clone_from(&self.view.nets);
                 self.scheduler = Scheduler::FullScan;
             }
-            Kernel::Dirty | Kernel::Planned if self.kernel() != kernel => {
+            Kernel::Dirty | Kernel::Planned | Kernel::Execute
+                if self.kernel() != kernel =>
+            {
                 self.scheduler = if kernel == Kernel::Planned
                     && let Some(plan) = FeedForward::build(self)
                 {
@@ -1083,7 +1093,7 @@ impl Simulator {
                 };
                 self.next_nets = Vec::new();
             }
-            Kernel::Dirty | Kernel::Planned => {}
+            Kernel::Dirty | Kernel::Planned | Kernel::Execute => {}
         }
     }
 
@@ -1256,22 +1266,44 @@ impl Simulator {
         self.view.sources[index] = value;
     }
 
-    /// Clocks that drive their own nets. A clock exposed as an input is
-    /// driven by the parent, even when it is a clock in the definition editor.
+    /// One-bit clocks that drive their own nets. The parent drives clocks
+    /// exposed as inputs. Traversal takes O(n) time for n expanded nodes
+    /// and uses O(1) auxiliary space.
     pub fn clock_nodes(&self) -> impl Iterator<Item = (usize, &Node)> {
         self.nodes
             .iter()
             .enumerate()
-            .filter(|(_, entry)| entry.node.kind == Kind::Clock && !entry.driven_in_parent())
+            .filter(|(_, entry)| {
+                entry.node.kind == Kind::Clock && entry.node.bits == 1 && !entry.driven_in_parent()
+            })
             .map(|(index, entry)| (index, &entry.node))
     }
 
+    /// Queues a clock edge in amortized O(1) time with one extra queue slot.
+    /// A malformed clock keeps its source value.
     pub fn toggle_clock(&mut self, index: usize) -> Signal {
-        let value = self.nodes[index]
-            .node
-            .next_single_bit_value(self.view.sources[index]);
+        let node = &self.nodes[index].node;
+        let source = self.view.sources[index];
+        if node.bits != 1 {
+            return source;
+        }
+        let value = node.next_single_bit_value(source);
         self.set_source(index, value);
         value
+    }
+
+    /// Looks up a clock in an instance path of depth D in expected O(D) time
+    /// with O(D) maximum scratch for path remapping.
+    pub fn pulse_instance_clock(
+        &mut self,
+        instance: &[usize],
+        node: usize,
+    ) -> Option<(usize, Signal)> {
+        let scope = self.scope(instance)?;
+        let index = self.runtime_index((scope, node))?;
+        let entry = &self.nodes[index];
+        (entry.node.kind == Kind::Clock && entry.node.bits == 1 && !entry.driven_in_parent())
+            .then(|| (index, self.toggle_clock(index)))
     }
 
     pub fn previous_clock_indices<'a>(
@@ -1294,7 +1326,8 @@ impl Simulator {
             })
     }
 
-    fn runtime_index(&self, key: ScopedNode) -> Option<usize> {
+    /// Resolves a scoped node to its expanded simulator index in O(1) time and space.
+    pub fn runtime_index(&self, key: ScopedNode) -> Option<usize> {
         let (scope, node) = key;
         let start = if scope == ROOT_SCOPE {
             0
@@ -1303,6 +1336,49 @@ impl Simulator {
         };
         let index = start.checked_add(node)?;
         (self.nodes.get(index)?.scoped_index() == key).then_some(index)
+    }
+
+    /// Validates and queues one internal input change in amortized O(1) time
+    /// with O(1) scratch and at most one added queue slot.
+    pub fn drive_local_input(&mut self, key: ScopedNode, value: Option<Signal>) -> bool {
+        let Some(index) = self.runtime_index(key) else {
+            return false;
+        };
+        let entry = &self.nodes[index];
+        let node = &entry.node;
+        if entry.driven_in_parent() || !matches!(node.kind, Kind::Input | Kind::DipSwitch) {
+            return false;
+        }
+        let value = match value {
+            Some(Signal::Bits(value, width)) if width == node.bits && value & !mask(width) == 0 => {
+                Signal::Bits(value, width)
+            }
+            Some(Signal::Z) if node.can_float() => Signal::Z,
+            None if node.kind == Kind::Input && node.bits == 1 => {
+                node.next_single_bit_value(self.view.sources[index])
+            }
+            _ => return false,
+        };
+        self.set_source(index, value);
+        true
+    }
+
+    /// Resolves a node within a known scope and queues its toggle in amortized O(1)
+    /// time, with O(1) scratch and at most one added queue slot.
+    pub fn toggle_control_bit(&mut self, key: ScopedNode, bit: u8) -> bool {
+        let Some(index) = self.runtime_index(key) else {
+            return false;
+        };
+        let node = &self.nodes[index].node;
+        if node.toggle_bit_count().is_none_or(|count| bit >= count) {
+            return false;
+        }
+        let value = match self.view.sources[index] {
+            Signal::Bits(value, _) => value,
+            _ => 0,
+        };
+        self.set_source(index, Signal::Bits(value ^ (1 << bit), node.bits));
+        true
     }
 
     pub fn trace_cpu(&mut self, target: Option<(Vec<usize>, usize)>) {
@@ -1384,6 +1460,25 @@ impl Simulator {
         }
     }
 
+    /// Resolves an instance path of depth D in expected O(D) time and at most
+    /// O(D) scratch space for path remapping. The caller settles propagation.
+    pub fn press_instance_button(
+        &mut self,
+        instance: &[usize],
+        node: usize,
+        pressed: bool,
+    ) -> bool {
+        let Some(index) = self
+            .scope(instance)
+            .and_then(|scope| self.runtime_index((scope, node)))
+            .filter(|&index| self.nodes[index].node.kind.button())
+        else {
+            return false;
+        };
+        self.press_button(index, pressed);
+        true
+    }
+
     pub fn terminal_nodes(&mut self) -> Vec<(usize, ScopedNode, Kind, TerminalSettings)> {
         let mut nodes = Vec::new();
         for (index, entry) in self.nodes.iter().enumerate() {
@@ -1410,6 +1505,22 @@ impl Simulator {
             (entry.node.kind == Kind::DigitKeypad && entry.node.keypad_mode == KeypadMode::Tone)
                 .then_some(index)
         })
+    }
+
+    /// Updates the pressed-key state in amortized O(1) time and space. A shared
+    /// frame can require copying K held keys in O(K) time and space.
+    pub fn set_tone_key(&mut self, index: usize, key: Option<u8>) {
+        let key = key.filter(|&key| key < KEY_BITS);
+        let target = self.nodes[index].scoped_index();
+        if self.view.tone_keys.get(&target).copied() != key {
+            let keys = Arc::make_mut(&mut self.view.tone_keys);
+            if let Some(key) = key {
+                keys.insert(target, key);
+            } else {
+                keys.remove(&target);
+            }
+        }
+        self.set_source(index, bits(key.map_or(0, |key| 1 << key), KEY_BITS));
     }
 
     pub fn set_keypad_pwm(&mut self, index: usize, high: bool) {
@@ -1557,6 +1668,7 @@ impl Simulator {
             banks: view.banks.clone(),
             bank_keys: view.bank_keys.clone(),
             matrices: view.matrices.clone(),
+            tone_keys: view.tone_keys.clone(),
             terminals: view.terminals.clone(),
             mounted_sd_images: view.mounted_sd_images.clone(),
             sd_errors: view.sd_errors.clone(),
@@ -2402,6 +2514,12 @@ impl SignalView {
             .copied()
             .unwrap_or(Signal::Z)
     }
+    /// Reads the held key in expected O(1) time and O(1) space.
+    pub fn tone_key_value(&self, scope: usize, node: usize) -> Signal {
+        let value = self.tone_keys.get(&(scope, node)).map_or(0, |&key| 1 << key);
+        Signal::Bits(value, KEY_BITS)
+    }
+
     pub fn scope(&self, instance: &[usize]) -> Option<usize> {
         if let Some((&root, _)) = instance.split_first() {
             let previous = self.root_index(root)?;
@@ -2427,6 +2545,29 @@ impl SignalView {
         self.scoped_width(ROOT_SCOPE, point)
     }
 
+    /// One representative point per net in a scope, in row order.
+    /// For P scanned topology slots and V visible nets, expected time is
+    /// O(P + V log(V + 1)) with O(V) scratch and returned space.
+    pub fn scope_net_points(&self, scope: usize) -> Vec<Point> {
+        let order = |point: Point| (point.1, point.0);
+        let mut locations = HashMap::new();
+        for (&(owner, point), &net) in &self.connections.topology.points {
+            if owner == scope {
+                locations
+                    .entry(net)
+                    .and_modify(|first| {
+                        if order(point) < order(*first) {
+                            *first = point;
+                        }
+                    })
+                    .or_insert(point);
+            }
+        }
+        let mut points: Vec<_> = locations.into_values().collect();
+        points.sort_unstable_by_key(|&point| order(point));
+        points
+    }
+
     pub fn scoped_width(&self, scope: usize, point: Point) -> Option<u8> {
         self.read_net(scope, point)?.width()
     }
@@ -2447,13 +2588,19 @@ impl SignalView {
     }
 
     /// Finds each conflicting root net's first point in row order.
-    /// For P scoped points and C conflicting root nets, expected time is
-    /// O(P + C log(C + 1)), with O(C) scratch and returned space.
     pub fn visible_conflict_points(&self) -> Vec<Point> {
+        self.scoped_conflict_points(ROOT_SCOPE)
+    }
+
+    /// Finds each conflicting net's first point inside the requested scope.
+    /// For P scanned topology slots, V points in this scope, C conflicts,
+    /// and T time to read a net signal, expected time is
+    /// O(P + V * T + C log(C + 1)), using O(C) scratch and returned space.
+    pub fn scoped_conflict_points(&self, scope: usize) -> Vec<Point> {
         let position = |point: Point| (point.1, point.0);
         let mut locations = HashMap::new();
-        for (&(scope, point), &net) in &self.connections.topology.points {
-            if scope == ROOT_SCOPE && self.net(net) == Signal::Conflict {
+        for (&(owner, point), &net) in &self.connections.topology.points {
+            if owner == scope && self.net(net) == Signal::Conflict {
                 locations
                     .entry(net)
                     .and_modify(|first| {
@@ -2882,12 +3029,7 @@ pub struct TruthTable {
 
 impl TruthTable {
     pub fn analyze(circuit: &Circuit) -> Result<Self, &'static str> {
-        if circuit.unsupported() > 0 {
-            return Err("Remove unsupported parts to analyze this circuit.");
-        }
-        if circuit.has_sequential_parts() {
-            return Err("Use the timing view to inspect this sequential circuit.");
-        }
+        Self::validate(circuit)?;
         let inputs: Vec<_> = circuit
             .nodes
             .iter()
@@ -2900,6 +3042,56 @@ impl TruthTable {
             .enumerate()
             .filter(|(_, n)| n.kind.sink())
             .collect();
+        Self::analyze_terminals(circuit, &inputs, &outputs)
+    }
+
+    /// Analyzes the public interface of a definition using the instance's parameter values.
+    /// Selecting P ports takes O(P) time and space. For N local nodes, K overrides,
+    /// and C bytes in the local circuit's owned data, applying overrides adds
+    /// O(C + N log(K + 1)) time and O(C) space for the circuit copy.
+    pub fn analyze_module(
+        module: &Module,
+        overrides: Option<&BTreeMap<u64, u64>>,
+    ) -> Result<Self, &'static str> {
+        Self::validate(&module.circuit)?;
+        let mut circuit = Cow::Borrowed(&module.circuit);
+        if let Some(overrides) = overrides.filter(|values| !values.is_empty()) {
+            for node in &mut circuit.to_mut().nodes {
+                if let Some(value) = node.parameter_id().and_then(|id| overrides.get(&id)) {
+                    node.initial = *value;
+                }
+            }
+        }
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        for port in &module.ports {
+            let node = circuit
+                .nodes
+                .get(port.node)
+                .ok_or("A public port is missing.")?;
+            let columns = if port.output { &mut outputs } else { &mut inputs };
+            columns.push((port.node, node));
+        }
+        Self::analyze_terminals(&circuit, &inputs, &outputs)
+    }
+
+    fn validate(circuit: &Circuit) -> Result<(), &'static str> {
+        if circuit.unsupported() > 0 {
+            return Err("Remove unsupported parts to analyze this circuit.");
+        }
+        if circuit.has_sequential_parts() {
+            return Err("Use the timing view to inspect this sequential circuit.");
+        }
+        Ok(())
+    }
+
+    /// For B input bits and C columns, evaluation takes O(2^B * (C + S)) time after
+    /// simulator setup, where S bounds one settle. Rows occupy O(2^B * C) space.
+    fn analyze_terminals(
+        circuit: &Circuit,
+        inputs: &[(usize, &Node)],
+        outputs: &[(usize, &Node)],
+    ) -> Result<Self, &'static str> {
         let bit_count: usize = inputs.iter().map(|(_, n)| usize::from(n.bits)).sum();
         if inputs.is_empty() || outputs.is_empty() {
             return Err("Add an input and an output to generate a table.");

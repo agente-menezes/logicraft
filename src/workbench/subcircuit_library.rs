@@ -20,23 +20,48 @@ fn config_path() -> Option<PathBuf> {
     Some(crate::storage::application_data_directory()?.join("subcircuit-library.json"))
 }
 
-fn read_library(folder: &Path) -> Result<Vec<PathBuf>, String> {
-    let entries = fs::read_dir(folder)
-        .map_err(|error| format!("Could not read {}. {error}", folder.display()))?;
+// For N entries with P total path bytes, F matching files and maximum path length L,
+// scanning and sorting take O(N + P + F log(F) * L) time and O(N + P) space.
+fn read_library(folder: &Path) -> Result<(Vec<PathBuf>, Option<String>), String> {
     let mut files = Vec::new();
-    for entry in entries {
-        let path = entry.map_err(|error| error.to_string())?.path();
+    let mut pending = Vec::new();
+    let mut warning = None;
+    scan_library_directory(folder, &mut pending, &mut files)?;
+    while let Some(directory) = pending.pop() {
+        if let Err(error) = scan_library_directory(&directory, &mut pending, &mut files) {
+            warning.get_or_insert(error);
+        }
+    }
+    files.sort_unstable();
+    Ok((files, warning))
+}
+
+// For N immediate entries with P total path bytes, scanning takes O(N + P) time
+// and adds O(N + P) storage to the pending directories and matched files.
+fn scan_library_directory(
+    directory: &Path,
+    pending: &mut Vec<PathBuf>,
+    files: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    let describe = |error| format!("Could not read {}. {error}", directory.display());
+    for entry in fs::read_dir(directory).map_err(describe)? {
+        let entry = entry.map_err(describe)?;
+        let kind = entry.file_type().map_err(describe)?;
+        let path = entry.path();
+        if kind.is_dir() && !kind.is_symlink() {
+            pending.push(path);
+            continue;
+        }
         if path
             .extension()
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case(crate::format::EXTENSION))
-            && path.is_file()
+            && (kind.is_file() || kind.is_symlink() && path.is_file())
         {
             files.push(path);
         }
     }
-    files.sort_unstable();
-    Ok(files)
+    Ok(())
 }
 
 impl Library {
@@ -56,7 +81,10 @@ impl Library {
         match serde_json::from_slice::<PathBuf>(&encoded) {
             Ok(folder) => {
                 match read_library(&folder) {
-                    Ok(files) => self.files = files,
+                    Ok((files, warning)) => {
+                        self.files = files;
+                        self.error = warning;
+                    }
                     Err(error) => self.error = Some(error),
                 }
                 self.folder = Some(folder);
@@ -71,7 +99,7 @@ impl Library {
 
     fn set(&mut self, folder: &Path) -> Result<(), String> {
         let absolute = folder.canonicalize().map_err(|error| error.to_string())?;
-        let files = read_library(&absolute)?;
+        let (files, warning) = read_library(&absolute)?;
         let config = config_path().ok_or("No application data directory is available.")?;
         fs::create_dir_all(crate::atomic_file::parent_directory(&config))
             .map_err(|error| error.to_string())?;
@@ -86,16 +114,27 @@ impl Library {
             })?;
         self.folder = Some(absolute);
         self.files = files;
-        self.error = None;
+        self.error = warning;
         Ok(())
     }
 
+    fn relative_path<'a>(&self, path: &'a Path) -> &'a Path {
+        self.folder
+            .as_deref()
+            .and_then(|folder| path.strip_prefix(folder).ok())
+            .unwrap_or(path)
+    }
+
+    // For F files with P total path bytes and maximum path length L, scanning
+    // matches takes O(P + (F + 1) * Q) time and O(L + Q) scratch for query length Q.
     fn matched(&self, query: &str) -> impl Iterator<Item = &Path> {
         let query = query.to_lowercase();
-        self.files
-            .iter()
-            .map(PathBuf::as_path)
-            .filter(move |path| file_name(path).to_lowercase().contains(&query))
+        self.files.iter().map(PathBuf::as_path).filter(move |path| {
+            self.relative_path(path)
+                .to_string_lossy()
+                .to_lowercase()
+                .contains(&query)
+        })
     }
 }
 
@@ -103,10 +142,6 @@ fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
     path.file_name().unwrap_or_default().to_string_lossy()
 }
 
-/// The file name without its extension, as the dialog lists it.
-fn title(path: &Path) -> std::borrow::Cow<'_, str> {
-    path.file_stem().unwrap_or_default().to_string_lossy()
-}
 
 impl Workbench {
     pub(super) fn open_subcircuit_library(&mut self) {
@@ -124,7 +159,11 @@ impl Workbench {
         let library = &self.subcircuit_library;
         serde_json::json!({
             "folder": library.folder.as_ref().map(|path| path.display().to_string()),
-            "entries": library.matched(query).map(|path| serde_json::json!({"name": file_name(path), "file": path.display().to_string()})).collect::<Vec<_>>(),
+            "entries": library.matched(query).map(|path| serde_json::json!({
+                "name": file_name(path),
+                "relative_path": library.relative_path(path).to_string_lossy(),
+                "file": path.display().to_string(),
+            })).collect::<Vec<_>>(),
             "error": library.error,
         })
     }
@@ -177,7 +216,7 @@ impl Workbench {
             let confirmed = library.search_field.show(
                 ui,
                 egui::TextEdit::singleline(&mut library.query)
-                    .hint_text("Search by file name")
+                    .hint_text("Search by name or folder")
                     .desired_width(f32::INFINITY),
             );
             let matches: Vec<_> = library.matched(&library.query).collect();
@@ -189,7 +228,12 @@ impl Workbench {
                     MUTED,
                 );
             } else if library.files.is_empty() {
-                text(ui, "This folder has no .logicraft circuits.", 12.0, MUTED);
+                text(
+                    ui,
+                    "This folder and its subfolders have no .logicraft circuits.",
+                    12.0,
+                    MUTED,
+                );
             } else if matches.is_empty() {
                 text(ui, "No matching circuits.", 12.0, MUTED);
             } else {
@@ -203,10 +247,15 @@ impl Workbench {
                     |ui, rows| {
                         for row in rows {
                             let path = matches[row];
+                            // The path inside the library folder tells apart
+                            // files of one name in different subfolders.
+                            let label = library.relative_path(path).with_extension("");
                             if ui
                                 .add_sized(
                                     [ui.available_width(), 27.0],
-                                    egui::Button::new(title(path)).truncate().frame(false),
+                                    egui::Button::new(label.to_string_lossy())
+                                        .truncate()
+                                        .frame(false),
                                 )
                                 .on_hover_text(path.display().to_string())
                                 .clicked()

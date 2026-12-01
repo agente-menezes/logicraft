@@ -4,7 +4,7 @@ use crate::circuit::{Kind, Point, Signal};
 use crate::render::paint::View;
 use crate::workbench::canvas::region::Region;
 use crate::workbench::{Selected, Tool};
-use eframe::egui::pos2;
+use eframe::egui::{self, PointerButton, Pos2, Rect, pos2, vec2};
 use rstest::rstest;
 use serde_json::json;
 
@@ -15,11 +15,11 @@ const VIEW: View = View {
 
 /// A session driven as a person would and one driven through the tools,
 /// both holding the half adder.
-fn pair() -> (Session, Session) {
+pub(super) fn pair() -> (Session, Session) {
     (Session::new(), Session::new())
 }
 
-fn assert_same(person: &Session, agent: &Session) {
+pub(super) fn assert_same(person: &Session, agent: &Session) {
     assert_eq!(person.editor.circuit, agent.editor.circuit);
     assert_eq!(
         person.editor.history.undo_len(),
@@ -53,6 +53,71 @@ fn placing_a_library_part_matches_a_canvas_click(#[case] kind: Kind) {
         person.editor.circuit.nodes[6].label
     );
     assert!(matches!(agent.editor.selected, Some(Selected::Node(6))));
+}
+
+#[test]
+fn rejected_simulation_settings_leave_the_digital_kernel_unchanged() {
+    let mut session = Session::new();
+    let original = session.call(
+        "set_simulation",
+        json!({"kernel": "changedSignals", "running": false}),
+    );
+    let message = session.error(
+        "set_simulation",
+        json!({"kernel": "fullScan", "step_ns": 250, "running": true, "restart": true}),
+    );
+    assert!(message.contains("apply to analog circuits"), "{message}");
+    assert_eq!(session.call("set_simulation", json!({})), original);
+}
+
+#[rstest]
+#[case::digital("digital")]
+#[case::analog("analog")]
+fn display_refresh_uses_the_window_rates_without_editing_the_circuit(#[case] domain: &str) {
+    let (mut person, mut agent) = pair();
+    person.call("new_circuit", json!({"domain": domain}));
+    agent.call("new_circuit", json!({"domain": domain}));
+    for hz in crate::runtime::SAMPLE_RATES_HZ {
+        person.editor.set_display_refresh_rate(hz);
+        let reply = agent.call("set_simulation", json!({"display_refresh_hz": hz}));
+        assert_eq!(reply["display_refresh_hz"], person.editor.sample_rate);
+        assert_eq!(agent.editor.sample_rate, hz);
+        assert_same(&person, &agent);
+    }
+}
+
+#[test]
+fn invalid_display_refresh_leaves_analog_settings_and_run_state_unchanged() {
+    let mut session = Session::new();
+    session.call("new_circuit", json!({"domain": "analog"}));
+    let original = session.call(
+        "set_simulation",
+        json!({"running": false, "display_refresh_hz": 30}),
+    );
+    let circuit = session.editor.circuit.clone();
+    for hz in [-1, 0, 59, 121] {
+        let message = session.error(
+            "set_simulation",
+            json!({"integration": "backwardEuler", "step_ns": 250, "display_refresh_hz": hz, "running": true, "restart": true}),
+        );
+        assert!(message.contains("display_refresh_hz"), "{message}");
+        let current = session.call("set_simulation", json!({}));
+        assert_eq!(current, original);
+        assert_eq!(session.editor.circuit, circuit);
+        assert_eq!(session.editor.history.undo_len(), 0);
+    }
+
+    let updated = session.call(
+        "set_simulation",
+        json!({"integration": "backwardEuler", "step_ns": 250, "display_refresh_hz": 60}),
+    );
+    assert_eq!(updated["integration"], "backwardEuler");
+    assert_eq!(updated["step_ns"], 250);
+    assert_eq!(updated["display_refresh_hz"], 60);
+    assert_eq!(session.editor.history.undo_len(), 1);
+    session.call("undo", json!({}));
+    assert_eq!(session.editor.circuit, circuit);
+    assert_eq!(session.editor.sample_rate, 60);
 }
 
 #[rstest]
@@ -162,4 +227,149 @@ fn pressing_an_input_matches_clicking_it() {
         assert_eq!(person.editor.signal(index), agent.editor.signal(index));
     }
     assert_same(&person, &agent);
+}
+
+fn telephone_keypad() -> Session {
+    let mut session = Session::new();
+    session.call(
+        "open_example",
+        json!({"id": "digital:Telephone keypad tones"}),
+    );
+    session
+}
+
+fn keypad_source(session: &Session) -> Signal {
+    session.editor.sample.signals.source_value(0)
+}
+
+fn speaker_input(session: &Session) -> Signal {
+    session.editor.sample.signals.at(Point(240, 0))
+}
+
+#[test]
+fn holding_and_releasing_a_tone_key_matches_the_canvas() {
+    let mut person = telephone_keypad();
+    let mut agent = telephone_keypad();
+    let frame = |session: &mut Session, time, events| {
+        let mut output = session.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 700.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| session.editor.canvas(ui),
+        );
+        output.textures_delta.clear();
+        output
+    };
+    let layout = frame(&mut person, 0.0, vec![]);
+    let pos = layout
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "*" => {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .expect("visible * key");
+    let pointer = |pressed| egui::Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut person, 0.001, vec![egui::Event::PointerMoved(pos)]);
+    person.editor.runtime.set_time(0.002);
+    agent.editor.runtime.set_time(0.002);
+    frame(&mut person, 0.002, vec![pointer(true)]);
+    agent.call(
+        "press",
+        json!({"component": 0, "bit": 10, "action": "press"}),
+    );
+    for session in [&mut person, &mut agent] {
+        assert_eq!(keypad_source(session), Signal::Bits(1 << 10, 12));
+        session.editor.advance_clocks(0.002);
+        assert_eq!(speaker_input(session), Signal::Bits(1, 1));
+        session.editor.advance_clocks(0.00203);
+        assert_eq!(speaker_input(session), Signal::Bits(0, 1));
+    }
+    assert!(
+        agent
+            .error(
+                "press",
+                json!({"component": 0, "bit": 12, "action": "press"})
+            )
+            .contains("below 12")
+    );
+    assert_eq!(keypad_source(&agent), Signal::Bits(1 << 10, 12));
+    for millisecond in 3..=62 {
+        let now = f64::from(millisecond) / 1000.0;
+        assert!(person.editor.advance_clocks(now).is_some());
+        assert!(agent.editor.advance_clocks(now).is_some());
+        assert_eq!(speaker_input(&person), speaker_input(&agent));
+    }
+    frame(&mut person, 0.062, vec![pointer(false)]);
+    agent.call("press", json!({"component": 0, "action": "release"}));
+    for session in [&mut person, &mut agent] {
+        assert_eq!(keypad_source(session), Signal::Bits(0, 12));
+        assert_eq!(session.editor.advance_clocks(0.063), None);
+        assert_eq!(speaker_input(session), Signal::Bits(0, 1));
+        assert!(!session.editor.dirty());
+    }
+    assert_same(&person, &agent);
+}
+
+#[test]
+fn tapping_a_tone_key_keeps_the_short_tone_without_holding_the_key() {
+    let mut session = telephone_keypad();
+    let initial = session.editor.circuit.clone();
+    assert!(
+        session
+            .error("press", json!({"component": 0}))
+            .contains("name the key")
+    );
+    session.call("press", json!({"component": 0, "bit": 11}));
+    assert_eq!(keypad_source(&session), Signal::Bits(0, 12));
+    session.editor.advance_clocks(0.0);
+    assert_eq!(speaker_input(&session), Signal::Bits(1, 1));
+    for millisecond in 1..50 {
+        assert!(
+            session
+                .editor
+                .advance_clocks(f64::from(millisecond) / 1000.0)
+                .is_some()
+        );
+    }
+    assert_eq!(session.editor.advance_clocks(0.051), None);
+    assert_eq!(speaker_input(&session), Signal::Bits(0, 1));
+    session.call("set_simulation", json!({"running": false}));
+    session.call("press", json!({"component": 0, "bit": 0}));
+    session.call("set_simulation", json!({"running": true}));
+    assert_eq!(keypad_source(&session), Signal::Bits(0, 12));
+    assert_eq!(session.editor.advance_clocks(0.052), None);
+    assert_eq!(session.editor.circuit, initial);
+    assert_eq!(session.editor.history.undo_len(), 0);
+}
+
+#[test]
+fn the_bus_keypad_keeps_its_two_symbol_toggles_and_rejects_missing_keys() {
+    let mut session = Session::new();
+    session.call("new_circuit", json!({}));
+    session.call(
+        "add_components",
+        json!({"components": [{"kind": "digitKeypad", "at": [0, 0]}]}),
+    );
+    for (bit, expected) in [(10, 0x400), (11, 0xc00), (10, 0x800)] {
+        session.call("press", json!({"component": 0, "bit": bit}));
+        assert_eq!(keypad_source(&session), Signal::Bits(expected, 12));
+    }
+    assert!(
+        session
+            .error("press", json!({"component": 0, "bit": 12}))
+            .contains("below 12")
+    );
+    assert_eq!(keypad_source(&session), Signal::Bits(0x800, 12));
+    assert_eq!(session.editor.history.undo_len(), 1);
 }

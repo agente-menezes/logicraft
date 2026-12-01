@@ -244,11 +244,15 @@ fn library_examples_use_the_existing_save_confirmation(workbench: (Context, Work
             .nodes
             .push(Node::new(Kind::Note, Point(0, 0), "edit"))
     });
-    let example = Action::InstalledExample(ExampleLibrary::Digital, 0);
+    let example = Action::InstalledExample {
+        library: ExampleLibrary::Digital,
+        index: 0,
+        revision: editor.example_browser.revision(),
+    };
     editor.action(example, &ctx);
     assert!(matches!(
         editor.pending,
-        Some(Action::InstalledExample(ExampleLibrary::Digital, 0))
+        Some(Action::InstalledExample { library: ExampleLibrary::Digital, index: 0, .. })
     ));
     editor.perform(example, &ctx);
     assert_eq!(editor.title, "Three-digit hexadecimal counter");
