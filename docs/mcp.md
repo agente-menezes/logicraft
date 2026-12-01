@@ -45,6 +45,7 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 | Models | `model_curve` |
 | Example libraries | `set_example_folder` |
 | Read | `get_circuit`, `list_components`, `describe_component`, `list_issues` |
+| Speaker audio | `set_audio_capture`, `export_audio` |
 | Edit | `add_components`, `update_component`, `move_items`, `remove_items`, `duplicate_items`, `clipboard`, `connect`, `add_wires`, `replace_circuit`, `set_chip_layout`, `subcircuit`, `undo`, `redo` |
 | Simulate | `set_simulation`, `step`, `wait`, `set_inputs`, `press`, `type_text`, `read_signals`, `read_display` |
 | Analyse | `truth_table`, `export_truth_table`, `scope_configure`, `scope_control`, `scope_view`, `scope_read`, `memory_read`, `export_memory`, `memory_write`, `cpu_trace` |
@@ -79,6 +80,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Keyboard capture | `type_text` |
 | Signals tab, wire and pin tooltips, analog voltage and current | `read_signals` |
 | Terminal, matrix, and analog CRT displays | `read_display`, `screenshot` |
+| Speaker Inspector **Save recent audio…** | `export_audio` |
 | Conflict navigation and warnings | `next_conflict`, `list_issues` |
 | Truth table (**F9**) and its CSV export | `truth_table`, `export_truth_table` |
 | Scope (**F6**): traces, depth, measurements, decoding, CSV and VCD export | `scope_configure`, `scope_read` |
@@ -98,7 +100,6 @@ The tables list what a person can do in the window that no tool does, and the li
 
 | Feature | Status | Alternative |
 | --- | --- | --- |
-| Audio | A session without a window runs with audio off. No tool reads speaker output. | Record the speaker's net with `scope_configure`. |
 | Quitting the application | None | Close the window, or close stdin of a session without one. |
 
 ### Limits of the tools
@@ -175,6 +176,12 @@ Call `set_view {}` to read the display settings. Set `canvas_background` to `dot
 Use `clipboard {"action":"copy","components":[0,1],"wires":[0]}` to get a portable `fragment`. Omit both lists to use the current selection. The fragment uses the same text as the window clipboard and includes any resolved subcircuit definitions needed by the selection. Select `cut` to remove the copied items in one undo step.
 
 In another circuit of the same domain, call `clipboard {"action":"paste","fragment":...,"at":[200,120]}`. The fragment is centred near that world point and its translation snaps to the grid. Without `at`, paste shifts the source coordinates one grid cell right and down. The reply identifies the resulting selection. The edit keeps the destination document and its settings and adds one undo step.
+
+## Speaker audio
+
+Call `export_audio` with an absolute `path` to save up to 30 seconds of the recent speaker mix as a mono PCM WAV. The attached window uses the same monitor as **Save recent audio…**. The monitor prefers samples delivered to the playback callback when available and uses generated samples otherwise.
+
+In a session without a window, call `set_audio_capture {"enabled":true}` and run a circuit with a speaker. Capture opens no playback device. Call `set_audio_capture {"enabled":false}` to stop collecting samples and keep the existing recording available for export. An empty or failed export preserves the destination.
 
 ## Files
 

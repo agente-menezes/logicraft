@@ -14,6 +14,7 @@ mod equivalence;
 mod navigation;
 mod properties;
 mod scope_control;
+mod speaker_audio;
 mod scope_view;
 mod view_options;
 
