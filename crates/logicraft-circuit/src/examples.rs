@@ -439,26 +439,28 @@ fn bus_adder() -> Circuit {
 }
 
 fn router() -> Circuit {
+    // Each terminal is level with a channel pin where the pitch allows. The
+    // two select inputs share a row below the channels.
     let mut circuit = Circuit {
         nodes: vec![
-            part(Kind::Input, "A", 0, -40, 4, 3),
-            part(Kind::Input, "B", 0, 60, 4, 12),
-            part(Kind::Input, "PICK", 60, 120, 1, 1),
+            part(Kind::Input, "A", 0, 0, 4, 3),
+            part(Kind::Input, "B", 0, 80, 4, 12),
+            part(Kind::Input, "PICK", 0, 160, 1, 1),
             part(Kind::Mux, "", 160, 0, 4, 0),
-            part(Kind::Input, "SEND", 320, 120, 1, 0),
+            part(Kind::Input, "SEND", 340, 160, 1, 0),
             part(Kind::Demux, "", 340, 0, 4, 0),
-            part(Kind::Output, "LEFT", 500, -20, 4, 0),
-            part(Kind::Output, "RIGHT", 500, 60, 4, 0),
+            part(Kind::Output, "LEFT", 500, 0, 4, 0),
+            part(Kind::Output, "RIGHT", 500, 80, 4, 0),
         ],
         ..Circuit::default()
     };
-    connect(&mut circuit, &[(0, -40), (100, -40), (100, 0), (160, 0)]);
-    connect(&mut circuit, &[(0, 60), (100, 60), (100, 40), (160, 40)]);
-    connect(&mut circuit, &[(60, 120), (180, 120), (180, 60)]);
+    connect(&mut circuit, &[(0, 0), (160, 0)]);
+    connect(&mut circuit, &[(0, 80), (100, 80), (100, 40), (160, 40)]);
+    connect(&mut circuit, &[(0, 160), (180, 160), (180, 60)]);
     connect(&mut circuit, &[(200, 20), (340, 20)]);
-    connect(&mut circuit, &[(320, 120), (360, 120), (360, 60)]);
-    connect(&mut circuit, &[(380, 0), (440, 0), (440, -20), (500, -20)]);
-    connect(&mut circuit, &[(380, 40), (440, 40), (440, 60), (500, 60)]);
+    connect(&mut circuit, &[(340, 160), (360, 160), (360, 60)]);
+    connect(&mut circuit, &[(380, 0), (500, 0)]);
+    connect(&mut circuit, &[(380, 40), (440, 40), (440, 80), (500, 80)]);
     circuit
 }
 
