@@ -539,6 +539,7 @@ impl Workbench {
     }
 
     fn rebuild(&mut self, preserve: bool, preview: Option<Arc<SimulationFrame>>) {
+        self.live_input = None;
         self.release_keyboard();
         self.release_control();
         self.matrix_textures.get_mut().clear();
@@ -986,10 +987,36 @@ impl Workbench {
         true
     }
 
+    fn instance_input_available(&self, index: usize) -> bool {
+        self.module_view()
+            .is_some_and(|view| !view.drives_from_parent(index))
+            && self.view_scope().is_some()
+    }
+
+    /// Copies the instance path in O(D) time and space for depth D.
+    fn queue_instance_inputs(&mut self, changes: Vec<(usize, Option<Signal>)>) {
+        if let Some(view) = self.module_view() {
+            self.command(Command::InstanceInputs {
+                instance: view.path.clone(),
+                changes,
+            });
+        }
+    }
+
     fn activate_source(&mut self, index: usize) {
-        let node = &self.circuit.nodes[index];
-        let signal = self.sample.signals.source_value(index);
+        let in_instance = self.module_view().is_some();
+        if in_instance && !self.instance_input_available(index) {
+            return;
+        }
+        let node = &self.visible_circuit().nodes[index];
         if node.kind == Kind::DipSwitch || node.kind == Kind::Input && node.bits > 1 {
+            let signal = if in_instance {
+                node.positioned_pins()
+                    .find(|(pin, _)| pin.output)
+                    .map_or(Signal::Unknown, |(_, point)| self.visible_signal(point))
+            } else {
+                self.sample.signals.source_value(index)
+            };
             let value = match signal {
                 Signal::Bits(_, _) => node.format_signal(signal),
                 _ => "0".into(),
@@ -999,8 +1026,20 @@ impl Workbench {
                 value,
                 focus: true,
             });
+        } else if in_instance {
+            self.queue_instance_inputs(vec![(index, None)]);
         } else {
             self.command(Command::ToggleInput(index));
+        }
+    }
+
+    fn set_visible_input(&mut self, index: usize, signal: Signal) {
+        if self.module_view().is_some() {
+            if self.instance_input_available(index) {
+                self.queue_instance_inputs(vec![(index, Some(signal))]);
+            }
+        } else {
+            self.set_live_input(index, signal);
         }
     }
 

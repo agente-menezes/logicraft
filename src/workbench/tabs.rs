@@ -32,6 +32,16 @@ pub(super) struct ModuleView {
     pub(super) scene: Rc<Scene>,
 }
 
+impl ModuleView {
+    /// Finds an input among P public ports in O(P) time and O(1) space.
+    pub(super) fn drives_from_parent(&self, index: usize) -> bool {
+        self.module
+            .ports
+            .iter()
+            .any(|port| port.node == index && !port.output)
+    }
+}
+
 #[derive(Clone)]
 struct CanvasTab {
     id: usize,
@@ -250,6 +260,7 @@ impl Workbench {
     }
 
     fn restore_tab(&mut self, index: usize) {
+        self.live_input = None;
         self.tabs.active = index;
         let tab = &self.tabs.entries[index];
         self.pan = tab.pan;

@@ -1305,6 +1305,31 @@ impl Simulator {
         (self.nodes.get(index)?.scoped_index() == key).then_some(index)
     }
 
+    /// Validates and queues one internal input change in amortized O(1) time
+    /// with O(1) scratch and at most one added queue slot.
+    pub fn drive_local_input(&mut self, key: ScopedNode, value: Option<Signal>) -> bool {
+        let Some(index) = self.runtime_index(key) else {
+            return false;
+        };
+        let entry = &self.nodes[index];
+        let node = &entry.node;
+        if entry.driven_in_parent() || !matches!(node.kind, Kind::Input | Kind::DipSwitch) {
+            return false;
+        }
+        let value = match value {
+            Some(Signal::Bits(value, width)) if width == node.bits && value & !mask(width) == 0 => {
+                Signal::Bits(value, width)
+            }
+            Some(Signal::Z) if node.can_float() => Signal::Z,
+            None if node.kind == Kind::Input && node.bits == 1 => {
+                node.next_single_bit_value(self.view.sources[index])
+            }
+            _ => return false,
+        };
+        self.set_source(index, value);
+        true
+    }
+
     pub fn trace_cpu(&mut self, target: Option<(Vec<usize>, usize)>) {
         self.instructions = target.and_then(|(instance, node)| {
             let scope = if instance.is_empty() {

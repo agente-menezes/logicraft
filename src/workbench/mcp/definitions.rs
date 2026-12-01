@@ -429,7 +429,7 @@ pub fn definitions() -> Vec<Value> {
             object(
                 json!({
                     "values": list(
-                        "Inputs to set",
+                        "Inputs in the active tab. A public subcircuit input follows its parent.",
                         json!({
                             "type": "object",
                             "properties": {

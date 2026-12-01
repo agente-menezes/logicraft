@@ -251,6 +251,18 @@ impl Workbench {
                 );
             }
         });
+        if matches!(node.kind, Kind::Input | Kind::DipSwitch)
+            && self.instance_input_available(index)
+            && ui
+                .button(if node.kind == Kind::Input && node.bits == 1 {
+                    "Toggle live value"
+                } else {
+                    "Set live value…"
+                })
+                .clicked()
+        {
+            self.activate_source(index);
+        }
         if let Some(request) = request {
             self.run_request(ui, request, index, node);
         }

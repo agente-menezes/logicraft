@@ -123,6 +123,12 @@ The tables list what a person can do in the window that no tool does, and the li
 | `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |
 | Reading tools | A tool waits up to two seconds for the simulation worker. A reply after a longer delay carries the last frame received and is not marked as stale. |
 
+### Drive inputs in a subcircuit
+
+With a live instance tab open, click an unexported input or use the Inspector's live value control. MCP `set_inputs` takes the active tab's component indices for local inputs and DIP banks. Use `press` to toggle a local one-bit Input. Public inputs follow the parent circuit. A batch that includes an invalid target or value is rejected before any writes.
+
+These changes affect the running instance. Edit the definition to change startup values, including remembered DIP positions.
+
 ### Scope capture controls
 
 Open the scope with `scope_configure {"open": true}` before calling `scope_control`.

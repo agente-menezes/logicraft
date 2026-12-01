@@ -174,6 +174,11 @@ pub enum Command {
     ButtonPressed(usize, bool),
     KeypadTone(usize, Option<u8>),
     SetInput(usize, Signal),
+    InstanceInputs {
+        instance: Vec<usize>,
+        /// A missing value toggles a one-bit input.
+        changes: Vec<(usize, Option<Signal>)>,
+    },
     PeripheralBytes(usize, Vec<u8>),
     ShowTrace(bool),
     ObserveScope(Vec<usize>),
@@ -678,6 +683,17 @@ impl Engine {
                 self.sim.set_source(index, signal);
                 self.settle(now);
                 self.restart_clock_audio(now, index);
+            }
+            Command::InstanceInputs { instance, changes } => {
+                if let Some(scope) = self.sim.scope(&instance) {
+                    // For depth D and W changes, dispatch is O(D + W) expected time,
+                    // excluding propagation. Resolving the path can use O(D) scratch.
+                    for (node, value) in changes {
+                        if self.sim.drive_local_input((scope, node), value) {
+                            self.settle(now);
+                        }
+                    }
+                }
             }
             Command::ButtonPressed(index, pressed) => {
                 self.sim.press_button(index, pressed);
