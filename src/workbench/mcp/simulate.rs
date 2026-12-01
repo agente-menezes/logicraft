@@ -210,15 +210,27 @@ impl Workbench {
             .transpose()?
             .map(|bit| u8::try_from(bit).map_err(|_| "`bit` is out of range".to_owned()))
             .transpose()?;
+        let require_click = || {
+            if action == "click" {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Use `click` for component {index} ({}).",
+                    kind.name()
+                ))
+            }
+        };
         let did = match kind {
             Kind::Analog(part) if node.analog.toggle_positions(part) > 0 => {
-                match action {
-                    "click" => self.command(Command::ToggleAnalogSwitch(index)),
-                    held => self.command(Command::AnalogSwitchPressed(index, held == "press")),
-                }
+                require_click()?;
+                self.command(Command::ToggleAnalogSwitch(index));
                 "switch"
             }
             Kind::Clock => {
+                require_click()?;
+                if node.bits != 1 {
+                    return Err("A clock must be one bit wide to pulse.".into());
+                }
                 self.pulse_clock(index);
                 "clock pulse"
             }
@@ -229,6 +241,7 @@ impl Workbench {
                 );
             }
             Kind::DipSwitch | Kind::DigitKeypad => {
+                require_click()?;
                 let bit = bit.ok_or("name the switch or key with `bit`")?;
                 let limit = if kind == Kind::DipSwitch {
                     node.bits
@@ -247,6 +260,10 @@ impl Workbench {
                 "toggle"
             }
             Kind::Input => {
+                require_click()?;
+                if node.bits != 1 {
+                    return Err("Use `set_inputs` to drive an input wider than one bit.".into());
+                }
                 self.command(Command::ToggleInput(index));
                 "toggle"
             }
