@@ -1042,6 +1042,10 @@ impl Workbench {
     }
 
     fn pulse_clock(&mut self, index: usize) {
+        if self.circuit.nodes[index].bits != 1 {
+            self.notice = Some("Replace this clock with a one-bit clock.".into());
+            return;
+        }
         self.command(Command::Pulse(index));
     }
 

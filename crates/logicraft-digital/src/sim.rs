@@ -1263,20 +1263,28 @@ impl Simulator {
         self.view.sources[index] = value;
     }
 
-    /// Clocks that drive their own nets. A clock exposed as an input is
-    /// driven by the parent, even when it is a clock in the definition editor.
+    /// One-bit clocks that drive their own nets. The parent drives clocks
+    /// exposed as inputs. Traversal takes O(n) time for n expanded nodes
+    /// and uses O(1) auxiliary space.
     pub fn clock_nodes(&self) -> impl Iterator<Item = (usize, &Node)> {
         self.nodes
             .iter()
             .enumerate()
-            .filter(|(_, entry)| entry.node.kind == Kind::Clock && !entry.driven_in_parent())
+            .filter(|(_, entry)| {
+                entry.node.kind == Kind::Clock && entry.node.bits == 1 && !entry.driven_in_parent()
+            })
             .map(|(index, entry)| (index, &entry.node))
     }
 
+    /// Queues a clock edge in amortized O(1) time with one extra queue slot.
+    /// A malformed clock keeps its source value.
     pub fn toggle_clock(&mut self, index: usize) -> Signal {
-        let value = self.nodes[index]
-            .node
-            .next_single_bit_value(self.view.sources[index]);
+        let node = &self.nodes[index].node;
+        let source = self.view.sources[index];
+        if node.bits != 1 {
+            return source;
+        }
+        let value = node.next_single_bit_value(source);
         self.set_source(index, value);
         value
     }

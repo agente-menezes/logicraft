@@ -674,7 +674,9 @@ impl Engine {
                 self.restart_audio(now);
             }
             Command::Pulse(index) => {
-                self.toggle_input(index);
+                if !self.toggle_input(index) {
+                    return;
+                }
                 if let Some(slot) = self.clocks.index_of(index) {
                     let clock = &mut self.clocks.paced[slot];
                     clock.deadline = self
@@ -685,7 +687,9 @@ impl Engine {
                 self.restart_clock_audio(now, index);
             }
             Command::ToggleInput(index) => {
-                self.toggle_input(index);
+                if !self.toggle_input(index) {
+                    return;
+                }
                 self.settle(now);
                 self.restart_clock_audio(now, index);
             }
@@ -882,9 +886,15 @@ impl Engine {
         self.reset_trace(now);
     }
 
-    fn toggle_input(&mut self, index: usize) {
-        let value = self.circuit.nodes[index].next_single_bit_value(self.sim.source_value(index));
+    /// Queues a single-bit input change in amortized O(1) time with one extra queue slot.
+    fn toggle_input(&mut self, index: usize) -> bool {
+        let node = &self.circuit.nodes[index];
+        if node.bits != 1 {
+            return false;
+        }
+        let value = node.next_single_bit_value(self.sim.source_value(index));
         self.sim.set_source(index, value);
+        true
     }
 
     fn settle(&mut self, now: f64) {
@@ -2320,6 +2330,41 @@ mod tests {
         assert_eq!(runtime.advance(1.125), Some(0.25));
         assert_eq!(runtime.advance(1.375), Some(0.75));
         assert_eq!(current(&runtime).updates, 4);
+    }
+
+    #[test]
+    fn wide_clocks_do_not_pulse_or_stop_valid_clocks() {
+        let mut wide = Node::new(Kind::Clock, Point(0, 0), "Wide");
+        wide.bits = 4;
+        wide.realtime = true;
+        let mut wide_unpaced = wide.clone();
+        wide_unpaced.pos = Point(0, 60);
+        wide_unpaced.frequency = i32::MAX as u32;
+        let mut clock = Node::new(Kind::Clock, Point(0, 120), "Valid");
+        clock.realtime = true;
+        let output = wide.positioned_pins().next().unwrap().1;
+        let mut circuit = Circuit::default();
+        circuit.nodes.extend([wide, wide_unpaced, clock]);
+        let mut runtime = Runtime::manual(circuit);
+
+        runtime.send(Command::Run(false));
+        runtime.send(Command::Step);
+        let frame = current(&runtime);
+        assert_eq!(frame.signals.at(output), Signal::Unknown);
+        assert_eq!(frame.signals.source_value(2), Signal::Bits(1, 1));
+
+        runtime.send(Command::Pulse(0));
+        runtime.send(Command::ToggleInput(1));
+        assert_eq!(current(&runtime).updates, frame.updates);
+        assert_eq!(current(&runtime).signals.source_value(0), Signal::Bits(0, 4));
+        assert_eq!(current(&runtime).signals.source_value(1), Signal::Bits(0, 4));
+
+        runtime.send(Command::Run(true));
+        assert_eq!(runtime.advance(0.0), Some(0.5));
+        assert_eq!(runtime.advance(0.5), Some(0.5));
+        let frame = current(&runtime);
+        assert_eq!(frame.signals.at(output), Signal::Unknown);
+        assert_eq!(frame.signals.source_value(2), Signal::Bits(0, 1));
     }
 
     #[test]
