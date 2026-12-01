@@ -127,7 +127,8 @@ The tables list what a person can do in the window that no tool does, and the li
 | `wait` | At most 30 seconds per call. |
 | `screenshot` | Draws the whole window, 480 to 4096 points on each side. A session without a window needs a graphics adapter. Floating dialogs of the real window are drawn in the copy, not captured from the screen. |
 | `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |
-| Reading tools | A tool waits up to two seconds for the simulation worker. A reply after a longer delay carries the last frame received and is not marked as stale. |
+| Simulation readings | A read or export that needs a live simulation frame fails if the worker has not applied the latest commands within two seconds. Read again after the worker catches up. |
+| Status and simulation commands | When `sample_current` is false, the reply keeps the document or command acknowledgement and omits live values or reports them as null. Check again with `get_status` or `wait` before repeating the command. |
 
 ### Scope capture controls
 
@@ -139,6 +140,8 @@ For example, `scope_control {"mode":"single","channel":0,"edge":"rising","sample
 `frozen: true` holds the current capture while the simulation continues. Set it to false to resume. Use `persistence` to select `off`, `fade`, or `hold` and `clear_persistence: true` to clear earlier sweeps. These controls change the scope session only and leave circuit history and saved files untouched.
 
 `scope_read` reads the live, frozen, or triggered capture. In Normal and Single modes it reports when the trigger is still waiting. On a completed sweep, rows, measurements, exports, and decoded events use the triggered record. `last` limits rows and measurements within that record.
+
+If the worker times out during an analog `scope_configure` call, `remaining_additions` gives the number of trace additions still to send. Read the current channel list before retrying those additions.
 
 ### Navigate and measure the scope
 

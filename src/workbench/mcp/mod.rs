@@ -174,17 +174,24 @@ impl Workbench {
     fn settle(&mut self) -> bool {
         let deadline = Instant::now() + SETTLE_TIMEOUT;
         loop {
-            if let Some(sample) = self.runtime.sample() {
-                let current = self.runtime.is_current(&sample);
+            if let Some(sample) = self.runtime.sample()
+                && self.runtime.is_current(&sample)
+            {
                 self.sample = sample;
-                if current {
-                    return true;
-                }
+                return true;
             }
             if Instant::now() >= deadline {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn require_current_sample(&mut self) -> Result<(), String> {
+        if self.settle() {
+            Ok(())
+        } else {
+            Err("Timed out waiting for a current simulation frame.".into())
         }
     }
 
@@ -223,9 +230,8 @@ impl Workbench {
     }
 
     fn tool_status(&mut self, env: &Env<'_>) -> Reply {
-        self.settle();
+        let sample_current = self.settle();
         let analog = self.circuit.analog;
-        let signals = &self.sample.signals;
         let mut status = json!({
             "title": self.title,
             "path": self.path.as_ref().map(|path| path.display().to_string()),
@@ -234,7 +240,7 @@ impl Workbench {
             "components": self.circuit.nodes.len(),
             "wires": self.circuit.wires.len(),
             "running": self.running,
-            "updates": self.sample.updates,
+            "sample_current": sample_current,
             "can_undo": self.history.can_undo(),
             "can_redo": self.history.can_redo(),
             "notice": self.notice,
@@ -253,16 +259,21 @@ impl Workbench {
                 "step_ns": settings.step_ns,
                 "integration": integration_id(settings.integration),
             });
+        } else {
+            status["kernel"] = json!(kernel_id(self.kernel));
+        }
+        if sample_current {
+            status["updates"] = json!(self.sample.updates);
             if let Some(sample) = &self.sample.analog {
                 status["time_s"] = json!(sample.time);
                 status["solver_error"] = json!(sample.error);
                 status["floating_nodes"] = json!(sample.floating);
+            } else {
+                let signals = &self.sample.signals;
+                status["conflicts"] = json!(signals.conflicts());
+                status["oscillating"] = json!(signals.oscillating);
+                status["clock_limited"] = json!(self.sample.clock_limited);
             }
-        } else {
-            status["kernel"] = json!(kernel_id(self.kernel));
-            status["conflicts"] = json!(signals.conflicts());
-            status["oscillating"] = json!(signals.oscillating);
-            status["clock_limited"] = json!(self.sample.clock_limited);
         }
         let unsupported = self.circuit.unsupported();
         if unsupported > 0 {
@@ -298,13 +309,14 @@ impl Workbench {
             self.import_report =
                 (!report.is_empty()).then(|| (opened.format.name(), report.clone()));
         }
-        self.settle();
+        let sample_current = self.settle();
         Ok(json!({
             "title": self.title,
             "format": opened.format.name(),
             "domain": if self.circuit.analog.is_some() { "analog" } else { "digital" },
             "components": self.circuit.nodes.len(),
             "wires": self.circuit.wires.len(),
+            "sample_current": sample_current,
             "import_report": report,
             "notice": self.notice,
         }))

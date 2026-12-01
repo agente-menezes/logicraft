@@ -336,7 +336,7 @@ impl Workbench {
         if path.as_ref().is_some_and(|path| !path.is_absolute()) {
             return Err("path must be absolute".into());
         }
-        self.settle();
+        self.require_current_sample()?;
 
         // The capture draws into its own context at its own size. Keep the
         // window's camera and textures as they were.

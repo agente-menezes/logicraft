@@ -70,18 +70,22 @@ impl Workbench {
     }
 
     fn simulation_summary(&mut self) -> Value {
-        self.settle();
-        let mut summary = json!({"running": self.running, "updates": self.sample.updates});
+        let sample_current = self.settle();
+        let mut summary = json!({"running": self.running, "sample_current": sample_current});
         if let Some(settings) = self.circuit.analog {
             summary["step_ns"] = json!(settings.step_ns);
             summary["integration"] = json!(integration_id(settings.integration));
+        } else {
+            summary["kernel"] = json!(kernel_id(self.kernel));
+        }
+        if sample_current {
+            summary["updates"] = json!(self.sample.updates);
             if let Some(sample) = &self.sample.analog {
                 summary["time_s"] = json!(sample.time);
                 summary["solver_error"] = json!(sample.error);
+            } else {
+                summary["oscillating"] = json!(self.sample.signals.oscillating);
             }
-        } else {
-            summary["kernel"] = json!(kernel_id(self.kernel));
-            summary["oscillating"] = json!(self.sample.signals.oscillating);
         }
         summary
     }
@@ -218,7 +222,7 @@ impl Workbench {
         for &(index, signal) in &writes {
             self.set_live_input(index, signal);
         }
-        self.settle();
+        let sample_current = self.settle();
         let unsaved = writes.iter().any(|&(index, signal)| {
             let node = &self.circuit.nodes[index];
             signal != Signal::Bits(node.initial & mask(node.bits), node.bits)
@@ -229,10 +233,11 @@ impl Workbench {
                 .map(|&(index, _)| json!({
                     "component": index,
                     "label": self.circuit.nodes[index].label,
-                    "value": signal_value(self.sample.signals.source_value(index)),
+                    "value": sample_current.then(|| signal_value(self.sample.signals.source_value(index))),
                 }))
                 .collect::<Vec<_>>(),
             "running": self.running,
+            "sample_current": sample_current,
         });
         if unsaved {
             reply["note"] = json!(
@@ -333,8 +338,11 @@ impl Workbench {
                 ));
             }
         };
-        self.settle();
-        let mut reply = json!({"component": index, "did": did, "action": action});
+        let sample_current = self.settle();
+        let mut reply = json!({"component": index, "did": did, "action": action, "sample_current": sample_current});
+        if !sample_current {
+            return Ok(reply);
+        }
         if self.circuit.analog.is_none() {
             reply["value"] = signal_value(self.signal(index));
         } else if let Some(position) = self
@@ -416,8 +424,9 @@ impl Workbench {
         }
         let output = capture.release();
         self.send_keys(index, output);
-        self.settle();
-        Ok(json!({"component": index, "characters": typed.chars().count(), "bytes_sent": sent}))
+        let sample_current = self.settle();
+        Ok(json!({"component": index, "characters": typed.chars().count(), "bytes_sent": sent,
+            "sample_current": sample_current}))
     }
 
     fn node_reading(&self, index: usize) -> Value {
@@ -525,12 +534,12 @@ impl Workbench {
         if temporary_flow {
             self.command(Command::ShowAnalogFlow(true));
         }
-        let current = self.settle();
-        let reply = if !wires.is_empty() && (!current || self.sample.analog.is_none()) {
-            Err("The simulation worker has not published the wire currents yet.".into())
-        } else {
+        let reply = self.require_current_sample().and_then(|()| {
+            if !wires.is_empty() && self.sample.analog.is_none() {
+                return Err("The simulation worker has not published the wire currents yet.".into());
+            }
             Ok(self.signal_readings(listed, &points, &wires))
-        };
+        });
         if temporary_flow {
             self.command(Command::ShowAnalogFlow(false));
         }
@@ -596,7 +605,7 @@ impl Workbench {
     }
 
     pub(super) fn tool_read_display(&mut self, a: &Args) -> Reply {
-        self.settle();
+        self.require_current_sample()?;
         let circuit = self.visible_circuit();
         let index = node_index(
             a.get("component").ok_or("missing `component`")?,
@@ -723,7 +732,7 @@ impl Workbench {
     }
 
     pub(super) fn tool_list_issues(&mut self) -> Reply {
-        self.settle();
+        self.require_current_sample()?;
         let mut issues = Vec::new();
         for (index, node) in self.circuit.nodes.iter().enumerate() {
             let problem = if let Some(error) = &node.module_error {
