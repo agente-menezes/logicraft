@@ -217,7 +217,10 @@ fn plausible(tool: &str, key: &str, schema: &Value) -> BoxedStrategy<Value> {
     }
     match key {
         "components" if schema["items"]["type"] == "object" => {
-            prop::collection::vec(component_object(), 1..4).prop_map(Value::from).boxed()
+            prop_oneof![
+                point_value().prop_map(|at| json!([{"kind": "input", "at": at}])),
+                prop::collection::vec(component_object(), 1..4).prop_map(Value::from),
+            ].boxed()
         }
         "components" | "wires" | "remove" => indices().boxed(),
         "links" => prop::collection::vec(
@@ -606,9 +609,8 @@ proptest! {
     }
 }
 
-/// The tools a generated call cannot complete: they need a file on disk or
-/// a graphics device.
-const UNREACHED: [&str; 3] = ["open_circuit", "save_circuit", "screenshot"];
+/// These tools have dedicated workflows for file paths or a graphics device.
+const UNREACHED: [&str; 4] = ["open_circuit", "save_circuit", "mount_sd_image", "screenshot"];
 
 // Some tools require a particular component or open panel. Try the same
 // generated arguments with a suitable fixture when the mixed workflow fails.
@@ -620,7 +622,7 @@ fn completes_in_fixture(name: &str, arguments: &Value) -> bool {
             session.call("new_circuit", json!({"discard_changes":true}));
             session.call(
                 "add_components",
-                json!({"components": [{"kind": "rom", "at": [0, 0], "addressBits": 12}]}),
+                json!({"components": [{"kind": "rom", "at": [0, 0], "bits": 8, "addressBits": 12}]}),
             );
             session
         }
