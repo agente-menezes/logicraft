@@ -250,7 +250,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "move_items",
             "Move or rotate components and wires",
-            "Move components and wires together by an offset, rotate them a quarter turn about their centre, or both. \
+            "Move components and wires by an offset, rotate them a quarter turn, or do both in one undoable edit. \
              Wires attached to the moved items stretch to stay connected, as when dragging.",
             object(
                 json!({

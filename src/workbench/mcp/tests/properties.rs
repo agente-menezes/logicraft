@@ -472,6 +472,7 @@ enum Edit {
         picks: u16,
         dx: i32,
         dy: i32,
+        clockwise: Option<bool>,
     },
     Rotate {
         picks: u16,
@@ -518,11 +519,18 @@ fn edit() -> impl Strategy<Value = Edit> {
             }
         }),
         prop::collection::vec(grid_point(), 2..4).prop_map(|path| Edit::Wire { path }),
-        (any::<u16>(), -4i32..5, -4i32..5).prop_map(|(picks, dx, dy)| Edit::Move {
-            picks,
-            dx: dx * 20,
-            dy: dy * 20
-        }),
+        (
+            any::<u16>(),
+            -4i32..5,
+            -4i32..5,
+            prop::option::of(any::<bool>())
+        )
+            .prop_map(|(picks, dx, dy, clockwise)| Edit::Move {
+                picks,
+                dx: dx * 20,
+                dy: dy * 20,
+                clockwise,
+            }),
         (any::<u16>(), any::<bool>())
             .prop_map(|(picks, clockwise)| Edit::Rotate { picks, clockwise }),
         any::<u16>().prop_map(|picks| Edit::Remove { picks }),
@@ -579,9 +587,18 @@ fn apply(session: &mut Session, edit: &Edit) -> Value {
             "add_wires",
             json!({"paths": [path.iter().copied().map(point).collect::<Vec<_>>()]}),
         ),
-        Edit::Move { picks, dx, dy } => (
+        Edit::Move {
+            picks,
+            dx,
+            dy,
+            clockwise,
+        } => (
             "move_items",
-            with(picked(session, *picks), json!({"dx": dx, "dy": dy})),
+            with(
+                picked(session, *picks),
+                json!({"dx": dx, "dy": dy,
+                    "rotate": clockwise.map(|turn| if turn { "clockwise" } else { "counterclockwise" })}),
+            ),
         ),
         Edit::Rotate { picks, clockwise } => (
             "move_items",
