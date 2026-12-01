@@ -137,6 +137,19 @@ pub fn definitions() -> Vec<Value> {
             Effect::Replaces,
         ),
         tool(
+            "set_example_folder",
+            "Choose an installed example folder",
+            "Select the Digital or CircuitJS1 installation or examples folder for this session. Use list_examples again after selecting a folder.",
+            object(
+                json!({
+                    "source": choice("Installed example library", &["digital-library", "circuitjs-library"]),
+                    "path": string("Absolute path of the installation or examples folder"),
+                }),
+                &["source", "path"],
+            ),
+            Effect::Files,
+        ),
+        tool(
             "get_circuit",
             "Read the circuit",
             "The components and wires of the visible circuit. Each component has its index, its native properties \
