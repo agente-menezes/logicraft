@@ -231,19 +231,26 @@ fn plausible(tool: &str, key: &str, schema: &Value) -> BoxedStrategy<Value> {
             ].boxed()
         }
         "components" | "wires" | "remove" => indices().boxed(),
-        "links" => prop::collection::vec(
-            (endpoint(), endpoint(), prop::option::of(prop::collection::vec(point_value(), 0..3))),
-            1..3,
-        )
-        .prop_map(|links| {
-            links
-                .into_iter()
-                .map(|(from, to, via)| match via {
-                    Some(via) => json!({"from": from, "to": to, "via": via}),
-                    None => json!({"from": from, "to": to}),
-                })
-                .collect()
-        })
+        "links" => prop_oneof![
+            // A coordinate route exercises wiring without depending on
+            // which components are present in the current circuit.
+            2 => (-4i32..24, -4i32..16, 1i32..8).prop_map(|(x, y, grid_steps)| {
+                json!([{"from": [20 * x, 20 * y], "to": [20 * (x + grid_steps), 20 * y]}])
+            }),
+            3 => prop::collection::vec(
+                (endpoint(), endpoint(), prop::option::of(prop::collection::vec(point_value(), 0..3))),
+                1..3,
+            )
+            .prop_map(|links| {
+                links
+                    .into_iter()
+                    .map(|(from, to, via)| match via {
+                        Some(via) => json!({"from": from, "to": to, "via": via}),
+                        None => json!({"from": from, "to": to}),
+                    })
+                    .collect()
+            }),
+        ]
         .boxed(),
         "paths" => prop::collection::vec(prop::collection::vec(endpoint(), 1..4), 1..3)
             .prop_map(Value::from)
@@ -337,6 +344,22 @@ fn plausible(tool: &str, key: &str, schema: &Value) -> BoxedStrategy<Value> {
 fn hostile_call() -> impl Strategy<Value = (String, Value)> {
     prop::sample::select(definitions()).prop_flat_map(|tool| {
         let name = tool["name"].as_str().unwrap().to_owned();
+        if name == "wiring" {
+            return prop_oneof![
+                4 => (0u64..6).prop_map(|wire| json!({"action": "convert", "wire": wire})),
+                2 => (index(), word(&["copper", "aluminium"]), 5u8..=15).prop_map(
+                    |(component, material, gauge)| json!({
+                        "action": "wire_preset", "component": component, "material": material, "awg": gauge * 2,
+                    })
+                ),
+                2 => (index(), word(&["1505A", "9201"])).prop_map(|(component, cable)| {
+                    json!({"action": "cable_preset", "component": component, "cable": cable})
+                }),
+                1 => hostile_value(),
+            ]
+            .prop_map(move |arguments| (name.clone(), arguments))
+            .boxed();
+        }
         let required: Vec<&str> = tool["inputSchema"]["required"]
             .as_array()
             .map(|names| names.iter().filter_map(Value::as_str).collect())
@@ -368,17 +391,19 @@ fn hostile_call() -> impl Strategy<Value = (String, Value)> {
                         .boxed()
                 })
                 .collect();
-        arguments.prop_map(move |arguments| {
-            let mut arguments: Map<String, Value> = arguments.into_iter().flatten().collect();
-            if name == "step"
-                && arguments
-                    .get("count")
-                    .is_some_and(|count| count.as_f64().is_some_and(|n| n > HOSTILE_STEPS as f64))
-            {
-                arguments.insert("count".into(), json!(HOSTILE_STEPS));
-            }
-            (name.clone(), Value::Object(arguments))
-        })
+        arguments
+            .prop_map(move |arguments| {
+                let mut arguments: Map<String, Value> = arguments.into_iter().flatten().collect();
+                if name == "step"
+                    && arguments
+                        .get("count")
+                        .is_some_and(|count| count.as_f64().is_some_and(|n| n > HOSTILE_STEPS as f64))
+                {
+                    arguments.insert("count".into(), json!(HOSTILE_STEPS));
+                }
+                (name.clone(), Value::Object(arguments))
+            })
+            .boxed()
     })
 }
 
@@ -650,6 +675,11 @@ fn completes_in_fixture(name: &str, arguments: &Value) -> bool {
             let mut session = Session::new();
             open_start(&mut session, 0);
             session.call("scope_configure", json!({"open": true}));
+            session
+        }
+        "wiring" if arguments["action"] == "convert" => {
+            let mut session = Session::new();
+            open_start(&mut session, 1);
             session
         }
         _ => return false,

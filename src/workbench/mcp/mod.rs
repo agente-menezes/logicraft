@@ -134,6 +134,7 @@ impl Workbench {
             "connect" => self.tool_connect(a),
             "replace_circuit" => self.tool_replace_circuit(a),
             "set_chip_layout" => self.tool_chip_layout(a),
+            "wiring" => self.tool_wiring(a),
             "subcircuit" => self.tool_subcircuit(env.ctx, a),
             "undo" => self.tool_undo(a, false),
             "redo" => self.tool_undo(a, true),

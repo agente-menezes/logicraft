@@ -42,6 +42,7 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 | --- | --- |
 | Presets | `model_library` |
 | Document | `get_status`, `new_circuit`, `open_circuit`, `save_circuit`, `list_examples`, `open_example` |
+| Wiring | `wiring` |
 | Models | `model_curve` |
 | Example libraries | `set_example_folder` |
 | Read | `get_circuit`, `list_components`, `describe_component`, `list_issues` |
@@ -69,6 +70,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Drag, arrow keys, rotate, delete, duplicate | `move_items`, `remove_items`, `duplicate_items` |
 | Copy, cut, and paste a selection | `clipboard` |
 | Inspector properties, model presets, ROM editor | `update_component`, `memory_write` |
+| **Convert to physical wire**, **Wire presets**, and **Cable presets** | `wiring` |
 | Analog characteristic curves and plot conditions | `model_curve` |
 | **File → Chip pin layout…** | `set_chip_layout` |
 | **Create subcircuit**, **Edit definition**, **Make unique**, **Document subcircuits** | `subcircuit`, `add_components`, `update_component` |
