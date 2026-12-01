@@ -34,6 +34,14 @@ pub(super) struct ModuleView {
 }
 
 impl ModuleView {
+    /// Finds an input among P public ports in O(P) time and O(1) space.
+    pub(super) fn drives_from_parent(&self, index: usize) -> bool {
+        self.module
+            .ports
+            .iter()
+            .any(|port| port.node == index && !port.output)
+    }
+
     /// Walks the D instance indices in O(D) time and O(1) auxiliary space.
     pub(super) fn parameter_overrides<'a>(
         &self,
@@ -284,6 +292,7 @@ impl Workbench {
     }
 
     fn restore_tab(&mut self, index: usize) {
+        self.live_input = None;
         self.table = None;
         self.tabs.active = index;
         let tab = &self.tabs.entries[index];

@@ -12,6 +12,7 @@ use crate::terminal::KeyboardMode;
 use crate::workbench::{Workbench, keycapture};
 use eframe::egui;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 const MAX_STEPS: usize = 100_000;
@@ -194,7 +195,7 @@ impl Workbench {
     }
 
     fn source_signal(&self, index: usize, value: &Value) -> Result<Signal, String> {
-        let node = &self.circuit.nodes[index];
+        let node = &self.visible_circuit().nodes[index];
         let bits = node.bits;
         let number = match value {
             Value::String(text) if text.eq_ignore_ascii_case("z") => {
@@ -221,8 +222,10 @@ impl Workbench {
         Ok(Signal::Bits(number, bits))
     }
 
+    /// For W writes, P public ports, B bytes of parsed and formatted strings,
+    /// and instance depth D, planning and serialization use expected
+    /// O(W + P + B + D) time and space. Propagation is handled by the worker.
     pub(super) fn tool_set_inputs(&mut self, a: &Args) -> Reply {
-        self.root_editable()?;
         if self.circuit.analog.is_some() {
             return Err("set_inputs drives digital inputs. Use press for analog switches and update_component for source values.".into());
         }
@@ -230,28 +233,52 @@ impl Workbench {
             .get("values")
             .and_then(Value::as_array)
             .ok_or("`values` must be an array of {component, value}")?;
+        let circuit = self.visible_circuit();
+        let in_instance = self.module_view().is_some();
+        let public_inputs: HashSet<_> = self
+            .module_view()
+            .into_iter()
+            .flat_map(|view| &view.module.ports)
+            .filter(|port| !port.output)
+            .map(|port| port.node)
+            .collect();
         let mut writes = Vec::with_capacity(values.len());
         for entry in values {
             let index = node_index(
                 entry
                     .get("component")
                     .ok_or("each entry needs `component`")?,
-                self.circuit.nodes.len(),
+                circuit.nodes.len(),
             )?;
-            let kind = self.circuit.nodes[index].kind;
+            let kind = circuit.nodes[index].kind;
             if !matches!(kind, Kind::Input | Kind::DipSwitch) {
                 return Err(format!(
                     "component {index} is a {}; set_inputs takes inputs and DIP switches",
                     kind.name()
                 ));
             }
+            if public_inputs.contains(&index) {
+                return Err(format!("The parent drives component {index} through its public input."));
+            }
             let value = entry.get("value").ok_or("each entry needs `value`")?;
             writes.push((index, self.source_signal(index, value)?));
         }
-        self.set_live_inputs(&writes);
+        let mut instance_values = HashMap::new();
+        if in_instance {
+            if !self.settle() || self.view_scope().is_none() {
+                return Err("The active subcircuit has no current simulation frame.".into());
+            }
+            instance_values.extend(writes.iter().copied());
+            self.queue_instance_inputs(
+                writes.iter().map(|&(index, signal)| (index, Some(signal))).collect(),
+            );
+        } else {
+            self.set_live_inputs(&writes);
+        }
         let sample_current = self.settle();
+        let circuit = self.visible_circuit();
         let unsaved = writes.iter().any(|&(index, signal)| {
-            let node = &self.circuit.nodes[index];
+            let node = &circuit.nodes[index];
             signal != Signal::Bits(node.initial & mask(node.bits), node.bits)
         });
         let mut reply = json!({
@@ -259,14 +286,20 @@ impl Workbench {
                 .iter()
                 .map(|&(index, _)| json!({
                     "component": index,
-                    "label": self.circuit.nodes[index].label,
-                    "value": sample_current.then(|| signal_value(self.sample.signals.source_value(index))),
+                    "label": circuit.nodes[index].label,
+                    "value": sample_current.then(|| signal_value(if in_instance {
+                        instance_values[&index]
+                    } else {
+                        self.sample.signals.source_value(index)
+                    })),
                 }))
                 .collect::<Vec<_>>(),
             "running": self.running,
             "sample_current": sample_current,
         });
-        if unsaved {
+        if in_instance && !writes.is_empty() {
+            reply["note"] = json!("These values are live in the instance. Edit the definition to change startup values.");
+        } else if unsaved {
             reply["note"] = json!(
                 "Live values are not saved with the circuit. To store a starting value, set the \
                  `initial` property with update_component."
@@ -335,6 +368,9 @@ impl Workbench {
         let nested = self.module_view().is_some();
         if nested && kind == Kind::Clock {
             return self.press_instance_clock(index, action);
+        }
+        if nested && kind == Kind::Input {
+            return self.press_instance_input(index, action);
         }
         if nested {
             if !kind.button() {
@@ -462,6 +498,35 @@ impl Workbench {
             .and_then(|sample| sample.switches.get(index).copied().flatten())
         {
             reply["position"] = json!(position);
+        }
+        Ok(reply)
+    }
+
+    fn press_instance_input(&mut self, index: usize, action: &str) -> Reply {
+        if action != "click" {
+            return Err("Use `click` to toggle a one-bit input.".into());
+        }
+        let node = &self.visible_circuit().nodes[index];
+        if self.module_view().is_some_and(|view| view.drives_from_parent(index)) {
+            return Err(format!("The parent drives component {index} through its public input."));
+        }
+        if node.bits != 1 {
+            return Err("Use `set_inputs` to drive an input wider than one bit.".into());
+        }
+        let (_, output) = node
+            .positioned_pins()
+            .find(|(pin, _)| pin.output)
+            .ok_or("The input has no output pin.")?;
+        if !self.settle() || self.view_scope().is_none() {
+            return Err("The active subcircuit has no current simulation frame.".into());
+        }
+        self.queue_instance_inputs(vec![(index, None)]);
+        let sample_current = self.settle();
+        let mut reply = json!({
+            "component": index, "did": "toggle", "action": action, "sample_current": sample_current,
+        });
+        if sample_current {
+            reply["value"] = signal_value(self.visible_signal(output));
         }
         Ok(reply)
     }

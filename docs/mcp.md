@@ -166,6 +166,12 @@ In a live digital subcircuit tab, click a DIP switch or bus keypad key, or call 
 
 Each toggle changes the live state of the active instance. A remembered DIP bank retains its configured startup positions in the definition. Edit the definition to change those positions for every instance.
 
+### Drive inputs in a subcircuit
+
+With a live instance tab open, click an unexported input or use the Inspector's live value control. MCP `set_inputs` takes the active tab's component indices for local inputs and DIP banks. Use `press` to toggle a local one-bit Input. Public inputs follow the parent circuit. A batch that includes an invalid target or value is rejected before any writes.
+
+These changes affect the running instance. Edit the definition to change startup values, including remembered DIP positions.
+
 ### Scope capture controls
 
 Open the scope with `scope_configure {"open": true}` before calling `scope_control`.
