@@ -12,6 +12,34 @@ fn workbench() -> (Context, Workbench) {
     (ctx, editor)
 }
 
+pub(super) fn dialog_frame(
+    ctx: &Context,
+    events: Vec<egui::Event>,
+    mut draw: impl FnMut(),
+) -> egui::FullOutput {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+            focused: true,
+            events,
+            ..Default::default()
+        },
+        |_| draw(),
+    );
+    output.textures_delta.clear();
+    output
+}
+
+pub(super) fn dialog_key(key: Key, modifiers: egui::Modifiers) -> [egui::Event; 2] {
+    [true, false].map(|pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    })
+}
+
 #[rstest]
 fn remembered_dip_positions_survive_reset_save_and_undo(workbench: (Context, Workbench)) {
     let (_ctx, mut editor) = workbench;

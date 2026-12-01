@@ -16,6 +16,68 @@ use std::sync::Weak;
 /// Retains revision identities while the draft and undo history own the definitions.
 pub(super) type DefinitionRevision = (Weak<Module>, Weak<Module>);
 
+#[derive(Default)]
+pub(super) struct DialogTextField {
+    request_focus: bool,
+    composing: bool,
+}
+
+impl DialogTextField {
+    pub(super) fn focused() -> Self {
+        Self {
+            request_focus: true,
+            composing: false,
+        }
+    }
+
+    /// Draws a single-line field and reports deliberate Return confirmation.
+    /// For E input events, the keyboard check takes O(E) time and O(1) space.
+    pub(super) fn show(&mut self, ui: &mut Ui, edit: egui::TextEdit<'_>) -> bool {
+        // The text edit must process an entire composition frame without a
+        // Return event surrendering focus before the committed text arrives.
+        let field = ui.add(edit.return_key(None));
+        if std::mem::take(&mut self.request_focus) {
+            field.request_focus();
+            return false;
+        }
+        if !field.has_focus() {
+            self.composing = false;
+            return false;
+        }
+        let gained_focus = field.gained_focus();
+        ui.input_mut(|input| {
+            let mut composition_frame = self.composing;
+            let mut confirm = false;
+            for event in &input.events {
+                match event {
+                    egui::Event::Ime(egui::ImeEvent::Preedit { text, .. })
+                        if !matches!(text.as_str(), "\n" | "\r") =>
+                    {
+                        self.composing = !text.is_empty();
+                        composition_frame |= self.composing;
+                    }
+                    egui::Event::Ime(egui::ImeEvent::Commit(text))
+                        if !matches!(text.as_str(), "\n" | "\r") =>
+                    {
+                        self.composing = false;
+                        composition_frame |= !text.is_empty();
+                    }
+                    egui::Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if modifiers.matches_logically(egui::Modifiers::NONE) => confirm = true,
+                    _ => {}
+                }
+            }
+            input.consume_key(egui::Modifiers::NONE, Key::Enter);
+            confirm && !composition_frame && !gained_focus
+        })
+    }
+}
+
 pub(super) struct ExtractionDialog {
     original: Circuit,
     draft: Extraction,
@@ -25,7 +87,7 @@ pub(super) struct ExtractionDialog {
     taken: BTreeSet<String>,
     components: usize,
     wires: usize,
-    focus: bool,
+    name_field: DialogTextField,
     error: Option<String>,
 }
 
@@ -895,7 +957,7 @@ impl Workbench {
                     taken,
                     components: region.nodes.len(),
                     wires: region.wires.len(),
-                    focus: true,
+                    name_field: DialogTextField::focused(),
                     error: None,
                 })
             }
@@ -930,17 +992,12 @@ impl Workbench {
             );
             ui.add_space(6.0);
             section(ui, "NAME");
-            let field = ui.add(
+            let confirmed = dialog.name_field.show(
+                ui,
                 egui::TextEdit::singleline(&mut dialog.name)
                     .hint_text("Name of the block")
                     .desired_width(f32::INFINITY),
             );
-            if std::mem::take(&mut dialog.focus) {
-                field.request_focus();
-            }
-            // Return in the name field confirms. Elsewhere it activates the
-            // focused control.
-            let confirmed = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             let name = dialog.name.trim();
             if dialog.taken.contains(name) {
                 hint(
@@ -1803,6 +1860,105 @@ mod tests {
         workbench.show_in_parent();
         assert_eq!(workbench.active_tab(), 0);
         assert!(matches!(workbench.selected, Some(Selected::Node(1))));
+    }
+
+    fn extraction_test_dialog(ctx: &Context) -> Workbench {
+        let mut workbench = Workbench::headless(ctx, None);
+        workbench.load(
+            Circuit {
+                nodes: vec![Node::new(Kind::Not, Point(0, 0), "Inverter")],
+                ..Default::default()
+            },
+            "Top".into(),
+            None,
+        );
+        workbench.select(Some(Selected::Node(0)));
+        workbench.start_extraction();
+        workbench
+    }
+
+    #[test]
+    fn extraction_dialog_ime_commit_can_share_a_frame_with_return() {
+        use super::super::tests::{dialog_frame, dialog_key};
+
+        let ctx = Context::default();
+        let mut workbench = extraction_test_dialog(&ctx);
+        let mut frame = |events| {
+            let _ = dialog_frame(&ctx, events, || workbench.extraction_dialog(&ctx));
+            workbench
+                .extraction
+                .as_ref()
+                .map(|dialog| dialog.name.clone())
+        };
+        assert!(frame(vec![]).is_some());
+        let _ = frame(vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "へんかん".into(),
+            active_range_chars: None,
+        })]);
+        let enter = || dialog_key(Key::Enter, egui::Modifiers::NONE);
+        assert!(
+            frame(enter().into()).is_some(),
+            "the composition is still active"
+        );
+        let [press, release] = enter();
+        let commit = vec![
+            egui::Event::Ime(egui::ImeEvent::Commit("変換".into())),
+            press.clone(),
+        ];
+        let name = frame(commit).expect("committing IME text must leave the dialog open");
+        assert!(name.contains("変換"), "{name:?}");
+        assert_eq!(
+            frame(vec![press, release]).as_deref(),
+            Some(name.as_str()),
+            "a held Return must not submit after composition"
+        );
+        assert!(frame(enter().into()).is_none());
+        assert_eq!(workbench.circuit.nodes[0].kind, Kind::Subcircuit);
+        assert!(
+            workbench.circuit.nodes[0]
+                .module
+                .as_ref()
+                .unwrap()
+                .path
+                .to_string_lossy()
+                .contains("変換")
+        );
+    }
+
+    #[test]
+    fn extraction_dialog_return_activates_the_focused_cancel_button() {
+        use super::super::tests::{dialog_frame, dialog_key};
+
+        let ctx = Context::default();
+        let mut workbench = extraction_test_dialog(&ctx);
+        let original = workbench.circuit.clone();
+        let mut frame = |events| dialog_frame(&ctx, events, || workbench.extraction_dialog(&ctx));
+        let _ = frame(vec![]);
+        let output = frame(vec![]);
+        let cancel = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Cancel" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("the Cancel button is rendered");
+        for _ in 0..5 {
+            let focused = ctx.memory(|memory| memory.focused());
+            if focused
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|response| response.rect.contains(cancel))
+            {
+                let _ = frame(dialog_key(Key::Enter, egui::Modifiers::NONE).into());
+                assert!(workbench.extraction.is_none());
+                assert_eq!(workbench.circuit, original);
+                return;
+            }
+            let _ = frame(dialog_key(Key::Tab, egui::Modifiers::NONE).into());
+        }
+        panic!("Tab did not focus Cancel");
     }
 
     #[test]

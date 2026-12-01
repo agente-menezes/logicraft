@@ -1,6 +1,7 @@
 //! A searchable local catalog of native files that can be placed as blocks.
 use super::{
-    Align, Context, Key, Layout, MUTED, PathBuf, RichText, TEXT, Workbench, egui, section, text,
+    Align, Context, Layout, MUTED, PathBuf, RichText, TEXT, Workbench, egui, section,
+    subcircuits::DialogTextField, text,
 };
 use crate::widgets::warning;
 use std::{fs, path::Path};
@@ -11,7 +12,7 @@ pub(super) struct Library {
     folder: Option<PathBuf>,
     files: Vec<PathBuf>,
     query: String,
-    focus: bool,
+    search_field: DialogTextField,
     error: Option<String>,
 }
 
@@ -111,7 +112,7 @@ impl Workbench {
     pub(super) fn open_subcircuit_library(&mut self) {
         self.subcircuit_library.refresh();
         self.subcircuit_library.open = true;
-        self.subcircuit_library.focus = true;
+        self.subcircuit_library.search_field = DialogTextField::focused();
     }
 
     pub(super) fn set_subcircuit_library(&mut self, path: &Path) -> Result<(), String> {
@@ -173,14 +174,12 @@ impl Workbench {
                 warning(ui, error);
             }
             ui.add_space(6.0);
-            let field = ui.add(
+            let confirmed = library.search_field.show(
+                ui,
                 egui::TextEdit::singleline(&mut library.query)
                     .hint_text("Search by file name")
                     .desired_width(f32::INFINITY),
             );
-            if std::mem::take(&mut library.focus) {
-                field.request_focus();
-            }
             let matches: Vec<_> = library.matched(&library.query).collect();
             if library.folder.is_none() {
                 text(
@@ -194,7 +193,7 @@ impl Workbench {
             } else if matches.is_empty() {
                 text(ui, "No matching circuits.", 12.0, MUTED);
             } else {
-                if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                if confirmed {
                     chosen = Some(matches[0].to_owned());
                 }
                 egui::ScrollArea::vertical().max_height(290.0).show_rows(
@@ -229,5 +228,56 @@ impl Workbench {
         } else if close || response.should_close() {
             library.open = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        Circuit, Kind, Node, Point,
+        tests::{dialog_frame, dialog_key},
+    };
+    use super::*;
+    use crate::format::CircuitDocument as _;
+
+    #[test]
+    fn library_dialog_ime_commit_can_share_a_frame_with_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("変換.logicraft");
+        Circuit {
+            nodes: vec![Node::new(Kind::Output, Point(0, 0), "Q")],
+            ..Default::default()
+        }
+        .save(&file)
+        .unwrap();
+        let ctx = Context::default();
+        let mut workbench = Workbench::headless(&ctx, None);
+        workbench.subcircuit_library = Library {
+            open: true,
+            folder: Some(dir.path().to_owned()),
+            files: vec![file],
+            search_field: DialogTextField::focused(),
+            ..Library::default()
+        };
+        let mut frame = |events| {
+            let _ = dialog_frame(&ctx, events, || workbench.subcircuit_library_dialog(&ctx));
+            let library = &workbench.subcircuit_library;
+            library.open.then(|| library.query.clone())
+        };
+        assert!(frame(vec![]).is_some());
+        let _ = frame(vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "へんかん".into(),
+            active_range_chars: None,
+        })]);
+        let enter = || dialog_key(egui::Key::Enter, egui::Modifiers::NONE);
+        let [press, release] = enter();
+        let commit = vec![
+            press,
+            egui::Event::Ime(egui::ImeEvent::Commit("変換".into())),
+            release,
+        ];
+        assert_eq!(frame(commit).as_deref(), Some("変換"));
+        assert!(frame(enter().into()).is_none());
+        assert!(workbench.placing_module.is_some());
     }
 }
