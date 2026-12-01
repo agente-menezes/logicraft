@@ -201,7 +201,15 @@ fn plausible(tool: &str, key: &str, schema: &Value) -> BoxedStrategy<Value> {
         }
         ("memory_write", "component") => return Just(json!(0)).boxed(),
         ("press", "component") => return (0u64..2).prop_map(Value::from).boxed(),
-        ("type_text", "component") => return (0u64..2).prop_map(Value::from).boxed(),
+        ("type_text" | "press_key", "component") => return (0u64..2).prop_map(Value::from).boxed(),
+        ("press_key", "key") => return word(&["ArrowUp", "Enter", "F1", "C", "nope"]),
+        ("press_key", "modifiers") => {
+            return (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>())
+                .prop_map(|(shift, ctrl, alt, super_key)| {
+                    json!({"shift": shift, "ctrl": ctrl, "alt": alt, "super": super_key})
+                })
+                .boxed();
+        }
         ("model_curve", "component") => return (0u64..4).prop_map(Value::from).boxed(),
         ("set_inputs", "values") => {
             return prop::collection::vec((0u64..3, 0u64..3), 1..3)
@@ -631,6 +639,11 @@ fn completes_in_fixture(name: &str, arguments: &Value) -> bool {
         "press" => {
             let mut session = Session::new();
             open_start(&mut session, 0);
+            session
+        }
+        "press_key" => {
+            let mut session = Session::new();
+            open_start(&mut session, 3);
             session
         }
         "scope_control" => {

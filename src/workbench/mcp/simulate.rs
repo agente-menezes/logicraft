@@ -356,7 +356,7 @@ impl Workbench {
         Ok(reply)
     }
 
-    pub(super) fn tool_type_text(&mut self, a: &Args) -> Reply {
+    fn keyboard_target(&self, a: &Args, tool: &str) -> Result<(usize, KeyboardMode), String> {
         self.root_editable()?;
         let index = node_index(
             a.get("component").ok_or("missing `component`")?,
@@ -373,12 +373,29 @@ impl Workbench {
             }
             other => {
                 return Err(format!(
-                    "component {index} is a {}; type_text takes a keyboard or a terminal",
+                    "component {index} is a {}; {tool} takes a keyboard or a terminal",
                     other.name()
                 ));
             }
         };
+        Ok((index, mode))
+    }
+
+    // Translate N characters in O(N) time and O(1) auxiliary space for physical
+    // keyboards, plus the cost of two simulation synchronizations per keystroke.
+    // UART text is sent as a single O(N)-byte buffer.
+    pub(super) fn tool_type_text(&mut self, a: &Args) -> Reply {
+        let (index, mode) = self.keyboard_target(a, "type_text")?;
         let typed = text(a, "text")?.ok_or("missing `text`")?;
+        if mode != KeyboardMode::Uart
+            && let Some(character) = typed
+                .chars()
+                .find(|&character| key_for(character).is_none())
+        {
+            return Err(format!(
+                "`{character}` has no key on this keyboard; UART keyboards accept any ASCII text"
+            ));
+        }
         self.release_keyboard();
         let mut capture = keycapture::Capture::new(index, mode, egui::Rect::EVERYTHING);
         let mut sent = 0;
@@ -390,43 +407,67 @@ impl Workbench {
             sent = output.bytes.len();
             self.send_keys(index, output);
         } else {
-            // A key matrix or PS/2 port sees each key go down and up.
-            for character in typed.chars() {
-                let Some((key, shift)) = key_for(character) else {
-                    return Err(format!(
-                        "`{character}` has no key on this keyboard; UART keyboards accept any ASCII text"
-                    ));
-                };
-                let modifiers = if shift {
-                    egui::Modifiers::SHIFT
-                } else {
-                    egui::Modifiers::NONE
-                };
-                for pressed in [true, false] {
-                    let event = egui::Event::Key {
-                        key,
-                        physical_key: None,
-                        pressed,
-                        repeat: false,
-                        modifiers,
-                    };
-                    let held = if pressed {
-                        modifiers
-                    } else {
-                        egui::Modifiers::NONE
-                    };
-                    let output = capture.handle(&[event], held);
-                    sent += output.bytes.len();
-                    self.send_keys(index, output);
-                    self.settle();
-                }
+            for (key, modifiers) in typed.chars().filter_map(key_for) {
+                sent += self.send_keystroke(&mut capture, key, modifiers);
             }
         }
-        let output = capture.release();
-        self.send_keys(index, output);
         let sample_current = self.settle();
         Ok(json!({"component": index, "characters": typed.chars().count(), "bytes_sent": sent,
             "sample_current": sample_current}))
+    }
+
+    pub(super) fn tool_press_key(&mut self, a: &Args) -> Reply {
+        let (index, mode) = self.keyboard_target(a, "press_key")?;
+        let name = text(a, "key")?.ok_or("missing `key`")?;
+        let key = egui::Key::from_name(name).ok_or_else(|| format!("unknown key `{name}`"))?;
+        let flags = a.get("modifiers").and_then(Value::as_object);
+        let held = |name| flags.is_some_and(|flags| flag(flags, name));
+        let modifiers = egui::Modifiers {
+            shift: held("shift"),
+            ctrl: held("ctrl"),
+            alt: held("alt"),
+            mac_cmd: held("super"),
+            ..egui::Modifiers::NONE
+        };
+        if !keycapture::supports_keystroke(mode, key, modifiers) {
+            return Err(format!(
+                "`{name}` does not send a key event to this keyboard or terminal."
+            ));
+        }
+        self.release_keyboard();
+        let mut capture = keycapture::Capture::new(index, mode, egui::Rect::EVERYTHING);
+        let sent = self.send_keystroke(&mut capture, key, modifiers);
+        Ok(json!({"component": index, "key": key.name(), "bytes_sent": sent}))
+    }
+
+    fn send_keystroke(
+        &mut self,
+        capture: &mut keycapture::Capture,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) -> usize {
+        let mut sent = 0;
+        for pressed in [true, false] {
+            let event = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            let held = if pressed {
+                modifiers
+            } else {
+                egui::Modifiers::NONE
+            };
+            let output = capture.handle(&[event], held);
+            if !output.bytes.is_empty() || output.matrix.is_some() {
+                sent += output.bytes.len();
+                self.send_keys(capture.index, output);
+                self.settle();
+            }
+        }
+        sent
     }
 
     fn node_reading(&self, index: usize) -> Value {
@@ -791,31 +832,30 @@ impl Workbench {
 }
 
 /// The key and shift state that types `character` on a US layout.
-fn key_for(character: char) -> Option<(egui::Key, bool)> {
-    use egui::Key;
-    let plain = |key| Some((key, false));
-    match character {
-        'a'..='z' | 'A'..='Z' => {
-            let name = character.to_ascii_uppercase().to_string();
-            Key::from_name(&name).map(|key| (key, character.is_ascii_uppercase()))
+fn key_for(character: char) -> Option<(egui::Key, egui::Modifiers)> {
+    use egui::{Key, Modifiers};
+    let key = match character {
+        '\n' | '\r' => Key::Enter,
+        '\t' => Key::Tab,
+        '\u{8}' => Key::Backspace,
+        '\u{1b}' => Key::Escape,
+        '\u{7f}' => Key::Delete,
+        character if character.is_ascii_graphic() || character == ' ' => {
+            const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
+            const BASE: &[u8; SHIFTED.len()] = b"`1234567890-=[]\\;',./";
+            if let Some(index) = SHIFTED.find(character) {
+                let key = Key::from_name(char::from(BASE[index]).encode_utf8(&mut [0; 4]))?;
+                return Some((key, Modifiers::SHIFT));
+            }
+            let key = Key::from_name(character.encode_utf8(&mut [0; 4]))?;
+            let modifiers = if character.is_ascii_uppercase() {
+                Modifiers::SHIFT
+            } else {
+                Modifiers::NONE
+            };
+            return Some((key, modifiers));
         }
-        '0'..='9' => Key::from_name(&character.to_string()).map(|key| (key, false)),
-        ' ' => plain(Key::Space),
-        '\n' | '\r' => plain(Key::Enter),
-        '\t' => plain(Key::Tab),
-        '\u{8}' => plain(Key::Backspace),
-        '\u{1b}' => plain(Key::Escape),
-        ',' => plain(Key::Comma),
-        '.' => plain(Key::Period),
-        '-' => plain(Key::Minus),
-        '=' => plain(Key::Equals),
-        ';' => plain(Key::Semicolon),
-        '/' => plain(Key::Slash),
-        '\\' => plain(Key::Backslash),
-        '[' => plain(Key::OpenBracket),
-        ']' => plain(Key::CloseBracket),
-        '`' => plain(Key::Backtick),
-        '\'' => plain(Key::Quote),
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some((key, Modifiers::NONE))
 }

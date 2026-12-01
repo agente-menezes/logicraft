@@ -11,6 +11,7 @@ mod coverage;
 mod example_folders;
 mod model_curves;
 mod equivalence;
+mod keyboard_input;
 mod linked_documents;
 mod navigation;
 mod current_samples;

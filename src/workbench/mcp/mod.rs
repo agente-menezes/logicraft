@@ -143,6 +143,7 @@ impl Workbench {
             "set_inputs" => self.tool_set_inputs(a),
             "press" => self.tool_press(a),
             "type_text" => self.tool_type_text(a),
+            "press_key" => self.tool_press_key(a),
             "read_signals" => self.tool_read_signals(a),
             "read_display" => self.tool_read_display(a),
             "list_issues" => self.tool_list_issues(),
