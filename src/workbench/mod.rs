@@ -92,7 +92,11 @@ enum Selected {
 }
 
 enum HeldControl {
-    Button(usize),
+    Button {
+        index: usize,
+        instance: Option<Vec<usize>>,
+        hold: bool,
+    },
     AnalogButton(usize),
     ToneKey(usize),
 }
@@ -908,17 +912,24 @@ impl Workbench {
         self.sample_simulation();
     }
 
+    fn button_command(instance: Option<Vec<usize>>, index: usize, pressed: bool) -> Command {
+        match instance {
+            None => Command::ButtonPressed(index, pressed),
+            Some(instance) => Command::InstanceButtonPressed {
+                instance,
+                node: index,
+                pressed,
+            },
+        }
+    }
+
     fn release_control(&mut self) {
         match self.held_control.take() {
-            Some(HeldControl::Button(index))
-                if self
-                    .circuit
-                    .nodes
-                    .get(index)
-                    .is_some_and(|node| node.button.mode == ButtonMode::Hold) =>
-            {
-                self.command(Command::ButtonPressed(index, false));
-            }
+            Some(HeldControl::Button {
+                index,
+                instance,
+                hold: true,
+            }) => self.command(Self::button_command(instance, index, false)),
             Some(HeldControl::AnalogButton(index)) => {
                 self.command(Command::AnalogSwitchPressed(index, false))
             }

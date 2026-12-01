@@ -1384,6 +1384,25 @@ impl Simulator {
         }
     }
 
+    /// Resolves an instance path of depth D in expected O(D) time and at most
+    /// O(D) scratch space for path remapping. The caller settles propagation.
+    pub fn press_instance_button(
+        &mut self,
+        instance: &[usize],
+        node: usize,
+        pressed: bool,
+    ) -> bool {
+        let Some(index) = self
+            .scope(instance)
+            .and_then(|scope| self.runtime_index((scope, node)))
+            .filter(|&index| self.nodes[index].node.kind.button())
+        else {
+            return false;
+        };
+        self.press_button(index, pressed);
+        true
+    }
+
     pub fn terminal_nodes(&mut self) -> Vec<(usize, ScopedNode, Kind, TerminalSettings)> {
         let mut nodes = Vec::new();
         for (index, entry) in self.nodes.iter().enumerate() {

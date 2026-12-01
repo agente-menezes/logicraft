@@ -14,6 +14,7 @@ mod navigation;
 mod properties;
 mod scope_control;
 mod scope_view;
+mod scoped_buttons;
 
 struct Session {
     ctx: Context,

@@ -2,8 +2,8 @@
 pub(super) mod region;
 
 use super::{
-    Align2, AnalogPart, AnalogTraceTarget, Analysis, Arc, BG, BLUE, BORDER, Circuit, Color32,
-    Command, Context, DIM, GRID, HashMap, HashSet, HeldControl, Icon, KeyboardMode, KeypadMode,
+    Align2, AnalogPart, AnalogTraceTarget, Analysis, Arc, BG, BLUE, BORDER, ButtonMode, Circuit,
+    Color32, Command, Context, DIM, GRID, HashMap, HashSet, HeldControl, Icon, KeyboardMode, KeypadMode,
     Kind, MINT, MUTED, Module, Node, ORANGE, Painter, Point, PointerButton, Pos2, RECTANGLE_SIZE,
     RED, Rect, Region, RichText, SURFACE, Scene, Selected, Sense, Signal, Stroke, StrokeKind, TEXT,
     TOP, TimingView, Tool, Transform, Ui, Vec2, View, Workbench, analog_ui, egui, fast_clock, icon,
@@ -434,7 +434,7 @@ impl Workbench {
         let can_resize = editable && self.tool == Tool::Select;
         let shift = ui.input(|i| i.modifiers.shift);
         let mut button_gesture = self.held_control.is_some();
-        if can_resize {
+        if self.tool == Tool::Select {
             let events = ui.input(|input| {
                 input
                     .events
@@ -460,30 +460,37 @@ impl Workbench {
                     && let Some(index) = self.hit_node(&view, pos)
                     && !self.region.contains(Selected::Node(index))
                 {
-                    let node = &self.circuit.nodes[index];
-                    let control = if node.kind.button()
-                        && paint::button_face(&view, node).contains(pos)
-                    {
-                        Some((
-                            HeldControl::Button(index),
-                            Command::ButtonPressed(index, true),
-                        ))
-                    } else if node.kind == Kind::Analog(AnalogPart::PushSwitch) {
-                        Some((
-                            HeldControl::AnalogButton(index),
-                            Command::AnalogSwitchPressed(index, true),
-                        ))
-                    } else if node.kind == Kind::DigitKeypad && node.keypad_mode == KeypadMode::Tone
-                    {
-                        paint::keypad_digit_at(&view, node, pos).map(|key| {
-                            (
-                                HeldControl::ToneKey(index),
-                                Command::KeypadTone(index, Some(key)),
-                            )
-                        })
-                    } else {
-                        None
-                    };
+                    let node = &self.visible_circuit().nodes[index];
+                    let control =
+                        if node.kind.button() && paint::button_face(&view, node).contains(pos) {
+                            let instance = self.module_view().map(|view| view.path.clone());
+                            let command = Self::button_command(instance.clone(), index, true);
+                            Some((
+                                HeldControl::Button {
+                                    index,
+                                    instance,
+                                    hold: node.button.mode == ButtonMode::Hold,
+                                },
+                                command,
+                            ))
+                        } else if editable && node.kind == Kind::Analog(AnalogPart::PushSwitch) {
+                            Some((
+                                HeldControl::AnalogButton(index),
+                                Command::AnalogSwitchPressed(index, true),
+                            ))
+                        } else if editable
+                            && node.kind == Kind::DigitKeypad
+                            && node.keypad_mode == KeypadMode::Tone
+                        {
+                            paint::keypad_digit_at(&view, node, pos).map(|key| {
+                                (
+                                    HeldControl::ToneKey(index),
+                                    Command::KeypadTone(index, Some(key)),
+                                )
+                            })
+                        } else {
+                            None
+                        };
                     if let Some((held, command)) = control {
                         self.select(Some(Selected::Node(index)));
                         self.held_control = Some(held);
