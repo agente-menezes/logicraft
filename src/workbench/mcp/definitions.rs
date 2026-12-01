@@ -18,8 +18,9 @@ Build: `list_components` gives the kinds, `describe_component` every property an
 format's names; `update_component` changes them. `move_items` moves or rotates parts and stretches their wires.\n\n\
 Verify: `list_issues` reports conflicts, width mismatches, unsupported parts and solver errors. For a digital circuit use \
 `set_inputs` and `read_signals`, or `truth_table` for combinational logic; clocked circuits advance with `step`, `press` on \
-a clock, or `wait` while running. For an analog circuit `read_signals` gives node voltages and part readings, and \
-`scope_configure` with `scope_read` records waveforms and their measurements. `screenshot` shows the window.\n\n\
+a clock, or `wait` while running. For an analog circuit `read_signals` gives node voltages and part readings. \
+`scope_configure` selects signals, `scope_control` sets triggers and capture options, and `scope_read` reads waveforms \
+and measurements. `screenshot` shows the window.\n\n\
 Files: `open_circuit` reads Logicraft, Digital, Logisim-evolution and CircuitJS1 files, `save_circuit` writes the native \
 format. Tools that replace the open circuit refuse while it has unsaved edits unless `discard_changes` is true.";
 
@@ -252,6 +253,25 @@ pub fn definitions() -> Vec<Value> {
                     "dy": integer("Offset downward (default 20)"),
                 }),
                 &[],
+            ),
+            Effect::Edits,
+        ),
+        tool(
+            "clipboard",
+            "Copy, cut, or paste a circuit selection",
+            "Copy or cut component and wire indices, or use the current selection. Copy and cut return a portable \
+             fragment with resolved subcircuit definitions embedded. Paste it into a circuit of the same domain, \
+             optionally centred near a world point, and receive the inserted component and wire indices. Cut and \
+             paste are each one undoable edit.",
+            object(
+                json!({
+                    "action": choice("Clipboard operation", &["copy", "cut", "paste"]),
+                    "components": indices("Copy or cut these component indices"),
+                    "wires": indices("Copy or cut these wire indices"),
+                    "fragment": string("Paste this fragment returned by copy or cut"),
+                    "at": list("Paste near this world point [x, y]. Omit to offset by one grid cell", json!({"type": "integer"})),
+                }),
+                &["action"],
             ),
             Effect::Edits,
         ),
@@ -490,6 +510,24 @@ pub fn definitions() -> Vec<Value> {
             Effect::ReadOnly,
         ),
         tool(
+            "model_curve",
+            "Read analog model characteristic curves",
+            "Read the Inspector's characteristic curves for a configurable op-amp or semiconductor. The reply \
+             lists the applicable plots, condition keys, units, ranges, and curve samples. In a window-attached \
+             session, `show` opens the component's Inspector with the requested plot and conditions.",
+            object(
+                json!({
+                    "component": integer("Analog component's index"),
+                    "plot": string("Plot ID from the reply. Omit for the Inspector's default plot"),
+                    "conditions": any_object("Preview condition IDs and values in the units listed in the reply"),
+                    "reference": boolean("Include and show the datasheet overlay when available"),
+                    "show": boolean("Show the preview in the attached window (default false)"),
+                }),
+                &["component"],
+            ),
+            Effect::Edits,
+        ),
+        tool(
             "truth_table",
             "Compute the truth table",
             "The truth table of a combinational digital circuit, over its labelled inputs and outputs.",
@@ -532,15 +570,61 @@ pub fn definitions() -> Vec<Value> {
             Effect::Edits,
         ),
         tool(
+            "scope_control",
+            "Control scope capture",
+            "Read or change the open scope's capture settings. Freeze holds the displayed capture while the simulation runs. \
+             Trigger settings are updated together and single captures can be rearmed.",
+            object(
+                json!({
+                    "mode": choice("Acquisition mode", &["live", "auto", "normal", "single"]),
+                    "channel": integer("Trigger channel from scope_configure; digital channels must be one-bit"),
+                    "edge": choice("Trigger slope", &["rising", "falling", "either"]),
+                    "level": {"type": "number", "description": "Analog trigger level in the channel's units"},
+                    "hysteresis": {"type": "number", "description": "Analog hysteresis band in the channel's units, 0 to 1,000,000"},
+                    "samples": integer("Trigger record length, from 2 to the scope capacity, or 0 for automatic"),
+                    "pretrigger": integer("Percentage of the record before the trigger, 0 to 90"),
+                    "holdoff_ms": {"type": "number", "description": "Minimum interval between triggers in simulation milliseconds, 0 to 60,000"},
+                    "rearm": boolean("Arm a single trigger for the next edge"),
+                    "frozen": boolean("Freeze the current capture or resume following new samples"),
+                    "persistence": choice("How long earlier sweeps are displayed", &["off", "fade", "hold"]),
+                    "clear_persistence": boolean("Clear earlier displayed sweeps"),
+                }),
+                &[],
+            ),
+            Effect::Edits,
+        ),
+        tool(
+            "scope_view",
+            "Navigate the scope",
+            "Read or change the visible sample interval, signal visibility, A/B cursors, digital axis and docking. \
+             Sample indices start at zero in the current stored frame. Panning and placing cursors can freeze it.",
+            object(
+                json!({
+                    "zoom": choice("Zoom once, or fit the full capture", &["in", "out", "fit"]),
+                    "pan": integer("Samples to pan after zooming. Negative pans earlier, positive pans later"),
+                    "visible_channels": indices("Exactly the channels to display, using scope_configure IDs"),
+                    "cursor_a": integer("Frame sample index for cursor A"),
+                    "cursor_b": integer("Frame sample index for cursor B"),
+                    "clear_cursors": boolean("Clear A and B before placing any requested cursors"),
+                    "axis": choice("Digital horizontal axis", &["auto", "time", "updates"]),
+                    "floating": boolean("Float or dock the scope in a window-attached session"),
+                }),
+                &[],
+            ),
+            Effect::Edits,
+        ),
+        tool(
             "scope_read",
             "Read the scope capture",
-            "The scope's recording: the latest rows, per-channel measurements (frequency, duty, min, max, mean, RMS), \
+            "The scope's current live, frozen or triggered recording: the latest rows, per-channel measurements \
+             (frequency, duty, min, max, mean, RMS), \
              the CSV or VCD export as text or written to `path`, and UART, I²C or SPI bytes decoded from digital \
              channels.",
             object(
                 json!({
                     "format": choice("Default rows", &["rows", "measurements", "csv", "vcd"]),
-                    "last": integer("Latest samples to return or measure (default 64)"),
+                    "last": integer("Latest samples to return or measure (default 64 for the capture, all for a visible or cursor interval)"),
+                    "range": choice("Read the capture (default), the visible interval, or the inclusive A/B interval", &["capture", "visible", "cursors"]),
                     "path": string("Absolute path to write a csv or vcd export to"),
                     "decode": json!({
                         "type": "object",
@@ -610,6 +694,31 @@ pub fn definitions() -> Vec<Value> {
             Effect::Edits,
         ),
         tool(
+            "find_component",
+            "Find components in the active view",
+            "Search component labels and types in the active circuit or read-only subcircuit view. All \
+             case-insensitive words must match. Returns matching indices in circuit order. Use `set_view` \
+             with `focus_component` to select and centre a match.",
+            object(
+                json!({
+                    "query": string("Words to match. Empty returns all components"),
+                    "offset": integer("Skip this many matches (default 0)"),
+                    "limit": integer("Most matches to return (default 64, maximum 4096)"),
+                }),
+                &[],
+            ),
+            Effect::ReadOnly,
+        ),
+        tool(
+            "next_conflict",
+            "Jump to the next conflicting net",
+            "Select, centre, and highlight the next conflicting net in a top-level digital circuit view. \
+             Uses the window’s conflict cursor and wraps after the last conflict. Returns a null point when \
+             the circuit has no conflicting nets.",
+            object(json!({}), &[]),
+            Effect::Edits,
+        ),
+        tool(
             "set_view",
             "Change the view",
             "What the window shows: the selection, the active tab (0 is the circuit; `open_subcircuit` opens a \
@@ -626,6 +735,7 @@ pub fn definitions() -> Vec<Value> {
                         },
                     }),
                     "tab": integer("Tab to switch to"),
+                    "focus_component": integer("Select and centre this component in the active tab after any other view changes"),
                     "open_subcircuit": integer("Component whose definition opens in a tab"),
                     "close_tab": boolean("Close the active tab"),
                     "fit": boolean("Fit the circuit in the canvas"),
