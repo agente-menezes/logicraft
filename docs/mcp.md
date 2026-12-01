@@ -123,6 +123,12 @@ The tables list what a person can do in the window that no tool does, and the li
 | `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |
 | Reading tools | A tool waits up to two seconds for the simulation worker. A reply after a longer delay carries the last frame received and is not marked as stale. |
 
+### Play a tone keypad inside a subcircuit
+
+In the active digital subcircuit tab, click a tone keypad key on the canvas. MCP `press` uses `bit` 0–9 for the digits, 10 for `*`, and 11 for `#`. Use `click` for a tap, or use `press` and `release` in the same instance to hold a key. A release can omit `bit`.
+
+The tone produces PWM while the simulation runs. Changing tabs with a canvas key held releases that key in its original instance.
+
 ### Scope capture controls
 
 Open the scope with `scope_configure {"open": true}` before calling `scope_control`.

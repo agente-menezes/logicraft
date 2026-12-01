@@ -41,6 +41,7 @@ fn deadline_reached(deadline: Option<f64>, now: f64) -> bool {
 #[derive(Default)]
 pub struct Peripherals {
     ports: Vec<Port>,
+    // Ordered by expanded node index.
     tones: Vec<(usize, Tone)>,
     network_input: Vec<u8>,
 }
@@ -128,6 +129,8 @@ impl Peripherals {
         }
     }
 
+    /// For T tone keypads, locates the generator in O(log(T + 1)) time
+    /// and O(1) space. The simulator records the held key separately.
     pub fn keypad_button(
         &mut self,
         sim: &mut Simulator,
@@ -136,15 +139,12 @@ impl Peripherals {
         now: f64,
         running: bool,
     ) {
-        let Some((_, tone)) = self
-            .tones
-            .iter_mut()
-            .find(|(candidate, _)| *candidate == index)
-        else {
+        let Ok(slot) = self.tones.binary_search_by_key(&index, |&(candidate, _)| candidate) else {
             return;
         };
+        let (_, tone) = &mut self.tones[slot];
         let key = key.filter(|&key| key < KEY_BITS);
-        sim.set_source(index, Signal::Bits(key.map_or(0, |key| 1 << key), KEY_BITS));
+        sim.set_tone_key(index, key);
         if key.is_some() || !running {
             tone.select(key, now);
             sim.set_keypad_pwm(index, false);

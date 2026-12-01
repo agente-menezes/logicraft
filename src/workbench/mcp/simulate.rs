@@ -5,6 +5,7 @@ use super::{
 };
 use crate::analog::{Integration, Settings, TraceTarget, format_quantity};
 use crate::circuit::{ButtonMode, Kind, Point, Signal, mask};
+use crate::keypad::{KEY_BITS, KeypadMode};
 use crate::runtime::Command;
 use crate::sim::Kernel;
 use crate::terminal::KeyboardMode;
@@ -190,10 +191,9 @@ impl Workbench {
     }
 
     pub(super) fn tool_press(&mut self, a: &Args) -> Reply {
-        self.root_editable()?;
         let index = node_index(
             a.get("component").ok_or("missing `component`")?,
-            self.circuit.nodes.len(),
+            self.visible_circuit().nodes.len(),
         )?;
         let action = text(a, "action")?.unwrap_or("click");
         if !matches!(action, "click" | "press" | "release") {
@@ -201,8 +201,9 @@ impl Workbench {
                 "action must be click, press or release, not `{action}`"
             ));
         }
-        let node = &self.circuit.nodes[index];
+        let node = &self.visible_circuit().nodes[index];
         let kind = node.kind;
+        let tone_keypad = kind == Kind::DigitKeypad && node.keypad_mode == KeypadMode::Tone;
         let bit = a
             .get("bit")
             .filter(|value| !value.is_null())
@@ -210,6 +211,10 @@ impl Workbench {
             .transpose()?
             .map(|bit| u8::try_from(bit).map_err(|_| "`bit` is out of range".to_owned()))
             .transpose()?;
+        if self.module_view().is_some() && tone_keypad {
+            return self.press_instance_tone(index, action, bit);
+        }
+        self.root_editable()?;
         let did = match kind {
             Kind::Analog(part) if node.analog.toggle_positions(part) > 0 => {
                 match action {
@@ -282,6 +287,41 @@ impl Workbench {
             .and_then(|sample| sample.switches.get(index).copied().flatten())
         {
             reply["position"] = json!(position);
+        }
+        Ok(reply)
+    }
+
+    fn trigger_tone_key(&mut self, index: usize, action: &str, bit: Option<u8>) -> Result<(), String> {
+        if bit.is_some_and(|key| key >= KEY_BITS) {
+            return Err(format!("`bit` must be below {KEY_BITS}"));
+        }
+        let instance = self.module_view().map(|view| view.path.clone());
+        if action != "release" {
+            let bit = bit.ok_or("name the key with `bit`")?;
+            self.command(Self::tone_key_command(instance.clone(), index, Some(bit)));
+        }
+        if action != "press" {
+            // The runtime gives a short tap its minimum tone duration.
+            self.command(Self::tone_key_command(instance, index, None));
+        }
+        Ok(())
+    }
+
+    fn press_instance_tone(&mut self, index: usize, action: &str, bit: Option<u8>) -> Reply {
+        if !self.settle() || self.view_scope().is_none() {
+            return Err("The active subcircuit has no current simulation frame.".into());
+        }
+        let (_, output) = self.visible_circuit().nodes[index]
+            .positioned_pins()
+            .find(|(pin, _)| pin.output)
+            .ok_or("The tone keypad has no output pin.")?;
+        self.trigger_tone_key(index, action, bit)?;
+        let sample_current = self.settle();
+        let mut reply = json!({
+            "component": index, "did": "tone key", "action": action, "sample_current": sample_current,
+        });
+        if sample_current {
+            reply["value"] = signal_value(self.visible_signal(output));
         }
         Ok(reply)
     }

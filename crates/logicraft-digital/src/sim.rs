@@ -655,6 +655,7 @@ pub struct SignalView {
     banks: Arc<Vec<Arc<RegisterWords>>>,
     bank_keys: Arc<Vec<ScopedNode>>,
     matrices: Arc<HashMap<ScopedNode, MatrixFrame>>,
+    tone_keys: Arc<HashMap<ScopedNode, u8>>,
     terminals: Arc<HashMap<ScopedNode, TerminalView>>,
     mounted_sd_images: Arc<HashMap<String, ImageFactory>>,
     sd_errors: Arc<HashMap<ScopedNode, Arc<str>>>,
@@ -1018,6 +1019,7 @@ impl Simulator {
                 banks: Arc::new(banks),
                 bank_keys: Arc::new(bank_keys),
                 matrices: Arc::default(),
+                tone_keys: Arc::default(),
                 terminals: Arc::default(),
                 mounted_sd_images: Arc::default(),
                 sd_errors: Arc::default(),
@@ -1294,7 +1296,8 @@ impl Simulator {
             })
     }
 
-    fn runtime_index(&self, key: ScopedNode) -> Option<usize> {
+    /// Resolves a scoped node to its expanded simulator index in O(1) time and space.
+    pub fn runtime_index(&self, key: ScopedNode) -> Option<usize> {
         let (scope, node) = key;
         let start = if scope == ROOT_SCOPE {
             0
@@ -1410,6 +1413,22 @@ impl Simulator {
             (entry.node.kind == Kind::DigitKeypad && entry.node.keypad_mode == KeypadMode::Tone)
                 .then_some(index)
         })
+    }
+
+    /// Updates the pressed-key state in amortized O(1) time and space. A shared
+    /// frame can require copying K held keys in O(K) time and space.
+    pub fn set_tone_key(&mut self, index: usize, key: Option<u8>) {
+        let key = key.filter(|&key| key < KEY_BITS);
+        let target = self.nodes[index].scoped_index();
+        if self.view.tone_keys.get(&target).copied() != key {
+            let keys = Arc::make_mut(&mut self.view.tone_keys);
+            if let Some(key) = key {
+                keys.insert(target, key);
+            } else {
+                keys.remove(&target);
+            }
+        }
+        self.set_source(index, bits(key.map_or(0, |key| 1 << key), KEY_BITS));
     }
 
     pub fn set_keypad_pwm(&mut self, index: usize, high: bool) {
@@ -1557,6 +1576,7 @@ impl Simulator {
             banks: view.banks.clone(),
             bank_keys: view.bank_keys.clone(),
             matrices: view.matrices.clone(),
+            tone_keys: view.tone_keys.clone(),
             terminals: view.terminals.clone(),
             mounted_sd_images: view.mounted_sd_images.clone(),
             sd_errors: view.sd_errors.clone(),
@@ -2402,6 +2422,12 @@ impl SignalView {
             .copied()
             .unwrap_or(Signal::Z)
     }
+    /// Reads the held key in expected O(1) time and O(1) space.
+    pub fn tone_key_value(&self, scope: usize, node: usize) -> Signal {
+        let value = self.tone_keys.get(&(scope, node)).map_or(0, |&key| 1 << key);
+        Signal::Bits(value, KEY_BITS)
+    }
+
     pub fn scope(&self, instance: &[usize]) -> Option<usize> {
         if let Some((&root, _)) = instance.split_first() {
             let previous = self.root_index(root)?;
