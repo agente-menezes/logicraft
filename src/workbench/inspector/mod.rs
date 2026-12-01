@@ -266,7 +266,9 @@ impl Workbench {
             return;
         }
         self.inspector_tabs(ui);
-        let conflicts = self.sample.signals.conflicts();
+        let conflicts = self
+            .prepare_conflict_scope()
+            .map_or(0, |scope| self.conflict_points(scope).count());
         if conflicts > 0 {
             ui.horizontal(|ui| {
                 text(ui, format!("{conflicts} conflicting net(s)"), 12.0, RED);

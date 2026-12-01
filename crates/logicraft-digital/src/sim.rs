@@ -2442,6 +2442,29 @@ impl SignalView {
         self.scoped_width(ROOT_SCOPE, point)
     }
 
+    /// One representative point per net in a scope, in row order.
+    /// For P scanned topology slots and V visible nets, expected time is
+    /// O(P + V log(V + 1)) with O(V) scratch and returned space.
+    pub fn scope_net_points(&self, scope: usize) -> Vec<Point> {
+        let order = |point: Point| (point.1, point.0);
+        let mut locations = HashMap::new();
+        for (&(owner, point), &net) in &self.connections.topology.points {
+            if owner == scope {
+                locations
+                    .entry(net)
+                    .and_modify(|first| {
+                        if order(point) < order(*first) {
+                            *first = point;
+                        }
+                    })
+                    .or_insert(point);
+            }
+        }
+        let mut points: Vec<_> = locations.into_values().collect();
+        points.sort_unstable_by_key(|&point| order(point));
+        points
+    }
+
     pub fn scoped_width(&self, scope: usize, point: Point) -> Option<u8> {
         self.read_net(scope, point)?.width()
     }

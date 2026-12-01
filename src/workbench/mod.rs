@@ -288,6 +288,12 @@ impl Default for WorkspacePanels {
     }
 }
 
+struct ScopeNetPoints {
+    scope: usize,
+    revision: u64,
+    points: Vec<Point>,
+}
+
 pub struct Workbench {
     electron_display: analog_ui::ElectronDisplay,
     analog_flow_sampling: bool,
@@ -336,6 +342,7 @@ pub struct Workbench {
     analog_signals: analog_ui::SignalList,
     inspector_pin: Option<Point>,
     conflict_cursor: Option<Point>,
+    scope_net_points: Option<ScopeNetPoints>,
     finder: Option<ComponentFinder>,
     tabs: Tabs,
     scene: Scene,
@@ -477,6 +484,7 @@ impl Workbench {
             analog_signals: analog_ui::SignalList::default(),
             inspector_pin: None,
             conflict_cursor: None,
+            scope_net_points: None,
             finder: None,
             tabs: Tabs::default(),
             scene,
@@ -791,31 +799,64 @@ impl Workbench {
         self.center_canvas(center);
     }
 
+    // Reuses the index for this view and simulation revision. Building it
+    // scans the topology and stores one point per visible net.
+    fn prepare_conflict_scope(&mut self) -> Option<usize> {
+        let scope = self.view_scope()?;
+        let revision = self.runtime.revision();
+        if self
+            .scope_net_points
+            .as_ref()
+            .is_none_or(|index| index.scope != scope || index.revision != revision)
+        {
+            if !self.runtime.is_current(&self.sample) {
+                return None;
+            }
+            self.scope_net_points = Some(ScopeNetPoints {
+                scope,
+                revision,
+                points: self.sample.signals.scope_net_points(scope),
+            });
+        }
+        Some(scope)
+    }
+
+    /// Iterates the prepared view in O(V * T) time and O(1) extra space,
+    /// for V visible nets and T time to read a net signal.
+    fn conflict_points(&self, scope: usize) -> impl Iterator<Item = Point> + '_ {
+        self.scope_net_points
+            .as_ref()
+            .into_iter()
+            .flat_map(|index| index.points.iter().copied())
+            .filter(move |&point| self.sample.signals.scoped_at(scope, point) == Signal::Conflict)
+    }
+
     // In addition to finding the conflict locations, scans up to W wires
     // and N nodes with K pins in O(W + N + K) time. At most one node's
     // pins are materialized at once.
     fn next_conflict(&mut self) -> Option<Point> {
-        let points = self.sample.signals.visible_conflict_points();
-        let Some(first) = points.first().copied() else {
+        let scope = self.prepare_conflict_scope()?;
+        let point = {
+            let order = |point: Point| (point.1, point.0);
+            let mut conflicts = self.conflict_points(scope);
+            conflicts.next().map(|first| match self.conflict_cursor {
+                Some(previous) if order(first) <= order(previous) => conflicts
+                    .find(|&point| order(point) > order(previous))
+                    .unwrap_or(first),
+                _ => first,
+            })
+        };
+        let Some(point) = point else {
             self.notice = Some("No conflicting connection is visible in this circuit.".into());
             return None;
         };
-        let point = self
-            .conflict_cursor
-            .and_then(|previous| {
-                points
-                    .iter()
-                    .copied()
-                    .find(|&point| (point.1, point.0) > (previous.1, previous.0))
-            })
-            .unwrap_or(first);
-        let wire = self
-            .circuit
+        let circuit = self.visible_circuit();
+        let wire = circuit
             .wires
             .iter()
             .position(|wire| wire.0 == point || wire.1 == point);
         let selected = wire.map(Selected::Wire).or_else(|| {
-            self.circuit
+            circuit
                 .nodes
                 .iter()
                 .position(|node| {
@@ -829,21 +870,27 @@ impl Workbench {
         self.select(selected);
         self.conflict_cursor = Some(point);
         self.center_canvas(pos2(point.0 as f32, point.1 as f32));
-        self.notice = self.sample.signals.issue_at(point).map(str::to_owned);
+        self.notice = self
+            .sample
+            .signals
+            .scoped_issue(scope, point)
+            .map(str::to_owned);
         Some(point)
     }
 
+    fn highlighted_point(&self) -> Option<Point> {
+        self.inspector_pin.or_else(|| {
+            let scope = self.view_scope()?;
+            self.conflict_cursor
+                .filter(|&point| self.sample.signals.scoped_issue(scope, point).is_some())
+        })
+    }
+
     fn highlighted_net(&self) -> Option<usize> {
-        let point = self
-            .inspector_pin
-            .or_else(|| {
-                self.conflict_cursor
-                    .filter(|&point| self.sample.signals.issue_at(point).is_some())
-            })
-            .or_else(|| match self.selected {
-                Some(Selected::Wire(index)) => self.circuit.wires.get(index).map(|wire| wire.0),
-                _ => None,
-            })?;
+        let point = self.highlighted_point().or_else(|| match self.selected {
+            Some(Selected::Wire(index)) => self.visible_circuit().wires.get(index).map(|wire| wire.0),
+            _ => None,
+        })?;
         self.sample.signals.scoped_net(self.view_scope()?, point)
     }
 

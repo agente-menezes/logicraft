@@ -101,11 +101,10 @@ fn finder_uses_indices_from_the_nested_read_only_view() {
     let node = &session.editor.visible_circuit().nodes[1];
     let center = paint::node_rect(&View::WORLD, node).center();
     assert_eq!(session.editor.pan, -center.to_vec2() * session.editor.zoom);
-    assert!(
-        session
-            .error("next_conflict", json!({}))
-            .contains("top-level digital")
-    );
+    let conflict = session.call("next_conflict", json!({}));
+    assert!(conflict["at"].is_null());
+    assert_eq!(conflict["subcircuit_path"], json!([0, 1]));
+    assert_eq!(conflict["selection"]["components"], json!([1]));
     assert!(!session.editor.dirty());
 }
 
@@ -289,6 +288,76 @@ fn next_conflict_shares_the_window_cursor_and_highlight() {
 }
 
 #[test]
+fn conflict_navigation_uses_the_active_nested_instance_in_sparse_frames() {
+    let mut leaf = Circuit::default();
+    let mut expected = Vec::new();
+    for y in [0, 160] {
+        let mut low = Node::new(Kind::Constant, Point(0, y), "Low");
+        low.initial = 0;
+        let high = Node::new(Kind::Constant, Point(0, y + 60), "High");
+        let first = low.positioned_pins().next().unwrap().1;
+        let second = high.positioned_pins().next().unwrap().1;
+        leaf.nodes.extend([low, high]);
+        leaf.wires.push(Wire(first, second));
+        expected.push(first);
+    }
+    leaf.nodes.push(Node::new(Kind::Output, Point(200, 320), "Leaf out"));
+    let leaf = Arc::new(Module::from_circuit("Leaf".into(), leaf).unwrap());
+    let outer = Circuit {
+        nodes: vec![
+            crate::subcircuit::component(leaf, Point(0, 0)),
+            Node::new(Kind::Output, Point(200, 300), "Outer out"),
+        ],
+        ..Circuit::default()
+    };
+    let outer = Arc::new(Module::from_circuit("Outer".into(), outer).unwrap());
+    let root = Circuit {
+        nodes: (0..8)
+            .map(|index| crate::subcircuit::component(outer.clone(), Point(0, index * 80)))
+            .collect(),
+        ..Circuit::default()
+    };
+    assert!(crate::sim::Simulator::new(&root).observed_nets(&[0, 0]).is_some());
+    let mut agent = Session::new();
+    let mut person = Session::new();
+    let open = |session: &mut Session, instance| {
+        session.call("set_view", json!({"tab": 0, "open_subcircuit": instance}));
+        session.call("set_view", json!({"open_subcircuit": 0}));
+        session.call("get_status", json!({}));
+    };
+    for session in [&mut agent, &mut person] {
+        session.editor.load(root.clone(), "Conflict views".into(), None);
+        open(session, 0);
+        let scope = session.editor.prepare_conflict_scope().unwrap();
+        assert_eq!(session.editor.conflict_points(scope).count(), 2);
+    }
+
+    for wire in [0, 1, 0, 1] {
+        let point = expected[wire];
+        let reply = agent.call("next_conflict", json!({}));
+        assert_eq!(person.editor.next_conflict(), Some(point));
+        assert_eq!(reply["at"], json!([point.0, point.1]));
+        assert_eq!(reply["subcircuit_path"], json!([0, 0]));
+        assert_eq!(reply["selection"]["wires"], json!([wire]));
+        assert_eq!(agent.editor.highlighted_point(), Some(point));
+        assert_eq!(agent.editor.pan, person.editor.pan);
+    }
+    let first_instance_net = agent.editor.highlighted_net().unwrap();
+    open(&mut agent, 1);
+    let other = agent.call("next_conflict", json!({}));
+    assert_eq!(other["subcircuit_path"], json!([1, 0]));
+    assert_eq!(other["selection"]["wires"], json!([0]));
+    assert_ne!(agent.editor.highlighted_net().unwrap(), first_instance_net);
+
+    agent.call("set_view", json!({"tab": 0}));
+    assert!(agent.call("next_conflict", json!({}))["at"].is_null());
+    let scope = agent.editor.prepare_conflict_scope().unwrap();
+    assert_eq!(agent.editor.conflict_points(scope).count(), 0);
+    assert_eq!(agent.editor.highlighted_point(), None);
+    assert!(!agent.editor.dirty());
+}
+
+#[test]
 fn empty_conflict_navigation_preserves_the_view() {
     let mut session = Session::new();
     session.half_adder();
@@ -308,7 +377,7 @@ fn empty_conflict_navigation_preserves_the_view() {
     assert!(
         session
             .error("next_conflict", json!({}))
-            .contains("top-level digital")
+            .contains("digital circuit tabs")
     );
 }
 

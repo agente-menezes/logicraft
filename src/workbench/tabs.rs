@@ -281,6 +281,7 @@ impl Workbench {
         self.region = region;
         self.canvas_bounds = None;
         self.property = None;
+        self.conflict_cursor = None;
         self.change_tool(Tool::Select);
         self.observe_active_scope();
     }
