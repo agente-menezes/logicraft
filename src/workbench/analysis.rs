@@ -113,9 +113,31 @@ impl Workbench {
         }
     }
 
+    pub(super) fn analyze_visible_truth_table(&self) -> Result<TruthTable, &'static str> {
+        if self.circuit.analog.is_some() {
+            return Err("Truth tables apply to digital circuits.");
+        }
+        match self.module_view() {
+            Some(view) => {
+                TruthTable::analyze_module(&view.module, view.parameter_overrides(&self.circuit))
+            }
+            None => TruthTable::analyze(&self.circuit),
+        }
+    }
+
     pub(super) fn truth_panel(&mut self, ui: &mut Ui) {
         if self.table.is_none() {
-            self.table = self.truth_task.poll(self.runtime.revision(), &self.circuit);
+            let revision = self.runtime.revision();
+            let tab = self.active_view_id();
+            self.table = match self.module_view().cloned() {
+                Some(view) => self.truth_task.poll_module(
+                    revision,
+                    tab,
+                    &view.module,
+                    view.parameter_overrides(&self.circuit),
+                ),
+                None => self.truth_task.poll(revision, &self.circuit),
+            };
             if self.table.is_none() {
                 ui.ctx().request_repaint_after(SAMPLE_INTERVAL);
             }

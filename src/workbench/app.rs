@@ -121,7 +121,7 @@ impl Workbench {
             } else {
                 self.scope_panel(ui);
             }
-        } else if self.analysis == Some(Analysis::Truth) && self.module_view().is_none() {
+        } else if self.analysis == Some(Analysis::Truth) {
             egui::Panel::bottom("analysis")
                 .default_size(235.0)
                 .min_size(160.0)
@@ -500,7 +500,7 @@ impl Workbench {
                         if compact_table { "" } else { "Truth table" },
                         if compact_table { 32.0 } else { 109.0 },
                         self.analysis == Some(Analysis::Truth),
-                        editable,
+                        true,
                         "Generate a truth table (F9)",
                     )
                     .clicked()

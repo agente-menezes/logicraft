@@ -16,6 +16,7 @@ mod scope_validation;
 mod example_folders;
 mod model_curves;
 mod equivalence;
+mod truth_tables;
 mod keyboard_input;
 mod linked_documents;
 mod navigation;

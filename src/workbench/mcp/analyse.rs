@@ -5,7 +5,6 @@ use crate::circuit::{Kind, Node, Point, Signal, mask};
 use crate::rom::RomImage;
 use crate::runtime::{Command, MAX_ADDED_NET_TRACES, MAX_HISTORY_LENGTH, SimulationFrame};
 use crate::scope::{self, Capture, ScopeView};
-use crate::sim::TruthTable;
 use crate::workbench::{
     Analysis, Selected, Tool, Workbench, analog_ui::model_curves, analysis::write_truth_csv,
     document::write_export, memory::Memory,
@@ -105,23 +104,16 @@ impl Workbench {
         Ok(reply)
     }
 
-    fn analyze_digital_truth_table(&self) -> Result<TruthTable, String> {
-        if self.circuit.analog.is_some() {
-            return Err("Truth tables apply to digital circuits.".into());
-        }
-        TruthTable::analyze(&self.circuit).map_err(str::to_owned)
-    }
-
     pub(super) fn tool_truth_table(&mut self, a: &Args) -> Reply {
-        let table = self.analyze_digital_truth_table()?;
         let limit = index_or(a, "limit", 256)?.min(MAX_TRUTH_ROWS);
+        let table = self.analyze_visible_truth_table()?;
         let cells = |signals: &[Signal]| -> Vec<String> {
             signals.iter().map(|signal| signal.display()).collect()
         };
         if flag(a, "show") {
             self.set_analysis_mode(Some(Analysis::Truth));
         }
-        Ok(json!({
+        let mut reply = json!({
             "inputs": table.inputs,
             "outputs": table.outputs,
             "row_count": table.rows.len(),
@@ -131,12 +123,16 @@ impl Workbench {
                 .take(limit)
                 .map(|(inputs, outputs)| json!([cells(inputs), cells(outputs)]))
                 .collect::<Vec<_>>(),
-        }))
+        });
+        if let Some(view) = self.module_view() {
+            reply["subcircuit_path"] = json!(view.path);
+        }
+        Ok(reply)
     }
 
     pub(super) fn tool_export_truth_table(&self, a: &Args) -> Reply {
         let path = export_path(a)?;
-        let table = self.analyze_digital_truth_table()?;
+        let table = self.analyze_visible_truth_table()?;
         write_export(path, |output| write_truth_csv(&table, output))
             .map_err(|error| error.source.to_string())?;
         Ok(json!({"saved": path, "row_count": table.rows.len(), "format": "csv"}))

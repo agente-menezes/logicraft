@@ -9,7 +9,8 @@ use crate::keypad::{KEY_BITS, KeypadMode};
 use crate::matrix::{MatrixEffect, MatrixProtocol, MatrixState};
 use crate::sdcard::{Card, ImageFactory};
 use crate::terminal::{KeyboardMode, Screen, TelnetStatus, TerminalSettings};
-use logicraft_circuit::bus::BitRange;
+use logicraft_circuit::{bus::BitRange, subcircuit::Module};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
 use std::sync::{Arc, OnceLock};
@@ -2945,12 +2946,7 @@ pub struct TruthTable {
 
 impl TruthTable {
     pub fn analyze(circuit: &Circuit) -> Result<Self, &'static str> {
-        if circuit.unsupported() > 0 {
-            return Err("Remove unsupported parts to analyze this circuit.");
-        }
-        if circuit.has_sequential_parts() {
-            return Err("Use the timing view to inspect this sequential circuit.");
-        }
+        Self::validate(circuit)?;
         let inputs: Vec<_> = circuit
             .nodes
             .iter()
@@ -2963,6 +2959,56 @@ impl TruthTable {
             .enumerate()
             .filter(|(_, n)| n.kind.sink())
             .collect();
+        Self::analyze_terminals(circuit, &inputs, &outputs)
+    }
+
+    /// Analyzes the public interface of a definition using the instance's parameter values.
+    /// Selecting P ports takes O(P) time and space. For N local nodes, K overrides,
+    /// and C bytes in the local circuit's owned data, applying overrides adds
+    /// O(C + N log(K + 1)) time and O(C) space for the circuit copy.
+    pub fn analyze_module(
+        module: &Module,
+        overrides: Option<&BTreeMap<u64, u64>>,
+    ) -> Result<Self, &'static str> {
+        Self::validate(&module.circuit)?;
+        let mut circuit = Cow::Borrowed(&module.circuit);
+        if let Some(overrides) = overrides.filter(|values| !values.is_empty()) {
+            for node in &mut circuit.to_mut().nodes {
+                if let Some(value) = node.parameter_id().and_then(|id| overrides.get(&id)) {
+                    node.initial = *value;
+                }
+            }
+        }
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        for port in &module.ports {
+            let node = circuit
+                .nodes
+                .get(port.node)
+                .ok_or("A public port is missing.")?;
+            let columns = if port.output { &mut outputs } else { &mut inputs };
+            columns.push((port.node, node));
+        }
+        Self::analyze_terminals(&circuit, &inputs, &outputs)
+    }
+
+    fn validate(circuit: &Circuit) -> Result<(), &'static str> {
+        if circuit.unsupported() > 0 {
+            return Err("Remove unsupported parts to analyze this circuit.");
+        }
+        if circuit.has_sequential_parts() {
+            return Err("Use the timing view to inspect this sequential circuit.");
+        }
+        Ok(())
+    }
+
+    /// For B input bits and C columns, evaluation takes O(2^B * (C + S)) time after
+    /// simulator setup, where S bounds one settle. Rows occupy O(2^B * C) space.
+    fn analyze_terminals(
+        circuit: &Circuit,
+        inputs: &[(usize, &Node)],
+        outputs: &[(usize, &Node)],
+    ) -> Result<Self, &'static str> {
         let bit_count: usize = inputs.iter().map(|(_, n)| usize::from(n.bits)).sum();
         if inputs.is_empty() || outputs.is_empty() {
             return Err("Add an input and an output to generate a table.");

@@ -91,7 +91,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Terminal, matrix, and analog CRT displays | `read_display`, `screenshot` |
 | Speaker Inspector **Save recent audio…** | `export_audio` |
 | Conflict navigation and warnings | `next_conflict`, `list_issues` |
-| Truth table (**F9**) and its CSV export | `truth_table`, `export_truth_table` |
+| Truth table (**F9**) for the active digital view and its CSV export | `truth_table`, `export_truth_table` |
 | Scope (**F6**): traces, depth, measurements, decoding, CSV and VCD export | `scope_configure`, `scope_read` |
 | Scope acquisition mode, trigger settings, **Arm trigger**, **Freeze**, persistence | `scope_control` |
 | Scope zoom, pan, fit, signal visibility, A/B cursors, horizontal axis and docking | `scope_view`, `scope_read` |
@@ -151,6 +151,10 @@ In a live subcircuit tab, `list_issues` reports electrical problems using the ac
 Call `view_tabs {}` for the ordered `titles` and the zero-based `active` index. Use `action` set to `rename`, `duplicate`, or `close` with an optional `tab` index. Omit `tab` to use the active view. Renaming takes a single-line `title`. A blank title displays as **Untitled view**.
 
 A duplicate becomes active and keeps the source view’s camera, selection, and subcircuit. Closing a background tab keeps the same active view. Closing the active tab returns to its predecessor. The main tab can be renamed or duplicated and stays open. These actions are session-only and do not change circuit files or undo history.
+
+### Truth tables in subcircuit tabs
+
+Open a digital instance tab, then press **F9** or call `truth_table`. The table uses the block's public input and output ports and its configured parameters. It analyzes the block independently of the parent circuit's wiring. The tool includes the instance's `subcircuit_path` in its reply. Sequential circuits can be inspected in the scope.
 
 ### Scope capture controls
 
