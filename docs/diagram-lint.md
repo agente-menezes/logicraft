@@ -33,6 +33,10 @@ A lint rule applies regardless of the source.
 
 The same steps with the implemented rules applied to extraction: [parent](screenshots/diagram-lint/after-parent.png), [definition](screenshots/diagram-lint/after-definition.png), and [nested extraction](screenshots/diagram-lint/after-nested-extraction.png). Structural problems 1 to 9, 11, and 12 no longer appear, and no tunnel is generated. Extraction also satisfies R5 and R6: a route leaves and reaches a pin through a stub one grid step long, the point in front of every pin is kept free for that stub, a later branch joins the wire and not the pin, a terminal is level with a pin it joins, and the cheapest clear route by length, bends, and crossings is taken over every pair of contact and join point. Still visible: one-step jogs where a terminal could not be levelled (V2), parallel wires one step apart (V3), and placeholder pin names (15).
 
+### Reworked examples
+
+Built-in examples after the rework against the rules: [Clocked ROM display](screenshots/diagram-lint/examples/clocked-rom-display.png), [Bit selector](screenshots/diagram-lint/examples/bit-selector.png), [Hex display through a tunnel](screenshots/diagram-lint/examples/hex-display-through-a-tunnel.png), [MOS 6502](screenshots/diagram-lint/examples/mos-6502.png), [4-bit counter](screenshots/diagram-lint/examples/4-bit-counter.png), [4-bit adder](screenshots/diagram-lint/examples/4-bit-adder.png), [NAND gate](screenshots/diagram-lint/examples/nand-gate.png), and the unchanged [Tri-state bus with pull-up](screenshots/diagram-lint/examples/tri-state-bus-with-pull-up.png).
+
 One defect in the captures changed behaviour and is fixed. In Nested extraction, a generated wire ran along the edge of the Half adder block and joined its two output pins, because each boundary connection was routed before the block was in the circuit. Six of eight truth-table rows read unknown and `list_issues` reported nothing. Rule P5 describes the general case.
 
 ## Structural problems observed
