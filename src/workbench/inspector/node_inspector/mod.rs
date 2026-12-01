@@ -673,3 +673,61 @@ fn action_row(ui: &mut Ui, actions: &[ActionButton]) -> Option<Request> {
     })
     .inner
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::circuit::{Circuit, Point};
+    use crate::subcircuit::{Module, component};
+    use std::sync::Arc;
+
+    #[test]
+    fn definition_note_distinguishes_shared_embedded_and_linked_definitions() {
+        let linked = Arc::new(
+            Module::from_circuit(
+                "library/Level.logicraft".into(),
+                Circuit {
+                    nodes: vec![Node::new(Kind::Output, Point(80, 0), "Q")],
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        let embedded = Arc::new(Module {
+            embedded: true,
+            ..(*linked).clone()
+        });
+        let ctx = egui::Context::default();
+        let mut workbench = Workbench::headless(&ctx, None);
+        workbench.load(
+            Circuit {
+                nodes: vec![
+                    component(linked, Point(0, 0)),
+                    component(embedded.clone(), Point(0, 200)),
+                    component(embedded, Point(0, 400)),
+                ],
+                ..Default::default()
+            },
+            "Top".into(),
+            None,
+        );
+        let note = |workbench: &Workbench, index| {
+            workbench.definition_note(&workbench.circuit.nodes[index])
+        };
+        assert_eq!(
+            note(&workbench, 0).as_deref(),
+            Some("Linked file: library/Level.logicraft")
+        );
+        assert_eq!(
+            note(&workbench, 1).as_deref(),
+            Some("Stored in this document. Shared by 2 instances.")
+        );
+        workbench.edit(|circuit| {
+            circuit.nodes.pop();
+        });
+        assert_eq!(
+            note(&workbench, 1).as_deref(),
+            Some("Stored in this document. This is its only instance.")
+        );
+    }
+}
