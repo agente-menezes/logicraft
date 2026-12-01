@@ -1,43 +1,103 @@
 //! Tools that run the simulation, drive its inputs, and read its signals.
 use super::{
-    Args, Reply, flag, index_or, indices, integer, integration_id, kernel_id, node_index,
+    Args, Reply, flag, index_or, indices, integer, integration_id, kernel_id, node_index, point,
     signal_value, text,
 };
-use crate::analog::{Integration, Settings, TraceTarget, format_quantity};
+use crate::analog::{Integration, Part as AnalogPart, Settings, TraceTarget, format_quantity};
 use crate::circuit::{ButtonMode, Kind, Point, Signal, mask};
+use crate::keypad::{KEY_BITS, KeypadMode};
 use crate::runtime::Command;
 use crate::sim::Kernel;
 use crate::terminal::KeyboardMode;
 use crate::workbench::{Workbench, keycapture};
 use eframe::egui;
 use serde_json::{Value, json};
+use std::path::Path;
 
 const MAX_STEPS: usize = 100_000;
 
 impl Workbench {
+    pub(super) fn tool_mount_sd_image(&mut self, a: &Args) -> Reply {
+        if self.view_scope().is_none() && (!self.settle() || self.view_scope().is_none()) {
+            return Err("The active subcircuit is not running.".into());
+        }
+        let circuit = self.visible_circuit();
+        let component = node_index(
+            a.get("component").ok_or("Missing `component`.")?,
+            circuit.nodes.len(),
+        )?;
+        let card = &circuit.nodes[component];
+        if card.kind != Kind::SdCard {
+            return Err(format!("Component {component} is not an SD card."));
+        }
+        let path = text(a, "path")?;
+        if path.is_some() {
+            self.root_editable()?;
+        }
+        let image = path.unwrap_or(&card.sd_card.image);
+        if !Path::new(image).is_absolute() {
+            return Err("Choose an absolute SD image path before inserting the card.".into());
+        }
+        if image.contains('\0') {
+            return Err("An SD image path cannot contain a NUL character.".into());
+        }
+        let image = image.to_owned();
+        let capacity_mib = card.sd_card.size_mib;
+        let path_changed = image != card.sd_card.image;
+        if path_changed {
+            let mut replacement = card.clone();
+            replacement.sd_card.image.clone_from(&image);
+            self.edit_node(component, replacement);
+            self.property = None;
+        }
+        self.insert_sd_image(image.clone());
+        if !self.settle() {
+            return Err("The simulation worker has not confirmed SD image insertion yet.".into());
+        }
+        let scope = self.view_scope().ok_or("The active subcircuit is not running.")?;
+        let signals = &self.sample.signals;
+        if !signals.sd_image_mounted(&image) {
+            return Err("The simulation worker did not insert the SD image.".into());
+        }
+        Ok(json!({
+            "component": component,
+            "path": image,
+            "capacity_mib": capacity_mib,
+            "inserted": true,
+            "path_changed": path_changed,
+            "storage_error": signals.sd_card_error(scope, component),
+        }))
+    }
+
     fn simulation_summary(&mut self) -> Value {
-        self.settle();
-        let mut summary = json!({"running": self.running, "updates": self.sample.updates});
+        let sample_current = self.settle();
+        let mut summary = json!({"running": self.running, "sample_current": sample_current});
         if let Some(settings) = self.circuit.analog {
             summary["step_ns"] = json!(settings.step_ns);
             summary["integration"] = json!(integration_id(settings.integration));
+        } else {
+            summary["kernel"] = json!(kernel_id(self.kernel));
+        }
+        if sample_current {
+            summary["updates"] = json!(self.sample.updates);
             if let Some(sample) = &self.sample.analog {
                 summary["time_s"] = json!(sample.time);
                 summary["solver_error"] = json!(sample.error);
+            } else {
+                summary["oscillating"] = json!(self.sample.signals.oscillating);
             }
-        } else {
-            summary["kernel"] = json!(kernel_id(self.kernel));
-            summary["oscillating"] = json!(self.sample.signals.oscillating);
         }
         summary
     }
 
     pub(super) fn tool_set_simulation(&mut self, a: &Args) -> Reply {
-        if let Some(kernel) = text(a, "kernel")? {
+        use crate::runtime::SAMPLE_RATES_HZ;
+
+        let kernel = if let Some(kernel) = text(a, "kernel")? {
             if self.circuit.analog.is_some() {
                 return Err("`kernel` applies to digital circuits".into());
             }
-            let kernel = match kernel {
+            Some(match kernel {
                 "changedSignals" => Kernel::Dirty,
                 "combinationalPlan" => Kernel::Planned,
                 "fullScan" => Kernel::FullScan,
@@ -46,15 +106,13 @@ impl Workbench {
                         "kernel must be changedSignals, combinationalPlan or fullScan, not `{other}`"
                     ));
                 }
-            };
-            if kernel != self.kernel {
-                self.kernel = kernel;
-                self.command(Command::SetKernel(kernel));
-            }
-        }
+            })
+        } else {
+            None
+        };
         let integration = text(a, "integration")?;
         let step = a.get("step_ns").filter(|value| !value.is_null());
-        if integration.is_some() || step.is_some() {
+        let analog = if integration.is_some() || step.is_some() {
             self.root_editable()?;
             let mut settings = self
                 .circuit
@@ -81,9 +139,36 @@ impl Workbench {
                         format!("step_ns must be {} to {}", range.start(), range.end())
                     })?;
             }
-            if Some(settings) != self.circuit.analog {
-                self.edit(|circuit| circuit.analog = Some(settings));
-            }
+            Some(settings)
+        } else {
+            None
+        };
+        let refresh = a
+            .get("display_refresh_hz")
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                u32::try_from(integer(value, "`display_refresh_hz`")?)
+                    .ok()
+                    .filter(|hz| SAMPLE_RATES_HZ.contains(hz))
+                    .ok_or_else(|| {
+                        format!("`display_refresh_hz` must be one of {SAMPLE_RATES_HZ:?}")
+                    })
+            })
+            .transpose()?;
+
+        if let Some(kernel) = kernel
+            && kernel != self.kernel
+        {
+            self.kernel = kernel;
+            self.command(Command::SetKernel(kernel));
+        }
+        if let Some(settings) = analog
+            && Some(settings) != self.circuit.analog
+        {
+            self.edit(|circuit| circuit.analog = Some(settings));
+        }
+        if let Some(hz) = refresh {
+            self.set_display_refresh_rate(hz);
         }
         if let Some(running) = a.get("running").and_then(Value::as_bool)
             && running != self.running
@@ -93,7 +178,9 @@ impl Workbench {
         if flag(a, "restart") {
             self.rebuild(false, None);
         }
-        Ok(self.simulation_summary())
+        let mut summary = self.simulation_summary();
+        summary["display_refresh_hz"] = json!(self.sample_rate);
+        Ok(summary)
     }
 
     pub(super) fn tool_step(&mut self, a: &Args) -> Reply {
@@ -164,7 +251,7 @@ impl Workbench {
         for &(index, signal) in &writes {
             self.set_live_input(index, signal);
         }
-        self.settle();
+        let sample_current = self.settle();
         let unsaved = writes.iter().any(|&(index, signal)| {
             let node = &self.circuit.nodes[index];
             signal != Signal::Bits(node.initial & mask(node.bits), node.bits)
@@ -175,10 +262,11 @@ impl Workbench {
                 .map(|&(index, _)| json!({
                     "component": index,
                     "label": self.circuit.nodes[index].label,
-                    "value": signal_value(self.sample.signals.source_value(index)),
+                    "value": sample_current.then(|| signal_value(self.sample.signals.source_value(index))),
                 }))
                 .collect::<Vec<_>>(),
             "running": self.running,
+            "sample_current": sample_current,
         });
         if unsaved {
             reply["note"] = json!(
@@ -203,6 +291,9 @@ impl Workbench {
         }
         let node = &self.circuit.nodes[index];
         let kind = node.kind;
+        if kind == Kind::Clock && node.bits != 1 {
+            return Err("A clock must be one bit wide to pulse.".into());
+        }
         let bit = a
             .get("bit")
             .filter(|value| !value.is_null())
@@ -210,30 +301,60 @@ impl Workbench {
             .transpose()?
             .map(|bit| u8::try_from(bit).map_err(|_| "`bit` is out of range".to_owned()))
             .transpose()?;
+        let require_click = || {
+            if action == "click" {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Use `click` for component {index} ({}).",
+                    kind.name()
+                ))
+            }
+        };
         let did = match kind {
-            Kind::Analog(part) if node.analog.toggle_positions(part) > 0 => {
-                match action {
-                    "click" => self.command(Command::ToggleAnalogSwitch(index)),
-                    held => self.command(Command::AnalogSwitchPressed(index, held == "press")),
+            Kind::Analog(AnalogPart::PushSwitch) => {
+                if action != "release" {
+                    self.command(Command::AnalogSwitchPressed(index, true));
+                }
+                if action != "press" {
+                    self.command(Command::AnalogSwitchPressed(index, false));
                 }
                 "switch"
             }
+            Kind::Analog(part) if node.analog.toggle_positions(part) > 0 => {
+                require_click()?;
+                self.command(Command::ToggleAnalogSwitch(index));
+                "switch"
+            }
             Kind::Clock => {
+                require_click()?;
+                if node.bits != 1 {
+                    return Err("A clock must be one bit wide to pulse.".into());
+                }
                 self.pulse_clock(index);
                 "clock pulse"
             }
-            Kind::DigitKeypad if node.keypad_mode == crate::keypad::KeypadMode::Tone => {
-                return Err(
-                    "Tone-mode keypad keys are not available through press. Bus-mode keypads are."
-                        .into(),
-                );
+            Kind::DigitKeypad if node.keypad_mode == KeypadMode::Tone => {
+                if bit.is_some_and(|key| key >= KEY_BITS) {
+                    return Err(format!("`bit` must be below {KEY_BITS}"));
+                }
+                if action != "release" {
+                    let key = bit.ok_or("name the key with `bit`")?;
+                    self.command(Command::KeypadTone(index, Some(key)));
+                }
+                if action != "press" {
+                    // The runtime gives a short tap its minimum tone duration.
+                    self.command(Command::KeypadTone(index, None));
+                }
+                "tone key"
             }
             Kind::DipSwitch | Kind::DigitKeypad => {
+                require_click()?;
                 let bit = bit.ok_or("name the switch or key with `bit`")?;
                 let limit = if kind == Kind::DipSwitch {
                     node.bits
                 } else {
-                    16
+                    KEY_BITS
                 };
                 if bit >= limit {
                     return Err(format!("`bit` must be below {limit}"));
@@ -247,6 +368,10 @@ impl Workbench {
                 "toggle"
             }
             Kind::Input => {
+                require_click()?;
+                if node.bits != 1 {
+                    return Err("Use `set_inputs` to drive an input wider than one bit.".into());
+                }
                 self.command(Command::ToggleInput(index));
                 "toggle"
             }
@@ -271,8 +396,11 @@ impl Workbench {
                 ));
             }
         };
-        self.settle();
-        let mut reply = json!({"component": index, "did": did, "action": action});
+        let sample_current = self.settle();
+        let mut reply = json!({"component": index, "did": did, "action": action, "sample_current": sample_current});
+        if !sample_current {
+            return Ok(reply);
+        }
         if self.circuit.analog.is_none() {
             reply["value"] = signal_value(self.signal(index));
         } else if let Some(position) = self
@@ -286,7 +414,7 @@ impl Workbench {
         Ok(reply)
     }
 
-    pub(super) fn tool_type_text(&mut self, a: &Args) -> Reply {
+    fn keyboard_target(&self, a: &Args, tool: &str) -> Result<(usize, KeyboardMode), String> {
         self.root_editable()?;
         let index = node_index(
             a.get("component").ok_or("missing `component`")?,
@@ -303,12 +431,29 @@ impl Workbench {
             }
             other => {
                 return Err(format!(
-                    "component {index} is a {}; type_text takes a keyboard or a terminal",
+                    "component {index} is a {}; {tool} takes a keyboard or a terminal",
                     other.name()
                 ));
             }
         };
+        Ok((index, mode))
+    }
+
+    // Translate N characters in O(N) time and O(1) auxiliary space for physical
+    // keyboards, plus the cost of two simulation synchronizations per keystroke.
+    // UART text is sent as a single O(N)-byte buffer.
+    pub(super) fn tool_type_text(&mut self, a: &Args) -> Reply {
+        let (index, mode) = self.keyboard_target(a, "type_text")?;
         let typed = text(a, "text")?.ok_or("missing `text`")?;
+        if mode != KeyboardMode::Uart
+            && let Some(character) = typed
+                .chars()
+                .find(|&character| key_for(character).is_none())
+        {
+            return Err(format!(
+                "`{character}` has no key on this keyboard; UART keyboards accept any ASCII text"
+            ));
+        }
         self.release_keyboard();
         let mut capture = keycapture::Capture::new(index, mode, egui::Rect::EVERYTHING);
         let mut sent = 0;
@@ -320,46 +465,71 @@ impl Workbench {
             sent = output.bytes.len();
             self.send_keys(index, output);
         } else {
-            // A key matrix or PS/2 port sees each key go down and up.
-            for character in typed.chars() {
-                let Some((key, shift)) = key_for(character) else {
-                    return Err(format!(
-                        "`{character}` has no key on this keyboard; UART keyboards accept any ASCII text"
-                    ));
-                };
-                let modifiers = if shift {
-                    egui::Modifiers::SHIFT
-                } else {
-                    egui::Modifiers::NONE
-                };
-                for pressed in [true, false] {
-                    let event = egui::Event::Key {
-                        key,
-                        physical_key: None,
-                        pressed,
-                        repeat: false,
-                        modifiers,
-                    };
-                    let held = if pressed {
-                        modifiers
-                    } else {
-                        egui::Modifiers::NONE
-                    };
-                    let output = capture.handle(&[event], held);
-                    sent += output.bytes.len();
-                    self.send_keys(index, output);
-                    self.settle();
-                }
+            for (key, modifiers) in typed.chars().filter_map(key_for) {
+                sent += self.send_keystroke(&mut capture, key, modifiers);
             }
         }
-        let output = capture.release();
-        self.send_keys(index, output);
-        self.settle();
-        Ok(json!({"component": index, "characters": typed.chars().count(), "bytes_sent": sent}))
+        let sample_current = self.settle();
+        Ok(json!({"component": index, "characters": typed.chars().count(), "bytes_sent": sent,
+            "sample_current": sample_current}))
     }
 
-    fn node_reading(&self, index: usize) -> Value {
-        let node = &self.circuit.nodes[index];
+    pub(super) fn tool_press_key(&mut self, a: &Args) -> Reply {
+        let (index, mode) = self.keyboard_target(a, "press_key")?;
+        let name = text(a, "key")?.ok_or("missing `key`")?;
+        let key = egui::Key::from_name(name).ok_or_else(|| format!("unknown key `{name}`"))?;
+        let flags = a.get("modifiers").and_then(Value::as_object);
+        let held = |name| flags.is_some_and(|flags| flag(flags, name));
+        let modifiers = egui::Modifiers {
+            shift: held("shift"),
+            ctrl: held("ctrl"),
+            alt: held("alt"),
+            mac_cmd: held("super"),
+            ..egui::Modifiers::NONE
+        };
+        if !keycapture::supports_keystroke(mode, key, modifiers) {
+            return Err(format!(
+                "`{name}` does not send a key event to this keyboard or terminal."
+            ));
+        }
+        self.release_keyboard();
+        let mut capture = keycapture::Capture::new(index, mode, egui::Rect::EVERYTHING);
+        let sent = self.send_keystroke(&mut capture, key, modifiers);
+        Ok(json!({"component": index, "key": key.name(), "bytes_sent": sent}))
+    }
+
+    fn send_keystroke(
+        &mut self,
+        capture: &mut keycapture::Capture,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) -> usize {
+        let mut sent = 0;
+        for pressed in [true, false] {
+            let event = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            let held = if pressed {
+                modifiers
+            } else {
+                egui::Modifiers::NONE
+            };
+            let output = capture.handle(&[event], held);
+            if !output.bytes.is_empty() || output.matrix.is_some() {
+                sent += output.bytes.len();
+                self.send_keys(capture.index, output);
+                self.settle();
+            }
+        }
+        sent
+    }
+
+    fn node_reading(&self, index: usize, scope: usize) -> Value {
+        let node = &self.visible_circuit().nodes[index];
         let mut reading = json!({
             "component": index,
             "kind": crate::format::kind_id(node.kind),
@@ -387,7 +557,28 @@ impl Workbench {
                 })
                 .collect();
         } else {
-            let signal = self.signal(index);
+            let signal = if self.module_view().is_some() {
+                let scene = self.visible_scene();
+                let signal_at = |at| self.sample.signals.scoped_at(scope, at);
+                // The scene caches pin positions. P pins take expected O(P)
+                // time and O(P) reply space, using the one resolved instance.
+                reading["pins"] = scene
+                    .pins(index)
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, (pin, at))| {
+                        json!({
+                            "pin": slot,
+                            "name": node.pin_name(pin),
+                            "at": [at.0, at.1],
+                            "value": signal_value(signal_at(*at)),
+                        })
+                    })
+                    .collect();
+                scene.parts[index].primary_pin.map_or(Signal::Z, signal_at)
+            } else {
+                self.signal(index)
+            };
             reading["value"] = signal_value(signal);
             if matches!(signal, Signal::Bits(_, _)) {
                 reading["shown"] = json!(node.format_signal(signal));
@@ -396,15 +587,12 @@ impl Workbench {
         reading
     }
 
-    fn point_reading(&self, at: Point) -> Value {
+    fn point_reading(&self, at: Point, scope: usize) -> Value {
         let mut reading = json!({"at": [at.0, at.1]});
         if let Some(sample) = &self.sample.analog {
             reading["voltage"] = json!(sample.voltage(at));
             return reading;
         }
-        let Some(scope) = self.view_scope() else {
-            return reading;
-        };
         match self.sample.signals.read_net(scope, at) {
             Some(net) => {
                 reading["value"] = signal_value(net.signal());
@@ -420,9 +608,33 @@ impl Workbench {
         reading
     }
 
+    // Validate P probes in O(P) time and auxiliary space. Each wire is indexed directly.
+    fn wire_current_probes(&self, a: &Args) -> Result<Vec<(usize, Point)>, String> {
+        let Some(value) = a.get("wire_currents").filter(|value| !value.is_null()) else {
+            return Ok(Vec::new());
+        };
+        let probes = value.as_array().ok_or("`wire_currents` must be an array.")?;
+        if !probes.is_empty() && self.circuit.analog.is_none() {
+            return Err("Wire current is available only in an analog circuit.".into());
+        }
+        probes
+            .iter()
+            .map(|probe| {
+                let wire_id = probe.get("wire").ok_or("Each wire current needs `wire`.")?;
+                let index = node_index(wire_id, self.circuit.wires.len())
+                    .map_err(|_| format!("No wire {wire_id} in the circuit."))?;
+                let wire = self.circuit.wires[index];
+                let at = point(probe.get("at").ok_or("Each wire current needs `at`.")?)?;
+                if !wire.contains(at) {
+                    return Err(format!("Point [{}, {}] is not on wire {index}.", at.0, at.1));
+                }
+                Ok((index, at))
+            })
+            .collect()
+    }
+
     pub(super) fn tool_read_signals(&mut self, a: &Args) -> Reply {
-        self.settle();
-        let listed = indices(a, "components", self.circuit.nodes.len())?;
+        let listed = indices(a, "components", self.visible_circuit().nodes.len())?;
         let points = a
             .get("points")
             .and_then(Value::as_array)
@@ -434,10 +646,37 @@ impl Workbench {
             })
             .transpose()?
             .unwrap_or_default();
+        let wires = self.wire_current_probes(a)?;
+        let temporary_flow = !wires.is_empty() && !self.analog_flow_sampling;
+        if temporary_flow {
+            self.command(Command::ShowAnalogFlow(true));
+        }
+        let reply = self.require_current_sample().and_then(|()| {
+            if !wires.is_empty() && self.sample.analog.is_none() {
+                return Err("The simulation worker has not published the wire currents yet.".into());
+            }
+            let scope = self
+                .view_scope()
+                .ok_or("this subcircuit is not simulated")?;
+            Ok(self.signal_readings(scope, listed, &points, &wires))
+        });
+        if temporary_flow {
+            self.command(Command::ShowAnalogFlow(false));
+        }
+        reply
+    }
+
+    fn signal_readings(
+        &self,
+        scope: usize,
+        listed: Option<Vec<usize>>,
+        points: &[Point],
+        wires: &[(usize, Point)],
+    ) -> Value {
         let analog = self.circuit.analog.is_some();
         let nodes = match listed {
             Some(nodes) => nodes,
-            None if !points.is_empty() => Vec::new(),
+            None if !points.is_empty() || !wires.is_empty() => Vec::new(),
             None if analog => (0..self.circuit.nodes.len())
                 .filter(|&index| {
                     self.sample.analog.as_ref().is_some_and(|sample| {
@@ -447,17 +686,41 @@ impl Workbench {
                     })
                 })
                 .collect(),
-            None => self.scene.signals.clone(),
+            None => self.visible_scene().signals.clone(),
         };
         let mut reply = json!({
             "running": self.running,
             "updates": self.sample.updates,
-            "components": nodes.iter().map(|&index| self.node_reading(index)).collect::<Vec<_>>(),
+            "components": nodes.iter().map(|&index| self.node_reading(index, scope)).collect::<Vec<_>>(),
         });
+        if let Some(view) = self.module_view() {
+            reply["subcircuit_path"] = json!(view.path);
+        }
         if !points.is_empty() {
-            reply["points"] = points.iter().map(|&at| self.point_reading(at)).collect();
+            reply["points"] = points
+                .iter()
+                .map(|&at| self.point_reading(at, scope))
+                .collect();
         }
         if let Some(sample) = &self.sample.analog {
+            if !wires.is_empty() {
+                // The P probes scan F measured flow segments each, in O(P × F)
+                // time and O(P) reply space. Each lookup uses constant scratch.
+                reply["wire_currents"] = wires.iter().map(|&(index, at)| {
+                    let wire = self.circuit.wires[index];
+                    let from = wire.0.min(wire.1);
+                    let to = wire.0.max(wire.1);
+                    let coordinate = if from.0.abs_diff(to.0) >= from.1.abs_diff(to.1) {
+                        at.0
+                    } else {
+                        at.1
+                    };
+                    json!({"wire": index, "at": [at.0, at.1],
+                        "from": [from.0, from.1], "to": [to.0, to.1],
+                        "current_a": sample.wire_current(wire, coordinate as f32),
+                        "voltage": sample.voltage(wire.0)})
+                }).collect();
+            }
             reply["time_s"] = json!(sample.time);
             if let Some(error) = sample.error {
                 reply["solver_error"] = json!(error);
@@ -465,11 +728,11 @@ impl Workbench {
         } else if self.sample.signals.oscillating {
             reply["oscillating"] = json!(true);
         }
-        Ok(reply)
+        reply
     }
 
     pub(super) fn tool_read_display(&mut self, a: &Args) -> Reply {
-        self.settle();
+        self.require_current_sample()?;
         let circuit = self.visible_circuit();
         let index = node_index(
             a.get("component").ok_or("missing `component`")?,
@@ -590,21 +853,23 @@ impl Workbench {
         if self.module_view().is_some() {
             return Err("Switch to the main tab to read this component.".into());
         }
-        let mut reading = self.node_reading(index);
+        let mut reading = self.node_reading(index, scope);
         reading["note"] = json!("This part has no screen; its value is shown instead.");
         Ok(reading)
     }
 
     pub(super) fn tool_list_issues(&mut self) -> Reply {
-        self.settle();
+        self.require_current_sample()?;
         let mut issues = Vec::new();
-        for (index, node) in self.circuit.nodes.iter().enumerate() {
+        for (index, node) in self.visible_circuit().nodes.iter().enumerate() {
             let problem = if let Some(error) = &node.module_error {
                 Some(error.clone())
             } else if node.kind == Kind::Other {
                 Some(format!("unsupported part `{}`", node.original_id))
             } else if node.kind == Kind::Subcircuit && !node.module_usable() {
                 Some("the subcircuit definition is unusable".into())
+            } else if node.kind == Kind::Clock && node.bits != 1 {
+                Some("a clock must be one bit wide".into())
             } else if node.library_options_unsupported() {
                 Some("the part uses unsupported options".into())
             } else {
@@ -625,21 +890,26 @@ impl Workbench {
             }
         } else {
             let signals = &self.sample.signals;
-            let mut seen = std::collections::HashSet::new();
-            let mut note = |at: Point| {
-                if let Some(issue) = signals.issue_at(at)
-                    && signals.scoped_net(0, at).is_none_or(|net| seen.insert(net))
-                {
-                    issues.push(json!({"at": [at.0, at.1], "issue": issue}));
-                }
-            };
-            for at in signals.visible_conflict_points() {
-                note(at);
-            }
-            for node in &self.circuit.nodes {
-                for (_, at) in node.positioned_pins() {
+            if let Some(scope) = self.view_scope() {
+                let mut seen = std::collections::HashSet::new();
+                let mut note = |at: Point| {
+                    if let Some(net) = signals.read_net(scope, at)
+                        && let Some(issue) = net.issue()
+                        && seen.insert(net.index)
+                    {
+                        issues.push(json!({"at": [at.0, at.1], "issue": issue}));
+                    }
+                };
+                for at in signals.scoped_conflict_points(scope) {
                     note(at);
                 }
+                for node in &self.visible_circuit().nodes {
+                    for (_, at) in node.positioned_pins() {
+                        note(at);
+                    }
+                }
+            } else {
+                issues.push(json!({"issue": "The active subcircuit instance is not simulated."}));
             }
             if signals.oscillating {
                 issues.push(json!({"issue": "The circuit is oscillating."}));
@@ -655,31 +925,30 @@ impl Workbench {
 }
 
 /// The key and shift state that types `character` on a US layout.
-fn key_for(character: char) -> Option<(egui::Key, bool)> {
-    use egui::Key;
-    let plain = |key| Some((key, false));
-    match character {
-        'a'..='z' | 'A'..='Z' => {
-            let name = character.to_ascii_uppercase().to_string();
-            Key::from_name(&name).map(|key| (key, character.is_ascii_uppercase()))
+fn key_for(character: char) -> Option<(egui::Key, egui::Modifiers)> {
+    use egui::{Key, Modifiers};
+    let key = match character {
+        '\n' | '\r' => Key::Enter,
+        '\t' => Key::Tab,
+        '\u{8}' => Key::Backspace,
+        '\u{1b}' => Key::Escape,
+        '\u{7f}' => Key::Delete,
+        character if character.is_ascii_graphic() || character == ' ' => {
+            const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
+            const BASE: &[u8; SHIFTED.len()] = b"`1234567890-=[]\\;',./";
+            if let Some(index) = SHIFTED.find(character) {
+                let key = Key::from_name(char::from(BASE[index]).encode_utf8(&mut [0; 4]))?;
+                return Some((key, Modifiers::SHIFT));
+            }
+            let key = Key::from_name(character.encode_utf8(&mut [0; 4]))?;
+            let modifiers = if character.is_ascii_uppercase() {
+                Modifiers::SHIFT
+            } else {
+                Modifiers::NONE
+            };
+            return Some((key, modifiers));
         }
-        '0'..='9' => Key::from_name(&character.to_string()).map(|key| (key, false)),
-        ' ' => plain(Key::Space),
-        '\n' | '\r' => plain(Key::Enter),
-        '\t' => plain(Key::Tab),
-        '\u{8}' => plain(Key::Backspace),
-        '\u{1b}' => plain(Key::Escape),
-        ',' => plain(Key::Comma),
-        '.' => plain(Key::Period),
-        '-' => plain(Key::Minus),
-        '=' => plain(Key::Equals),
-        ';' => plain(Key::Semicolon),
-        '/' => plain(Key::Slash),
-        '\\' => plain(Key::Backslash),
-        '[' => plain(Key::OpenBracket),
-        ']' => plain(Key::CloseBracket),
-        '`' => plain(Key::Backtick),
-        '\'' => plain(Key::Quote),
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some((key, Modifiers::NONE))
 }

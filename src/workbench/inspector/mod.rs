@@ -329,9 +329,8 @@ impl Workbench {
         if self.module_view().is_none() {
             ui.add_space(5.0);
             if self.circuit.analog.is_some() && ui.button("Convert to physical wire").clicked() {
-                if !self.convert_physical_wire(index) {
-                    self.notice =
-                        Some("Split this segment before converting it to a physical wire.".into());
+                if let Err(error) = self.convert_physical_wire(index) {
+                    self.notice = Some(error.into());
                 }
                 return;
             }
@@ -373,9 +372,18 @@ impl Workbench {
         }
     }
 
-    fn convert_physical_wire(&mut self, index: usize) -> bool {
-        let wire = self.circuit.wires[index];
-        let Point(dx, dy) = wire.1 - wire.0;
+    pub(super) fn convert_physical_wire(&mut self, index: usize) -> Result<usize, &'static str> {
+        const SPLIT: &str = "Split this segment before converting it to a physical wire.";
+        if self.circuit.analog.is_none() {
+            return Err("Physical wires are available only in analog circuits.");
+        }
+        let wire = *self
+            .circuit
+            .wires
+            .get(index)
+            .ok_or("No wire at that index.")?;
+        let dx = wire.1.0.checked_sub(wire.0.0).ok_or(SPLIT)?;
+        let dy = wire.1.1.checked_sub(wire.0.1).ok_or(SPLIT)?;
         let grid = crate::circuit::GRID;
         let anchor = wire.0 + Point(dx / (2 * grid) * grid, dy / (2 * grid) * grid);
         let part = crate::analog::Part::PhysicalWire;
@@ -383,7 +391,7 @@ impl Workbench {
         node.analog
             .set_geometry(part, &[wire.0 - anchor, wire.1 - anchor]);
         if node.analog.geometry().is_none() {
-            return false;
+            return Err(SPLIT);
         }
         let component = self.circuit.nodes.len();
         self.edit(|circuit| {
@@ -391,7 +399,7 @@ impl Workbench {
             circuit.nodes.push(node);
         });
         self.select(Some(Selected::Node(component)));
-        true
+        Ok(component)
     }
 
     /// One live digital value. Hovering the row marks `point` on the canvas.

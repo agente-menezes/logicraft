@@ -192,3 +192,87 @@ fn invalid_digital_trigger_settings_leave_the_scope_unchanged() {
     let armed = session.call("scope_control", json!({"mode": "normal"}));
     assert_eq!(armed["trigger"]["channel"], 1);
 }
+
+#[test]
+fn large_scope_csv_matches_the_window_and_reports_its_size_at_the_inline_limit() {
+    let mut session = Session::new();
+    session.call("new_circuit", json!({"discard_changes": true}));
+    let components: Vec<_> = (0..32)
+        .map(|index| {
+            json!({
+                "kind": "input", "bits": 64, "initial": "0xffffffffffffffff",
+                "at": [index * 200, 0], "label": format!("Bus {index}"),
+            })
+        })
+        .collect();
+    session.call("add_components", json!({"components": components}));
+    session.call("set_simulation", json!({"running": false}));
+    session.call("scope_configure", json!({"open": true, "depth": 2048}));
+    session.call("step", json!({"count": 2048}));
+    session.call("scope_control", json!({"frozen": true}));
+
+    let folder = tempfile::tempdir().unwrap();
+    let csv = folder.path().join("scope.csv");
+    std::fs::write(&csv, b"previous export").unwrap();
+    let saved = session.call("scope_read", json!({"format": "csv", "path": csv}));
+    assert_eq!(saved["samples"], 2048);
+    assert_eq!(saved["channels"].as_array().unwrap().len(), 32);
+    let mut expected = Vec::new();
+    session
+        .editor
+        .write_analysis_csv(crate::workbench::Analysis::Timing, &mut expected)
+        .unwrap();
+    assert_eq!(std::fs::read(&csv).unwrap(), expected);
+    assert_eq!(saved["bytes"], expected.len());
+    assert!(expected.len() > 256 * 1024);
+    assert_eq!(
+        session.error("scope_read", json!({"format": "csv"})),
+        format!(
+            "The export is {} bytes. Pass `path` to write it to a file.",
+            expected.len()
+        ),
+    );
+
+    let vcd = folder.path().join("scope.vcd");
+    let inline = session.call("scope_read", json!({"format": "vcd"}));
+    let filed = session.call("scope_read", json!({"format": "vcd", "path": vcd}));
+    let contents = std::fs::read(&vcd).unwrap();
+    assert_eq!(contents, inline["vcd"].as_str().unwrap().as_bytes());
+    assert_eq!(filed["bytes"], contents.len());
+}
+
+#[test]
+fn analog_scope_files_match_inline_csv_and_preserve_an_existing_file_on_error() {
+    let mut session = Session::new();
+    session.call(
+        "open_example",
+        json!({"id": "analog:rc", "discard_changes": true}),
+    );
+    session.call("set_simulation", json!({"running": false}));
+    session.call("step", json!({"count": 200}));
+    session.call("scope_control", json!({"frozen": true}));
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("scope.csv");
+    let inline = session.call("scope_read", json!({"format": "csv"}));
+    let saved = session.call("scope_read", json!({"format": "csv", "path": path}));
+    let contents = std::fs::read(&path).unwrap();
+    assert_eq!(contents, inline["csv"].as_str().unwrap().as_bytes());
+    assert_eq!(saved["bytes"], contents.len());
+    assert!(
+        session
+            .error("scope_read", json!({"format": "vcd", "path": path}))
+            .contains("digital scope")
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), contents);
+
+    // An empty digital scope reaches the CSV writer, which refuses the capture.
+    session.call("new_circuit", json!({"discard_changes": true}));
+    session.call("scope_configure", json!({"open": true}));
+    assert!(
+        session
+            .error("scope_read", json!({"format": "csv", "path": path}))
+            .contains("capture is empty")
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), contents);
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+}
