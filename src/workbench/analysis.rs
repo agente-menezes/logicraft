@@ -47,7 +47,6 @@ impl Workbench {
         analysis: Analysis,
         output: &mut dyn Write,
     ) -> io::Result<()> {
-        let mut csv = csv_writer(output);
         match analysis {
             Analysis::Truth => {
                 let table = self
@@ -55,16 +54,14 @@ impl Workbench {
                     .as_ref()
                     .and_then(|table| table.as_ref().ok())
                     .ok_or_else(|| io::Error::other("The truth table is unavailable."))?;
-                csv.write_record(table.inputs.iter().chain(&table.outputs))?;
-                for (inputs, outputs) in &table.rows {
-                    csv.write_record(inputs.iter().chain(outputs).map(|signal| signal.display()))?;
-                }
+                write_truth_csv(table, output)
             }
             Analysis::Timing => {
                 let frame = self.timing_view.frame(&self.sample);
                 if frame.trace_channels.is_empty() || frame.trace.is_empty() {
                     return Err(io::Error::other("The timing capture is empty."));
                 }
+                let mut csv = csv_writer(output);
                 csv.write_record(
                     std::iter::once("Update").chain(
                         frame
@@ -81,9 +78,9 @@ impl Workbench {
                             .chain(sample.iter().map(|signal| signal.display())),
                     )?;
                 }
+                csv.flush()
             }
         }
-        csv.flush()
     }
 
     fn save_analysis_csv(&mut self, analysis: Analysis) {
@@ -116,9 +113,31 @@ impl Workbench {
         }
     }
 
+    pub(super) fn analyze_visible_truth_table(&self) -> Result<TruthTable, &'static str> {
+        if self.circuit.analog.is_some() {
+            return Err("Truth tables apply to digital circuits.");
+        }
+        match self.module_view() {
+            Some(view) => {
+                TruthTable::analyze_module(&view.module, view.parameter_overrides(&self.circuit))
+            }
+            None => TruthTable::analyze(&self.circuit),
+        }
+    }
+
     pub(super) fn truth_panel(&mut self, ui: &mut Ui) {
         if self.table.is_none() {
-            self.table = self.truth_task.poll(self.runtime.revision(), &self.circuit);
+            let revision = self.runtime.revision();
+            let tab = self.active_view_id();
+            self.table = match self.module_view().cloned() {
+                Some(view) => self.truth_task.poll_module(
+                    revision,
+                    tab,
+                    &view.module,
+                    view.parameter_overrides(&self.circuit),
+                ),
+                None => self.truth_task.poll(revision, &self.circuit),
+            };
             if self.table.is_none() {
                 ui.ctx().request_repaint_after(SAMPLE_INTERVAL);
             }
@@ -239,8 +258,7 @@ impl Workbench {
         match action {
             Some(ScopeAction::Close) => self.set_analysis_mode(None),
             Some(ScopeAction::ToggleDock) => {
-                self.scope_floating = !self.scope_floating;
-                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                self.set_scope_floating(ui.ctx(), !self.scope_floating);
             }
             Some(ScopeAction::BrowseSignals) => self.show_analog_signals(),
             Some(ScopeAction::ExportCsv) if analog => self.save_analog_scope_csv(),
@@ -254,6 +272,11 @@ impl Workbench {
             Some(ScopeAction::RemoveDigitalTrace(_)) => {}
             None => {}
         }
+    }
+
+    pub(super) fn set_scope_floating(&mut self, ctx: &Context, floating: bool) {
+        self.scope_floating = floating;
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
     /// Removes one custom digital trace, through the same operation the
@@ -387,6 +410,17 @@ fn truth_rows(ui: &mut Ui, table: &TruthTable) {
                 },
             );
         });
+}
+
+// Streams B CSV bytes in O(B) time. Each formatted signal uses constant
+// scratch space because signal widths are bounded, and the writer buffers a fixed block.
+pub(super) fn write_truth_csv(table: &TruthTable, output: &mut dyn Write) -> io::Result<()> {
+    let mut csv = csv_writer(output);
+    csv.write_record(table.inputs.iter().chain(&table.outputs))?;
+    for (inputs, outputs) in &table.rows {
+        csv.write_record(inputs.iter().chain(outputs).map(|signal| signal.display()))?;
+    }
+    csv.flush()
 }
 
 pub(super) fn csv_writer(output: &mut dyn Write) -> csv::Writer<&mut dyn Write> {

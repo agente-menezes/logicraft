@@ -13,6 +13,72 @@ use crate::circuit::Symbol;
 use crate::subcircuit::{MAX_PUBLIC_PORTS, ModuleSetting, component};
 use crate::widgets::{hint, warning};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Weak;
+
+/// Retains revision identities while the draft and undo history own the definitions.
+pub(super) type DefinitionRevision = (Weak<Module>, Weak<Module>);
+
+#[derive(Default)]
+pub(super) struct DialogTextField {
+    request_focus: bool,
+    composing: bool,
+}
+
+impl DialogTextField {
+    pub(super) fn focused() -> Self {
+        Self {
+            request_focus: true,
+            composing: false,
+        }
+    }
+
+    /// Draws a single-line field and reports deliberate Return confirmation.
+    /// For E input events, the keyboard check takes O(E) time and O(1) space.
+    pub(super) fn show(&mut self, ui: &mut Ui, edit: egui::TextEdit<'_>) -> bool {
+        // The text edit must process an entire composition frame without a
+        // Return event surrendering focus before the committed text arrives.
+        let field = ui.add(edit.return_key(None));
+        if std::mem::take(&mut self.request_focus) {
+            field.request_focus();
+            return false;
+        }
+        if !field.has_focus() {
+            self.composing = false;
+            return false;
+        }
+        let gained_focus = field.gained_focus();
+        ui.input_mut(|input| {
+            let mut composition_frame = self.composing;
+            let mut confirm = false;
+            for event in &input.events {
+                match event {
+                    egui::Event::Ime(egui::ImeEvent::Preedit { text, .. })
+                        if !matches!(text.as_str(), "\n" | "\r") =>
+                    {
+                        self.composing = !text.is_empty();
+                        composition_frame |= self.composing;
+                    }
+                    egui::Event::Ime(egui::ImeEvent::Commit(text))
+                        if !matches!(text.as_str(), "\n" | "\r") =>
+                    {
+                        self.composing = false;
+                        composition_frame |= !text.is_empty();
+                    }
+                    egui::Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if modifiers.matches_logically(egui::Modifiers::NONE) => confirm = true,
+                    _ => {}
+                }
+            }
+            input.consume_key(egui::Modifiers::NONE, Key::Enter);
+            confirm && !composition_frame && !gained_focus
+        })
+    }
+}
 
 pub(super) struct ExtractionDialog {
     original: Circuit,
@@ -23,7 +89,7 @@ pub(super) struct ExtractionDialog {
     taken: BTreeSet<String>,
     components: usize,
     wires: usize,
-    focus: bool,
+    name_field: DialogTextField,
     error: Option<String>,
 }
 
@@ -1019,7 +1085,7 @@ impl Workbench {
         &mut self,
         target: &Arc<Module>,
         mut draft: Circuit,
-        nested: Vec<(Arc<Module>, Arc<Module>)>,
+        nested: Vec<DefinitionRevision>,
     ) -> Result<(), String> {
         if draft.symbol.layout == crate::circuit::SymbolLayout::Custom {
             for port in &target.ports {
@@ -1038,35 +1104,23 @@ impl Workbench {
             return Err("The definition needs a usable symbol and pin layout.".into());
         }
         module.embedded = true;
+        let mut changes = DefinitionChanges::from_draft(target, Arc::new(module), nested);
         let mut circuit = self.circuit.clone();
-        let module = Arc::new(module);
-        let found = replace_definition(&mut circuit, target, &module, &mut HashMap::new())?;
-        if !found {
+        changes.apply(&mut circuit)?;
+        if !changes.applied_edit {
             return Err("The original definition is no longer in this document.".into());
-        }
-        // A definition revised inside the draft is shared with the rest of
-        // this document, so its other instances take the same revision.
-        // Revisions that the draft no longer uses were undone there.
-        let used: HashSet<_> = names_in(&module.circuit).iter().map(Arc::as_ptr).collect();
-        let mut revisions = vec![(target.clone(), module.clone())];
-        for (old, new) in nested {
-            if used.contains(&Arc::as_ptr(&new)) {
-                replace_definition(&mut circuit, &old, &new, &mut HashMap::new())?;
-                revisions.push((old, new));
-            }
         }
         self.edit(|parent| *parent = circuit);
         self.property = None;
         if self.editing_definition {
-            for (old, new) in revisions {
-                // A module revised twice maps straight to its latest revision.
-                for (_, latest) in &mut self.definition_revisions {
-                    if Arc::ptr_eq(latest, &old) {
-                        *latest = new.clone();
-                    }
-                }
-                self.definition_revisions.push((old, new));
-            }
+            // The enclosing draft may be undone partway before it is applied.
+            // Keep the individual transitions, including rebuilt definitions.
+            self.definition_revisions.extend(
+                changes
+                    .replacements
+                    .into_values()
+                    .map(|(old, new)| (old, Arc::downgrade(&new))),
+            );
         }
         Ok(())
     }
@@ -1282,7 +1336,7 @@ impl Workbench {
                     taken,
                     components: region.nodes.len(),
                     wires: region.wires.len(),
-                    focus: true,
+                    name_field: DialogTextField::focused(),
                     error: None,
                 })
             }
@@ -1317,17 +1371,12 @@ impl Workbench {
             );
             ui.add_space(6.0);
             section(ui, "NAME");
-            let field = ui.add(
+            let confirmed = dialog.name_field.show(
+                ui,
                 egui::TextEdit::singleline(&mut dialog.name)
                     .hint_text("Name of the block")
                     .desired_width(f32::INFINITY),
             );
-            if std::mem::take(&mut dialog.focus) {
-                field.request_focus();
-            }
-            // Return in the name field confirms. Elsewhere it activates the
-            // focused control.
-            let confirmed = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             let name = dialog.name.trim();
             if dialog.taken.contains(name) {
                 hint(
@@ -1453,60 +1502,106 @@ fn instance_count(
         })
 }
 
-fn replace_definition(
-    circuit: &mut Circuit,
-    target: &Arc<Module>,
-    revision: &Arc<Module>,
-    cache: &mut HashMap<*const Module, Option<Arc<Module>>>,
-) -> Result<bool, String> {
-    fn revise(
-        module: &Arc<Module>,
+struct DefinitionChanges {
+    edited: *const Module,
+    applied_edit: bool,
+    replacements: HashMap<*const Module, (Weak<Module>, Arc<Module>)>,
+    unchanged: HashSet<*const Module>,
+}
+
+impl DefinitionChanges {
+    // For H recorded transitions and N components and library references in
+    // the draft's distinct definitions, this takes expected O(N + H) time
+    // and O(D + H) space for D reachable definitions, including traversal.
+    fn from_draft(
         target: &Arc<Module>,
-        revision: &Arc<Module>,
-        cache: &mut HashMap<*const Module, Option<Arc<Module>>>,
-    ) -> Result<Option<Arc<Module>>, String> {
+        revision: Arc<Module>,
+        nested: Vec<DefinitionRevision>,
+    ) -> Self {
+        let used: HashMap<_, _> = names_in(&revision.circuit)
+            .into_iter()
+            .map(|module| (Arc::as_ptr(&module), module))
+            .collect();
+        let mut replacements: HashMap<_, (_, Arc<Module>)> = HashMap::new();
+        // Work back from the revisions that still appear in the draft. This
+        // also follows a chain of edits back to the module in the parent.
+        for (old, new) in nested.into_iter().rev() {
+            let old_key = old.as_ptr();
+            if used.contains_key(&old_key) || replacements.contains_key(&old_key) {
+                continue;
+            }
+            let new_key = new.as_ptr();
+            let destination = used
+                .get(&new_key)
+                .or_else(|| replacements.get(&new_key).map(|(_, latest)| latest))
+                .cloned();
+            if let Some(destination) = destination {
+                replacements.insert(old_key, (old, destination));
+            }
+        }
+        let edited = Arc::as_ptr(target);
+        replacements.insert(edited, (Arc::downgrade(target), revision));
+        Self {
+            edited,
+            applied_edit: false,
+            replacements,
+            unchanged: HashSet::new(),
+        }
+    }
+
+    fn revise(&mut self, module: &Arc<Module>) -> Result<Option<Arc<Module>>, String> {
         if !module.embedded {
             return Ok(None);
         }
-        if Arc::ptr_eq(module, target) {
-            return Ok(Some(revision.clone()));
-        }
         let key = Arc::as_ptr(module);
-        if let Some(rebuilt) = cache.get(&key) {
-            return Ok(rebuilt.clone());
+        if let Some((_, replacement)) = self.replacements.get(&key) {
+            self.applied_edit |= key == self.edited;
+            return Ok(Some(replacement.clone()));
+        }
+        if self.unchanged.contains(&key) {
+            return Ok(None);
         }
         let mut revised = (**module).clone();
-        let rebuilt = if replace_definition(&mut revised.circuit, target, revision, cache)? {
-            Some(Arc::new(revised))
+        if self.apply(&mut revised.circuit)? {
+            let revised = Arc::new(revised);
+            self.replacements
+                .insert(key, (Arc::downgrade(module), revised.clone()));
+            Ok(Some(revised))
         } else {
-            None
-        };
-        cache.insert(key, rebuilt.clone());
-        Ok(rebuilt)
-    }
-    let mut changed = false;
-    for module in &mut circuit.subcircuits {
-        if let Some(updated) = revise(module, target, revision, cache)? {
-            *module = updated;
-            changed = true;
+            self.unchanged.insert(key);
+            Ok(None)
         }
     }
-    for index in 0..circuit.nodes.len() {
-        let Some(module) = circuit.nodes[index].module.as_ref() else {
-            continue;
-        };
-        if let Some(module) = revise(module, target, revision, cache)? {
-            let mut node = circuit.nodes[index].clone();
-            if let Some(values) = node.parameter_overrides() {
-                module.validate_overrides(values)?;
+
+    // Visits each distinct embedded definition once. For N component and
+    // library references and W wires in them, this takes expected O(N + W)
+    // time plus pin validation and updates, and O(D) memo slots for D definitions.
+    // Rebuilt definitions also retain copies of their circuit data.
+    fn apply(&mut self, circuit: &mut Circuit) -> Result<bool, String> {
+        let mut changed = false;
+        for module in &mut circuit.subcircuits {
+            if let Some(updated) = self.revise(module)? {
+                *module = updated;
+                changed = true;
             }
-            node.module = Some(module);
-            check_pin_changes(circuit, index, &node)?;
-            circuit.set_node(index, node);
-            changed = true;
         }
+        for index in 0..circuit.nodes.len() {
+            let Some(module) = circuit.nodes[index].module.as_ref() else {
+                continue;
+            };
+            if let Some(module) = self.revise(module)? {
+                let mut node = circuit.nodes[index].clone();
+                if let Some(values) = node.parameter_overrides() {
+                    module.validate_overrides(values)?;
+                }
+                node.module = Some(module);
+                check_pin_changes(circuit, index, &node)?;
+                circuit.set_node(index, node);
+                changed = true;
+            }
+        }
+        Ok(changed)
     }
-    Ok(changed)
 }
 
 fn check_pin_changes(circuit: &Circuit, index: usize, revision: &Node) -> Result<(), String> {
@@ -1766,6 +1861,110 @@ mod tests {
     }
 
     #[test]
+    fn nested_definition_bar_keeps_its_actions_visible_with_long_titles() {
+        let leaf = source("Leaf definition ".repeat(7).trim_end(), Vec::new());
+        let middle = source(
+            "Middle definition ".repeat(7).trim_end(),
+            vec![
+                component(leaf.clone(), Point(0, 200)),
+                component(leaf.clone(), Point(0, 400)),
+            ],
+        );
+        let outer = source(
+            "Outer definition ".repeat(7).trim_end(),
+            vec![component(middle.clone(), Point(0, 200))],
+        );
+        let ctx = Context::default();
+        let mut workbench = Workbench::headless(&ctx, None);
+        workbench.load(
+            Circuit {
+                nodes: vec![component(outer.clone(), Point(0, 0))],
+                ..Default::default()
+            },
+            "Top-level document ".repeat(7).trim_end().into(),
+            None,
+        );
+        for definition in [outer, middle.clone(), leaf.clone()] {
+            workbench
+                .innermost_editor()
+                .open_definition_editor(&ctx, definition)
+                .unwrap();
+        }
+
+        let frame = |workbench: &mut Workbench, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(480.0, 480.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| workbench.draw(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let label = |output: &egui::FullOutput, caption: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == caption => {
+                    let bounds = text.visual_bounding_rect();
+                    assert!(
+                        shape.clip_rect.contains_rect(bounds),
+                        "{caption} is clipped"
+                    );
+                    Some(bounds.center())
+                }
+                _ => None,
+            })
+        };
+        let click = |workbench: &mut Workbench, output: &egui::FullOutput, caption| {
+            let pos = label(output, caption).unwrap_or_else(|| panic!("missing {caption}"));
+            for pressed in [true, false] {
+                frame(
+                    workbench,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            frame(workbench, vec![])
+        };
+
+        frame(&mut workbench, vec![]);
+        let clean = frame(&mut workbench, vec![]);
+        assert!(label(&clean, "No changes").is_some());
+        assert!(label(&clean, "Close").is_some());
+        workbench.innermost_editor().edit(|circuit| {
+            circuit.nodes[0].label = "Changed level".into();
+        });
+
+        let changed = frame(&mut workbench, vec![]);
+        assert!(label(&changed, "Apply to 2 instances").is_some());
+        let confirm = click(&mut workbench, &changed, "Discard…");
+        assert!(label(&confirm, "Discard the changes?").is_some());
+        assert!(label(&confirm, "Discard changes").is_some());
+        let changed = click(&mut workbench, &confirm, "Keep editing");
+        assert!(workbench.innermost_editor().dirty());
+        click(&mut workbench, &changed, "Apply to 2 instances");
+        let parent = workbench.innermost_editor();
+        assert_eq!(parent.title, middle.path.to_string_lossy());
+        for part in &parent.circuit.nodes[2..] {
+            assert_eq!(
+                part.module.as_ref().unwrap().circuit.nodes[0].label,
+                "Changed level"
+            );
+        }
+    }
+
+    #[test]
     fn definition_usage_counts_nested_instances_and_removes_only_unused_definitions() {
         let (root, [leaf, mid, spare]) = nested_document();
         let ctx = Context::default();
@@ -2015,6 +2214,107 @@ mod tests {
     }
 
     #[test]
+    fn nested_apply_preserves_the_identity_of_a_shared_intermediate_definition() {
+        let leaf = source("Leaf", Vec::new());
+        let bridge = source("Bridge", vec![component(leaf.clone(), Point(0, 200))]);
+        let mid = source("Mid", vec![component(bridge.clone(), Point(0, 200))]);
+        let root = Circuit {
+            nodes: vec![
+                component(mid.clone(), Point(0, 0)),
+                component(bridge.clone(), Point(0, 200)),
+            ],
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        let mut workbench = Workbench::headless(&ctx, None);
+        workbench.load(root.clone(), "Top".into(), None);
+        workbench.open_definition_editor(&ctx, mid).unwrap();
+        let draft = &mut workbench.definition_edit.as_mut().unwrap().editor;
+        draft.open_definition_editor(&ctx, leaf).unwrap();
+        let leaf_editor = &mut draft.definition_edit.as_mut().unwrap().editor;
+        let mut value = leaf_editor.circuit.nodes[0].clone();
+        value.initial = 9;
+        leaf_editor.edit_node(0, value);
+        workbench.close_definition_editor(true).unwrap();
+        workbench.close_definition_editor(true).unwrap();
+
+        let check_sharing = |circuit: &Circuit| {
+            let direct = circuit.nodes[1].module.as_ref().unwrap();
+            let mid = circuit.nodes[0].module.as_ref().unwrap();
+            let inside = mid.circuit.nodes[2].module.as_ref().unwrap();
+            assert!(Arc::ptr_eq(direct, inside), "Bridge was rebuilt twice");
+            let leaf = direct.circuit.nodes[2].module.as_ref().unwrap();
+            assert_eq!(leaf.circuit.nodes[0].initial, 9);
+        };
+        check_sharing(&workbench.circuit);
+        check_sharing(&Circuit::from_json(&workbench.circuit.to_json()).unwrap());
+        workbench.undo(false);
+        assert_eq!(workbench.circuit, root);
+        workbench.undo(true);
+        check_sharing(&workbench.circuit);
+    }
+
+    #[test]
+    fn nested_apply_propagates_the_revision_still_present_in_the_draft() {
+        for (undo_latest, expected) in [(false, 14), (true, 9)] {
+            let (mut root, [leaf, mid, _]) = nested_document();
+            root.nodes.push(component(leaf, Point(400, 0)));
+            let ctx = Context::default();
+            let mut workbench = Workbench::headless(&ctx, None);
+            workbench.load(root, "Top".into(), None);
+            workbench.open_definition_editor(&ctx, mid).unwrap();
+            let draft = &mut workbench.definition_edit.as_mut().unwrap().editor;
+            for initial in [9, 14] {
+                let current = draft.circuit.nodes[2].module.as_ref().unwrap().clone();
+                draft.open_definition_editor(&ctx, current).unwrap();
+                let editor = &mut draft.definition_edit.as_mut().unwrap().editor;
+                let mut value = editor.circuit.nodes[0].clone();
+                value.initial = initial;
+                editor.edit_node(0, value);
+                draft.close_definition_editor(true).unwrap();
+            }
+            if undo_latest {
+                draft.undo(false);
+            }
+            workbench.close_definition_editor(true).unwrap();
+
+            let direct = workbench.circuit.nodes[2].module.as_ref().unwrap();
+            let mid = workbench.circuit.nodes[0].module.as_ref().unwrap();
+            let inside = mid.circuit.nodes[2].module.as_ref().unwrap();
+            assert!(Arc::ptr_eq(direct, inside));
+            assert_eq!(direct.circuit.nodes[0].initial, expected);
+        }
+    }
+
+    #[test]
+    fn nested_apply_follows_history_through_a_released_intermediate_revision() {
+        let initial = source("Leaf", Vec::new());
+        let intermediate = source("Leaf", Vec::new());
+        let current = source("Leaf", Vec::new());
+        let target = source("Parent", vec![component(initial.clone(), Point(0, 200))]);
+        let draft = source("Parent", vec![component(current.clone(), Point(0, 200))]);
+        let history = vec![
+            (Arc::downgrade(&initial), Arc::downgrade(&intermediate)),
+            (Arc::downgrade(&intermediate), Arc::downgrade(&current)),
+        ];
+        drop(intermediate);
+        assert!(history[0].1.upgrade().is_none());
+        let mut changes = DefinitionChanges::from_draft(&target, draft, history);
+        let mut circuit = Circuit {
+            nodes: vec![
+                component(target, Point(0, 0)),
+                component(initial, Point(0, 200)),
+            ],
+            ..Default::default()
+        };
+        changes.apply(&mut circuit).unwrap();
+        assert!(Arc::ptr_eq(
+            circuit.nodes[1].module.as_ref().unwrap(),
+            &current
+        ));
+    }
+
+    #[test]
     fn a_nested_revision_undone_in_its_parent_edit_stays_out_of_the_document() {
         let (mut root, [leaf, mid, _]) = nested_document();
         root.nodes.push(component(leaf.clone(), Point(400, 0)));
@@ -2064,6 +2364,105 @@ mod tests {
         workbench.show_in_parent();
         assert_eq!(workbench.active_tab(), 0);
         assert!(matches!(workbench.selected, Some(Selected::Node(1))));
+    }
+
+    fn extraction_test_dialog(ctx: &Context) -> Workbench {
+        let mut workbench = Workbench::headless(ctx, None);
+        workbench.load(
+            Circuit {
+                nodes: vec![Node::new(Kind::Not, Point(0, 0), "Inverter")],
+                ..Default::default()
+            },
+            "Top".into(),
+            None,
+        );
+        workbench.select(Some(Selected::Node(0)));
+        workbench.start_extraction();
+        workbench
+    }
+
+    #[test]
+    fn extraction_dialog_ime_commit_can_share_a_frame_with_return() {
+        use super::super::tests::{dialog_frame, dialog_key};
+
+        let ctx = Context::default();
+        let mut workbench = extraction_test_dialog(&ctx);
+        let mut frame = |events| {
+            let _ = dialog_frame(&ctx, events, || workbench.extraction_dialog(&ctx));
+            workbench
+                .extraction
+                .as_ref()
+                .map(|dialog| dialog.name.clone())
+        };
+        assert!(frame(vec![]).is_some());
+        let _ = frame(vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "へんかん".into(),
+            active_range_chars: None,
+        })]);
+        let enter = || dialog_key(Key::Enter, egui::Modifiers::NONE);
+        assert!(
+            frame(enter().into()).is_some(),
+            "the composition is still active"
+        );
+        let [press, release] = enter();
+        let commit = vec![
+            egui::Event::Ime(egui::ImeEvent::Commit("変換".into())),
+            press.clone(),
+        ];
+        let name = frame(commit).expect("committing IME text must leave the dialog open");
+        assert!(name.contains("変換"), "{name:?}");
+        assert_eq!(
+            frame(vec![press, release]).as_deref(),
+            Some(name.as_str()),
+            "a held Return must not submit after composition"
+        );
+        assert!(frame(enter().into()).is_none());
+        assert_eq!(workbench.circuit.nodes[0].kind, Kind::Subcircuit);
+        assert!(
+            workbench.circuit.nodes[0]
+                .module
+                .as_ref()
+                .unwrap()
+                .path
+                .to_string_lossy()
+                .contains("変換")
+        );
+    }
+
+    #[test]
+    fn extraction_dialog_return_activates_the_focused_cancel_button() {
+        use super::super::tests::{dialog_frame, dialog_key};
+
+        let ctx = Context::default();
+        let mut workbench = extraction_test_dialog(&ctx);
+        let original = workbench.circuit.clone();
+        let mut frame = |events| dialog_frame(&ctx, events, || workbench.extraction_dialog(&ctx));
+        let _ = frame(vec![]);
+        let output = frame(vec![]);
+        let cancel = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Cancel" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("the Cancel button is rendered");
+        for _ in 0..5 {
+            let focused = ctx.memory(|memory| memory.focused());
+            if focused
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|response| response.rect.contains(cancel))
+            {
+                let _ = frame(dialog_key(Key::Enter, egui::Modifiers::NONE).into());
+                assert!(workbench.extraction.is_none());
+                assert_eq!(workbench.circuit, original);
+                return;
+            }
+            let _ = frame(dialog_key(Key::Tab, egui::Modifiers::NONE).into());
+        }
+        panic!("Tab did not focus Cancel");
     }
 
     #[test]
