@@ -217,8 +217,27 @@ impl Workbench {
     }
 
     pub(super) fn visible_circuit(&self) -> &Circuit {
-        self.module_view()
+        self.circuit_in_tab(self.active_tab())
+    }
+
+    pub(super) fn circuit_in_tab(&self, tab: usize) -> &Circuit {
+        self.tabs.entries[tab]
+            .target
+            .as_ref()
             .map_or(&self.circuit, |view| &view.module.circuit)
+    }
+
+    // O(T * D) time for T tabs and maximum instance path depth D, with O(1) auxiliary space.
+    pub(super) fn module_tab_index(&self, parent: usize, component: usize) -> Option<usize> {
+        let parent_path: &[usize] = self.tabs.entries[parent]
+            .target
+            .as_ref()
+            .map_or(&[], |view| &view.path);
+        self.tabs.entries.iter().position(|tab| {
+            tab.target
+                .as_ref()
+                .is_some_and(|target| target.path.strip_prefix(parent_path) == Some(&[component]))
+        })
     }
 
     pub(super) fn visible_scene(&self) -> &Scene {
@@ -309,18 +328,14 @@ impl Workbench {
         else {
             return;
         };
+        if let Some(existing) = self.module_tab_index(self.active_tab(), index) {
+            self.switch_tab(existing);
+            return;
+        }
         let mut path = self
             .module_view()
             .map_or_else(Vec::new, |view| view.path.clone());
         path.push(index);
-        if let Some(existing) = self.tabs.entries.iter().position(|tab| {
-            tab.target
-                .as_ref()
-                .is_some_and(|target| target.path == path)
-        }) {
-            self.switch_tab(existing);
-            return;
-        }
         let module = node.module.as_ref().unwrap().clone();
         let scene = self
             .tabs

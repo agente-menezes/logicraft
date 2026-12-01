@@ -90,6 +90,45 @@ pub(super) fn tool_keyboard_shortcuts() -> Value {
 
 impl Workbench {
     pub(super) fn tool_set_view(&mut self, a: &Args) -> Reply {
+        let tab = a
+            .get("tab")
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                node_index(value, self.tab_len())
+                    .map_err(|_| format!("tab must be below {}", self.tab_len()))
+            })
+            .transpose()?
+            .unwrap_or_else(|| self.active_tab());
+        let mut active = tab;
+        let mut circuit = self.circuit_in_tab(tab);
+        let open = a
+            .get("open_subcircuit")
+            .filter(|value| !value.is_null())
+            .map(|value| node_index(value, circuit.nodes.len()))
+            .transpose()?;
+        if let Some(index) = open {
+            let node = &circuit.nodes[index];
+            let module = node
+                .module
+                .as_deref()
+                .filter(|_| node.module_usable())
+                .ok_or_else(|| format!("component {index} is not a usable subcircuit"))?;
+            if let Some(existing) = self.module_tab_index(tab, index) {
+                active = existing;
+                circuit = self.circuit_in_tab(existing);
+            } else {
+                active = self.tab_len();
+                circuit = &module.circuit;
+            }
+        }
+        let close = a.get("close_tab").and_then(Value::as_bool) == Some(true);
+        if close {
+            // Closing an active tab returns to its immediate predecessor. A new tab is appended.
+            let previous = active
+                .checked_sub(1)
+                .ok_or("The main tab cannot be closed.")?;
+            circuit = self.circuit_in_tab(previous);
+        }
         let background = text(a, "canvas_background")?
             .map(|id| {
                 CanvasBackground::OPTIONS
@@ -103,89 +142,103 @@ impl Workbench {
             .get("analog_display")
             .filter(|value| !value.is_null())
             .map(|value| {
-                if self.circuit.analog.is_none() {
+                if circuit.analog.is_none() {
                     return Err("analog_display applies to analog circuits.".into());
                 }
                 AnalogDisplayOptions::parse(value)
             })
             .transpose()?;
-        if let Some(tab) = a.get("tab").filter(|value| !value.is_null()) {
-            let tab = node_index(tab, self.tab_len())
-                .map_err(|_| format!("tab must be below {}", self.tab_len()))?;
-            self.switch_tab(tab);
-        }
-        if let Some(component) = a.get("open_subcircuit").filter(|value| !value.is_null()) {
-            let circuit = self.visible_circuit();
-            let index = node_index(component, circuit.nodes.len())?;
-            if !circuit.nodes[index].module_usable() {
-                return Err(format!("component {index} is not a usable subcircuit"));
-            }
-            self.inspect_module_tab(index);
-        }
-        if a.get("close_tab").and_then(Value::as_bool) == Some(true) && !self.close_active_view() {
-            return Err("The main tab cannot be closed.".into());
-        }
         let focus = a
             .get("focus_component")
             .filter(|value| !value.is_null())
-            .map(|value| node_index(value, self.visible_circuit().nodes.len()))
+            .map(|value| node_index(value, circuit.nodes.len()))
             .transpose()?;
-        if let Some(analysis) = text(a, "analysis")? {
-            let mode = match analysis {
-                "scope" => Some(Analysis::Timing),
-                "truth" if self.circuit.analog.is_none() => Some(Analysis::Truth),
-                "truth" => return Err("Truth tables apply to digital circuits.".into()),
-                "none" => None,
-                other => {
-                    return Err(format!(
-                        "analysis must be scope, truth or none, not `{other}`"
-                    ));
-                }
-            };
-            self.set_analysis_mode(mode);
-        }
-        if let Some(tab) = text(a, "inspector")? {
-            self.signals_tab = match tab {
-                "signals" => true,
-                "properties" => false,
-                other => {
-                    return Err(format!(
-                        "inspector must be signals or properties, not `{other}`"
-                    ));
-                }
-            };
-        }
-        if let Some(tool) = text(a, "tool")? {
-            self.change_tool(match tool {
-                "select" => Tool::Select,
-                "wire" => Tool::Wire,
-                "pan" => Tool::Pan,
-                other => return Err(format!("tool must be select, wire or pan, not `{other}`")),
-            });
-        }
-        if let Some(panels) = a.get("panels").and_then(Value::as_object) {
-            for (name, shown) in panels {
+        let analysis = match text(a, "analysis")? {
+            Some("scope") => Some(Some(Analysis::Timing)),
+            Some("truth") if self.circuit.analog.is_none() => Some(Some(Analysis::Truth)),
+            Some("truth") => return Err("Truth tables apply to digital circuits.".into()),
+            Some("none") => Some(None),
+            Some(other) => {
+                return Err(format!(
+                    "analysis must be scope, truth or none, not `{other}`"
+                ));
+            }
+            None => None,
+        };
+        let signals_tab = match text(a, "inspector")? {
+            Some("signals") => Some(true),
+            Some("properties") => Some(false),
+            Some(other) => {
+                return Err(format!(
+                    "inspector must be signals or properties, not `{other}`"
+                ));
+            }
+            None => None,
+        };
+        let tool = match text(a, "tool")? {
+            Some("select") => Some(Tool::Select),
+            Some("wire") => Some(Tool::Wire),
+            Some("pan") => Some(Tool::Pan),
+            Some(other) => return Err(format!("tool must be select, wire or pan, not `{other}`")),
+            None => None,
+        };
+        let mut panels = self.panels;
+        if let Some(fields) = a.get("panels").and_then(Value::as_object) {
+            for (name, shown) in fields {
                 let shown = shown
                     .as_bool()
                     .ok_or_else(|| format!("panels.{name} must be true or false"))?;
                 let panel = match name.as_str() {
-                    "library" => &mut self.panels.library,
-                    "inspector" => &mut self.panels.inspector,
-                    "status" => &mut self.panels.status,
-                    "map" => &mut self.panels.map,
-                    "controls" => &mut self.panels.controls,
+                    "library" => &mut panels.library,
+                    "inspector" => &mut panels.inspector,
+                    "status" => &mut panels.status,
+                    "map" => &mut panels.map,
+                    "controls" => &mut panels.controls,
                     other => return Err(format!("there is no panel `{other}`")),
                 };
                 *panel = shown;
             }
         }
         if let Some(show) = a.get("show_symbol_labels").and_then(Value::as_bool) {
-            self.panels.show_symbol_labels = show;
+            panels.show_symbol_labels = show;
         }
-        if let Some(select) = a.get("select").and_then(Value::as_object) {
-            let circuit = self.visible_circuit();
+        let selection = if let Some(select) = a.get("select").and_then(Value::as_object) {
             let nodes = indices(select, "components", circuit.nodes.len())?.unwrap_or_default();
             let wires = indices(select, "wires", circuit.wires.len())?.unwrap_or_default();
+            Some((nodes, wires))
+        } else {
+            None
+        };
+        let zoom = a.get("zoom").and_then(Value::as_f64);
+        if zoom.is_some_and(|zoom| !(zoom.is_finite() && zoom > 0.0)) {
+            return Err("zoom must be positive".into());
+        }
+        let center = a
+            .get("center")
+            .filter(|value| !value.is_null())
+            .map(point)
+            .transpose()?;
+
+        // Switching views and tools can release controls or reset scope captures.
+        // Apply those actions only after every argument has been checked.
+        self.switch_tab(tab);
+        if let Some(index) = open {
+            self.inspect_module_tab(index);
+        }
+        if close {
+            self.close_active_view();
+        }
+        if let Some(mode) = analysis {
+            self.set_analysis_mode(mode);
+        }
+        if let Some(signals) = signals_tab {
+            self.signals_tab = signals;
+        }
+        if let Some(tool) = tool {
+            self.change_tool(tool);
+        }
+        self.panels = panels;
+        if let Some((nodes, wires)) = selection {
             self.change_tool(Tool::Select);
             match (&nodes[..], &wires[..]) {
                 ([], []) => self.select(None),
@@ -194,17 +247,12 @@ impl Workbench {
                 _ => self.select_region(selected_region(nodes, wires)),
             }
         }
-        if let Some(zoom) = a.get("zoom").and_then(Value::as_f64) {
-            if !(zoom.is_finite() && zoom > 0.0) {
-                return Err("zoom must be positive".into());
-            }
-            self.fit = false;
+        if let Some(zoom) = zoom {
             self.zoom_centered(zoom as f32 / self.zoom);
         }
-        if let Some(center) = a.get("center").filter(|value| !value.is_null()) {
-            let at = point(center)?;
+        if let Some(Point(x, y)) = center {
             self.fit = false;
-            self.pan = -pos2(at.0 as f32, at.1 as f32).to_vec2() * self.zoom;
+            self.pan = -pos2(x as f32, y as f32).to_vec2() * self.zoom;
         }
         if a.get("fit").and_then(Value::as_bool) == Some(true) {
             self.fit = true;

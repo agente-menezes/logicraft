@@ -230,6 +230,7 @@ impl ComponentFinder {
     }
 }
 
+#[derive(Clone, Copy)]
 struct WorkspacePanels {
     library: bool,
     inspector: bool,

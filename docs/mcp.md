@@ -111,6 +111,7 @@ The tables list what a person can do in the window that no tool does, and the li
 | `add_components` | To place a subcircuit, choose one of `builtin`, `file`, or a `definition` from `subcircuit`. |
 | `update_component` | Refuses `file`. Remove the part and place it again to change the file it refers to. |
 | `find_component` | Searches the active view. Use `offset` and `limit` to page through matches, then pass the index as `focus_component` to `set_view`. |
+| `set_view` | Tab selection, subcircuit opening, and tab closing run in that order. Selection and focus indices refer to the resulting tab. Rejected calls leave the view intact. |
 | `next_conflict` | Uses the current cursor in a top-level digital view. The point is null when there are no conflicts. |
 | `replace_circuit` | The domain must match the open circuit. Absolute file links resolve directly, and relative links start from the open circuit's saved folder. Existing top-level links retain their loaded definitions by path. MCP document exports use absolute paths for resolved links. |
 | `remove_items` | Leaves the wires that were attached to a removed component, as **Delete** does. |
