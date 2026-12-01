@@ -618,7 +618,7 @@ fn completes_in_fixture(name: &str, arguments: &Value) -> bool {
             session.call("new_circuit", json!({"discard_changes":true}));
             session.call(
                 "add_components",
-                json!({"components": [{"kind": "rom", "at": [0, 0], "addressBits": 12}]}),
+                json!({"components": [{"kind": "rom", "at": [0, 0], "bits": 8, "addressBits": 12}]}),
             );
             session
         }
