@@ -219,7 +219,7 @@ Keyboard input in a live subcircuit tab goes to the instance shown in that tab. 
 - Calls run one at a time. With a window, a call is answered between frames and fails after 120 seconds if the window draws none.
 - With a window, the selection in each reply is the current one, including a selection a tool made.
 - File tools are not confined to a folder. See [Files](#files).
-- Test-case components keep their `testData`. Neither the window nor a tool runs them.
+- Test-case components keep their `testData`. The command `logic-workbench --test-vectors FILE` runs [Digital test vectors](development.md#command-line) and reports the first failing step, pin, expected value, and actual value per kernel. Neither the window nor an MCP tool runs them.
 
 ### Model libraries and presets
 

@@ -463,6 +463,9 @@ fn apply_attribute(
         "logicraftPinLayout" => {
             node.pin_layout = PinLayout::from_native_id(value_text).unwrap_or_default();
         }
+        "isProgramMemory" if node.kind.read_only_memory() => {
+            node.program_memory = value_text == "true";
+        }
         "Data" if node.kind.read_only_memory() => match rom_image(value) {
             Ok(image) => node.rom = Some(Arc::new(image)),
             Err(_) => {

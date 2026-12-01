@@ -812,6 +812,9 @@ impl Scope<'_> {
                 *slot = Some(Arc::new(image));
             }
         }
+        if node.kind.read_only_memory() {
+            flag!("programMemory", node.program_memory);
+        }
         if let Some(image) = members.text("sdImage")? {
             node.sd_card.image = paths::resolve_image(self.directory.as_deref(), image);
         }

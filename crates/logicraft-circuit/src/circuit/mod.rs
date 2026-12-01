@@ -924,6 +924,8 @@ pub struct Node {
     pub shift_right: bool,
     pub shift_mode: ShiftMode,
     pub rom: Option<Arc<RomImage>>,
+    /// Digital test programs can replace this ROM for an isolated test run.
+    pub program_memory: bool,
     pub ram_image: Option<Arc<RomImage>>,
     pub sd_card: SdSettings,
     pub pin_layout: PinLayout,
@@ -1073,6 +1075,7 @@ impl Node {
             shift_right: false,
             shift_mode: ShiftMode::Logical,
             rom: None,
+            program_memory: false,
             ram_image: None,
             sd_card: SdSettings::default(),
             pin_layout: PinLayout::Default,
