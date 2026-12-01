@@ -8,6 +8,7 @@ use solidcraft_mcp_server::check_arguments;
 
 mod clipboard;
 mod coverage;
+mod scope_validation;
 mod model_curves;
 mod equivalence;
 mod navigation;

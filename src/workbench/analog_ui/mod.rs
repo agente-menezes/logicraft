@@ -177,8 +177,12 @@ impl Workbench {
         if self.analog_trace_slot(target).is_some() {
             return;
         }
+        self.queue_analog_trace(TraceChannel { target, label });
+    }
+
+    pub(super) fn queue_analog_trace(&mut self, channel: TraceChannel) {
         self.analog_timing_view.channels_changed();
-        self.command(Command::AddAnalogTrace(TraceChannel { target, label }));
+        self.command(Command::AddAnalogTrace(channel));
     }
 
     pub(super) fn analog_trace_slot(&self, target: TraceTarget) -> Option<usize> {

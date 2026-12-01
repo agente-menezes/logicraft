@@ -27,7 +27,8 @@ const CLOCK_SLICE: Duration = Duration::from_millis(3);
 const MAX_CLOCK_LAG: Duration = Duration::from_millis(100);
 pub const HISTORY_LENGTH: usize = 96;
 pub const MAX_HISTORY_LENGTH: usize = 2048;
-const MAX_ADDED_NET_TRACES: usize = 128;
+/// Maximum additional digital scope channels beyond the automatic traces.
+pub const MAX_ADDED_NET_TRACES: usize = 128;
 
 #[derive(Clone)]
 pub struct TraceChannel {
@@ -66,7 +67,15 @@ impl TraceChannel {
     /// Whether this channel is a net added through the scope, rather than
     /// an input, output or clock recorded from the circuit.
     pub fn is_added_net(&self) -> bool {
-        matches!(self.target, TraceTarget::Net { .. })
+        self.added_net().is_some()
+    }
+
+    /// The instance scope and net index of a custom channel.
+    pub fn added_net(&self) -> Option<(usize, usize)> {
+        match self.target {
+            TraceTarget::Root(_) => None,
+            TraceTarget::Net { scope, net } => Some((scope, net)),
+        }
     }
 
     pub fn value(&self, signal: Signal) -> String {
