@@ -1,6 +1,7 @@
 //! Readability checks over a digital schematic. [Rules](../../docs/diagram-lint.md)
 use super::{Circuit, GRID, Kind, Node, Point};
 use crate::circuit::Wire;
+use crate::circuit::Pin;
 use crate::render::paint::local_bounds;
 use std::collections::{HashMap, HashSet};
 
@@ -114,11 +115,42 @@ impl Bounds {
         }
     }
 
+    fn outward_at(self, at: Point) -> Point {
+        [
+            (at.0 - self.min.0, Point(-1, 0)),
+            (self.max.0 - at.0, Point(1, 0)),
+            (at.1 - self.min.1, Point(0, -1)),
+            (self.max.1 - at.1, Point(0, 1)),
+        ]
+        .into_iter()
+        .min_by_key(|&(depth, _)| depth)
+        .unwrap()
+        .1
+    }
+
+    fn reaches_edge(self, at: Point, exit: Point) -> bool {
+        match exit {
+            Point(-1, 0) => at.0 <= self.min.0,
+            Point(1, 0) => at.0 >= self.max.0,
+            Point(0, -1) => at.1 <= self.min.1,
+            Point(0, 1) => at.1 >= self.max.1,
+            _ => false,
+        }
+    }
+
     fn cells(self) -> impl Iterator<Item = (i32, i32)> {
         let [x0, x1] = [self.min.0, self.max.0].map(|x| x.div_euclid(CELL));
         let [y0, y1] = [self.min.1, self.max.1].map(|y| y.div_euclid(CELL));
         (x0..=x1).flat_map(move |x| (y0..=y1).map(move |y| (x, y)))
     }
+}
+
+// Diagonal segments cannot match either of the orthogonal intersection checks.
+fn orthogonal_cells(wire: Wire) -> impl Iterator<Item = (i32, i32)> {
+    (wire.0.0 == wire.1.0 || wire.0.1 == wire.1.1)
+        .then(|| Bounds::of(wire.0, wire.1))
+        .into_iter()
+        .flat_map(Bounds::cells)
 }
 
 /// Whether two axis-aligned segments cross at a point inside both.
@@ -145,6 +177,19 @@ pub(super) fn body(node: &Node) -> Option<Bounds> {
     Some(Bounds::of(node.transform(first), node.transform(second)))
 }
 
+fn pin_exit(node: &Node, bounds: Bounds, pin: &Pin, at: Point) -> Point {
+    if (node.kind.has_selector() || node.kind == Kind::BitSelect)
+        && node.pin_layout_columns().is_none()
+        && pin.name == "Select"
+        && pin.offset.1 != 0
+    {
+        // The default selector leads leave vertically in the symbol's own
+        // coordinates. A tall rectangle can put a side edge closer to the pin.
+        return node.transform(Point(0, pin.offset.1.signum())) - node.pos;
+    }
+    bounds.outward_at(at)
+}
+
 /// The unit step that leads away from the body at each pin: the direction a
 /// wire leaves it head-on. A pin inside the bounds takes its nearest edge.
 /// Pins of annotations, and a point where pins disagree, are left out.
@@ -155,17 +200,8 @@ pub(super) fn pin_exits(circuit: &Circuit) -> HashMap<Point, Point> {
     let mut contested = HashSet::new();
     for node in &circuit.nodes {
         let Some(body) = body(node) else { continue };
-        for (_, at) in node.positioned_pins() {
-            let exit = [
-                (at.0 - body.min.0, Point(-1, 0)),
-                (body.max.0 - at.0, Point(1, 0)),
-                (at.1 - body.min.1, Point(0, -1)),
-                (body.max.1 - at.1, Point(0, 1)),
-            ]
-            .into_iter()
-            .min_by_key(|&(depth, _)| depth)
-            .unwrap()
-            .1;
+        for (pin, at) in node.positioned_pins() {
+            let exit = pin_exit(node, body, &pin, at);
             if exits.insert(at, exit).is_some_and(|other| other != exit) {
                 contested.insert(at);
             }
@@ -197,11 +233,12 @@ fn describe(node: &Node) -> String {
 
 /// The findings of every implemented rule, ordered by rule and position.
 ///
-/// Time O(N + W + K) expected and O(N + W) auxiliary space, for N components,
-/// W wire segments, and K pairs of items that share a bucket of the spatial
-/// index. Bodies and wires are bounded in size by the coordinate range, and a
-/// schematic that spreads its parts keeps K near N + W. Runs on request, not
-/// per frame.
+/// For N components, P pins, W wires, C cell visits, K candidate-pair
+/// visits, S wire grid steps, U union-find path steps, F findings and B
+/// formatted message bytes, expected time is
+/// O(N + P + W + C + K + S + U + F log(F + 1) + B). Space is
+/// O(N + P + W + C + F + B). Repeated
+/// visits count separately in C and K. Runs on request.
 pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
     let mut findings = Vec::new();
     if circuit.analog.is_some() {
@@ -239,8 +276,14 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
     }
 
     let mut pins = HashSet::new();
-    for node in &circuit.nodes {
-        pins.extend(node.positioned_pins().map(|(_, at)| at));
+    let mut component_exits = HashMap::new();
+    for (index, node) in circuit.nodes.iter().enumerate() {
+        for (pin, at) in node.positioned_pins() {
+            pins.insert(at);
+            if let Some(bounds) = bodies[index] {
+                component_exits.insert((index, at), pin_exit(node, bounds, &pin, at));
+            }
+        }
     }
     let mut ends = HashMap::<Point, u32>::new();
     for wire in &circuit.wires {
@@ -250,9 +293,21 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
     }
     for (index, wire) in circuit.wires.iter().enumerate() {
         let mut through = HashSet::new();
-        for cell in Bounds::of(wire.0, wire.1).cells() {
+        let Point(dx, dy) = wire.1 - wire.0;
+        let direction = Point(dx.signum(), dy.signum());
+        let pin_approaches = [
+            (wire.0, wire.1, direction),
+            (wire.1, wire.0, Point(-direction.0, -direction.1)),
+        ];
+        for cell in orthogonal_cells(*wire) {
             for &component in buckets.get(&cell).into_iter().flatten() {
-                if bodies[component].unwrap().blocks(wire.0, wire.1) && through.insert(component)
+                let bounds = bodies[component].unwrap();
+                if bounds.blocks(wire.0, wire.1)
+                    && !pin_approaches.iter().any(|&(pin, other, exit)| {
+                        component_exits.get(&(component, pin)) == Some(&exit)
+                            && bounds.reaches_edge(other, exit)
+                    })
+                    && through.insert(component)
                 {
                     findings.push(Finding {
                         rule: Rule::WireThroughBody,
@@ -278,7 +333,6 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
                 });
             }
         }
-        let Point(dx, dy) = wire.1 - wire.0;
         if (dx == 0) != (dy == 0) {
             let step = Point(dx.signum() * GRID, dy.signum() * GRID);
             let mut at = wire.0 + step;
@@ -312,7 +366,7 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
         });
         let (a, b) = (root(&mut parent, a), root(&mut parent, b));
         parent[a] = b;
-        for cell in Bounds::of(wire.0, wire.1).cells() {
+        for cell in orthogonal_cells(*wire) {
             wire_cells.entry(cell).or_default().push(index);
         }
     }
@@ -367,7 +421,11 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
             });
         }
     }
-    findings.sort_by_key(|finding| (finding.rule, finding.at.0, finding.at.1, finding.wire));
+    findings.sort_by(|a, b| {
+        (a.rule, a.at.0, a.at.1, a.wire)
+            .cmp(&(b.rule, b.at.0, b.at.1, b.wire))
+            .then_with(|| a.components.cmp(&b.components))
+    });
     findings
 }
 
@@ -506,6 +564,41 @@ mod tests {
             rules(&circuit),
             [Rule::WireThroughBody, Rule::PinEnteredSideways]
         );
+    }
+
+    #[test]
+    fn a_head_on_wire_can_reach_an_inset_select_pin() {
+        use crate::examples::Example;
+
+        for example in [Example::Router, Example::Decoder] {
+            let circuit = example.circuit();
+            let through = lint(&circuit)
+                .into_iter()
+                .filter(|finding| finding.rule == Rule::WireThroughBody)
+                .flat_map(|finding| finding.components)
+                .map(|index| circuit.nodes[index].kind)
+                .collect::<Vec<_>>();
+            assert!(
+                through
+                    .iter()
+                    .all(|kind| !matches!(kind, Kind::Mux | Kind::Demux | Kind::Decoder)),
+                "{}: {through:?}",
+                example.title()
+            );
+        }
+    }
+
+    #[test]
+    fn dense_overlaps_produce_one_stable_finding_per_pair() {
+        let size = 32;
+        let circuit = Circuit {
+            nodes: vec![Node::new(Kind::And, Point(0, 0), "G"); size],
+            ..Default::default()
+        };
+        let findings = lint(&circuit);
+        assert_eq!(findings.len(), size * (size - 1) / 2);
+        assert!(findings.iter().all(|finding| finding.rule == Rule::BodyOverlap));
+        assert_eq!(findings, lint(&circuit));
     }
 
     /// Finding counts for the built-in examples, as a record of how the rules
