@@ -193,13 +193,16 @@ fn plausible(tool: &str, key: &str, schema: &Value) -> BoxedStrategy<Value> {
         return prop::sample::select(options.clone()).boxed();
     }
     match (tool, key) {
-        // The memories of the 6502 example and the keyboard of the UART one.
-        ("memory_read" | "memory_write", "component") => {
+        // Include the memories of the 6502 example.
+        ("memory_read", "component") => {
             return prop::sample::select(vec![15u64, 19, 0])
                 .prop_map(Value::from)
                 .boxed();
         }
+        ("memory_write", "component") => return Just(json!(0)).boxed(),
+        ("press", "component") => return (0u64..2).prop_map(Value::from).boxed(),
         ("type_text", "component") => return (0u64..2).prop_map(Value::from).boxed(),
+        ("model_curve", "component") => return (0u64..4).prop_map(Value::from).boxed(),
         ("set_inputs", "values") => {
             return prop::collection::vec((0u64..3, 0u64..3), 1..3)
                 .prop_map(|values| {
@@ -214,7 +217,10 @@ fn plausible(tool: &str, key: &str, schema: &Value) -> BoxedStrategy<Value> {
     }
     match key {
         "components" if schema["items"]["type"] == "object" => {
-            prop::collection::vec(component_object(), 1..4).prop_map(Value::from).boxed()
+            prop_oneof![
+                point_value().prop_map(|at| json!([{"kind": "input", "at": at}])),
+                prop::collection::vec(component_object(), 1..4).prop_map(Value::from),
+            ].boxed()
         }
         "components" | "wires" | "remove" => indices().boxed(),
         "links" => prop::collection::vec(
@@ -339,6 +345,10 @@ fn hostile_call() -> impl Strategy<Value = (String, Value)> {
                         // A memory write takes words or a file, and no file exists here.
                         ("memory_write", "words") => 0.9,
                         ("memory_write", "file") => 0.05,
+                        // Listing the catalog needs no fields. The other
+                        // actions take different sets of arguments.
+                        ("model_library", "action") => 0.25,
+                        ("model_library", _) => 0.1,
                         _ if required.contains(&key.as_str()) => 0.95,
                         _ => 0.4,
                     };
@@ -599,9 +609,38 @@ proptest! {
     }
 }
 
-/// The tools a generated call cannot complete: they need a file on disk or
-/// a graphics device.
-const UNREACHED: [&str; 3] = ["open_circuit", "save_circuit", "screenshot"];
+/// These tools have dedicated workflows for file paths or a graphics device.
+const UNREACHED: [&str; 4] = ["open_circuit", "save_circuit", "mount_sd_image", "screenshot"];
+
+// Some tools require a particular component or open panel. Try the same
+// generated arguments with a suitable fixture when the mixed workflow fails.
+fn completes_in_fixture(name: &str, arguments: &Value) -> bool {
+    let mut session = match name {
+        "model_curve" => super::model_curves::fixture(),
+        "memory_write" => {
+            let mut session = Session::new();
+            session.call("new_circuit", json!({"discard_changes":true}));
+            session.call(
+                "add_components",
+                json!({"components": [{"kind": "rom", "at": [0, 0], "bits": 8, "addressBits": 12}]}),
+            );
+            session
+        }
+        "press" => {
+            let mut session = Session::new();
+            open_start(&mut session, 0);
+            session
+        }
+        "scope_control" => {
+            let mut session = Session::new();
+            open_start(&mut session, 0);
+            session.call("scope_configure", json!({"open": true}));
+            session
+        }
+        _ => return false,
+    };
+    session.unchecked(name, arguments)["isError"] != true
+}
 
 #[test]
 fn generated_calls_complete_every_tool_that_needs_no_file_or_device() {
@@ -612,10 +651,17 @@ fn generated_calls_complete_every_tool_that_needs_no_file_or_device() {
     for round in 0..600 {
         let mut session = Session::new();
         open_start(&mut session, round % STARTS.len());
+        session.call("scope_configure", json!({"open": true}));
         for _ in 0..4 {
             let (name, arguments) = hostile_call().new_tree(&mut runner).unwrap().current();
+            // Capture controls require an open scope. Exercise valid scope
+            // workflows without relying on an earlier random call to open it.
+            if matches!(name.as_str(), "scope_control" | "scope_view") {
+                session.call("scope_configure", json!({"open": true}));
+            }
             let result = session.unchecked(&name, &arguments);
-            *completed.entry(name).or_default() += u32::from(result["isError"] != true);
+            let success = result["isError"] != true || completes_in_fixture(&name, &arguments);
+            *completed.entry(name).or_default() += u32::from(success);
         }
     }
     let never: Vec<&String> = completed

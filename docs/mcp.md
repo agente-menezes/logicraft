@@ -40,39 +40,50 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 
 | Area | Tools |
 | --- | --- |
+| Presets | `model_library` |
 | Document | `get_status`, `new_circuit`, `open_circuit`, `save_circuit`, `list_examples`, `open_example` |
+| Models | `model_curve` |
 | Read | `get_circuit`, `list_components`, `describe_component`, `list_issues` |
-| Edit | `add_components`, `update_component`, `move_items`, `remove_items`, `duplicate_items`, `connect`, `add_wires`, `replace_circuit`, `set_chip_layout`, `subcircuit`, `undo`, `redo` |
+| Edit | `add_components`, `update_component`, `move_items`, `remove_items`, `duplicate_items`, `clipboard`, `connect`, `add_wires`, `replace_circuit`, `set_chip_layout`, `subcircuit`, `undo`, `redo` |
 | Simulate | `set_simulation`, `step`, `wait`, `set_inputs`, `press`, `type_text`, `read_signals`, `read_display` |
-| Analyse | `truth_table`, `scope_configure`, `scope_control`, `scope_read`, `memory_read`, `memory_write`, `cpu_trace` |
+| Analyse | `truth_table`, `scope_configure`, `scope_control`, `scope_view`, `scope_read`, `memory_read`, `memory_write`, `cpu_trace` |
 | View | `set_view`, `screenshot` |
+| Navigate | `find_component`, `next_conflict` |
 
 The resource `logicraft://circuit` is the open circuit as a native document.
+
+`mount_sd_image` authorizes the simulator to use a raw SD-card image.
 
 ### Window actions and their tools
 
 | In the window | Tool |
 | --- | --- |
+| **Model libraries…** and the Inspector’s **Model preset** menu | `model_library` |
 | **File → New**, **Open…**, **Import…**, **Save**, **Save as…**, **Browse examples** | `new_circuit`, `open_circuit`, `save_circuit`, `list_examples`, `open_example` |
 | Component library and its search | `list_components`, `describe_component`, `add_components` |
 | Wire tool | `connect`, `add_wires` |
-| Drag, arrow keys, rotate, delete, duplicate, copy and paste | `move_items`, `remove_items`, `duplicate_items` |
+| Drag, arrow keys, rotate, delete, duplicate | `move_items`, `remove_items`, `duplicate_items` |
+| Copy, cut, and paste a selection | `clipboard` |
 | Inspector properties, model presets, ROM editor | `update_component`, `memory_write` |
+| Analog characteristic curves and plot conditions | `model_curve` |
 | **File → Chip pin layout…** | `set_chip_layout` |
 | **Create subcircuit**, **Edit definition**, **Make unique**, **Document subcircuits** | `subcircuit`, `add_components`, `update_component` |
 | **Subcircuit library…** | `subcircuit`, `add_components` |
 | Undo and redo | `undo`, `redo` |
 | Run, pause, step, **Solver** settings | `set_simulation`, `step`, `wait` |
 | Clicking inputs, buttons, DIP switches, keypads, clocks and analog switches | `set_inputs`, `press` |
+| SD card **Choose image…**, **New image…**, and **Insert image** | `mount_sd_image` |
 | Keyboard capture | `type_text` |
 | Signals tab, wire and pin tooltips, analog readings | `read_signals` |
 | Terminal, matrix, and analog CRT displays | `read_display`, `screenshot` |
-| Conflict navigation and warnings | `list_issues` |
+| Conflict navigation and warnings | `next_conflict`, `list_issues` |
 | Truth table (**F9**) and its CSV export | `truth_table` |
 | Scope (**F6**): traces, depth, measurements, decoding, CSV and VCD export | `scope_configure`, `scope_read` |
 | Scope acquisition mode, trigger settings, **Arm trigger**, **Freeze**, persistence | `scope_control` |
+| Scope zoom, pan, fit, signal visibility, A/B cursors, horizontal axis and docking | `scope_view`, `scope_read` |
 | **Browse memory…** and **Instruction trace…** | `memory_read`, `memory_write`, `cpu_trace` |
-| Tabs, subcircuit views, zoom, panels, selection, **Find component…** | `set_view`, `get_circuit` |
+| Tabs, subcircuit views, zoom, panels, selection | `set_view`, `get_circuit` |
+| **Find component…** and centre a result | `find_component`, `set_view` |
 
 ## Not covered
 
@@ -82,14 +93,9 @@ The tables list what a person can do in the window that no tool does, and the li
 
 | Feature | Status | Alternative |
 | --- | --- | --- |
-| Scope cursors and markers, zoom and pan, hiding a channel, the floating scope window, the digital time axis choice | None | `scope_read` with `last` selects the latest samples of the current capture. |
-| **Model libraries…**: creating, importing, reloading and saving preset libraries | None | Set a part's model with the `opAmp` or `semiconductor` property. |
-| Characteristic curves and plot conditions in the model Inspector | None | None |
-| **Insert image** for an SD card | None. `sdImage` and `sdSizeMiB` can be set, but the image is never mounted. | None |
 | Audio | A session without a window runs with audio off. No tool reads speaker output. | Record the speaker's net with `scope_configure`. |
 | Wire current in an analog circuit | `read_signals` gives the voltage at a point and the branch current of a component, not the current in a wire segment. | Read the current of the component the wire feeds. |
 | **Voltage colour** or **Moving electrons** display, canvas background, **Keyboard shortcuts** | None | None |
-| Clipboard copy and paste between circuits | None | `duplicate_items` within a circuit. Across circuits, `get_circuit {"document": true}` and `replace_circuit`. |
 | **Choose folder…** for an installed Digital or CircuitJS1 library | None | Set `DIGITAL_EXAMPLES` or `CIRCUITJS_EXAMPLES` before starting. |
 | Truth table CSV and memory range export to a file | None | `truth_table` and `memory_read` return the data. |
 | Quitting the application | None | Close the window, or close stdin of a session without one. |
@@ -100,6 +106,8 @@ The tables list what a person can do in the window that no tool does, and the li
 | --- | --- |
 | `add_components` | To place a subcircuit, choose one of `builtin`, `file`, or a `definition` from `subcircuit`. |
 | `update_component` | Refuses `file`. Remove the part and place it again to change the file it refers to. |
+| `find_component` | Searches the active view. Use `offset` and `limit` to page through matches, then pass the index as `focus_component` to `set_view`. |
+| `next_conflict` | Uses the current cursor in a top-level digital view. The point is null when there are no conflicts. |
 | `replace_circuit` | Reads the document in memory. A `file` reference resolves only when the circuit already holds a component with the same reference. A new one is marked unusable. The domain must match the open circuit. |
 | `remove_items` | Leaves the wires that were attached to a removed component, as **Delete** does. |
 | Editing tools | Live instance tabs are read-only. Use `subcircuit` with `{"action":"edit","component":0}` to open a definition draft, then `apply` or `cancel` through the same tool. |
@@ -108,6 +116,7 @@ The tables list what a person can do in the window that no tool does, and the li
 | `type_text` | A PS/2 or matrix keyboard accepts letters, digits and the punctuation of an unshifted US layout. A UART keyboard or terminal accepts any ASCII text. |
 | `read_signals` | Component readings come from the main circuit. Inside a subcircuit tab, probe with `points`. |
 | `read_display` | For an analog CRT, set `colors: true` for the RGB values. Supply a zero-based `row` to read part of a large frame. |
+| `model_curve` | Uses the component's configurable model and the Inspector's fixture. `show` requires a window-attached session and changes preview controls without editing the circuit. |
 | `memory_write` | Writes the main circuit. `memory_read` and `cpu_trace` also read inside a subcircuit tab. |
 | `memory_read`, `scope_read`, `truth_table` | Return at most 4096 words, samples or rows per call. A CSV or VCD export above 256 KiB needs `path`. |
 | `scope_configure` | The analog scope holds four traces. `remove` takes an analog slot or a digital added-net channel, `clear` is analog-only, `depth` digital-only. Digital removals use the channel list before removal and ignore duplicate indices. If an index is invalid, the call removes no digital channels. Surviving channels keep their recorded rows. A trigger or decoder watching a removed channel is disarmed or turns off. |
@@ -128,6 +137,12 @@ For example, `scope_control {"mode":"single","channel":0,"edge":"rising","sample
 
 `scope_read` reads the live, frozen, or triggered capture. In Normal and Single modes it reports when the trigger is still waiting. On a completed sweep, rows, measurements, exports, and decoded events use the triggered record. `last` limits rows and measurements within that record.
 
+### Navigate and measure the scope
+
+With the scope open, `scope_view {}` reports the visible interval as a zero-based start and an exclusive end in the stored frame. Set `zoom` to `in`, `out`, or `fit`. The signed `pan` offset moves by samples, and a pan that moves the view freezes its frame. Use `visible_channels` to set exactly which channel IDs are shown. Set the digital `axis` to `auto`, `time`, or `updates`. A window-attached session can set `floating` to undock or dock the scope.
+
+Set `cursor_a` and `cursor_b` to zero-based sample indices in the frame. Placing a cursor freezes that frame. Use `clear_cursors: true` to remove both. Read the visible interval with `scope_read {"format":"measurements","range":"visible"}`, or use `"range":"cursors"` for the inclusive A/B interval. Both ranges measure visible channels only and use the entire interval by default. Pass `last` to limit the interval's tail. CSV and VCD exports use the full capture.
+
 ### Protocol and session
 
 - A session without a window is its own editor. It does not attach to a Logicraft window that is already open. To act on an open window, start that window with `--mcp-http`.
@@ -137,13 +152,33 @@ For example, `scope_control {"mode":"single","channel":0,"edge":"rising","sample
 - File tools are not confined to a folder. See [Files](#files).
 - Test-case components keep their `testData`. Neither the window nor a tool runs them.
 
+### Model libraries and presets
+
+Call `model_library {}` to list installed libraries and their load errors. Pass `library` by name to list its presets with effective model settings, IDs, and revisions. An optional `family` filters that library. Both listings support `offset` and `limit`.
+
+Use `create` with a `library` name, `import` with a JSON `path`, `export` with both, or `reload` to read external changes. Export requires an absolute path and replaces the destination file. Bundled libraries are read-only. `save_preset` takes a destination `library` and preset `name`. Start with a default `family`, copy effective settings from a `component`, or pass a `model` object with the same fields returned by the listing. To revise a preset, include its `family`, `preset_id`, and expected `revision`. If settings are omitted, a revision retains the previous settings. Catalog changes are saved independently of the circuit.
+
+Use `apply_preset` with `library`, `family`, `preset_id`, and `component` to copy the current revision into a compatible component as one undoable edit. Existing components retain their chosen revision when a library changes. Set `show: true` in a window-attached session to display the target library in **Model Libraries**.
+
 ### Not yet exercised
 
 No automated test or manual run covers these paths: the installed Digital and CircuitJS1 example libraries, and the stdio session on Linux and Windows. The window endpoint is tested with a thread in place of the interface thread and was run once by hand against a real window. [MCP tests](testing.md#mcp-server)
 
+## Clipboard
+
+Use `clipboard {"action":"copy","components":[0,1],"wires":[0]}` to get a portable `fragment`. Omit both lists to use the current selection. The fragment uses the same text as the window clipboard and includes any resolved subcircuit definitions needed by the selection. Select `cut` to remove the copied items in one undo step.
+
+In another circuit of the same domain, call `clipboard {"action":"paste","fragment":...,"at":[200,120]}`. The fragment is centred near that world point and its translation snaps to the grid. Without `at`, paste shifts the source coordinates one grid cell right and down. The reply identifies the resulting selection. The edit keeps the destination document and its settings and adds one undo step.
+
 ## Files
 
 `open_circuit`, `save_circuit`, `scope_read` with `path`, `memory_write` with `file`, and `screenshot` with `path` read or write the paths they are given, with the permissions of the Logicraft process. Paths must be absolute. MCP clients show these tools as able to change files.
+
+## Analog model curves
+
+Call `model_curve {"component": 0}` to read the default curve and list the plots applicable to the selected op-amp, diode, BJT, or MOSFET model. The reply lists each plot's condition IDs, units, defaults, and ranges. Choose a plot with `plot` and supply condition values by ID. The reply gives sampled series, axis units, and any fixture status.
+
+For example, `model_curve {"component": 0, "plot": "full_power", "conditions": {"load_ohms": 1000}, "show": true}` reads an op-amp response and displays it in the attached window's Inspector. Use `reference: true` to include the datasheet overlay when the model and conditions support it. Curve samples and the optional reference both use the stated axis units.
 
 ## Implementation
 
@@ -158,3 +193,9 @@ No automated test or manual run covers these paths: the installed Digital and Ci
 The tools are methods of `Workbench`. The session without a window owns a workbench that no window draws. The HTTP thread of a window forwards each call to the interface thread, which answers between frames. A tool waits up to two seconds for the simulation worker to apply its commands before it reads signals.
 
 `tools/call` checks arguments against the listed schema before a tool runs. A failed tool returns a result with `isError` and a message that names the argument or component at fault.
+
+## SD card images
+
+Call `mount_sd_image` with an SD card’s `component` index in the active view to insert its configured image. On an editable card an absolute `path` also sets the image in one undoable edit. Use `update_component` to set `sdSizeMiB` before inserting it. In a live subcircuit tab, omit `path` to use the definition’s configured image.
+
+Insertion authorizes read and write access for the simulation session. It leaves the file unopened until a card command needs storage. The reply confirms insertion and reports any `storage_error` already observed by the simulator. Listing or reopening a circuit does not insert its images, and undoing a path edit does not roll back writes to the image file.
