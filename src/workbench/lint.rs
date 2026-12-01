@@ -185,9 +185,9 @@ impl Bounds {
 }
 
 // Diagonal segments cannot match either of the orthogonal intersection checks.
-fn orthogonal_cells(wire: Wire) -> impl Iterator<Item = (i32, i32)> {
+fn orthogonal_cells(wire: Wire, margin: i32) -> impl Iterator<Item = (i32, i32)> {
     (wire.0.0 == wire.1.0 || wire.0.1 == wire.1.1)
-        .then(|| Bounds::of(wire.0, wire.1))
+        .then(|| Bounds::of(wire.0, wire.1).grow(margin))
         .into_iter()
         .flat_map(Bounds::cells)
 }
@@ -275,12 +275,12 @@ fn describe(node: &Node) -> String {
 /// For N components, P pins, W wires, C cell visits, K candidate-pair
 /// visits, S wire grid steps, U union-find path steps, F findings and B
 /// formatted message bytes, expected time is
-/// O(N + P + W + C + K + S + U + F log(F + 1) + B + T log T + A + NL).
+/// O(N + P + W + C + K + S + U + F log(F + 1) + B + T log(T + 1) + A + NL + G).
 /// Space is O(N + P + W + C + F + B). Repeated visits count separately in C
 /// and K. T is the number of terminals, A the pairs of terminals within the
 /// alignment reach of each other along x, and L the terminals that face a
-/// single pin off their axis, each checked against every body. Runs on
-/// request.
+/// single pin off their axis, each checked against every body. G counts the
+/// group pins visited across all supply checks. Runs on request.
 pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
     let mut findings = Vec::new();
     if circuit.analog.is_some() {
@@ -336,13 +336,12 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
     for (index, wire) in circuit.wires.iter().enumerate() {
         let mut through = HashSet::new();
         let mut beside = HashSet::new();
-        for cell in Bounds::of(wire.0, wire.1).grow(GRID).cells() {
+        for cell in orthogonal_cells(*wire, GRID) {
             for &component in buckets.get(&cell).into_iter().flatten() {
                 // A wire that ends on a pin of the body is judged by how it
                 // meets the pin, not by its distance.
-                let own = circuit.nodes[component]
-                    .positioned_pins()
-                    .any(|(_, at)| at == wire.0 || at == wire.1);
+                let own = component_exits.contains_key(&(component, wire.0))
+                    || component_exits.contains_key(&(component, wire.1));
                 // A no-connect marker is a mark on a pin, not a body to avoid.
                 if !own
                     && circuit.nodes[component].kind != Kind::NoConnect
@@ -368,7 +367,7 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
             (wire.0, wire.1, direction),
             (wire.1, wire.0, Point(-direction.0, -direction.1)),
         ];
-        for cell in orthogonal_cells(*wire) {
+        for cell in orthogonal_cells(*wire, 0) {
             for &component in buckets.get(&cell).into_iter().flatten() {
                 let bounds = bodies[component].unwrap();
                 if bounds.blocks(wire.0, wire.1)
@@ -435,7 +434,7 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
         });
         let (a, b) = (root(&mut parent, a), root(&mut parent, b));
         parent[a] = b;
-        for cell in orthogonal_cells(*wire) {
+        for cell in orthogonal_cells(*wire, 0) {
             wire_cells.entry(cell).or_default().push(index);
         }
     }
@@ -537,14 +536,12 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
             joined.entry(root(&mut parent, index)).or_default().push(at);
         }
     }
-    let mut peers = |at: Point| -> Vec<Point> {
+    let mut group_pins = |at: Point| -> &[Point] {
         group
             .get(&at)
             .map(|&index| root(&mut parent, index))
             .and_then(|index| joined.get(&index))
-            .map_or_else(Vec::new, |pins| {
-                pins.iter().copied().filter(|&pin| pin != at).collect()
-            })
+            .map_or(&[], Vec::as_slice)
     };
 
     // A terminal with one pin, and the only pin it joins when the two face
@@ -561,11 +558,12 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
         let (Some(pin), None) = (own.next(), own.next()) else {
             continue;
         };
-        let others = peers(pin);
-        let (&[peer], Some(&exit), 1) = (&others[..], exits.get(&pin), ends.get(&pin).copied().unwrap_or(0))
+        let (&[first, second], Some(&exit), Some(&1)) =
+            (group_pins(pin), exits.get(&pin), ends.get(&pin))
         else {
             continue;
         };
+        let peer = if first == pin { second } else { first };
         if exits.get(&peer) != Some(&Point(-exit.0, -exit.1)) {
             continue;
         }
@@ -654,11 +652,13 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
                 },
             });
         }
-        let served = peers(pin);
-        if !served.is_empty()
+        let served = group_pins(pin);
+        if served.len() > 1
             && served
                 .iter()
-                .all(|&at| (at.0 - pin.0).abs() + (at.1 - pin.1).abs() > SUPPLY_REACH)
+                .copied()
+                .filter(|&at| at != pin)
+                .all(|at| (at.0 - pin.0).abs() + (at.1 - pin.1).abs() > SUPPLY_REACH)
         {
             findings.push(Finding {
                 rule: Rule::SupplyFarAway,
@@ -690,8 +690,9 @@ pub(super) struct Metrics {
 
 /// Bends, crossings and wire length of a digital schematic.
 ///
-/// Time O(W + K) expected and O(W) auxiliary space, for W wire segments and K
-/// pairs of wires that share a bucket of the spatial index. Runs on request.
+/// Expected O(P + W + C + K) time and O(P + W + C + J) space for P pins,
+/// W wires, C wire-to-cell entries, K candidate pair visits and J distinct
+/// crossing pairs. Runs on request.
 pub(super) fn metrics(circuit: &Circuit) -> Metrics {
     let mut metrics = Metrics::default();
     let pins: HashSet<Point> = circuit
@@ -699,21 +700,24 @@ pub(super) fn metrics(circuit: &Circuit) -> Metrics {
         .iter()
         .flat_map(|node| node.positioned_pins().map(|(_, at)| at))
         .collect();
-    let mut ends = HashMap::<Point, Vec<bool>>::new();
+    let mut ends = HashMap::<Point, Vec<Option<bool>>>::new();
     let mut cells = HashMap::<(i32, i32), Vec<usize>>::new();
     for (index, wire) in circuit.wires.iter().enumerate() {
         let Point(dx, dy) = wire.1 - wire.0;
         metrics.wire_length += i64::from(dx.abs()) + i64::from(dy.abs());
+        let horizontal = ((dx == 0) != (dy == 0)).then_some(dy == 0);
         for end in [wire.0, wire.1] {
-            ends.entry(end).or_default().push(dy == 0);
+            ends.entry(end).or_default().push(horizontal);
         }
-        for cell in Bounds::of(wire.0, wire.1).cells() {
+        for cell in orthogonal_cells(*wire, 0) {
             cells.entry(cell).or_default().push(index);
         }
     }
     metrics.bends = ends
         .iter()
-        .filter(|(at, flat)| flat.len() == 2 && flat[0] != flat[1] && !pins.contains(at))
+        .filter(|(at, directions)| {
+            matches!(&directions[..], [Some(a), Some(b)] if a != b) && !pins.contains(at)
+        })
         .count();
     let mut crossed = HashSet::new();
     for members in cells.values() {
@@ -900,6 +904,28 @@ mod tests {
         assert_eq!(findings.len(), size * (size - 1) / 2);
         assert!(findings.iter().all(|finding| finding.rule == Rule::BodyOverlap));
         assert_eq!(findings, lint(&circuit));
+    }
+
+    #[test]
+    fn diagonal_wires_keep_their_length_without_creating_orthogonal_bends() {
+        let diagonal = Wire(Point(-10_000_000, -10_000_000), Point(0, 0));
+        assert_eq!(orthogonal_cells(diagonal, GRID).next(), None);
+        let circuit = Circuit {
+            wires: vec![
+                diagonal,
+                Wire(Point(0, 0), Point(40, 0)),
+                Wire(Point(40, 0), Point(40, 40)),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            metrics(&circuit),
+            Metrics {
+                bends: 1,
+                crossings: 0,
+                wire_length: 20_000_080,
+            }
+        );
     }
 
     /// Finding counts for the built-in examples, as a record of how the rules

@@ -652,7 +652,8 @@ impl Workbench {
         }
         // Readability findings are listed apart from the electrical problems
         // that `count` covers.
-        let layout: Vec<_> = crate::workbench::lint::lint(&self.circuit)
+        let circuit = self.visible_circuit();
+        let layout: Vec<_> = crate::workbench::lint::lint(circuit)
             .into_iter()
             .map(|finding| {
                 json!({
@@ -665,7 +666,7 @@ impl Workbench {
                 })
             })
             .collect();
-        let metrics = crate::workbench::lint::metrics(&self.circuit);
+        let metrics = crate::workbench::lint::metrics(circuit);
         Ok(json!({
             "count": issues.len(),
             "issues": issues,
