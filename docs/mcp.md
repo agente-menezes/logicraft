@@ -125,7 +125,7 @@ The tables list what a person can do in the window that no tool does, and the li
 | `model_curve` | Uses the component's configurable model and the Inspector's fixture. `show` requires a window-attached session and changes preview controls without editing the circuit. |
 | `memory_write` | Writes the main circuit. `memory_read` and `cpu_trace` also read inside a subcircuit tab. |
 | `memory_read`, `scope_read`, `truth_table` | Return at most 4096 words, samples or rows per call. A CSV or VCD export above 256 KiB needs `path`. |
-| `scope_configure` | The analog scope holds four traces. `remove` takes an analog slot or a digital added-net channel, `clear` is analog-only, `depth` digital-only. Digital removals use the channel list before removal and ignore duplicate indices. If an index is invalid, the call removes no digital channels. Surviving channels keep their recorded rows. A trigger or decoder watching a removed channel is disarmed or turns off. |
+| `scope_configure` | The analog scope holds four traces. The digital scope can add 128 nets. `remove` takes an analog slot or a digital added-net channel, `clear` is analog-only, and `depth` is digital-only. Removals refer to the channel list before the call. Invalid arguments leave the scope intact. Surviving digital channels keep their recorded rows, and a trigger or decoder watching a removed channel is disarmed or turns off. |
 | `step` | At most 100,000 steps per call. |
 | `wait` | At most 30 seconds per call. |
 | `screenshot` | Draws the whole window, 480 to 4096 points on each side. A session without a window needs a graphics adapter. Floating dialogs of the real window are drawn in the copy, not captured from the screen. |
@@ -144,7 +144,7 @@ For example, `scope_control {"mode":"single","channel":0,"edge":"rising","sample
 
 `scope_read` reads the live, frozen, or triggered capture. In Normal and Single modes it reports when the trigger is still waiting. On a completed sweep, rows, measurements, exports, and decoded events use the triggered record. `last` limits rows and measurements within that record.
 
-If the worker times out during an analog `scope_configure` call, `remaining_additions` gives the number of trace additions still to send. Read the current channel list before retrying those additions.
+A valid `scope_configure` request queues all its changes. If `sample_current` is false, read the configuration again before retrying. The channel list is null until the worker publishes the changes.
 
 ### Navigate and measure the scope
 

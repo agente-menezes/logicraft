@@ -10,6 +10,7 @@ mod atomic_move;
 mod wiring;
 mod clipboard;
 mod coverage;
+mod scope_validation;
 mod example_folders;
 mod model_curves;
 mod equivalence;
