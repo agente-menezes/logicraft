@@ -200,11 +200,11 @@ impl Workbench {
     }
 
     pub(super) fn close_active_view(&mut self) -> bool {
-        if self.tabs.active == 0 {
-            return false;
-        }
-        self.close_tab(self.tabs.active);
-        true
+        self.close_tab(self.tabs.active)
+    }
+
+    pub(super) fn rename_tab(&mut self, index: usize, title: &str) {
+        title.clone_into(&mut self.tabs.entries[index].title);
     }
 
     #[cfg(test)]
@@ -306,9 +306,9 @@ impl Workbench {
         self.restore_tab(self.tabs.entries.len() - 1);
     }
 
-    fn close_tab(&mut self, index: usize) {
+    pub(super) fn close_tab(&mut self, index: usize) -> bool {
         if index == 0 {
-            return;
+            return false;
         }
         self.save_tab();
         self.tabs.entries.remove(index);
@@ -317,6 +317,7 @@ impl Workbench {
         } else if self.tabs.active > index {
             self.tabs.active -= 1;
         }
+        true
     }
 
     pub(super) fn inspect_module_tab(&mut self, index: usize) {
@@ -521,7 +522,9 @@ impl Workbench {
             match action {
                 TabAction::Activate(index) => self.switch_tab(index),
                 TabAction::Duplicate(index) => self.duplicate_tab(index),
-                TabAction::Close(index) => self.close_tab(index),
+                TabAction::Close(index) => {
+                    self.close_tab(index);
+                }
             }
             ui.ctx().request_repaint();
         }

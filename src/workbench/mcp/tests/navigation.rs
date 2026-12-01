@@ -245,3 +245,126 @@ fn empty_conflict_navigation_preserves_the_view() {
             .contains("top-level digital")
     );
 }
+
+#[test]
+fn tabs_can_duplicate_and_close_background_views_like_the_window() {
+    let mut person = Session::new();
+    let mut agent = Session::new();
+    for session in [&mut person, &mut agent] {
+        session.half_adder();
+        session.call(
+            "set_view",
+            json!({"select": {"components": [4]}, "zoom": 0.8, "center": [120, 80]}),
+        );
+    }
+    let circuit = agent.editor.circuit.clone();
+    let history = agent.editor.history.undo_len();
+    let source_pan = agent.editor.pan;
+    let initial = agent.call("view_tabs", json!({}));
+    assert_eq!(initial, json!({"active": 0, "titles": ["Circuit"]}));
+
+    person.editor.duplicate_active_view();
+    let first = agent.call("view_tabs", json!({"action": "duplicate"}));
+    assert_eq!(first, json!({"active": 1, "titles": ["Circuit", "View 2"]}));
+    for session in [&mut person, &mut agent] {
+        session.call(
+            "set_view",
+            json!({"select": {"components": [5]}, "zoom": 1.5, "center": [300, 80]}),
+        );
+    }
+
+    person.editor.duplicate_tab(0);
+    let second = agent.call("view_tabs", json!({"action": "duplicate", "tab": 0}));
+    assert_eq!(
+        second,
+        json!({"active": 2, "titles": ["Circuit", "View 2", "View 3"]})
+    );
+    let current = agent.call("set_view", json!({}));
+    assert_eq!(current, person.call("set_view", json!({})));
+    assert_eq!(current["selection"]["components"], json!([4]));
+    assert!((agent.editor.zoom - 0.8).abs() < 1e-6);
+    assert_eq!(agent.editor.pan, source_pan);
+
+    let titled = agent.call(
+        "view_tabs",
+        json!({"action": "rename", "tab": 1, "title": "Output detail β"}),
+    );
+    assert_eq!(
+        titled["titles"],
+        json!(["Circuit", "Output detail β", "View 3"])
+    );
+    assert_eq!(titled["active"], 2);
+    let active_id = agent.editor.active_view_id();
+    assert!(person.editor.close_tab(1));
+    let remaining = agent.call("view_tabs", json!({"action": "close", "tab": 1}));
+    assert_eq!(
+        remaining,
+        json!({"active": 1, "titles": ["Circuit", "View 3"]})
+    );
+    assert_eq!(agent.editor.active_view_id(), active_id);
+    assert_eq!(agent.editor.pan, source_pan);
+    assert!(matches!(agent.editor.selected, Some(Selected::Node(4))));
+    assert_eq!(
+        agent.call("set_view", json!({})),
+        person.call("set_view", json!({}))
+    );
+
+    assert!(person.editor.close_active_view());
+    assert_eq!(agent.call("view_tabs", json!({"action": "close"})), initial);
+    assert_eq!(
+        agent.call("set_view", json!({})),
+        person.call("set_view", json!({}))
+    );
+    assert_eq!(agent.editor.circuit, circuit);
+    assert_eq!(agent.editor.history.undo_len(), history);
+}
+
+#[test]
+fn view_tabs_preserve_the_subcircuit_and_reject_invalid_changes() {
+    let mut session = Session::new();
+    let added = session.call(
+        "add_components",
+        json!({"components": [
+            {"kind": "subcircuit", "at": [800, 0], "builtin": "7400"},
+        ]}),
+    );
+    let index = added["added"][0]["index"].as_u64().unwrap();
+    session.call(
+        "set_view",
+        json!({"open_subcircuit": index, "focus_component": 0}),
+    );
+    let subcircuit = session.editor.module_view().unwrap().path.clone();
+    let duplicated = session.call("view_tabs", json!({"action": "duplicate"}));
+    assert_eq!(duplicated["active"], 2);
+    assert_eq!(session.editor.module_view().unwrap().path, subcircuit);
+    assert!(matches!(session.editor.selected, Some(Selected::Node(0))));
+    let renamed = session.call("view_tabs", json!({"action": "rename", "title": "   "}));
+    assert_eq!(renamed["titles"][2], "Untitled view");
+    assert_eq!(
+        session.call("get_status", json!({}))["view"]["tab"],
+        renamed
+    );
+    for (arguments, expected) in [
+        (json!({"action": "close", "tab": 0}), "main tab"),
+        (json!({"action": "duplicate", "tab": 37}), "No view tab"),
+        (
+            json!({"action": "rename", "tab": -1, "title": "Bad"}),
+            "No view tab",
+        ),
+        (json!({"action": "rename"}), "requires `title`"),
+        (
+            json!({"action": "rename", "title": "two\nlines"}),
+            "single line",
+        ),
+        (
+            json!({"action": "duplicate", "title": "Wrong option"}),
+            "only when renaming",
+        ),
+        (json!({"tab": 0}), "only when changing"),
+    ] {
+        let error = session.error("view_tabs", arguments);
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(session.call("view_tabs", json!({})), renamed);
+        assert_eq!(session.editor.module_view().unwrap().path, subcircuit);
+    }
+}

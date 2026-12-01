@@ -162,6 +162,7 @@ impl Workbench {
             "set_audio_capture" => self.tool_set_audio_capture(env, a),
             "export_audio" => self.tool_export_audio(a),
             "find_component" => self.tool_find_component(a),
+            "view_tabs" => self.tool_view_tabs(a),
             "next_conflict" => self.tool_next_conflict(),
             "set_view" => self.tool_set_view(a),
             "keyboard_shortcuts" => Ok(view::tool_keyboard_shortcuts()),

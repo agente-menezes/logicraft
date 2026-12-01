@@ -51,6 +51,7 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 | Simulate | `set_simulation`, `step`, `wait`, `set_inputs`, `press`, `type_text`, `press_key`, `read_signals`, `read_display` |
 | Analyse | `truth_table`, `export_truth_table`, `scope_configure`, `scope_control`, `scope_view`, `scope_read`, `memory_read`, `export_memory`, `memory_write`, `cpu_trace` |
 | View | `set_view`, `screenshot` |
+| Tabs | `view_tabs` |
 | Navigate | `find_component`, `next_conflict` |
 | Reference | `keyboard_shortcuts` |
 
@@ -90,6 +91,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Scope zoom, pan, fit, signal visibility, A/B cursors, horizontal axis and docking | `scope_view`, `scope_read` |
 | **Browse memory…**, **Export range…**, and **Instruction trace…** | `memory_read`, `export_memory`, `memory_write`, `cpu_trace` |
 | Tabs, subcircuit views, zoom, panels, selection | `set_view`, `get_circuit` |
+| Tab **View name**, **Duplicate view**, and **Close view** | `view_tabs` |
 | **Find component…** and centre a result | `find_component`, `set_view` |
 | **View options** canvas background and analog signal display | `set_view` |
 | **Keyboard shortcuts** reference | `keyboard_shortcuts` |
@@ -134,6 +136,12 @@ The tables list what a person can do in the window that no tool does, and the li
 | `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |
 | Simulation readings | A read or export that needs a live simulation frame fails if the worker has not applied the latest commands within two seconds. Read again after the worker catches up. |
 | Status and simulation commands | When `sample_current` is false, the reply keeps the document or command acknowledgement and omits live values or reports them as null. Check again with `get_status` or `wait` before repeating the command. |
+
+### Manage view tabs
+
+Call `view_tabs {}` for the ordered `titles` and the zero-based `active` index. Use `action` set to `rename`, `duplicate`, or `close` with an optional `tab` index. Omit `tab` to use the active view. Renaming takes a single-line `title`. A blank title displays as **Untitled view**.
+
+A duplicate becomes active and keeps the source view’s camera, selection, and subcircuit. Closing a background tab keeps the same active view. Closing the active tab returns to its predecessor. The main tab can be renamed or duplicated and stays open. These actions are session-only and do not change circuit files or undo history.
 
 ### Scope capture controls
 
