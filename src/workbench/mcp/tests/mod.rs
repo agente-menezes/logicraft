@@ -9,6 +9,7 @@ use solidcraft_mcp_server::check_arguments;
 mod atomic_move;
 mod wiring;
 mod clipboard;
+mod subcircuit_documents;
 mod coverage;
 mod scope_validation;
 mod example_folders;

@@ -1,6 +1,6 @@
 //! Tools that change the circuit. Each call is one undoable edit.
 use super::{
-    Args, Reply, index_or, indices, integer, node_from_json, node_index, pins_value, point,
+    Args, Env, Reply, index_or, indices, integer, node_from_json, node_index, pins_value, point,
     select_one, selected_region, text,
 };
 use crate::analog::{
@@ -154,7 +154,7 @@ impl Workbench {
         Ok(node)
     }
 
-    pub(super) fn tool_subcircuit(&mut self, ctx: &super::Context, a: &Args) -> Reply {
+    pub(super) fn tool_subcircuit(&mut self, env: &Env<'_>, a: &Args) -> Reply {
         let action = a.get("action").and_then(Value::as_str).unwrap_or("list");
         match action {
             "library" => Ok(self.subcircuit_library_entries(
@@ -224,12 +224,26 @@ impl Workbench {
                     }
                     _ => return Err("Supply one subcircuit `definition` or `component`.".into()),
                 };
-                self.open_definition_editor(ctx, module)?;
+                self.open_definition_editor(env.ctx, module)?;
                 Ok(json!({"editing": true}))
             }
             "apply" | "cancel" => {
                 self.close_definition_editor(action == "apply")?;
                 Ok(json!({"applied": action == "apply"}))
+            }
+            "open_document" => {
+                self.root_editable()?;
+                self.confirm_discard(a)?;
+                let index = node_index(
+                    a.get("component").ok_or("missing `component`")?,
+                    self.circuit.nodes.len(),
+                )?;
+                self.open_module_document(index)?;
+                let mut status = self.tool_status(env)?;
+                if let Some((_, lines)) = &self.import_report {
+                    status["import_report"] = json!(lines);
+                }
+                Ok(status)
             }
             "make_unique" => {
                 self.root_editable()?;
