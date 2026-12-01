@@ -206,6 +206,43 @@ pub fn decode(text: &str) -> Result<Circuit, String> {
     Circuit::from_json(text)
 }
 
+/// Encodes a document for transfer in memory without losing linked file
+/// identities. Resolved file paths use their absolute locations.
+pub fn encode_with_links(circuit: &Circuit) -> String {
+    write_document(
+        circuit,
+        paths::Destination::File {
+            canonical_directory: None,
+        },
+    )
+}
+
+/// Reads a replacement with the same reference rules as a native file.
+/// A saved document provides the base for relative links. Keep already loaded
+/// top-level definitions by exact path so editing the circuit does not reload them.
+pub fn decode_replacement(
+    text: &str,
+    origin: Option<&Path>,
+    current: &Circuit,
+) -> Result<Circuit, String> {
+    let origin = origin.map(|path| {
+        path.canonicalize()
+            .or_else(|_| {
+                let directory = atomic_file::parent_directory(path).canonicalize()?;
+                Ok(directory.join(path.file_name().unwrap_or_default()))
+            })
+            .or_else(|_: std::io::Error| std::path::absolute(path))
+            .unwrap_or_else(|_| path.to_owned())
+    });
+    let references = References::root(origin.as_deref(), REFERENCE_LIMIT);
+    read_document(
+        text,
+        origin.as_deref().and_then(Path::parent),
+        &mut Files::for_replacement(current),
+        &references,
+    )
+}
+
 /// Opens a native document and resolves its file references.
 pub fn load(path: &Path) -> Result<Circuit, String> {
     Circuit::load(path)
