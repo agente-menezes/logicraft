@@ -52,6 +52,11 @@ sets a named input or storage signal. `memory NAME(ADDRESS) = VALUE;` writes
 one word to a named RAM. `program(WORDS)` loads the ROM marked as program
 memory. Each test starts a fresh simulation with its own setup.
 
+Gate-level latches can start at an unknown value (`X`) in Logicraft. Digital
+can settle the same uninitialized feedback into one of several stable states
+at startup. For reproducible vectors, connect **Startup reset** to force a
+known latch state before the first row.
+
 [Argument parsing](../src/main.rs) · [Screenshot view selection](../src/workbench/screenshot.rs)
 
 ## Tests and benchmarks
