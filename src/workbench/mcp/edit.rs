@@ -3,6 +3,10 @@ use super::{
     Args, Reply, index_or, indices, integer, node_from_json, node_index, pins_value, point,
     select_one, selected_region, text,
 };
+use crate::analog::{
+    Part,
+    wiring::{AWG_PRESETS, CABLES, Conductor, awg_resistance},
+};
 use crate::circuit::{Circuit, Kind, Node, Point};
 use crate::format::CircuitDocument as _;
 use crate::package::Package;
@@ -442,6 +446,76 @@ impl Workbench {
             "wires": self.circuit.wires.len(),
             "note": "Indices above each removed item shifted down.",
         }))
+    }
+
+    pub(super) fn tool_wiring(&mut self, a: &Args) -> Reply {
+        self.root_editable()?;
+        let action = text(a, "action")?.ok_or("missing `action`")?;
+        let expected: &[&str] = match action {
+            "convert" => &["wire"],
+            "wire_preset" => &["component", "material", "awg"],
+            "cable_preset" => &["component", "cable"],
+            _ => return Err(format!("Unknown wiring action `{action}`.")),
+        };
+        if let Some((key, _)) = a.iter().find(|(key, value)| {
+            *key != "action" && !value.is_null() && !expected.contains(&key.as_str())
+        }) {
+            return Err(format!("`{key}` does not apply to `{action}`."));
+        }
+
+        let component = if action == "convert" {
+            let value = a.get("wire").ok_or("missing `wire`")?;
+            let wire = usize::try_from(integer(value, "a wire index")?)
+                .map_err(|_| "A wire index must be a non-negative integer.")?;
+            self.convert_physical_wire(wire)?
+        } else {
+            self.apply_wiring_preset(a, action)?
+        };
+        self.settle();
+        Ok(self.component_value(&self.circuit, component, true))
+    }
+
+    fn apply_wiring_preset(&mut self, a: &Args, action: &str) -> Result<usize, String> {
+        let index = node_index(
+            a.get("component").ok_or("missing `component`")?,
+            self.circuit.nodes.len(),
+        )?;
+        let mut node = self.circuit.nodes[index].clone();
+        match (action, node.kind) {
+            ("wire_preset", Kind::Analog(Part::PhysicalWire)) => {
+                let material = text(a, "material")?.ok_or("missing `material`")?;
+                let (conductor, _) = Conductor::ALL
+                    .into_iter()
+                    .find(|&(_, name)| name.eq_ignore_ascii_case(material))
+                    .ok_or("A wire conductor must be copper or aluminium.")?;
+                let gauge = a.get("awg").ok_or("missing `awg`")?;
+                let gauge = u8::try_from(integer(gauge, "a wire gauge")?)
+                    .ok()
+                    .filter(|gauge| AWG_PRESETS.contains(gauge))
+                    .ok_or("A wire preset uses an even gauge from 10 to 30 AWG.")?;
+                node.analog
+                    .set_extra(Part::PhysicalWire, 0, awg_resistance(gauge, conductor));
+            }
+            ("cable_preset", Kind::Analog(part @ (Part::Cable | Part::DistributedCable))) => {
+                let number = text(a, "cable")?.ok_or("missing `cable`")?;
+                let preset = CABLES
+                    .iter()
+                    .find(|preset| preset.number == number)
+                    .ok_or_else(|| format!("Unknown Belden cable `{number}`."))?;
+                preset.apply(part, &mut node.analog);
+            }
+            ("wire_preset", _) => return Err(format!("Component {index} is not a physical wire.")),
+            _ => {
+                return Err(format!(
+                    "Component {index} is not a cable or distributed cable."
+                ));
+            }
+        }
+        if node != self.circuit.nodes[index] {
+            self.edit_node(index, node);
+            self.property = None;
+        }
+        Ok(index)
     }
 
     pub(super) fn tool_duplicate_items(&mut self, a: &Args) -> Reply {

@@ -327,6 +327,23 @@ pub fn definitions() -> Vec<Value> {
             Effect::Edits,
         ),
         tool(
+            "wiring",
+            "Convert an analog wire or apply a wiring preset",
+            "Convert an ideal wire into a physical wire at the same endpoints, or apply an Inspector preset to a physical wire or cable. Each change is one undoable edit. Presets preserve length and pin positions.",
+            object(
+                json!({
+                    "action": choice("Wiring operation", &["convert", "wire_preset", "cable_preset"]),
+                    "wire": integer("Convert the ideal wire at this index from get_circuit"),
+                    "component": integer("Apply a preset to this physical wire, cable, or distributed cable component"),
+                    "material": choice("Wire conductor", &["copper", "aluminium"]),
+                    "awg": integer("Wire gauge, an even number from 10 to 30 AWG"),
+                    "cable": choice("Belden cable model", &crate::analog::wiring::CABLES.each_ref().map(|preset| preset.number)),
+                }),
+                &["action"],
+            ),
+            Effect::Edits,
+        ),
+        tool(
             "set_chip_layout",
             "Edit the chip pin layout",
             "How this circuit is drawn when used as a subcircuit (File → Chip pin layout): turn the dual in-line \

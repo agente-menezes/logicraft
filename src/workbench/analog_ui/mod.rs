@@ -416,12 +416,12 @@ impl Workbench {
         draft: &mut Node,
         part: AnalogPart,
     ) {
-        use crate::analog::wiring::{CABLES, Conductor, awg_resistance};
+        use crate::analog::wiring::{AWG_PRESETS, CABLES, Conductor, awg_resistance};
         if part == AnalogPart::PhysicalWire {
             ui.menu_button("Wire presets", |ui| {
                 for (material, name) in Conductor::ALL {
                     ui.menu_button(name, |ui| {
-                        for gauge in (10..=30).step_by(2) {
+                        for gauge in AWG_PRESETS {
                             if ui.button(format!("{gauge} AWG")).clicked() {
                                 draft
                                     .analog

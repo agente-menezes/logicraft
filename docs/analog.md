@@ -1098,6 +1098,8 @@ Select an analog connection and choose **Convert to physical wire** to replace t
 
 Both cable types offer Belden 1505A (RG-59) and 9201 (RG-58) presets. The Inspector copies editable nominal values and keeps the entered length. Distributed presets use the attenuation specified at 1 MHz as a constant. The 9201 delay is calculated from its 66% velocity factor, and the lumped loop inductance is estimated from \(Z_0^2C'\). [1505A datasheet](https://catalog.belden.com/techdatam/1505A.pdf) · [9201 datasheet](https://catalog.belden.com/techdata/en/9201_techdata.pdf)
 
+Through MCP, use `wiring {"action":"convert","wire":0}` with a wire index from `get_circuit`. Split a segment first if it is too long for the physical wire component. Apply a preset with `wiring {"action":"wire_preset","component":5,"material":"copper","awg":20}` or `wiring {"action":"cable_preset","component":6,"cable":"1505A"}`. Presets preserve length and pin positions. [MCP tools](mcp.md#tools)
+
 ### VGA RGB termination example
 
 Open [VGA termination](../examples/vga-termination.logicraft) and add the four receiver probes to the scope. The circuit sends a 40 ns bright pulse through 10 m of cable with a 1 ns solver step. Each source has a 1.4 V high level before its 75 Ω source resistor, producing the standard 700 mV RGB level into a matched 75 Ω display input. The fixture uses the datasheet impedances and delays with loss set to zero to isolate reflections. [Analog Devices RGB video termination](https://www.analog.com/en/resources/app-notes/an-2543.html)
