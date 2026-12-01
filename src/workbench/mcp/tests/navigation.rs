@@ -2,9 +2,10 @@ use super::Session;
 use crate::circuit::{Circuit, Kind, Node, Point};
 use crate::render::paint::{self, View};
 use crate::subcircuit::Module;
-use crate::workbench::{Selected, tests::conflicting_circuit};
+use crate::workbench::{Selected, Tool, tests::conflicting_circuit};
 use eframe::egui::vec2;
-use serde_json::json;
+use rstest::rstest;
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[test]
@@ -55,8 +56,7 @@ fn finder_matches_labels_and_types_and_focuses_the_window_result() {
     assert_eq!(agent.editor.pan, before);
 }
 
-#[test]
-fn finder_uses_indices_from_the_nested_read_only_view() {
+fn nested_view_session() -> Session {
     let mut session = Session::new();
     let leaf = Circuit {
         nodes: vec![
@@ -79,6 +79,12 @@ fn finder_uses_indices_from_the_nested_read_only_view() {
         ..Circuit::default()
     };
     session.editor.load(root, "Nested finder".into(), None);
+    session
+}
+
+#[test]
+fn finder_uses_indices_from_the_nested_read_only_view() {
+    let mut session = nested_view_session();
     session.call("set_view", json!({"open_subcircuit":0}));
     session.call("set_view", json!({"open_subcircuit":1}));
     let result = session.call("find_component", json!({"query":"output leaf"}));
@@ -101,6 +107,85 @@ fn finder_uses_indices_from_the_nested_read_only_view() {
             .contains("top-level digital")
     );
     assert!(!session.editor.dirty());
+}
+
+#[rstest]
+#[case::panel(json!({"analysis": "scope", "inspector": "signals", "tool": "wire", "panels": {"library": false, "status": "bad"}}), "panels.status")]
+#[case::selection(json!({"analysis": "scope", "panels": {"library": false}, "select": {"wires": [99]}}), "no item")]
+#[case::zoom(json!({"select": {"components": [0]}, "zoom": 0}), "zoom must be positive")]
+#[case::center(json!({"zoom": 0.5, "center": [0]}), "expected a point")]
+#[case::signed_minimum(json!({"zoom": 0.5, "center": [i32::MIN, 0]}), "coordinates must be within")]
+fn invalid_view_changes_leave_the_window_state_intact(#[case] args: Value, #[case] error: &str) {
+    let mut session = Session::new();
+    session.half_adder();
+    let before = session.call(
+        "set_view",
+        json!({"select": {"components": [4]}, "zoom": 1, "center": [120, 80], "tool": "pan", "inspector": "properties"}),
+    );
+    // Selection switches to Select, so set Pan after setting the selection.
+    session.call("set_view", json!({"tool": "pan"}));
+    let pan = session.editor.pan;
+    let message = session.error("set_view", args);
+    assert!(message.contains(error), "{message}");
+    assert_eq!(session.call("set_view", json!({})), before);
+    assert_eq!(session.editor.pan, pan);
+    assert!(session.editor.tool == Tool::Pan);
+    assert!(!session.editor.signals_tab);
+}
+
+#[test]
+fn view_navigation_validates_the_destination_before_changing_tabs() {
+    let mut session = nested_view_session();
+    let original = session.call("set_view", json!({}));
+    assert!(
+        session
+            .error(
+                "set_view",
+                json!({"open_subcircuit": 0, "focus_component": 2})
+            )
+            .contains("no component")
+    );
+    assert_eq!(session.call("set_view", json!({})), original);
+
+    let outer = session.call(
+        "set_view",
+        json!({"open_subcircuit": 0, "focus_component": 1}),
+    );
+    assert_eq!(outer["active_tab"], 1);
+    assert_eq!(outer["selection"]["components"], json!([1]));
+    assert!(
+        session
+            .error("set_view", json!({"tab": 0, "close_tab": true}))
+            .contains("main tab")
+    );
+    assert_eq!(session.call("set_view", json!({})), outer);
+
+    let outer_again = session.call(
+        "set_view",
+        json!({"open_subcircuit": 1, "close_tab": true, "select": {"components": [0]}}),
+    );
+    assert_eq!(outer_again["tabs"], outer["tabs"]);
+    assert_eq!(outer_again["active_tab"], 1);
+    assert_eq!(outer_again["selection"]["components"], json!([0]));
+
+    session.call("set_view", json!({"open_subcircuit": 1}));
+    let root = session.call("set_view", json!({"tab": 0}));
+    assert!(
+        session
+            .error(
+                "set_view",
+                json!({"open_subcircuit": 0, "close_tab": true, "focus_component": 1})
+            )
+            .contains("no component")
+    );
+    assert_eq!(session.call("set_view", json!({})), root);
+    let closed = session.call(
+        "set_view",
+        json!({"open_subcircuit": 0, "close_tab": true, "focus_component": 0}),
+    );
+    assert_eq!(closed["active_tab"], 0);
+    assert_eq!(closed["tabs"], json!(["Circuit", "Leaf"]));
+    assert_eq!(closed["selection"]["components"], json!([0]));
 }
 
 #[test]
