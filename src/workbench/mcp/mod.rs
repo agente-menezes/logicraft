@@ -132,7 +132,7 @@ impl Workbench {
             "set_simulation" => self.tool_set_simulation(a),
             "step" => self.tool_step(a),
             "set_inputs" => self.tool_set_inputs(a),
-            "press" => self.tool_press(a),
+            "press" => self.tool_press_visible(a),
             "type_text" => self.tool_type_text(a),
             "read_signals" => self.tool_read_signals(a),
             "read_display" => self.tool_read_display(a),

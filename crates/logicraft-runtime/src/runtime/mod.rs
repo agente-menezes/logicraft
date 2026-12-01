@@ -1,7 +1,6 @@
 use crate::analog::{self, Part as AnalogPart};
 use crate::audio::{AudioMonitor, AudioStatus, REFILL_INTERVAL, SpeakerOutput};
-use crate::circuit::{Circuit, Kind, Node, NumberFormat, Point, Signal};
-use crate::keypad::KeypadMode;
+use crate::circuit::{Circuit, Kind, Node, NumberFormat, Point, Signal, topology::ROOT_SCOPE};
 use crate::peripherals::Peripherals;
 use crate::sim::{Instruction, Kernel, SignalTarget, SignalView, Simulator, TruthTable};
 use std::collections::VecDeque;
@@ -171,6 +170,11 @@ pub enum Command {
     Pulse(usize),
     ToggleInput(usize),
     ToggleBit(usize, u8),
+    InstanceToggleBit {
+        instance: Vec<usize>,
+        node: usize,
+        bit: u8,
+    },
     ButtonPressed(usize, bool),
     KeypadTone(usize, Option<u8>),
     SetInput(usize, Signal),
@@ -660,17 +664,14 @@ impl Engine {
                 self.restart_clock_audio(now, index);
             }
             Command::ToggleBit(index, bit) => {
-                let node = &self.circuit.nodes[index];
-                if (node.kind == Kind::DipSwitch
-                    || node.kind == Kind::DigitKeypad && node.keypad_mode != KeypadMode::Tone)
-                    && bit < node.bits
+                if self.sim.toggle_control_bit((ROOT_SCOPE, index), bit) {
+                    self.settle(now);
+                }
+            }
+            Command::InstanceToggleBit { instance, node, bit } => {
+                if let Some(scope) = self.sim.scope(&instance)
+                    && self.sim.toggle_control_bit((scope, node), bit)
                 {
-                    let value = match self.sim.source_value(index) {
-                        Signal::Bits(value, _) => value,
-                        _ => 0,
-                    };
-                    self.sim
-                        .set_source(index, Signal::Bits(value ^ (1 << bit), node.bits));
                     self.settle(now);
                 }
             }

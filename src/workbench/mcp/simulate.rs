@@ -189,7 +189,52 @@ impl Workbench {
         Ok(reply)
     }
 
-    pub(super) fn tool_press(&mut self, a: &Args) -> Reply {
+    pub(super) fn tool_press_visible(&mut self, a: &Args) -> Reply {
+        if self.module_view().is_some() {
+            let circuit = self.visible_circuit();
+            let index = node_index(
+                a.get("component").ok_or("missing `component`")?,
+                circuit.nodes.len(),
+            )?;
+            let node = &circuit.nodes[index];
+            if let Some(limit) = node.toggle_bit_count() {
+                return self.press_instance_bit(a, index, limit);
+            }
+        }
+        self.tool_press(a)
+    }
+
+    fn press_instance_bit(&mut self, a: &Args, index: usize, limit: u8) -> Reply {
+        if text(a, "action")?.unwrap_or("click") != "click" {
+            return Err("Use `click` to toggle a switch or bus keypad key.".into());
+        }
+        let bit = a
+            .get("bit")
+            .filter(|value| !value.is_null())
+            .ok_or("name the switch or key with `bit`")?;
+        let bit = integer(bit, "`bit`")?;
+        if !(0..i64::from(limit)).contains(&bit) {
+            return Err(format!("`bit` must be between 0 and {}.", limit.saturating_sub(1)));
+        }
+        if !self.settle() || self.view_scope().is_none() {
+            return Err("The active subcircuit has no current simulation frame.".into());
+        }
+        let (_, output) = self.visible_circuit().nodes[index]
+            .positioned_pins()
+            .find(|(pin, _)| pin.output)
+            .ok_or("The control has no output pin.")?;
+        self.toggle_visible_bit(index, bit as u8);
+        let sample_current = self.settle();
+        let mut reply = json!({
+            "component": index, "did": "toggle", "action": "click", "sample_current": sample_current,
+        });
+        if sample_current {
+            reply["value"] = signal_value(self.visible_signal(output));
+        }
+        Ok(reply)
+    }
+
+    fn tool_press(&mut self, a: &Args) -> Reply {
         self.root_editable()?;
         let index = node_index(
             a.get("component").ok_or("missing `component`")?,
@@ -238,12 +283,7 @@ impl Workbench {
                 if bit >= limit {
                     return Err(format!("`bit` must be below {limit}"));
                 }
-                if kind == Kind::DipSwitch && node.remember_dip {
-                    let value = (node.initial ^ (1 << bit)) & mask(node.bits);
-                    self.set_live_input(index, Signal::Bits(value, node.bits));
-                } else {
-                    self.command(Command::ToggleBit(index, bit));
-                }
+                self.toggle_visible_bit(index, bit);
                 "toggle"
             }
             Kind::Input => {

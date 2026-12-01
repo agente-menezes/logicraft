@@ -123,6 +123,12 @@ The tables list what a person can do in the window that no tool does, and the li
 | `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |
 | Reading tools | A tool waits up to two seconds for the simulation worker. A reply after a longer delay carries the last frame received and is not marked as stale. |
 
+### Toggle DIP switches and bus keypads in a subcircuit
+
+In a live digital subcircuit tab, click a DIP switch or bus keypad key, or call `press {"component":0,"bit":2}` with the component's index in that tab. For a bus keypad, bits 0–9 select the digits, 10 selects `*`, and 11 selects `#`.
+
+Each toggle changes the live state of the active instance. A remembered DIP bank retains its configured startup positions in the definition. Edit the definition to change those positions for every instance.
+
 ### Scope capture controls
 
 Open the scope with `scope_configure {"open": true}` before calling `scope_control`.

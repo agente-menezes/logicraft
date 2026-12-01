@@ -7,7 +7,7 @@ use super::{
     Kind, MINT, MUTED, Module, Node, ORANGE, Painter, Point, PointerButton, Pos2, RECTANGLE_SIZE,
     RED, Rect, Region, RichText, SURFACE, Scene, Selected, Sense, Signal, Stroke, StrokeKind, TEXT,
     TOP, TimingView, Tool, Transform, Ui, Vec2, View, Workbench, analog_ui, egui, fast_clock, icon,
-    keycapture, label, mask, mono, paint, pos2, section, signal_color, subcircuit, text,
+    keycapture, label, mono, paint, pos2, section, signal_color, subcircuit, text,
     toggling_label, vec2, world_pos,
 };
 use region::Motion;
@@ -309,24 +309,15 @@ impl Workbench {
                         self.inspect_module_tab(index);
                         return;
                     }
-                    if editable
-                        && node.kind == Kind::DipSwitch
-                        && let Some(bit) = paint::dip_bit_at(view, node, pointer)
-                    {
-                        if node.remember_dip {
-                            let value = (node.initial ^ (1 << bit)) & mask(node.bits);
-                            self.set_live_input(index, Signal::Bits(value, node.bits));
-                        } else {
-                            self.command(Command::ToggleBit(index, bit));
+                    let toggle = match node.kind {
+                        Kind::DipSwitch => paint::dip_bit_at(view, node, pointer),
+                        Kind::DigitKeypad if node.keypad_mode == KeypadMode::Bus => {
+                            paint::keypad_digit_at(view, node, pointer)
                         }
-                        return;
-                    }
-                    if editable
-                        && node.kind == Kind::DigitKeypad
-                        && node.keypad_mode != KeypadMode::Tone
-                        && let Some(digit) = paint::keypad_digit_at(view, node, pointer)
-                    {
-                        self.command(Command::ToggleBit(index, digit));
+                        _ => None,
+                    };
+                    if let Some(bit) = toggle {
+                        self.toggle_visible_bit(index, bit);
                         return;
                     }
                     if editable
