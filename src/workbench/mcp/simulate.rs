@@ -650,7 +650,21 @@ impl Workbench {
                 );
             }
         }
-        Ok(json!({"count": issues.len(), "issues": issues}))
+        // Readability findings are listed apart from the electrical problems
+        // that `count` covers.
+        let layout: Vec<_> = crate::workbench::lint::lint(&self.circuit)
+            .into_iter()
+            .map(|finding| {
+                json!({
+                    "rule": finding.rule.id(),
+                    "at": [finding.at.0, finding.at.1],
+                    "components": finding.components,
+                    "wire": finding.wire,
+                    "issue": finding.message,
+                })
+            })
+            .collect();
+        Ok(json!({"count": issues.len(), "issues": issues, "layout": layout}))
     }
 }
 

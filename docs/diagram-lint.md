@@ -1,6 +1,8 @@
 # Proposed schematic lint rules
 
-Status: proposal. None of these rules is implemented. `list_issues` reports electrical problems only (conflicting drivers, width mismatches, oscillation, unusable subcircuits).
+Status: four rules are implemented, G1 (intersection only), G2, C1, and the error case of P5. The MCP `list_issues` tool returns their findings under `layout`, and the extraction tests assert that generated circuits are clean under them. The other rules are proposals. [Lint](../src/workbench/lint.rs) · [MCP tools](mcp.md#tools)
+
+Across the built-in examples the four rules report eight findings: six wires through a body in three circuits, and two overlapping bodies in the 6502 example. Print the counts with `cargo test --release --locked --lib built_in_examples_are_linted -- --nocapture`.
 
 A schematic is readable when every body, wire, and label can be identified without tracing or guessing, and when its alignment, spacing, and relative sizes show how the parts relate. The rules below turn both into checks over a `Circuit` and the bounding boxes its scene computes. Structural rules cover overlap, connectivity, routing, flow, and naming. Aesthetic rules cover alignment, grid position, spacing, hierarchy, and text. They apply to hand-drawn circuits, imported circuits, and circuits the editor generates, such as the definition and the parent that **Create subcircuit** writes. [Subcircuit extraction](subcircuits.md#create-and-reuse)
 
@@ -26,6 +28,10 @@ Two sources produced the defects.
 - **Fixture.** Circuits built for the captures through MCP.
 
 A lint rule applies regardless of the source.
+
+### After the first rules
+
+The same steps with the implemented rules applied to extraction: [parent](screenshots/diagram-lint/after-parent.png), [definition](screenshots/diagram-lint/after-definition.png), and [nested extraction](screenshots/diagram-lint/after-nested-extraction.png). Structural problems 1 to 9, 11, and 12 no longer appear, and no tunnel is generated. Still visible: one-step jogs (V2), wires along pin columns (V6), parallel wires one step apart (V3), and placeholder pin names (15).
 
 One defect in the captures changed behaviour and is fixed. In Nested extraction, a generated wire ran along the edge of the Half adder block and joined its two output pins, because each boundary connection was routed before the block was in the circuit. Six of eight truth-table rows read unknown and `list_issues` reported nothing. Rule P5 describes the general case.
 
@@ -128,7 +134,7 @@ Lengths are in grid steps, `g`, of 20 units. A body is the bounding box of a com
 | --- | --- | --- | --- | --- |
 | N1 | Names do not repeat their scope | A tunnel label does not begin with the name of the definition that contains it. | Warning | 12 |
 | N2 | Pins have real names | A public pin name does not match `In N` or `Out N`. | Info | 15 |
-| N3 | Labels identify one thing | Two public pins do not share a name, and two tunnels on different nets do not share a label. | Error | 2 |
+| N3 | Labels identify one thing | Two public pins do not share a name. Tunnels that share a label are one net by definition, so overprinted tunnel labels fall under G1. | Error | 2 |
 
 ### Layout
 
@@ -188,7 +194,7 @@ T2 and E1 depend on renderer constants. Each needs one renderer test, not a chec
 
 | Rules | Conflict | Proposed resolution |
 | --- | --- | --- |
-| G1, F3 | Terminal bodies are 34 units tall. The 2g pitch that F3 allows, and that extraction uses, leaves a 6-unit gap, below the 1g that G1 requires. | Raise the terminal pitch in F3 and in extraction to 3g. |
+| G1, F3 | Terminal bodies are 34 units tall. A 2g pitch leaves a 6-unit gap, below the 1g that G1 asks for. | Done in extraction, which uses 3g. The implemented G1 reports intersections only; the 1g clearance moves to S5. F3 should read 3g. |
 | G2, P5 | G2 permits a wire that meets a body at one of its pins, including a wire that runs over two pins of one block. | P5 takes precedence: a pin in a segment interior is an error. |
 | A1, F3, S3 | Levelling each terminal with its pin gives the stack the pitch of the pins, which is not constant. | A1 for a terminal with one connection, constant pitch otherwise. |
 | A1, A2 | A one-step offset between two gates can be what makes the wire between them straight. | Pin alignment outranks body alignment. |
@@ -211,10 +217,10 @@ T2 and E1 depend on renderer constants. Each needs one renderer test, not a chec
 - T3 depends on the window size. Fix a reference window, as G3 fixes the zoom.
 - Feedback loops are exempt from F1. The rule needs a definition of a feedback edge that matches the simulator's.
 
-## Suggested order of work
+## Order of work
 
-1. Implement G1, G2, G3, C1, R2, N3, and the error case of P5. They are mechanical, need no thresholds, and cover structural problems 1 to 7 and 16 and the shorted block outputs.
-2. Assert that the definition and the parent written by extraction are clean under those rules in the extraction tests. Structural problems 2 to 7 then fail against the wire attachment and block placement code. [Extraction](../src/workbench/subcircuits.rs)
-3. Resolve the G1 and F3 conflict by raising the terminal pitch, and apply P2 to subcircuit blocks. Both change generated geometry only.
-4. Report the results through `list_issues` so the window and MCP clients see the same findings. [MCP tools](mcp.md#tools)
-5. Calibrate and add the threshold rules, the aesthetic warnings first.
+1. Done: G1, G2, C1, and the error case of P5, reported through `list_issues`, and extraction made clean under them. G3 is covered only where a tunnel label is involved, because the label is part of the tunnel's bounds. R2 no longer arises in the fixture because no tunnel is generated.
+2. G3 for component names, which needs their label boxes, and N3.
+3. P2 for subcircuit blocks. The default block layout puts pins one grid step apart, and changing it moves the pins of every existing instance, so it needs a migration or a per-definition setting.
+4. Show the findings in the window, beside conflict navigation.
+5. Calibrate and add the threshold rules, the aesthetic warnings first: S1, P5 (pin columns), P3, A1.

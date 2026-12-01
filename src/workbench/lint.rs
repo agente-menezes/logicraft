@@ -1,0 +1,310 @@
+//! Readability checks over a digital schematic. [Rules](../../docs/diagram-lint.md)
+use super::{Circuit, GRID, Kind, Node, Point};
+use crate::render::paint::local_bounds;
+use std::collections::{HashMap, HashSet};
+
+/// A rule of the schematic lint, named by its identifier in the rule list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Rule {
+    /// G1: two component bodies intersect.
+    BodyOverlap,
+    /// G2: a wire runs through a component body or a tunnel label.
+    WireThroughBody,
+    /// C1: a wire end touches no pin and no other wire end.
+    DanglingWire,
+    /// P5: a pin lies in the interior of a wire segment.
+    PinOnWire,
+}
+
+impl Rule {
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::BodyOverlap => "G1",
+            Self::WireThroughBody => "G2",
+            Self::DanglingWire => "C1",
+            Self::PinOnWire => "P5",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Finding {
+    pub(super) rule: Rule,
+    /// A point of the schematic that shows the problem.
+    pub(super) at: Point,
+    pub(super) components: Vec<usize>,
+    pub(super) wire: Option<usize>,
+    pub(super) message: String,
+}
+
+/// An axis-aligned box in circuit units, with `min` at or below `max` on
+/// both axes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Bounds {
+    pub(super) min: Point,
+    pub(super) max: Point,
+}
+
+/// A wire may overlap a body by this much where it meets a pin.
+const PIN_REACH: i32 = 4;
+/// Side of a bucket of the spatial index.
+const CELL: i32 = 8 * GRID;
+
+impl Bounds {
+    fn of(first: Point, second: Point) -> Self {
+        Self {
+            min: Point(first.0.min(second.0), first.1.min(second.1)),
+            max: Point(first.0.max(second.0), first.1.max(second.1)),
+        }
+    }
+
+    fn shrink(self, by: i32) -> Self {
+        Self {
+            min: Point(self.min.0 + by, self.min.1 + by),
+            max: Point(self.max.0 - by, self.max.1 - by),
+        }
+    }
+
+    pub(super) fn grow(self, by: i32) -> Self {
+        self.shrink(-by)
+    }
+
+    /// Whether a wire from `from` to `to` would run through the box, beyond
+    /// the reach of a pin on its edge.
+    pub(super) fn blocks(self, from: Point, to: Point) -> bool {
+        self.shrink(2).covered(from, to) > PIN_REACH
+    }
+
+    pub(super) fn intersects(self, other: Self) -> bool {
+        self.min.0 < other.max.0
+            && other.min.0 < self.max.0
+            && self.min.1 < other.max.1
+            && other.min.1 < self.max.1
+    }
+
+    /// Length of the part of an axis-aligned segment inside the box. Zero for
+    /// a diagonal segment.
+    pub(super) fn covered(self, from: Point, to: Point) -> i32 {
+        let span = |a: i32, b: i32, low: i32, high: i32| a.max(b).min(high) - a.min(b).max(low);
+        if from.1 == to.1 && self.min.1 < from.1 && from.1 < self.max.1 {
+            span(from.0, to.0, self.min.0, self.max.0).max(0)
+        } else if from.0 == to.0 && self.min.0 < from.0 && from.0 < self.max.0 {
+            span(from.1, to.1, self.min.1, self.max.1).max(0)
+        } else {
+            0
+        }
+    }
+
+    fn cells(self) -> impl Iterator<Item = (i32, i32)> {
+        let [x0, x1] = [self.min.0, self.max.0].map(|x| x.div_euclid(CELL));
+        let [y0, y1] = [self.min.1, self.max.1].map(|y| y.div_euclid(CELL));
+        (x0..=x1).flat_map(move |x| (y0..=y1).map(move |y| (x, y)))
+    }
+}
+
+/// The box a component is drawn in, with a tunnel's label. `None` for
+/// annotations, which may frame or sit under other parts.
+pub(super) fn body(node: &Node) -> Option<Bounds> {
+    if matches!(node.kind, Kind::Note | Kind::Rectangle) {
+        return None;
+    }
+    let (first, second) = local_bounds(node);
+    Some(Bounds::of(node.transform(first), node.transform(second)))
+}
+
+fn describe(node: &Node) -> String {
+    let name = node.name();
+    if node.label.is_empty() || node.label == name {
+        name.to_owned()
+    } else {
+        format!("{name} {}", node.label)
+    }
+}
+
+/// The findings of every implemented rule, ordered by rule and position.
+///
+/// Time O(N + W + K) expected and O(N + W) auxiliary space, for N components,
+/// W wire segments, and K pairs of items that share a bucket of the spatial
+/// index. Bodies and wires are bounded in size by the coordinate range, and a
+/// schematic that spreads its parts keeps K near N + W. Runs on request, not
+/// per frame.
+pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    if circuit.analog.is_some() {
+        return findings;
+    }
+    let bodies: Vec<_> = circuit.nodes.iter().map(body).collect();
+    let mut buckets = HashMap::<(i32, i32), Vec<usize>>::new();
+    for (index, bounds) in bodies.iter().enumerate() {
+        for cell in bounds.iter().flat_map(|bounds| bounds.cells()) {
+            buckets.entry(cell).or_default().push(index);
+        }
+    }
+
+    let mut pairs = HashSet::new();
+    for members in buckets.values() {
+        for (position, &first) in members.iter().enumerate() {
+            for &second in &members[position + 1..] {
+                let [a, b] = [first, second].map(|index| bodies[index].unwrap().shrink(1));
+                if a.intersects(b) && pairs.insert((first.min(second), first.max(second))) {
+                    let [low, high] = [first.min(second), first.max(second)];
+                    findings.push(Finding {
+                        rule: Rule::BodyOverlap,
+                        at: circuit.nodes[high].pos,
+                        components: vec![low, high],
+                        wire: None,
+                        message: format!(
+                            "{} overlaps {}",
+                            describe(&circuit.nodes[high]),
+                            describe(&circuit.nodes[low])
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    let mut pins = HashSet::new();
+    for node in &circuit.nodes {
+        pins.extend(node.positioned_pins().map(|(_, at)| at));
+    }
+    let mut ends = HashMap::<Point, u32>::new();
+    for wire in &circuit.wires {
+        for end in [wire.0, wire.1] {
+            *ends.entry(end).or_default() += 1;
+        }
+    }
+    for (index, wire) in circuit.wires.iter().enumerate() {
+        let mut through = HashSet::new();
+        for cell in Bounds::of(wire.0, wire.1).cells() {
+            for &component in buckets.get(&cell).into_iter().flatten() {
+                if bodies[component].unwrap().blocks(wire.0, wire.1) && through.insert(component)
+                {
+                    findings.push(Finding {
+                        rule: Rule::WireThroughBody,
+                        at: wire.0,
+                        components: vec![component],
+                        wire: Some(index),
+                        message: format!(
+                            "a wire runs through {}",
+                            describe(&circuit.nodes[component])
+                        ),
+                    });
+                }
+            }
+        }
+        for end in [wire.0, wire.1] {
+            if ends[&end] == 1 && !pins.contains(&end) {
+                findings.push(Finding {
+                    rule: Rule::DanglingWire,
+                    at: end,
+                    components: Vec::new(),
+                    wire: Some(index),
+                    message: "a wire ends without a connection".into(),
+                });
+            }
+        }
+        let Point(dx, dy) = wire.1 - wire.0;
+        if (dx == 0) != (dy == 0) {
+            let step = Point(dx.signum() * GRID, dy.signum() * GRID);
+            let mut at = wire.0 + step;
+            // Pins are on the grid, so a wire that starts off it passes none.
+            while wire.0.0 % GRID == 0 && wire.0.1 % GRID == 0 && wire.contains(at) && at != wire.1
+            {
+                if pins.contains(&at) {
+                    findings.push(Finding {
+                        rule: Rule::PinOnWire,
+                        at,
+                        components: Vec::new(),
+                        wire: Some(index),
+                        message: "a wire passes over a pin without ending on it".into(),
+                    });
+                }
+                at = at + step;
+            }
+        }
+    }
+    findings.sort_by_key(|finding| (finding.rule, finding.at.0, finding.at.1, finding.wire));
+    findings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::circuit::Wire;
+
+    fn rules(circuit: &Circuit) -> Vec<Rule> {
+        lint(circuit).into_iter().map(|finding| finding.rule).collect()
+    }
+
+    #[test]
+    fn each_rule_reports_its_defect_and_a_tidy_circuit_reports_none() {
+        let gate = Node::new(Kind::And, Point(0, 0), "G");
+        let pins: Vec<_> = gate.positioned_pins().map(|(_, at)| at).collect();
+        let tidy = Circuit {
+            wires: vec![
+                Wire(Point(-200, pins[0].1), pins[0]),
+                Wire(Point(-200, pins[1].1), pins[1]),
+                Wire(pins[2], Point(200, pins[2].1)),
+            ],
+            nodes: vec![
+                Node::new(Kind::Input, Point(-200, pins[0].1), "A"),
+                Node::new(Kind::Input, Point(-200, pins[1].1), "B"),
+                Node::new(Kind::Output, Point(200, pins[2].1), "Y"),
+                gate,
+            ],
+            ..Default::default()
+        };
+        assert_eq!(lint(&tidy), []);
+
+        let mut overlapping = tidy.clone();
+        overlapping.nodes.push(Node::new(Kind::And, Point(GRID, 0), "H"));
+        assert!(rules(&overlapping).contains(&Rule::BodyOverlap));
+
+        let mut crossing = tidy.clone();
+        crossing.wires.push(Wire(Point(-200, GRID), Point(200, GRID)));
+        assert!(rules(&crossing).contains(&Rule::WireThroughBody));
+
+        let mut dangling = tidy.clone();
+        dangling.wires.pop();
+        dangling.wires.push(Wire(pins[2], Point(100, pins[2].1)));
+        assert_eq!(rules(&dangling), [Rule::DanglingWire]);
+
+        let mut passing = tidy.clone();
+        passing.wires[0] = Wire(Point(-200, pins[0].1), Point(-100, pins[0].1));
+        passing.wires.push(Wire(Point(-100, pins[0].1), Point(-100, 300)));
+        passing.wires.push(Wire(Point(-100, 300), Point(-100, 400)));
+        passing.nodes.push(Node::new(Kind::Output, Point(-100, 400), "Tap"));
+        passing.nodes.push(Node::new(Kind::Input, Point(-100, 200), "Stray"));
+        assert!(rules(&passing).contains(&Rule::PinOnWire));
+    }
+
+    #[test]
+    fn a_tunnel_label_over_its_own_wire_is_a_wire_through_a_body() {
+        let circuit = Circuit {
+            nodes: vec![
+                Node::new(Kind::Tunnel, Point(0, 0), "net"),
+                Node::new(Kind::Output, Point(200, 0), "Y"),
+            ],
+            wires: vec![Wire(Point(0, 0), Point(200, 0))],
+            ..Default::default()
+        };
+        assert_eq!(rules(&circuit), [Rule::WireThroughBody]);
+    }
+
+    /// Finding counts for the built-in examples, as a record of how the rules
+    /// behave on circuits drawn by hand. Run with `--nocapture` to print them.
+    #[test]
+    fn built_in_examples_are_linted_without_panicking() {
+        for (group, examples) in crate::examples::Example::GROUPS {
+            for example in *examples {
+                let circuit = example.circuit();
+                let mut counts = std::collections::BTreeMap::new();
+                for finding in lint(&circuit) {
+                    *counts.entry(finding.rule.id()).or_insert(0) += 1;
+                }
+                println!("{group} / {}: {counts:?}", example.title());
+            }
+        }
+    }
+}

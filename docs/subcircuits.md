@@ -9,7 +9,7 @@ A subcircuit definition owns a digital schematic, its public pins, its symbol, a
 - Extracted and unique definitions stay available in the document library after their last placement is removed. **Remove from document** in the row's context menu drops a definition that no component uses, as one undo step.
 - Double-click a block to open that instance's live view. **Edit definition** applies a revision of an embedded schematic to all its instances, with one parent undo step. **Make unique** gives one instance an independent definition.
 - A definition edited from inside another definition edit is revised for every instance in the document when the outer edit is applied, including instances outside the outer definition. A nested revision undone in the outer edit is not propagated.
-- Extraction places the inferred terminals two grid steps apart so their bodies do not overlap.
+- Extraction removes the wire stubs a cut leaves behind, centres the block on the selection where it covers no body and no wire, and routes each boundary connection with at most two bends around component bodies. Inferred terminals stand three grid steps apart in a column four steps from the selection, centred on the contacts they join. A pair of tunnels is used only when no such route exists. The block is as wide as its longest pin names need. The results are checked against the [schematic lint rules](diagram-lint.md).
 
 ## Pins and settings
 

@@ -8,6 +8,8 @@ use crate::circuit::{
     Wire,
     topology::{Connectivity, ExpandedCircuit, ROOT_SCOPE},
 };
+use super::lint;
+use crate::circuit::Symbol;
 use crate::subcircuit::{MAX_PUBLIC_PORTS, ModuleSetting, component};
 use crate::widgets::{hint, warning};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -66,8 +68,10 @@ fn primary_button(ui: &mut Ui, enabled: bool, title: &str) -> egui::Response {
 
 #[derive(Clone)]
 struct Boundary {
-    inside: Vec<Point>,
-    outside: Vec<Point>,
+    /// The contacts of each fragment of the net left inside the selection.
+    inside: Vec<Vec<Point>>,
+    /// The contacts of each fragment left outside it.
+    outside: Vec<Vec<Point>>,
     output: bool,
     bidirectional: bool,
     bits: u8,
@@ -82,6 +86,20 @@ pub(super) struct Extraction {
     origin: Point,
 }
 
+/// Distance between inferred terminals in a column. Their bodies are taller
+/// than one grid step, and a gap of a full step keeps them apart.
+const TERMINAL_PITCH: i32 = 3 * GRID;
+/// Distance from the selection to the column of inferred terminals.
+const TERMINAL_CHANNEL: i32 = 4 * GRID;
+/// Width a pin name takes per character inside a block, in circuit units.
+const PIN_NAME_ADVANCE: usize = 6;
+/// Widest block body extraction asks for, in grid steps.
+const BLOCK_WIDTH_LIMIT: u16 = 12;
+/// Pairs of fragment contact and target tried before falling back to tunnels.
+const ROUTE_ATTEMPTS: usize = 64;
+/// Grid steps searched in each direction for a free block position.
+const BLOCK_SEARCH: i32 = 16;
+
 fn contacts(circuit: &Circuit) -> BTreeSet<Point> {
     circuit
         .nodes
@@ -91,21 +109,58 @@ fn contacts(circuit: &Circuit) -> BTreeSet<Point> {
         .collect()
 }
 
-// A selection may cut several branches of a net. Retain a representative of
-// every surviving fragment on each side, including connections through tunnels.
-fn fragments(circuit: &Circuit, original: &Connectivity) -> BTreeMap<usize, Vec<Point>> {
+// A selection may cut several branches of a net. Keep the contacts of every
+// surviving fragment on each side, including connections through tunnels.
+fn fragments(circuit: &Circuit, original: &Connectivity) -> BTreeMap<usize, Vec<Vec<Point>>> {
     let current = Connectivity::new(&ExpandedCircuit::new(circuit));
-    let mut seen = BTreeSet::new();
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for point in contacts(circuit) {
         let key = (ROOT_SCOPE, point);
-        if let (Some(&old), Some(&new)) = (original.points.get(&key), current.points.get(&key))
-            && seen.insert((old, new))
-        {
-            groups.entry(old).or_default().push(point);
+        if let (Some(&old), Some(&new)) = (original.points.get(&key), current.points.get(&key)) {
+            groups.entry((old, new)).or_default().push(point);
         }
     }
-    groups
+    let mut nets = BTreeMap::<_, Vec<_>>::new();
+    for ((old, _), points) in groups {
+        nets.entry(old).or_default().push(points);
+    }
+    nets
+}
+
+/// Wire ends that touch no pin and no other wire end.
+fn loose_ends(circuit: &Circuit) -> HashSet<Point> {
+    let mut ends = HashMap::<Point, u32>::new();
+    for wire in &circuit.wires {
+        for end in [wire.0, wire.1] {
+            *ends.entry(end).or_default() += 1;
+        }
+    }
+    for node in &circuit.nodes {
+        for (_, at) in node.positioned_pins() {
+            ends.remove(&at);
+        }
+    }
+    ends.into_iter()
+        .filter_map(|(at, count)| (count == 1).then_some(at))
+        .collect()
+}
+
+/// Remove the wire stubs a cut left behind, back to the nearest pin or
+/// junction. Ends that were already loose in `original` stay.
+fn prune_stubs(circuit: &mut Circuit, original: &Circuit) {
+    let kept = loose_ends(original);
+    loop {
+        let loose = loose_ends(circuit);
+        let before = circuit.wires.len();
+        circuit.wires.retain(|wire| {
+            ![wire.0, wire.1]
+                .iter()
+                .any(|end| loose.contains(end) && !kept.contains(end))
+        });
+        if circuit.wires.len() == before {
+            break;
+        }
+    }
 }
 
 fn driven_nets(circuit: &Circuit, original: &Connectivity) -> BTreeSet<usize> {
@@ -250,41 +305,149 @@ fn on_circuit_grid(point: Point) -> bool {
     i64::from(point.0).abs().max(i64::from(point.1).abs()) <= crate::format::MAX_COORDINATE
 }
 
-// Prefer a short wire when it can be routed without touching another joint.
-// Tunnels preserve the net when both bends would make unintended connections.
-fn attach(circuit: &mut Circuit, point: Point, pin: Point, label: &str) {
-    if point == pin {
+fn snap(value: i32) -> i32 {
+    (value as f32 / GRID as f32).round() as i32 * GRID
+}
+
+fn manhattan(a: Point, b: Point) -> i32 {
+    (a.0 - b.0).abs() + (a.1 - b.1).abs()
+}
+
+/// Paths from `from` to `to` with one bend, then with two bends through a
+/// track up to twelve grid steps to either side, nearest tracks first.
+fn routes(from: Point, to: Point) -> Vec<Vec<Point>> {
+    let mut paths = vec![
+        vec![from, Point(from.0, to.1), to],
+        vec![from, Point(to.0, from.1), to],
+    ];
+    for step in 1..=12 {
+        for offset in [step * GRID, -step * GRID] {
+            for x in [from.0 + offset, to.0 + offset] {
+                paths.push(vec![from, Point(x, from.1), Point(x, to.1), to]);
+            }
+            for y in [from.1 + offset, to.1 + offset] {
+                paths.push(vec![from, Point(from.0, y), Point(to.0, y), to]);
+            }
+        }
+    }
+    for path in &mut paths {
+        path.dedup();
+    }
+    paths
+}
+
+/// Whether two axis-aligned segments lie on one line and share more than a
+/// point.
+fn overlapping(a: Wire, b: Wire) -> bool {
+    let shared = |a0: i32, a1: i32, b0: i32, b1: i32| a0.max(a1).min(b0.max(b1)) > a0.min(a1).max(b0.min(b1));
+    (a.0.1 == a.1.1 && b.0.1 == b.1.1 && a.0.1 == b.0.1 && shared(a.0.0, a.1.0, b.0.0, b.1.0))
+        || (a.0.0 == a.1.0 && b.0.0 == b.1.0 && a.0.0 == b.0.0 && shared(a.0.1, a.1.1, b.0.1, b.1.1))
+}
+
+/// Whether new wires along `path` touch nothing but its two ends: no other
+/// contact, no wire they would join or run along, and no component body.
+fn clear(
+    circuit: &Circuit,
+    occupied: &BTreeSet<Point>,
+    bodies: &[lint::Bounds],
+    path: &[Point],
+) -> bool {
+    let (from, to) = (path[0], path[path.len() - 1]);
+    let legs: Vec<_> = path.windows(2).map(|leg| Wire(leg[0], leg[1])).collect();
+    path[1..path.len() - 1]
+        .iter()
+        .all(|&bend| !circuit.wires.iter().any(|wire| wire.contains(bend)))
+        && on_circuit_grid_path(path)
+        && !occupied
+            .iter()
+            .any(|&at| at != from && at != to && legs.iter().any(|leg| leg.contains(at)))
+        && !legs.iter().any(|&leg| {
+            circuit.wires.iter().any(|&wire| overlapping(leg, wire))
+                || bodies.iter().any(|body| body.blocks(leg.0, leg.1))
+        })
+}
+
+fn on_circuit_grid_path(path: &[Point]) -> bool {
+    path.iter().all(|&point| on_circuit_grid(point))
+}
+
+/// Join one of `candidates`, the contacts of a net fragment, to the net of a
+/// pin. `targets` holds that pin first, then the grid points of the wires
+/// already routed to it, and gains those of the new route. Prefer the shortest
+/// wire that touches nothing else. A pair of tunnels preserves the net when
+/// no such route exists.
+fn attach(circuit: &mut Circuit, candidates: &[Point], targets: &mut Vec<Point>, label: &str) {
+    let pin = targets[0];
+    if candidates.is_empty() || candidates.iter().any(|point| targets.contains(point)) {
         return;
     }
+    let mut pairs: Vec<_> = candidates
+        .iter()
+        .flat_map(|&from| targets.iter().map(move |&to| (from, to)))
+        .collect();
+    pairs.sort_by_key(|&(from, to)| (manhattan(from, to), to != pin, from, to));
     let occupied = contacts(circuit);
-    for bend in [Point(point.0, pin.1), Point(pin.0, point.1)] {
-        let legs = [Wire(point, bend), Wire(bend, pin)];
-        if (bend == point || bend == pin || !circuit.wires.iter().any(|wire| wire.contains(bend)))
-            && !occupied
-                .iter()
-                .any(|&at| at != point && at != pin && legs.iter().any(|wire| wire.contains(at)))
+    let bodies: Vec<_> = circuit.nodes.iter().filter_map(lint::body).collect();
+    for &(from, to) in pairs.iter().take(ROUTE_ATTEMPTS) {
+        if let Some(path) = routes(from, to)
+            .into_iter()
+            .find(|path| clear(circuit, &occupied, &bodies, path))
         {
-            for wire in legs {
-                if wire.0 != wire.1
-                    && !circuit
-                        .wires
-                        .iter()
-                        .any(|other| *other == wire || *other == Wire(wire.1, wire.0))
-                {
-                    circuit.wires.push(wire);
+            // Wires join only at their ends, so a route that meets the middle
+            // of an earlier one divides it there.
+            if let Some(index) = circuit
+                .wires
+                .iter()
+                .position(|wire| wire.contains(to) && wire.0 != to && wire.1 != to)
+            {
+                let Wire(start, end) = circuit.wires[index];
+                circuit.wires[index] = Wire(start, to);
+                circuit.wires.push(Wire(to, end));
+            }
+            for leg in path.windows(2) {
+                circuit.wires.push(Wire(leg[0], leg[1]));
+                // Later fragments may join anywhere along this route.
+                let Point(dx, dy) = leg[1] - leg[0];
+                let step = Point(dx.signum() * GRID, dy.signum() * GRID);
+                let mut at = leg[0];
+                // Off the grid the walk would step past the end.
+                while at != leg[1] && dx % GRID == 0 && dy % GRID == 0 {
+                    targets.push(at);
+                    at = at + step;
                 }
             }
             return;
         }
     }
-    for at in [point, pin] {
-        if !circuit
+    let mut nearest = candidates.to_vec();
+    nearest.sort_by_key(|&point| (manhattan(point, pin), point));
+    for at in [nearest[0], pin] {
+        if circuit
             .nodes
             .iter()
             .any(|node| node.kind == Kind::Tunnel && node.pos == at && node.label == label)
         {
-            circuit.nodes.push(Node::new(Kind::Tunnel, at, label));
+            continue;
         }
+        // Turn the label toward the side with the fewest bodies and wires.
+        let mut tunnel = Node::new(Kind::Tunnel, at, label);
+        let crowding = |tunnel: &Node| {
+            let label = lint::body(tunnel).unwrap();
+            bodies.iter().filter(|body| body.intersects(label)).count()
+                + circuit
+                    .wires
+                    .iter()
+                    .filter(|wire| label.blocks(wire.0, wire.1))
+                    .count()
+        };
+        tunnel.rotation = [0, 2, 1, 3]
+            .into_iter()
+            .min_by_key(|&rotation| {
+                tunnel.rotation = rotation;
+                crowding(&tunnel)
+            })
+            .unwrap();
+        circuit.nodes.push(tunnel);
     }
 }
 
@@ -306,11 +469,24 @@ impl Extraction {
             return Err("The circuit exceeds the connectivity limit.".into());
         }
         let original = Connectivity::new(&expanded);
-        let inner = region.fragment(circuit);
+        let mut inner = region.fragment(circuit);
         let mut outer = circuit.clone();
         region.remove(&mut outer);
-        let inner_groups = fragments(&inner, &original);
-        let outer_groups = fragments(&outer, &original);
+        // Fragments are found before the stubs of the cut are removed, so a
+        // net that only a wire carried across the boundary is still seen.
+        let mut inner_groups = fragments(&inner, &original);
+        let mut outer_groups = fragments(&outer, &original);
+        prune_stubs(&mut inner, circuit);
+        prune_stubs(&mut outer, circuit);
+        for (groups, side) in [(&mut inner_groups, &inner), (&mut outer_groups, &outer)] {
+            let remaining = contacts(side);
+            for fragments in groups.values_mut() {
+                for points in fragments.iter_mut() {
+                    points.retain(|point| remaining.contains(point));
+                }
+                fragments.retain(|points| !points.is_empty());
+            }
+        }
         let inner_driven = driven_nets(&inner, &original);
         let outer_driven = driven_nets(&outer, &original);
         let known_names = net_names(circuit, &original);
@@ -320,6 +496,13 @@ impl Extraction {
             let Some(outside) = outer_groups.get(&net) else {
                 continue;
             };
+            // A side with no contact left needs a pin only to keep two
+            // fragments of the other side joined.
+            if (inside.is_empty() && outside.len() < 2)
+                || (outside.is_empty() && inside.len() < 2)
+            {
+                continue;
+            }
             let internal = inner_driven.contains(&net);
             let external = outer_driven.contains(&net);
             let fallback = format!(
@@ -379,17 +562,23 @@ impl Extraction {
             .map(|module| module.path.to_string_lossy().into_owned())
             .collect();
         let name = unique_name(&mut used_names, name);
-        let inner_points = contacts(&self.inner);
-        let x_min = inner_points
-            .iter()
-            .map(|at| at.0)
-            .min()
-            .unwrap_or(self.origin.0);
-        let x_max = inner_points
-            .iter()
-            .map(|at| at.0)
-            .max()
-            .unwrap_or(self.origin.0);
+        // The extent of the selection, with tunnel labels and bodies.
+        let mut extent = contacts(&self.inner)
+            .into_iter()
+            .map(|at| (at, at))
+            .chain(
+                self.inner
+                    .nodes
+                    .iter()
+                    .filter_map(lint::body)
+                    .map(|body| (body.min, body.max)),
+            )
+            .peekable();
+        let (mut low, mut high) = *extent.peek().unwrap_or(&(self.origin, self.origin));
+        for (min, max) in extent {
+            low = Point(low.0.min(min.0), low.1.min(min.1));
+            high = Point(high.0.max(max.0), high.1.max(max.1));
+        }
         let mut tunnels: BTreeSet<_> = self
             .inner
             .nodes
@@ -398,20 +587,41 @@ impl Extraction {
             .filter(|node| node.kind == Kind::Tunnel)
             .map(|node| node.label.clone())
             .collect();
+        // Inputs stand in a column left of the selection and outputs right of
+        // it, each centred on the contacts it joins. The channel beside the
+        // column leaves tracks for the routes.
+        let column = |output: bool| {
+            let rows: Vec<_> = self
+                .boundary
+                .iter()
+                .filter(|port| port.output == output)
+                .collect();
+            let joined: Vec<_> = rows
+                .iter()
+                .filter_map(|port| port.inside.first()?.first())
+                .map(|at| at.1)
+                .collect();
+            let centre = if joined.is_empty() {
+                (low.1 + high.1) / 2
+            } else {
+                joined.iter().sum::<i32>() / joined.len() as i32
+            };
+            snap(centre - (rows.len() as i32 - 1) * TERMINAL_PITCH / 2)
+        };
+        let mut next = [column(false), column(true)];
         // Every terminal is in place before any is wired, so a route cannot
         // run over the pin of a terminal that is added after it.
         let mut terminals = Vec::new();
         for (i, (port, label)) in self.boundary.iter().zip(names).enumerate() {
-            // Terminals are taller than one grid step.
-            let y = self.origin.1 + i as i32 * 2 * GRID;
             let at = Point(
                 if port.output {
-                    x_max + 2 * GRID
+                    snap(high.0) + TERMINAL_CHANNEL
                 } else {
-                    x_min - 2 * GRID
+                    snap(low.0) - TERMINAL_CHANNEL
                 },
-                y,
+                next[usize::from(port.output)],
             );
+            next[usize::from(port.output)] += TERMINAL_PITCH;
             if !on_circuit_grid(at) {
                 return Err(
                     "There is no room for the inferred pins in the schematic coordinate range."
@@ -434,48 +644,71 @@ impl Extraction {
                 terminal.three_state = true;
                 terminal.high_z = true;
             }
-            let tunnel = unique_name(&mut tunnels, &format!("{name} · {}", label.trim()));
+            let tunnel = unique_name(&mut tunnels, label.trim());
             self.inner.nodes.push(terminal);
             terminals.push((at, tunnel));
         }
         for (port, (at, tunnel)) in self.boundary.iter().zip(&terminals) {
-            for &point in &port.inside {
-                attach(&mut self.inner, point, *at, tunnel);
+            let mut targets = vec![*at];
+            for points in &port.inside {
+                attach(&mut self.inner, points, &mut targets, tunnel);
             }
         }
         let labels: Vec<_> = terminals.into_iter().map(|(_, tunnel)| tunnel).collect();
         self.inner.symbol.explicit_ports = true;
+        // Wide enough for the longest pin name on each side.
+        let longest = |output: bool| {
+            self.boundary
+                .iter()
+                .zip(names)
+                .filter(|(port, _)| port.output == output)
+                .map(|(_, name)| name.trim().chars().count())
+                .max()
+                .unwrap_or(0)
+        };
+        let width = ((longest(false) + longest(true)) * PIN_NAME_ADVANCE + 2 * GRID as usize)
+            .div_ceil(GRID as usize);
+        self.inner.symbol.width = (width as u16).clamp(Symbol::DEFAULT_WIDTH, BLOCK_WIDTH_LIMIT);
         let mut module = Module::from_circuit(PathBuf::from(&name), self.inner)?;
         module.embedded = true;
         let module = Arc::new(module);
         let occupied = contacts(&self.outer);
-        let mut block = component(module.clone(), self.origin);
-        let first = occupied
-            .iter()
-            .map(|at| at.1)
-            .min()
-            .unwrap_or(self.origin.1);
-        let last = occupied
-            .iter()
-            .map(|at| at.1)
-            .max()
-            .unwrap_or(self.origin.1);
-        let room = (self.boundary.len() as i32 + 2) * GRID;
-        let nearby =
-            (0..=12).flat_map(|delta| [self.origin.1 + delta * GRID, self.origin.1 - delta * GRID]);
-        let y = nearby
-            .chain([first - room, last + GRID])
-            .find(|&y| {
-                block.pos.1 = y;
-                on_circuit_grid(block.pos)
+        let bodies: Vec<_> = self.outer.nodes.iter().filter_map(lint::body).collect();
+        let mut block = component(module.clone(), Point(0, 0));
+        // Centre the block on the selection, then take the nearest position
+        // where it covers no body and no wire and its pins touch nothing.
+        let size = lint::body(&block).map_or(Point(0, 0), |body| body.max - body.min);
+        let centre = Point(
+            snap((low.0 + high.0 - size.0) / 2),
+            snap((low.1 + high.1 - size.1) / 2),
+        );
+        let mut offsets: Vec<_> = (-BLOCK_SEARCH..=BLOCK_SEARCH)
+            .flat_map(|dx| (-BLOCK_SEARCH..=BLOCK_SEARCH).map(move |dy| Point(dx * GRID, dy * GRID)))
+            .collect();
+        offsets.sort_by_key(|offset| (offset.0.abs() + offset.1.abs(), offset.1, offset.0));
+        let position = offsets
+            .into_iter()
+            .map(|offset| centre + offset)
+            .find(|&position| {
+                block.pos = position;
+                let Some(body) = lint::body(&block) else {
+                    return false;
+                };
+                on_circuit_grid(position)
                     && block.positioned_pins().all(|(_, at)| {
                         on_circuit_grid(at)
                             && !occupied.contains(&at)
                             && !self.outer.wires.iter().any(|wire| wire.contains(at))
                     })
+                    && !bodies.iter().any(|other| other.intersects(body.grow(GRID / 2)))
+                    && !self
+                        .outer
+                        .wires
+                        .iter()
+                        .any(|wire| body.grow(GRID / 2).blocks(wire.0, wire.1))
             })
-            .ok_or("There is no room near the selection for the block pins.")?;
-        block.pos.1 = y;
+            .ok_or("There is no room near the selection for the block.")?;
+        block.pos = position;
         // The block is in place before its pins are wired, so a route to one
         // pin cannot run over another.
         let pins: Vec<_> = block.positioned_pins().map(|(_, at)| at).collect();
@@ -483,8 +716,9 @@ impl Extraction {
         self.outer.nodes.push(block);
         for (port, at) in module.ports.iter().zip(pins) {
             let boundary = port.id.unwrap() as usize - 1;
-            for &point in &self.boundary[boundary].outside {
-                attach(&mut self.outer, point, at, &labels[boundary]);
+            let mut targets = vec![at];
+            for points in &self.boundary[boundary].outside {
+                attach(&mut self.outer, points, &mut targets, &labels[boundary]);
             }
         }
         self.outer.subcircuits.push(module);
@@ -1451,6 +1685,14 @@ mod tests {
             .collect()
     }
 
+    fn tunnels(circuit: &Circuit) -> usize {
+        circuit
+            .nodes
+            .iter()
+            .filter(|node| node.kind == Kind::Tunnel)
+            .count()
+    }
+
     #[test]
     fn extraction_inside_an_extracted_definition_keeps_the_truth_table() {
         let mut nodes = vec![
@@ -1519,6 +1761,8 @@ mod tests {
         let (parent, block) = draft.finish("Full adder", &names).unwrap();
         workbench.publish_extraction(parent, block);
         assert_eq!(adder_rows(&workbench.circuit), expected);
+        assert_eq!(lint::lint(&workbench.circuit), []);
+        assert_eq!(tunnels(&workbench.circuit), 0);
 
         // The half adder is extracted without its wires, as a selection of
         // two components gives it. Its two outputs are adjacent block pins.
@@ -1542,14 +1786,19 @@ mod tests {
         let draft = Extraction::prepare(&editor.circuit, &half).unwrap();
         let names = draft.names();
         let (nested, index) = draft.finish("Half adder", &names).unwrap();
+        assert_eq!(lint::lint(&editor.circuit), []);
+        assert_eq!(tunnels(&editor.circuit), 0);
         editor.publish_extraction(nested, index);
         assert_eq!(adder_rows(&editor.circuit), expected);
+        assert_eq!(lint::lint(&editor.circuit), []);
+        let half = editor.circuit.nodes[index].module.as_ref().unwrap();
+        assert_eq!(lint::lint(&half.circuit), []);
         workbench.close_definition_editor(true).unwrap();
         assert_eq!(adder_rows(&workbench.circuit), expected);
     }
 
     #[test]
-    fn extraction_spaces_terminals_on_one_side_two_grid_steps_apart() {
+    fn extraction_spaces_terminals_on_one_side_by_the_terminal_pitch() {
         let gate = Node::new(Kind::And, Point(0, 0), "Gate");
         let pins: Vec<_> = gate.positioned_pins().map(|(_, at)| at).collect();
         let original = Circuit {
@@ -1580,7 +1829,7 @@ mod tests {
             definition.circuit.nodes[port.unwrap().node].pos
         };
         assert_eq!(at("A").0, at("B").0);
-        assert_eq!((at("A").1 - at("B").1).abs(), 2 * GRID);
+        assert_eq!((at("A").1 - at("B").1).abs(), TERMINAL_PITCH);
     }
 
     #[test]
