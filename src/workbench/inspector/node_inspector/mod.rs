@@ -225,6 +225,11 @@ impl Workbench {
             action_row(ui, &actions(node, false, false)).or(mount.then_some(Request::MountSdImage));
 
         inspector_section(ui, LIVE_SIGNALS);
+        let pulse = node.kind == Kind::Clock
+            && self.instance_clock_path(index).is_ok()
+            && node.positioned_pins().next().is_some_and(|(_, point)| {
+                clock_status(ui, node, self.visible_signal(point), self.running)
+            });
         signal_list(ui, |ui| {
             if self.view_scope().is_some()
                 && let Some(title) = live_value_title(node)
@@ -251,7 +256,7 @@ impl Workbench {
                 );
             }
         });
-        if let Some(request) = request {
+        if let Some(request) = request.or(pulse.then_some(Request::PulseClock)) {
             self.run_request(ui, request, index, node);
         }
     }
@@ -496,7 +501,7 @@ impl Workbench {
                 let image = self.visible_circuit().nodes[index].sd_card.image.clone();
                 self.insert_sd_image(image);
             }
-            Request::PulseClock => self.pulse_clock(index),
+            Request::PulseClock => self.pulse_visible_clock(index),
         }
     }
 }

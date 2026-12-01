@@ -1290,6 +1290,20 @@ impl Simulator {
         value
     }
 
+    /// Looks up a clock in an instance path of depth D in expected O(D) time
+    /// with O(D) maximum scratch for path remapping.
+    pub fn pulse_instance_clock(
+        &mut self,
+        instance: &[usize],
+        node: usize,
+    ) -> Option<(usize, Signal)> {
+        let scope = self.scope(instance)?;
+        let index = self.runtime_index((scope, node))?;
+        let entry = &self.nodes[index];
+        (entry.node.kind == Kind::Clock && entry.node.bits == 1 && !entry.driven_in_parent())
+            .then(|| (index, self.toggle_clock(index)))
+    }
+
     pub fn previous_clock_indices<'a>(
         &'a self,
         next: &'a Self,

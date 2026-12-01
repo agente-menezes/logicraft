@@ -290,6 +290,9 @@ impl Workbench {
         }
         let kind = self.visible_circuit().nodes[index].kind;
         let nested = self.module_view().is_some();
+        if nested && kind == Kind::Clock {
+            return self.press_instance_clock(index, action);
+        }
         if nested {
             if !kind.button() {
                 self.root_editable()?;
@@ -421,6 +424,29 @@ impl Workbench {
             .and_then(|sample| sample.switches.get(index).copied().flatten())
         {
             reply["position"] = json!(position);
+        }
+        Ok(reply)
+    }
+
+    fn press_instance_clock(&mut self, index: usize, action: &str) -> Reply {
+        if action != "click" {
+            return Err(format!("Use `click` for component {index} (Clock)."));
+        }
+        if !self.settle() {
+            return Err("The active subcircuit has no current simulation frame.".into());
+        }
+        let instance = self.instance_clock_path(index)?.to_vec();
+        let (_, output) = self.visible_circuit().nodes[index]
+            .positioned_pins()
+            .next()
+            .ok_or("The clock has no output pin.")?;
+        self.command(Command::InstanceClockPulse { instance, node: index });
+        let sample_current = self.settle();
+        let mut reply = json!({
+            "component": index, "did": "clock pulse", "action": action, "sample_current": sample_current,
+        });
+        if sample_current {
+            reply["value"] = signal_value(self.visible_signal(output));
         }
         Ok(reply)
     }

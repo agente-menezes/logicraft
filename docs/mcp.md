@@ -156,6 +156,10 @@ A duplicate becomes active and keeps the source view’s camera, selection, and 
 
 Open a digital instance tab, then press **F9** or call `truth_table`. The table uses the block's public input and output ports and its configured parameters. It analyzes the block independently of the parent circuit's wiring. The tool includes the instance's `subcircuit_path` in its reply. Sequential circuits can be inspected in the scope.
 
+### Step a clock inside a subcircuit
+
+In a digital subcircuit tab, click an internal clock, use its Inspector's **Step edge** button, or press **C** with that clock selected. MCP uses `press {"component":0}` with the clock's index in the tab. The action flips one edge in that instance even while the simulation is paused. A public clock input is driven by the parent circuit.
+
 ### Scope capture controls
 
 Open the scope with `scope_configure {"open": true}` before calling `scope_control`.

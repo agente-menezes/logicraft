@@ -353,8 +353,8 @@ impl Workbench {
                         && body == Some(index)
                     {
                         self.command(Command::ToggleAnalogSwitch(index));
-                    } else if editable && node.kind == Kind::Clock && body == Some(index) {
-                        self.pulse_clock(index);
+                    } else if node.kind == Kind::Clock && body == Some(index) {
+                        self.pulse_visible_clock(index);
                     } else if editable && self.running && node.kind == Kind::Input {
                         self.activate_source(index);
                     }

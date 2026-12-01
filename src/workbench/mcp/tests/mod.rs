@@ -15,6 +15,7 @@ mod coverage;
 mod scope_validation;
 mod example_folders;
 mod model_curves;
+mod instance_clocks;
 mod equivalence;
 mod truth_tables;
 mod keyboard_input;
