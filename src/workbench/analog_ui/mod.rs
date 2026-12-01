@@ -13,6 +13,7 @@ use crate::widgets::{
 use std::{
     fmt::Write as _,
     io::{self, Write},
+    ops::RangeInclusive,
 };
 mod analog_signals;
 pub(super) use analog_signals::SignalList;
@@ -61,10 +62,12 @@ fn boolean_property(ui: &mut Ui, caption: &str, enabled: &mut bool) -> bool {
     Property::inspector(caption).toggle(ui, enabled)
 }
 
+pub(super) const ELECTRON_SPEED: RangeInclusive<f32> = 0.25..=4.0;
+
 pub(super) struct ElectronDisplay {
     pub(super) enabled: bool,
     pub(super) show_voltage: bool,
-    speed: f32,
+    pub(super) speed: f32,
     previous: Option<f64>,
     wire_phase: HashMap<(Point, Point), f32>,
     pin_phase: HashMap<(usize, usize), f32>,
@@ -140,15 +143,20 @@ fn electron_phase(phase: f32, current: f64, elapsed: f32, speed: f32) -> f32 {
 }
 
 impl Workbench {
-    pub(super) fn analog_signal_display(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Analog signal display").strong());
-        let previous = self.electron_display.enabled;
-        ui.radio_value(&mut self.electron_display.enabled, false, "Voltage colour");
-        ui.radio_value(&mut self.electron_display.enabled, true, "Moving electrons");
-        if previous != self.electron_display.enabled {
+    pub(super) fn set_electron_display(&mut self, enabled: bool) {
+        if self.electron_display.enabled != enabled {
+            self.electron_display.enabled = enabled;
             self.electron_display.reset();
             self.update_analog_flow_sampling(false);
         }
+    }
+
+    pub(super) fn analog_signal_display(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Analog signal display").strong());
+        let mut enabled = self.electron_display.enabled;
+        ui.radio_value(&mut enabled, false, "Voltage colour");
+        ui.radio_value(&mut enabled, true, "Moving electrons");
+        self.set_electron_display(enabled);
         if self.electron_display.enabled {
             ui.checkbox(
                 &mut self.electron_display.show_voltage,
@@ -156,7 +164,7 @@ impl Workbench {
             )
             .on_hover_text("Show voltage on wires even where no current flows");
             ui.add(
-                egui::Slider::new(&mut self.electron_display.speed, 0.25..=4.0)
+                egui::Slider::new(&mut self.electron_display.speed, ELECTRON_SPEED)
                     .logarithmic(true)
                     .suffix("×")
                     .text("Speed"),
@@ -416,12 +424,12 @@ impl Workbench {
         draft: &mut Node,
         part: AnalogPart,
     ) {
-        use crate::analog::wiring::{CABLES, Conductor, awg_resistance};
+        use crate::analog::wiring::{AWG_PRESETS, CABLES, Conductor, awg_resistance};
         if part == AnalogPart::PhysicalWire {
             ui.menu_button("Wire presets", |ui| {
                 for (material, name) in Conductor::ALL {
                     ui.menu_button(name, |ui| {
-                        for gauge in (10..=30).step_by(2) {
+                        for gauge in AWG_PRESETS {
                             if ui.button(format!("{gauge} AWG")).clicked() {
                                 draft
                                     .analog
