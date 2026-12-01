@@ -27,6 +27,7 @@ pub(super) fn matrix_labels() -> impl Iterator<Item = [String; 8]> {
 
 pub(super) struct Capture {
     pub index: usize,
+    pub instance: Vec<usize>,
     pub mode: KeyboardMode,
     pub bounds: Rect,
     keys: BTreeSet<Key>,
@@ -44,6 +45,7 @@ impl Capture {
     pub(super) fn new(index: usize, mode: KeyboardMode, bounds: Rect) -> Self {
         Self {
             index,
+            instance: Vec::new(),
             mode,
             bounds,
             keys: BTreeSet::new(),

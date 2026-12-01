@@ -175,6 +175,12 @@ pub enum Command {
     KeypadTone(usize, Option<u8>),
     SetInput(usize, Signal),
     PeripheralBytes(usize, Vec<u8>),
+    KeyboardInput {
+        instance: Vec<usize>,
+        component: usize,
+        bytes: Vec<u8>,
+        matrix: Option<u64>,
+    },
     ShowTrace(bool),
     ObserveScope(Vec<usize>),
     TraceDepth(usize),
@@ -745,6 +751,26 @@ impl Engine {
             Command::RemoveDigitalTrace(column) => self.remove_digital_trace(column),
             Command::PeripheralBytes(index, bytes) => {
                 self.peripherals.enqueue(&mut self.sim, index, &bytes);
+            }
+            Command::KeyboardInput {
+                instance,
+                component,
+                bytes,
+                matrix,
+            } => {
+                let scope = if instance.is_empty() {
+                    Some(0)
+                } else {
+                    self.sim.scope(&instance)
+                };
+                if let Some(scope) = scope
+                    && let Some(index) =
+                        self.peripherals
+                            .send_keys(&mut self.sim, (scope, component), &bytes, matrix)
+                {
+                    self.settle(now);
+                    self.restart_clock_audio(now, index);
+                }
             }
             Command::UpdateRectangle(index, node) => {
                 // Keep the edit baseline current without disturbing the running circuit.

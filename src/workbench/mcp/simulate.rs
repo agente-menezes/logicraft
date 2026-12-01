@@ -287,12 +287,12 @@ impl Workbench {
     }
 
     pub(super) fn tool_type_text(&mut self, a: &Args) -> Reply {
-        self.root_editable()?;
+        let circuit = self.visible_circuit();
         let index = node_index(
             a.get("component").ok_or("missing `component`")?,
-            self.circuit.nodes.len(),
+            circuit.nodes.len(),
         )?;
-        let node = &self.circuit.nodes[index];
+        let node = &circuit.nodes[index];
         let mode = match node.kind {
             Kind::Terminal if node.terminal.tx => KeyboardMode::Uart,
             Kind::Keyboard => node.terminal.keyboard_mode,
@@ -309,6 +309,14 @@ impl Workbench {
             }
         };
         let typed = text(a, "text")?.ok_or("missing `text`")?;
+        if self.module_view().is_some() {
+            if !self.settle() {
+                return Err("Timed out waiting for the active subcircuit.".into());
+            }
+            if self.view_scope().is_none() {
+                return Err("The active subcircuit instance is not simulated.".into());
+            }
+        }
         self.release_keyboard();
         let mut capture = keycapture::Capture::new(index, mode, egui::Rect::EVERYTHING);
         let mut sent = 0;
