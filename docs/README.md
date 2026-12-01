@@ -31,6 +31,7 @@
 - [Paused editor profile](editor-performance.md) records native-window CPU and memory measurements.
 - [Logisim-evolution 5.1.0 review](logisim-5.1-review.md) records the changes prompted by that release.
 - [Proposed subcircuit execution](execute-mode.md) describes the proposed port-level execution contract.
+- [Proposed schematic lint rules](diagram-lint.md) catalogues readability problems in generated schematics and the checks that would catch them.
 
 The screenshots illustrate example circuits, captures, and model plots. For
 the current commands and controls, use the guides above.
