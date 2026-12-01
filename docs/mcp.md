@@ -82,6 +82,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | **File → Chip pin layout…**, including **Auto-number** | `set_chip_layout` |
 | **Create subcircuit**, **Edit definition**, **Make unique**, **Document subcircuits** | `subcircuit`, `add_components`, `update_component` |
 | Open a subcircuit from the Inspector | `subcircuit` with `action: "open_document"` |
+| **Remove from document** for an unused embedded definition | `subcircuit` with `action: "remove_definition"` |
 | **Subcircuit library…** | `subcircuit`, `add_components` |
 | Undo and redo | `undo`, `redo` |
 | Run, pause, step, **Solver** settings and display refresh | `set_simulation`, `step`, `wait` |
@@ -111,7 +112,6 @@ The tables list what a person can do in the window that no tool does, and the li
 
 | Feature | Status | Alternative |
 | --- | --- | --- |
-| **Remove from document** for an embedded definition without instances | None | None |
 | Quitting the application | None | Close the window, or close stdin of a session without one. |
 
 ### Limits of the tools
@@ -143,6 +143,7 @@ In a live subcircuit tab, `list_issues` reports electrical problems using the ac
 | `step` | At most 100,000 steps per call. |
 | `set_simulation` | `display_refresh_hz` takes 15, 30, 60, or 120 and changes only how often the worker publishes display frames. Call with `{}` to read the current settings. Rejected requests leave the circuit and simulation settings intact. |
 | `wait` | At most 30 seconds per call. |
+| `list_issues` | `count` and `issues` cover electrical problems. `layout` lists readability findings of a digital schematic for rules G1, G2, C1, C2, P5, R5, R6, R7, S7, A1, A2, O1, and O2 of the [schematic lint rules](diagram-lint.md), each with a `level` of `error` or `warning`. `layout_metrics` gives the bends, crossings, and wire length. The window does not show them. |
 | `screenshot` | Draws the whole window, 480 to 4096 points on each side. A session without a window needs a graphics adapter. Floating dialogs of the real window are drawn in the copy, not captured from the screen. During a definition edit the picture includes the edit bar, and `fit` applies to the definition's canvas. |
 | `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |
 | Simulation readings | A read or export that needs a live simulation frame fails if the worker has not applied the latest commands within two seconds. Read again after the worker catches up. |
@@ -179,6 +180,12 @@ These changes affect the running instance. Edit the definition to change startup
 In the active digital subcircuit tab, click a tone keypad key on the canvas. MCP `press` uses `bit` 0–9 for the digits, 10 for `*`, and 11 for `#`. Use `click` for a tap, or use `press` and `release` in the same instance to hold a key. A release can omit `bit`.
 
 The tone produces PWM while the simulation runs. Changing tabs with a canvas key held releases that key in its original instance.
+
+### Remove an embedded definition
+
+Call `subcircuit {}` to list definitions with their `instances` count and `removable` flag. The count includes nested instances. A definition may have zero instances and still be kept by another unplaced definition.
+
+Call `subcircuit {"action":"remove_definition","definition":"Half adder"}` from an editable tab to remove the named definition as one undoable edit. The name must be unique in the open circuit. Save and reopen to disambiguate definitions with the same name. Save the document after removal to keep the change on disk.
 
 ### Scope capture controls
 

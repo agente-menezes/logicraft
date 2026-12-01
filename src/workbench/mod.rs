@@ -60,6 +60,7 @@ mod inspector;
 use inspector::{clock_controls, fast_clock, toggling_label};
 
 mod library;
+mod lint;
 
 mod keycapture;
 pub mod mcp;

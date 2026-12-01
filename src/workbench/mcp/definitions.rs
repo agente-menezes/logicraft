@@ -423,10 +423,10 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "subcircuit",
             "Create, inspect, or edit subcircuit definitions",
-            "List embedded definitions and parameters, or extract components and wires into a block. `preview` shows the inferred ports before extraction. Edit opens a definition draft for the ordinary workbench tools. Apply saves it to the shared definition in one edit. Cancel drops the draft. Open document opens a linked file or a standalone copy of an embedded definition in place of the current document. Make unique embeds a separate definition for one instance. Set library remembers a folder of native circuits and library searches it for files to place.",
+            "List embedded definitions with their ports, parameters, instance counts and removal eligibility, or extract components and wires into a block. `preview` shows the inferred ports before extraction. Edit opens a definition draft for the ordinary workbench tools. Apply saves it to the shared definition in one edit. Cancel drops the draft. Open document opens a linked file or a standalone copy of an embedded definition in place of the current document. Make unique embeds a separate definition for one instance. `remove_definition` removes an unused embedded definition by name as one undoable edit. Set library remembers a folder of native circuits and library searches it for files to place.",
             object(
                 json!({
-                    "action": choice("Default: list", &["list", "extract", "edit", "apply", "cancel", "open_document", "make_unique", "library", "set_library"]),
+                    "action": choice("Default: list", &["list", "extract", "edit", "apply", "cancel", "open_document", "make_unique", "remove_definition", "library", "set_library"]),
                     "components": indices("For extract, component indices. Omitting both lists uses the selection."),
                     "wires": indices("For extract, wire indices"),
                     "preview": boolean("Preview extraction without changing the document"),
@@ -434,7 +434,7 @@ pub fn definitions() -> Vec<Value> {
                     "port_names": list("Optional replacement names in the order returned by preview", json!({"type": "string"})),
                     "component": integer("Subcircuit instance for edit, open_document, or make_unique"),
                     "discard_changes": boolean("Allow open_document to replace a circuit with unsaved edits"),
-                    "definition": string("An embedded definition name for edit, in place of a component index"),
+                    "definition": string("Embedded definition name for edit or remove_definition"),
                     "folder": string("Absolute local folder for set_library"),
                     "query": string("Search file names and relative paths in the library"),
                 }),
@@ -614,7 +614,13 @@ pub fn definitions() -> Vec<Value> {
             "list_issues",
             "List problems",
             "Problems in the circuit: conflicting drivers, width mismatches, oscillation, unusable subcircuits, \
-             unsupported parts, analog solver errors and floating nodes.",
+             unsupported parts, analog solver errors and floating nodes. `layout` lists readability findings of a \
+             digital schematic by rule: overlapping bodies (G1), a wire through a body or a tunnel label (G2), a \
+             wire end without a connection (C1), a pin left open without a no-connect marker (C2), a pin under a wire (P5), a wire that meets a pin from the side \
+             (R5), several wires ending on one pin (R6), a net that crosses its own wire (R7), a wire closer than a \
+             grid step to a body (S7), a terminal off the axis of its pin (A1), terminals almost aligned (A2) and a \
+             supply symbol that is turned or far from its pin (O1, O2). Each has a level of error or warning. \
+             `layout_metrics` counts bends, crossings and wire length.",
             object(json!({}), &[]),
             Effect::ReadOnly,
         ),
