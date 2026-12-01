@@ -1,72 +1,15 @@
 //! Runs imported Digital test-case vectors (`testData`) on a digital kernel.
 //!
-//! The runner accepts numeric tables stored by Digital on a `Test`
-//! component. Each table has a header naming the circuit pins and one
-//! whitespace-separated row of values per step. Each row drives the input pins, settles the circuit, and checks the
-//! output pins, so sequential circuits are covered by the rows that toggle
-//! their clock. A run reports the first step that disagrees.
+//! A test case names its pins, then emits rows directly or through counted
+//! loops. Each row drives the inputs, settles the circuit and checks its
+//! outputs. A run reports the first step that disagrees.
 
 use super::{Kernel, Simulator};
-use crate::circuit::{Circuit, Kind, Signal, mask, number};
-use std::collections::HashSet;
+use crate::circuit::{Circuit, Kind, Signal, mask};
+use program::{Value, VectorTable, parse_table};
 
-/// One parsed test-data table: a header naming the pins, then one row of
-/// values per step, in Digital's table syntax.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VectorTable {
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<u64>>,
-}
-
-/// Parses a Digital numeric test-data table. Blank lines and `#` comments
-/// are ignored. Use decimal, `0x`, `0b`, or `0o` values that fit the pin width.
-/// For B input bytes, parsing takes expected O(B) time and O(B) space for
-/// the returned table and column names used to check for duplicates.
-pub fn parse_table(text: &str) -> Result<VectorTable, String> {
-    let mut lines = text.lines().filter_map(|line| {
-        let content = line.split_once('#').map_or(line, |(before, _)| before);
-        (!content.trim().is_empty()).then_some(content)
-    });
-    let Some(header) = lines.next() else {
-        return Err("the test data is empty".to_string());
-    };
-    let columns: Vec<String> = header.split_whitespace().map(str::to_string).collect();
-    if columns.is_empty() {
-        return Err("the test data is empty".to_string());
-    }
-    let mut seen = HashSet::with_capacity(columns.len());
-    for column in &columns {
-        if !seen.insert(column) {
-            return Err(format!("column '{column}' appears twice"));
-        }
-    }
-    let mut rows = Vec::new();
-    for (index, line) in lines.enumerate() {
-        let step = index + 1;
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() != columns.len() {
-            return Err(format!(
-                "step {step}: expected {} values, found {}",
-                columns.len(),
-                fields.len()
-            ));
-        }
-        let mut row = Vec::with_capacity(fields.len());
-        for (name, field) in columns.iter().zip(fields) {
-            let Some(value) = number(field) else {
-                return Err(format!(
-                    "step {step}: '{field}' is not a number for pin '{name}'"
-                ));
-            };
-            row.push(value);
-        }
-        rows.push(row);
-    }
-    if rows.is_empty() {
-        return Err("the test data has no rows".to_string());
-    }
-    Ok(VectorTable { columns, rows })
-}
+#[path = "vectors/program.rs"]
+mod program;
 
 /// The first step where a run disagrees with its vectors. Steps count from 1,
 /// the first data row.
@@ -106,21 +49,9 @@ enum Column {
     },
 }
 
-impl Column {
-    fn name(&self) -> &str {
-        match self {
-            Column::Drive { name, .. } | Column::Check { name, .. } => name,
-        }
-    }
-
-    fn bits(&self) -> u8 {
-        match self {
-            Column::Drive { bits, .. } | Column::Check { bits, .. } => *bits,
-        }
-    }
-}
-
-fn resolve_columns(circuit: &Circuit, columns: &[String]) -> Result<Vec<Column>, String> {
+// For N circuit nodes and C columns, resolving costs O(N * C) label
+// comparisons and O(C) column records, plus the bytes of the copied labels.
+fn resolve_columns(circuit: &Circuit, columns: &[&str]) -> Result<Vec<Column>, String> {
     let mut resolved = Vec::with_capacity(columns.len());
     for name in columns {
         let mut matches = circuit.nodes.iter().enumerate().filter(|(_, node)| {
@@ -142,13 +73,13 @@ fn resolve_columns(circuit: &Circuit, columns: &[String]) -> Result<Vec<Column>,
         }
         resolved.push(if drive {
             Column::Drive {
-                name: name.clone(),
+                name: (*name).to_owned(),
                 index,
                 bits: node.bits,
             }
         } else {
             Column::Check {
-                name: name.clone(),
+                name: (*name).to_owned(),
                 index,
                 bits: node.bits,
             }
@@ -166,39 +97,100 @@ fn resolve_columns(circuit: &Circuit, columns: &[String]) -> Result<Vec<Column>,
 fn run_case(
     circuit: &Circuit,
     kernel: Kernel,
-    table: &VectorTable,
+    table: &VectorTable<'_>,
 ) -> Result<VectorOutcome, String> {
     let columns = resolve_columns(circuit, &table.columns)?;
-    for (index, row) in table.rows.iter().enumerate() {
-        let step = index + 1;
-        for (column, &value) in columns.iter().zip(row) {
-            if value & !mask(column.bits()) != 0 {
-                return Err(format!(
-                    "step {step}: {value} does not fit the {} bit(s) of pin '{}'",
-                    column.bits(),
-                    column.name()
-                ));
-            }
-        }
-    }
-    let mut sim = Simulator::with_kernel(circuit, kernel);
+    let sim = Simulator::with_kernel(circuit, kernel);
     if sim.hierarchy_truncated {
         return Err("this circuit has too many nested parts to run".to_string());
     }
-    for (index, row) in table.rows.iter().enumerate() {
-        let step = index + 1;
-        for (column, &value) in columns.iter().zip(row) {
-            if let Column::Drive { index, bits, .. } = column {
-                sim.set_source(*index, Signal::Bits(value, *bits));
+    let mut runner = RowRunner {
+        simulator: sim,
+        circuit,
+        columns,
+        drives: Vec::new(),
+        clocks: Vec::new(),
+        wildcards: Vec::new(),
+        checks: Vec::new(),
+        compared: false,
+    };
+    let outcome = table.run(|step, row| runner.run(step, row))?;
+    if !runner.compared {
+        return Err("the test data must check at least one output".into());
+    }
+    Ok(outcome)
+}
+
+struct RowRunner<'a> {
+    simulator: Simulator,
+    circuit: &'a Circuit,
+    columns: Vec<Column>,
+    drives: Vec<(usize, Signal)>,
+    clocks: Vec<usize>,
+    wildcards: Vec<(usize, u8)>,
+    checks: Vec<(usize, usize, Signal)>,
+    compared: bool,
+}
+
+impl RowRunner<'_> {
+    // For C columns, X wildcard inputs and a settle cost of S, a row takes
+    // O(C + X log(X) + 2^X * (C + S)) time and O(C) reusable row storage.
+    // The simulator has its own circuit-dependent state and scratch space.
+    fn run(&mut self, step: usize, row: &[Value]) -> Result<Option<VectorFailure>, String> {
+        self.drives.clear();
+        self.clocks.clear();
+        self.wildcards.clear();
+        self.checks.clear();
+        for (column_index, (column, &value)) in self.columns.iter().zip(row).enumerate() {
+            match (column, value) {
+                (Column::Drive { index, bits: 1, .. }, Value::Clock) => self.clocks.push(*index),
+                (Column::Drive { index, bits, .. }, Value::Any) => {
+                    self.wildcards.push((*index, *bits));
+                }
+                (Column::Check { .. }, Value::Any) => {}
+                (Column::Drive { name, index, bits }, value) => {
+                    let signal = row_signal(value, step, name, *bits)?;
+                    self.drives.push((*index, signal));
+                }
+                (Column::Check { name, index, bits }, value) => {
+                    let expected = row_signal(value, step, name, *bits)?;
+                    self.checks.push((column_index, *index, expected));
+                }
             }
         }
-        sim.settle();
-        for (column, &value) in columns.iter().zip(row) {
-            if let Column::Check { name, index, bits } = column {
-                let expected = Signal::Bits(value, *bits);
-                let actual = sim.read_node(*index, &circuit.nodes[*index]);
+        self.compared |= !self.checks.is_empty();
+        // Digital tries every combination in input order while retaining state.
+        self.wildcards.sort_unstable_by_key(|entry| entry.0);
+        let combinations = 1usize
+            .checked_shl(self.wildcards.len() as u32)
+            .ok_or_else(|| format!("step {step}: too many wildcard inputs"))?;
+        for combination in 0..combinations {
+            for &(index, signal) in &self.drives {
+                self.simulator.set_source(index, signal);
+            }
+            for (bit, &(index, width)) in self.wildcards.iter().enumerate() {
+                let value = (combination >> bit) & 1;
+                self.simulator
+                    .set_source(index, Signal::Bits(value as u64, width));
+            }
+            if !self.clocks.is_empty() {
+                self.simulator.settle();
+                for &index in &self.clocks {
+                    self.simulator.set_source(index, Signal::Bits(1, 1));
+                }
+                self.simulator.settle();
+                for &index in &self.clocks {
+                    self.simulator.set_source(index, Signal::Bits(0, 1));
+                }
+            }
+            self.simulator.settle();
+            for &(column_index, index, expected) in &self.checks {
+                let actual = self.simulator.read_node(index, &self.circuit.nodes[index]);
                 if actual != expected {
-                    return Ok(VectorOutcome::Failed(VectorFailure {
+                    let Column::Check { name, .. } = &self.columns[column_index] else {
+                        unreachable!();
+                    };
+                    return Ok(Some(VectorFailure {
                         step,
                         pin: name.clone(),
                         expected,
@@ -207,10 +199,20 @@ fn run_case(
                 }
             }
         }
+        Ok(None)
     }
-    Ok(VectorOutcome::Passed {
-        steps: table.rows.len(),
-    })
+}
+
+fn row_signal(value: Value, step: usize, name: &str, bits: u8) -> Result<Signal, String> {
+    match value {
+        // Digital masks both driven and expected numbers to the pin's width.
+        Value::Number(value) => Ok(Signal::Bits(value & mask(bits), bits)),
+        Value::HighImpedance => Ok(Signal::Z),
+        Value::Clock => Err(format!(
+            "step {step}: C requires a one-bit input, but '{name}' is not one"
+        )),
+        Value::Any => unreachable!(),
+    }
 }
 
 /// Runs every test case in `circuit` on `kernel`, in document order. The
@@ -293,13 +295,128 @@ mod tests {
         let table =
             parse_table("# truth table\nA B Y # pins\n0 0 0\n# second step\n1 0 1\n").unwrap();
         assert_eq!(table.columns, ["A", "B", "Y"]);
-        assert_eq!(table.rows, [[0, 0, 0], [1, 0, 1]]);
+        assert_eq!(emitted_rows(&table), [[0, 0, 0], [1, 0, 1]]);
     }
 
     #[test]
     fn parse_table_accepts_hex_and_binary_values() {
         let table = parse_table("A Y\n0x2 0b10\n").unwrap();
-        assert_eq!(table.rows, [[2, 2]]);
+        assert_eq!(emitted_rows(&table), [[2, 2]]);
+    }
+
+    fn emitted_rows(table: &VectorTable<'_>) -> Vec<Vec<u64>> {
+        let mut rows = Vec::new();
+        table
+            .run(|_, row| {
+                rows.push(
+                    row.iter()
+                        .map(|value| match value {
+                            Value::Number(n) => *n,
+                            _ => panic!("expected a number, got {value:?}"),
+                        })
+                        .collect(),
+                );
+                Ok(None)
+            })
+            .unwrap();
+        rows
+    }
+
+    #[test]
+    fn nested_loops_preserve_bindings_and_expand_bits_most_significant_first() {
+        let table = parse_table("A B S1 S0\nloop(i, 2)\nloop(j, 2)\n(i) (j) bits(2, i + j)\nend loop\nrepeat(2) (i) (n) bits(2, i * 2 + n)\nend loop\n").unwrap();
+        assert_eq!(
+            emitted_rows(&table),
+            [
+                [0, 0, 0, 0],
+                [0, 1, 0, 1],
+                [0, 0, 0, 0],
+                [0, 1, 0, 1],
+                [1, 0, 0, 1],
+                [1, 1, 1, 0],
+                [1, 0, 1, 0],
+                [1, 1, 1, 1],
+            ]
+        );
+    }
+
+    #[test]
+    fn expanded_rows_preserve_simulator_state_and_index_the_first_failure() {
+        let table = "D C Q\nloop(i, 2)\n(i) 0 0\n(i) 1 (i)\nend loop\n";
+        for kernel in kernels() {
+            let results = run_test_cases(&dff_circuit(table), kernel).unwrap();
+            assert_eq!(results[0].outcome, VectorOutcome::Passed { steps: 4 });
+            let fail = table.replace("(i) 1 (i)", "(i) 1 0");
+            let results = run_test_cases(&dff_circuit(&fail), kernel).unwrap();
+            assert_eq!(
+                results[0].outcome,
+                VectorOutcome::Failed(VectorFailure {
+                    step: 4,
+                    pin: "Q".into(),
+                    expected: bit(0),
+                    actual: bit(1),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_clock_cell_finishes_low_and_can_capture_on_each_row() {
+        let table = "D C Q\n0 1 0\n1 C 0\n1 C 1\n0 C X\n0 0 0\n";
+        for kernel in kernels() {
+            let results = run_test_cases(&dff_circuit(table), kernel).unwrap();
+            assert_eq!(results[0].outcome, VectorOutcome::Passed { steps: 5 });
+        }
+    }
+
+    #[test]
+    fn input_wildcards_try_both_values_and_high_impedance_is_compared() {
+        let input = Node::new(Kind::Input, Point(0, 0), "A");
+        let output = Node::new(Kind::Output, Point(100, 0), "Y");
+        let mut test = Node::new(Kind::Test, Point(0, 60), "Wire");
+        test.test_data = Some("A Y\nZ Z\nX 0\n".into());
+        let mut circuit = Circuit {
+            nodes: vec![input, output, test],
+            wires: vec![Wire(Point(0, 0), Point(100, 0))],
+            ..Circuit::default()
+        };
+        for kernel in kernels() {
+            let results = run_test_cases(&circuit, kernel).unwrap();
+            assert_eq!(
+                results[0].outcome,
+                VectorOutcome::Failed(VectorFailure {
+                    step: 2,
+                    pin: "Y".into(),
+                    expected: bit(0),
+                    actual: bit(1),
+                })
+            );
+        }
+        circuit.nodes[2].test_data = Some("A Y\nX X\n".into());
+        assert_eq!(
+            run_test_cases(&circuit, Kernel::FullScan).unwrap_err(),
+            "Wire: the test data must check at least one output"
+        );
+    }
+
+    #[test]
+    fn invalid_loops_and_expression_arithmetic_report_errors() {
+        for (text, expected) in [
+            ("A Y\nloop(i, 1)\n(i) 0\n", "expected 'end loop'"),
+            (
+                "A Y\nloop(i, 16777217)\n(i) 0\nend loop",
+                "loop count exceeds",
+            ),
+            ("A Y\n0 bits(0, 1)", "bits() width"),
+        ] {
+            let error = parse_table(text).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+        let table = parse_table("A Y\n0 (1 / 0)").unwrap();
+        assert_eq!(
+            table.run(|_, _| Ok(None)).unwrap_err(),
+            "step 1: division by zero"
+        );
     }
 
     #[test]
@@ -310,8 +427,8 @@ mod tests {
 
     #[test]
     fn parse_table_rejects_an_unparsable_value_with_its_step_and_pin() {
-        let error = parse_table("A Y\n0 x\n").unwrap_err();
-        assert_eq!(error, "step 1: 'x' is not a number for pin 'Y'");
+        let error = parse_table("A Y\n0 xx\n").unwrap_err();
+        assert_eq!(error, "step 1: 'xx' is not a number for pin 'Y'");
     }
 
     #[test]
@@ -402,13 +519,12 @@ mod tests {
     }
 
     #[test]
-    fn a_value_that_does_not_fit_its_pin_is_an_error() {
-        let circuit = dff_circuit("D C Q\n2 0 0\n");
-        let error = run_test_cases(&circuit, Kernel::FullScan).unwrap_err();
-        assert_eq!(
-            error,
-            "D flip-flop: step 1: 2 does not fit the 1 bit(s) of pin 'D'"
-        );
+    fn numeric_drives_and_expected_values_are_masked_to_the_pin_width() {
+        let circuit = dff_circuit("D C Q\n2 0 2\n3 1 3\n0 0 -1\n");
+        for kernel in kernels() {
+            let results = run_test_cases(&circuit, kernel).unwrap();
+            assert_eq!(results[0].outcome, VectorOutcome::Passed { steps: 3 });
+        }
     }
 
     #[test]
