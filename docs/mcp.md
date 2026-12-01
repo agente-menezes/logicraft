@@ -76,7 +76,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | **Create subcircuit**, **Edit definition**, **Make unique**, **Document subcircuits** | `subcircuit`, `add_components`, `update_component` |
 | **Subcircuit library…** | `subcircuit`, `add_components` |
 | Undo and redo | `undo`, `redo` |
-| Run, pause, step, **Solver** settings | `set_simulation`, `step`, `wait` |
+| Run, pause, step, **Solver** settings and display refresh | `set_simulation`, `step`, `wait` |
 | Clicking inputs, buttons, DIP switches, keypads, clocks and analog switches | `set_inputs`, `press` |
 | SD card **Choose image…**, **New image…**, and **Insert image** | `mount_sd_image` |
 | Keyboard capture | `type_text`, `press_key` |
@@ -127,6 +127,7 @@ The tables list what a person can do in the window that no tool does, and the li
 | `memory_read`, `scope_read`, `truth_table` | Return at most 4096 words, samples or rows per call. A CSV or VCD export above 256 KiB needs `path`. |
 | `scope_configure` | The analog scope holds four traces. The digital scope can add 128 nets. `remove` takes an analog slot or a digital added-net channel, `clear` is analog-only, and `depth` is digital-only. Removals refer to the channel list before the call. Invalid arguments leave the scope intact. Surviving digital channels keep their recorded rows, and a trigger or decoder watching a removed channel is disarmed or turns off. |
 | `step` | At most 100,000 steps per call. |
+| `set_simulation` | `display_refresh_hz` takes 15, 30, 60, or 120 and changes only how often the worker publishes display frames. Call with `{}` to read the current settings. Rejected requests leave the circuit and simulation settings intact. |
 | `wait` | At most 30 seconds per call. |
 | `screenshot` | Draws the whole window, 480 to 4096 points on each side. A session without a window needs a graphics adapter. Floating dialogs of the real window are drawn in the copy, not captured from the screen. |
 | `list_examples`, `open_example` | The installed libraries are found through their environment variable or default location only. |

@@ -55,6 +55,71 @@ fn placing_a_library_part_matches_a_canvas_click(#[case] kind: Kind) {
     assert!(matches!(agent.editor.selected, Some(Selected::Node(6))));
 }
 
+#[test]
+fn rejected_simulation_settings_leave_the_digital_kernel_unchanged() {
+    let mut session = Session::new();
+    let original = session.call(
+        "set_simulation",
+        json!({"kernel": "changedSignals", "running": false}),
+    );
+    let message = session.error(
+        "set_simulation",
+        json!({"kernel": "fullScan", "step_ns": 250, "running": true, "restart": true}),
+    );
+    assert!(message.contains("apply to analog circuits"), "{message}");
+    assert_eq!(session.call("set_simulation", json!({})), original);
+}
+
+#[rstest]
+#[case::digital("digital")]
+#[case::analog("analog")]
+fn display_refresh_uses_the_window_rates_without_editing_the_circuit(#[case] domain: &str) {
+    let (mut person, mut agent) = pair();
+    person.call("new_circuit", json!({"domain": domain}));
+    agent.call("new_circuit", json!({"domain": domain}));
+    for hz in crate::runtime::SAMPLE_RATES_HZ {
+        person.editor.set_display_refresh_rate(hz);
+        let reply = agent.call("set_simulation", json!({"display_refresh_hz": hz}));
+        assert_eq!(reply["display_refresh_hz"], person.editor.sample_rate);
+        assert_eq!(agent.editor.sample_rate, hz);
+        assert_same(&person, &agent);
+    }
+}
+
+#[test]
+fn invalid_display_refresh_leaves_analog_settings_and_run_state_unchanged() {
+    let mut session = Session::new();
+    session.call("new_circuit", json!({"domain": "analog"}));
+    let original = session.call(
+        "set_simulation",
+        json!({"running": false, "display_refresh_hz": 30}),
+    );
+    let circuit = session.editor.circuit.clone();
+    for hz in [-1, 0, 59, 121] {
+        let message = session.error(
+            "set_simulation",
+            json!({"integration": "backwardEuler", "step_ns": 250, "display_refresh_hz": hz, "running": true, "restart": true}),
+        );
+        assert!(message.contains("display_refresh_hz"), "{message}");
+        let current = session.call("set_simulation", json!({}));
+        assert_eq!(current, original);
+        assert_eq!(session.editor.circuit, circuit);
+        assert_eq!(session.editor.history.undo_len(), 0);
+    }
+
+    let updated = session.call(
+        "set_simulation",
+        json!({"integration": "backwardEuler", "step_ns": 250, "display_refresh_hz": 60}),
+    );
+    assert_eq!(updated["integration"], "backwardEuler");
+    assert_eq!(updated["step_ns"], 250);
+    assert_eq!(updated["display_refresh_hz"], 60);
+    assert_eq!(session.editor.history.undo_len(), 1);
+    session.call("undo", json!({}));
+    assert_eq!(session.editor.circuit, circuit);
+    assert_eq!(session.editor.sample_rate, 60);
+}
+
 #[rstest]
 #[case::between_pins(Point(260, 20), Point(380, 140))]
 #[case::onto_a_wire(Point(0, 240), Point(60, 60))]

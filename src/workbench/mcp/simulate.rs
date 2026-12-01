@@ -91,11 +91,13 @@ impl Workbench {
     }
 
     pub(super) fn tool_set_simulation(&mut self, a: &Args) -> Reply {
-        if let Some(kernel) = text(a, "kernel")? {
+        use crate::runtime::SAMPLE_RATES_HZ;
+
+        let kernel = if let Some(kernel) = text(a, "kernel")? {
             if self.circuit.analog.is_some() {
                 return Err("`kernel` applies to digital circuits".into());
             }
-            let kernel = match kernel {
+            Some(match kernel {
                 "changedSignals" => Kernel::Dirty,
                 "combinationalPlan" => Kernel::Planned,
                 "fullScan" => Kernel::FullScan,
@@ -104,15 +106,13 @@ impl Workbench {
                         "kernel must be changedSignals, combinationalPlan or fullScan, not `{other}`"
                     ));
                 }
-            };
-            if kernel != self.kernel {
-                self.kernel = kernel;
-                self.command(Command::SetKernel(kernel));
-            }
-        }
+            })
+        } else {
+            None
+        };
         let integration = text(a, "integration")?;
         let step = a.get("step_ns").filter(|value| !value.is_null());
-        if integration.is_some() || step.is_some() {
+        let analog = if integration.is_some() || step.is_some() {
             self.root_editable()?;
             let mut settings = self
                 .circuit
@@ -139,9 +139,36 @@ impl Workbench {
                         format!("step_ns must be {} to {}", range.start(), range.end())
                     })?;
             }
-            if Some(settings) != self.circuit.analog {
-                self.edit(|circuit| circuit.analog = Some(settings));
-            }
+            Some(settings)
+        } else {
+            None
+        };
+        let refresh = a
+            .get("display_refresh_hz")
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                u32::try_from(integer(value, "`display_refresh_hz`")?)
+                    .ok()
+                    .filter(|hz| SAMPLE_RATES_HZ.contains(hz))
+                    .ok_or_else(|| {
+                        format!("`display_refresh_hz` must be one of {SAMPLE_RATES_HZ:?}")
+                    })
+            })
+            .transpose()?;
+
+        if let Some(kernel) = kernel
+            && kernel != self.kernel
+        {
+            self.kernel = kernel;
+            self.command(Command::SetKernel(kernel));
+        }
+        if let Some(settings) = analog
+            && Some(settings) != self.circuit.analog
+        {
+            self.edit(|circuit| circuit.analog = Some(settings));
+        }
+        if let Some(hz) = refresh {
+            self.set_display_refresh_rate(hz);
         }
         if let Some(running) = a.get("running").and_then(Value::as_bool)
             && running != self.running
@@ -151,7 +178,9 @@ impl Workbench {
         if flag(a, "restart") {
             self.rebuild(false, None);
         }
-        Ok(self.simulation_summary())
+        let mut summary = self.simulation_summary();
+        summary["display_refresh_hz"] = json!(self.sample_rate);
+        Ok(summary)
     }
 
     pub(super) fn tool_step(&mut self, a: &Args) -> Reply {
