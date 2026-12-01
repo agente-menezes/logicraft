@@ -462,13 +462,32 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "type_text",
             "Type on a keyboard or terminal",
-            "Type text on a keyboard component or a terminal with a transmit pin, as keyboard capture does.",
+            "Type text on a keyboard or transmitting terminal. PS/2 and matrix mode support the printable US layout. Use press_key for named keys and shortcuts.",
             object(
                 json!({
                     "component": integer("Component index"),
                     "text": string("Text to type; \\n is Return"),
                 }),
                 &["component", "text"],
+            ),
+            Effect::Edits,
+        ),
+        tool(
+            "press_key",
+            "Send a keystroke to a keyboard or terminal",
+            "Press and release a named key with optional modifiers. Supported keys depend on the keyboard mode. Use type_text for printable characters over UART.",
+            object(
+                json!({
+                    "component": integer("Keyboard or transmitting terminal component index"),
+                    "key": string("Key name, for example ArrowUp, Enter, F1, C, or Slash"),
+                    "modifiers": object(json!({
+                        "shift": boolean("Hold Shift"),
+                        "ctrl": boolean("Hold Control"),
+                        "alt": boolean("Hold Alt"),
+                        "super": boolean("Hold the left GUI key on PS/2"),
+                    }), &[]),
+                }),
+                &["component", "key"],
             ),
             Effect::Edits,
         ),

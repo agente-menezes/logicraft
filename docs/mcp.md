@@ -44,7 +44,7 @@ Set `LOGICRAFT_MCP_TOKEN` to at least 16 printable characters to keep one token 
 | Models | `model_curve` |
 | Read | `get_circuit`, `list_components`, `describe_component`, `list_issues` |
 | Edit | `add_components`, `update_component`, `move_items`, `remove_items`, `duplicate_items`, `clipboard`, `connect`, `add_wires`, `replace_circuit`, `set_chip_layout`, `subcircuit`, `undo`, `redo` |
-| Simulate | `set_simulation`, `step`, `wait`, `set_inputs`, `press`, `type_text`, `read_signals`, `read_display` |
+| Simulate | `set_simulation`, `step`, `wait`, `set_inputs`, `press`, `type_text`, `press_key`, `read_signals`, `read_display` |
 | Analyse | `truth_table`, `scope_configure`, `scope_control`, `scope_view`, `scope_read`, `memory_read`, `memory_write`, `cpu_trace` |
 | View | `set_view`, `screenshot` |
 | Navigate | `find_component`, `next_conflict` |
@@ -68,7 +68,7 @@ The resource `logicraft://circuit` is the open circuit as a native document.
 | Undo and redo | `undo`, `redo` |
 | Run, pause, step, **Solver** settings | `set_simulation`, `step`, `wait` |
 | Clicking inputs, buttons, DIP switches, keypads, clocks and analog switches | `set_inputs`, `press` |
-| Keyboard capture | `type_text` |
+| Keyboard capture | `type_text`, `press_key` |
 | Signals tab, wire and pin tooltips, analog readings | `read_signals` |
 | Terminal, matrix, and analog CRT displays | `read_display`, `screenshot` |
 | Conflict navigation and warnings | `next_conflict`, `list_issues` |
@@ -110,7 +110,8 @@ The tables list what a person can do in the window that no tool does, and the li
 | `remove_items` | Leaves the wires that were attached to a removed component, as **Delete** does. |
 | Editing tools | Live instance tabs are read-only. Use `subcircuit` with `{"action":"edit","component":0}` to open a definition draft, then `apply` or `cancel` through the same tool. |
 | `set_inputs` | Takes inputs and DIP switch banks. A constant changes with `update_component`. |
-| `type_text` | A PS/2 or matrix keyboard accepts letters, digits and the punctuation of an unshifted US layout. A UART keyboard or terminal accepts any ASCII text. |
+| `type_text` | A PS/2 or matrix keyboard accepts the printable US layout plus Return, Tab, Backspace, Escape, and Delete. Unsupported text is rejected before typing. A UART keyboard or terminal accepts ASCII text. |
+| `press_key` | Presses and releases one named key with optional modifiers. UART sends navigation and control sequences from the window's keyboard capture. PS/2 supports function keys and the left GUI modifier. Matrix mode supports the keys shown in its Inspector and the Shift, Ctrl, and Alt modifiers. |
 | `read_signals` | Component readings come from the main circuit. Inside a subcircuit tab, probe with `points`. |
 | `read_display` | For an analog CRT, set `colors: true` for the RGB values. Supply a zero-based `row` to read part of a large frame. |
 | `model_curve` | Uses the component's configurable model and the Inspector's fixture. `show` requires a window-attached session and changes preview controls without editing the circuit. |

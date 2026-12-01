@@ -215,7 +215,7 @@ fn a_replacement_document_is_one_edit_of_the_same_domain() {
     assert_eq!(session.editor.circuit.nodes.len(), 6);
 }
 
-fn scope_channel(scope: &Value, label: &str) -> u64 {
+pub(super) fn scope_channel(scope: &Value, label: &str) -> u64 {
     scope["channels"]
         .as_array()
         .unwrap()
