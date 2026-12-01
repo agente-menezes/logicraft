@@ -15,6 +15,7 @@ mod navigation;
 mod properties;
 mod scope_control;
 mod scope_view;
+mod view_options;
 
 struct Session {
     ctx: Context,
@@ -532,3 +533,5 @@ fn removing_digital_traces_uses_one_channel_list(mut session: Session) {
     assert_eq!(channels.len(), 5);
     assert_eq!(channels[4]["label"], "B net");
 }
+
+mod model_library;

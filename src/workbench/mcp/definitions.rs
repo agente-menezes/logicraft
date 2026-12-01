@@ -1,4 +1,7 @@
 //! Tool definitions and the instructions every client receives.
+use super::view::{ELECTRON_DISPLAY, VOLTAGE_DISPLAY, background_id};
+use crate::render::paint::CanvasBackground;
+use crate::workbench::analog_ui::ELECTRON_SPEED;
 use serde_json::{Value, json};
 use solidcraft_mcp_server::{Effect, object, string, tool};
 
@@ -68,6 +71,26 @@ pub fn definitions() -> Vec<Value> {
              settings, conflicts, and the active view.",
             object(json!({}), &[]),
             Effect::ReadOnly,
+        ),
+        tool(
+            "model_library",
+            "Manage analog model libraries",
+            "List, create, import, export and reload saved model libraries. Save a new preset, revise an existing preset by its family, ID and revision, or apply a saved preset to an analog component as one circuit edit.",
+            object(json!({
+                "action": choice("List by default", &["list", "create", "import", "export", "reload", "save_preset", "apply_preset"]),
+                "library": string("Library name, case-insensitive. Omit for the catalog listing"),
+                "path": string("Path for import or export. Export requires an absolute path and replaces the destination file"),
+                "name": string("Name of the saved preset"),
+                "family": choice("Model family for filtering, applying, or revising. Also selects the default model for a new preset", &["opAmp", "diode", "bjt", "mosfet"]),
+                "preset_id": integer("ID to apply or revise, as returned by the library listing"),
+                "revision": integer("Expected current revision when revising"),
+                "component": integer("Component to apply the preset to, or source of the effective settings to save"),
+                "model": any_object("Native preset fields, as returned by list. Supply enabledEffects and parameters, with family and optional negative polarity"),
+                "offset": integer("First library or preset in the page, zero-based"),
+                "limit": integer("Page size, 64 by default and at most 128"),
+                "show": boolean("Show Model Libraries in the attached window after the operation succeeds"),
+            }), &[]),
+            Effect::Files,
         ),
         tool(
             "new_circuit",
@@ -461,12 +484,13 @@ pub fn definitions() -> Vec<Value> {
             "press",
             "Press a control",
             "Operate a control as a click on the canvas does: press or release a button, pulse a clock, toggle a \
-             one-bit input, flip one DIP switch or keypad key (`bit`), or throw an analog switch.",
+             one-bit input, flip a DIP switch or bus keypad bit, tap, hold or release a tone keypad key, or throw \
+             an analog switch.",
             object(
                 json!({
                     "component": integer("Component index"),
                     "action": choice("Default click: press and release", &["click", "press", "release"]),
-                    "bit": integer("The switch of a DIP bank or the key of a keypad"),
+                    "bit": integer("DIP switch index or keypad key: 0–9 for digits, 10 for *, 11 for #. A tone keypad release can omit it."),
                 }),
                 &["component"],
             ),
@@ -490,15 +514,32 @@ pub fn definitions() -> Vec<Value> {
             "Read live signals",
             "Live values from the simulation. Digital: the value of components (default: every input, output and \
              clock) and of the net at any point. Analog: part readings, branch currents and pin voltages of \
-             components (default: meters and probes), and the voltage at any point.",
+             components (default: meters and probes), point voltages, and current along a selected wire.",
             object(
                 json!({
                     "components": indices("Component indices"),
                     "points": list(&format!("Points to probe; each is {ENDPOINT}"), json!({})),
+                    "wire_currents": list("Analog wire-current probes. Choose a wire index from get_circuit and a point on that wire.",
+                        object(json!({"wire": integer("Wire index"),
+                            "at": list("Integer circuit coordinates [x, y]", json!({"type": "integer"}))}),
+                            &["wire", "at"])),
                 }),
                 &[],
             ),
             Effect::ReadOnly,
+        ),
+        tool(
+            "mount_sd_image",
+            "Insert an SD card image",
+            "Authorize the SD card in the active circuit view to read and write its configured image. An optional path chooses the image on an editable card. The simulator opens or creates the file on the first card command that needs it.",
+            object(
+                json!({
+                    "component": integer("SD card index in the active view"),
+                    "path": string("Absolute image path to set on an editable card. Omit to insert the existing path."),
+                }),
+                &["component"],
+            ),
+            Effect::Files,
         ),
         tool(
             "read_display",
@@ -552,6 +593,13 @@ pub fn definitions() -> Vec<Value> {
                 &[],
             ),
             Effect::ReadOnly,
+        ),
+        tool(
+            "export_truth_table",
+            "Export a truth table as CSV",
+            "Write the complete digital truth table to a CSV file with the desktop column and row order.",
+            object(json!({"path": string("Absolute CSV destination. Replaces the file on success.")}), &["path"]),
+            Effect::Files,
         ),
         tool(
             "scope_configure",
@@ -673,6 +721,18 @@ pub fn definitions() -> Vec<Value> {
             Effect::ReadOnly,
         ),
         tool(
+            "export_memory",
+            "Export a memory range",
+            "Write consecutive words of the memory in the active view. 8-bit words are raw bytes. Other widths use one hexadecimal word per line.",
+            object(json!({
+                "component": integer("Component index in the active view"),
+                "start": integer("First address (default 0)"),
+                "count": integer("Positive number of words to export"),
+                "path": string("Absolute destination. Replaces the file on success."),
+            }), &["component", "count", "path"]),
+            Effect::Files,
+        ),
+        tool(
             "memory_write",
             "Write a memory",
             "Write words into a ROM or RAM from `start`. A ROM write, or a RAM write with `startup`, edits the \
@@ -735,8 +795,8 @@ pub fn definitions() -> Vec<Value> {
             "set_view",
             "Change the view",
             "What the window shows: the selection, the active tab (0 is the circuit; `open_subcircuit` opens a \
-             read-only tab inside a subcircuit), zoom, panels, the analysis panel and the active tool. Returns the \
-             view state.",
+             read-only tab inside a subcircuit), zoom, panels, canvas display options, the analysis panel and \
+             the active tool. Returns the view state.",
             object(
                 json!({
                     "select": json!({
@@ -753,6 +813,16 @@ pub fn definitions() -> Vec<Value> {
                     "close_tab": boolean("Close the active tab"),
                     "fit": boolean("Fit the circuit in the canvas"),
                     "show_symbol_labels": boolean("Show automatic names on digital gates, clocks and speakers"),
+                    "canvas_background": choice("Canvas background", &CanvasBackground::OPTIONS.map(|(background, _)| background_id(background))),
+                    "analog_display": object(
+                        json!({
+                            "mode": choice("Analog signal display", &[VOLTAGE_DISPLAY, ELECTRON_DISPLAY]),
+                            "show_voltage": boolean("Show voltage colours alongside moving electrons"),
+                            "speed": {"type": "number", "description": "Electron animation speed multiplier",
+                                "minimum": ELECTRON_SPEED.start(), "maximum": ELECTRON_SPEED.end()},
+                        }),
+                        &[],
+                    ),
                     "zoom": json!({"type": "number", "description": "Zoom factor, 1 is actual size"}),
                     "center": json!({"type": "array", "description": "Circuit point [x, y] to centre on"}),
                     "analysis": choice("Analysis panel", &["scope", "truth", "none"]),
@@ -782,6 +852,13 @@ pub fn definitions() -> Vec<Value> {
                 &[],
             ),
             Effect::Files,
+        ),
+        tool(
+            "keyboard_shortcuts",
+            "List keyboard shortcuts",
+            "Read the desktop View options shortcut list for the platform running Logicraft.",
+            object(json!({}), &[]),
+            Effect::ReadOnly,
         ),
     ]
 }

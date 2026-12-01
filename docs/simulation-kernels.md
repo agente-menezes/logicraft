@@ -1,6 +1,6 @@
 # Simulation kernels
 
-Logicraft uses three digital kernels to propagate signals between runtime events.
+Logicraft ships three digital kernels to propagate signals between runtime events.
 
 | Label in Simulation settings | Benchmark name | Use |
 | --- | --- | --- |
@@ -152,10 +152,28 @@ its gates in order. Each table stores at most 64 rows.
 The proposed whole-subcircuit design defines observability at the box boundary.
 [Subcircuit execution design](execute-mode.md)
 
+## Whole-subcircuit execution (prototype)
+
+A headless prototype kernel compiles the gates of one subcircuit instance
+into a single executor. Only leaf scopes get an executor, and only gates whose
+outputs are read by another compiled gate in the same instance, by a terminal,
+or by the instance's own ports compile; a gate feeding a stateful component,
+a clock pin, a gate in another scope, or any other delta-timed reader stays
+on the dirty scheduler. Executors run only in leaf scopes.
+
+When a boundary net changes, the dirty scheduler queues the executor. After
+delta propagation finishes, the executor runs once in topological order,
+reading and publishing in the simulator's net array. The settled values are
+visible to the trace, the UI and readers that sample after the circuit settles.
+The prototype is available through the simulator API.
+[Executor](../crates/logicraft-digital/src/sim/execute.rs)
+
 ## Verification
 
-From the repository root, run `cargo bench --locked --bench execution` to compare all
-three kernels. The harness checks expected outputs before timing, measures
+From the repository root, run `cargo bench --locked --bench execution` to compare the three shipped
+kernels. Pass `-- --subcircuit-execute` to compare all four kernels on one
+instance and many instances under sparse input changes. The harness checks
+expected outputs before timing, measures
 startup separately, and includes a deadline-driven UART replay. Simulator tests
 also compare settled nets and state across kernels and exercise a derived clock
 pulse alongside a planned branch.

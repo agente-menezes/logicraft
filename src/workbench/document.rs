@@ -4,6 +4,7 @@ use super::{
     PathBuf, RichText, Selected, Tabs, Tool, Ui, Workbench, analog_ui, bar_button, divider, egui,
     icon, simulation_settings, toolbar_button, vec2,
 };
+use crate::atomic_file::{self, Publish};
 use crate::format::CircuitDocument as _;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -71,6 +72,7 @@ impl Workbench {
         self.history = History::default();
         self.fit = true;
         self.rebuild(false, None);
+        self.update_analog_flow_sampling(false);
         self.observe_active_scope();
         let unsupported = self.circuit.unsupported();
         self.notice = (unsupported > 0).then(|| {
@@ -309,12 +311,7 @@ impl Workbench {
         let Some(path) = pick_save_path(&name, filter, extension) else {
             return;
         };
-        let result =
-            crate::atomic_file::write_with(&path, crate::atomic_file::Publish::Replace, |file| {
-                let mut output = BufWriter::new(file);
-                prepare(self, &mut output)?;
-                output.flush()
-            });
+        let result = write_export(&path, |output| prepare(self, output));
         self.notice = Some(match result {
             Ok(_) => format!("{} exported.", extension.to_ascii_uppercase()),
             Err(error) => format!("Could not export {label}. {}", error.source),
@@ -530,6 +527,18 @@ impl Workbench {
         }
         chosen
     }
+}
+
+pub(super) fn write_export(
+    path: &Path,
+    prepare: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> Result<(), atomic_file::Error> {
+    atomic_file::write_with(path, Publish::Replace, |file| {
+        let mut output = BufWriter::new(file);
+        prepare(&mut output)?;
+        output.flush()
+    })
+    .map(|_| ())
 }
 
 pub(super) fn file_title(path: &Path) -> String {

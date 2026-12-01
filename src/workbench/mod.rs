@@ -908,6 +908,13 @@ impl Workbench {
         self.sample_simulation();
     }
 
+    fn insert_sd_image(&mut self, image: String) {
+        self.command(Command::MountSdImage {
+            image,
+            open: crate::sdcard::image_factory(),
+        });
+    }
+
     fn release_control(&mut self) {
         match self.held_control.take() {
             Some(HeldControl::Button(index))

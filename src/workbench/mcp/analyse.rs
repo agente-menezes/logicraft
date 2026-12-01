@@ -1,22 +1,36 @@
 //! Tools for model curves, the truth table, the scope, memories, and the instruction trace.
-use super::{Args, Env, Reply, flag, index_or, integer, node_index, signal_value, text};
+use super::{Args, Env, Reply, flag, index_or, integer, node_index, required_text, signal_value, text};
 use crate::analog::{TRACE_CHANNELS, TraceTarget};
-use crate::circuit::{Kind, Signal, mask};
+use crate::circuit::{Kind, Node, Signal, mask};
 use crate::rom::RomImage;
 use crate::runtime::{Command, MAX_HISTORY_LENGTH, SimulationFrame};
 use crate::scope::{self, Capture, ScopeView};
 use crate::sim::TruthTable;
-use crate::workbench::{Analysis, Selected, Tool, Workbench, analog_ui::model_curves};
+use crate::workbench::{
+    Analysis, Selected, Tool, Workbench, analog_ui::model_curves, analysis::write_truth_csv,
+    document::write_export, memory::Memory,
+};
 use logicraft_trace::decode::{self, Spi};
 use logicraft_trace::measurements::{Sampling, measure};
 use serde_json::{Value, json};
-use std::{ops::Range, path::PathBuf};
 use std::sync::Arc;
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 const MAX_TRUTH_ROWS: usize = 4096;
 const MAX_SCOPE_ROWS: usize = 4096;
 const MAX_MEMORY_WORDS: usize = 4096;
 const MAX_TEXT_BYTES: usize = 256 << 10;
+
+fn export_path(a: &Args) -> Result<&Path, String> {
+    let path = Path::new(required_text(a, "path")?);
+    if !path.is_absolute() {
+        return Err("path must be absolute".into());
+    }
+    Ok(path)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScopeRange {
@@ -90,11 +104,15 @@ impl Workbench {
         Ok(reply)
     }
 
-    pub(super) fn tool_truth_table(&mut self, a: &Args) -> Reply {
+    fn analyze_digital_truth_table(&self) -> Result<TruthTable, String> {
         if self.circuit.analog.is_some() {
             return Err("Truth tables apply to digital circuits.".into());
         }
-        let table = TruthTable::analyze(&self.circuit)?;
+        TruthTable::analyze(&self.circuit).map_err(str::to_owned)
+    }
+
+    pub(super) fn tool_truth_table(&mut self, a: &Args) -> Reply {
+        let table = self.analyze_digital_truth_table()?;
         let limit = index_or(a, "limit", 256)?.min(MAX_TRUTH_ROWS);
         let cells = |signals: &[Signal]| -> Vec<String> {
             signals.iter().map(|signal| signal.display()).collect()
@@ -113,6 +131,14 @@ impl Workbench {
                 .map(|(inputs, outputs)| json!([cells(inputs), cells(outputs)]))
                 .collect::<Vec<_>>(),
         }))
+    }
+
+    pub(super) fn tool_export_truth_table(&self, a: &Args) -> Reply {
+        let path = export_path(a)?;
+        let table = self.analyze_digital_truth_table()?;
+        write_export(path, |output| write_truth_csv(&table, output))
+            .map_err(|error| error.source.to_string())?;
+        Ok(json!({"saved": path, "row_count": table.rows.len(), "format": "csv"}))
     }
 
     fn scope_channels(&self) -> Value {
@@ -531,32 +557,25 @@ impl Workbench {
         Ok(index)
     }
 
+    fn memory_view<'a>(&'a self, index: usize, node: &'a Node) -> Memory<'a> {
+        let words = self
+            .view_scope()
+            .and_then(|scope| self.sample.signals.register_words(scope, index));
+        Memory::new(node, words)
+    }
+
     pub(super) fn tool_memory_read(&mut self, a: &Args) -> Reply {
         self.settle();
         let index = self.memory_node(a)?;
         let node = &self.visible_circuit().nodes[index];
-        let words = self
-            .view_scope()
-            .and_then(|scope| self.sample.signals.register_words(scope, index));
-        let length = words.map_or(1usize << node.address_bits, |words| words.len());
+        let memory = self.memory_view(index, node);
+        let length = memory.len();
         let start = index_or(a, "start", 0)?;
         let count = index_or(a, "count", 64)?.min(MAX_MEMORY_WORDS);
         if start >= length {
             return Err(format!("start must be below {length}"));
         }
         let end = (start + count).min(length);
-        let rom = node.kind.read_only_memory();
-        let read = |address: usize| -> Signal {
-            if rom {
-                let word = node
-                    .rom
-                    .as_ref()
-                    .map_or(0, |image| image.word(address as u32));
-                Signal::Bits(word & mask(node.bits), node.bits)
-            } else {
-                words.map_or(Signal::Unknown, |words| words.get(address))
-            }
-        };
         let digits = usize::from(node.bits.div_ceil(4)).max(1);
         Ok(json!({
             "component": index,
@@ -564,14 +583,37 @@ impl Workbench {
             "word_bits": node.bits,
             "length": length,
             "start": start,
-            "last_write": words.and_then(|words| words.last_write),
+            "last_write": memory.last_write(),
             "words": (start..end)
-                .map(|address| match read(address) {
+                .map(|address| match memory.read(address) {
                     Signal::Bits(value, _) => json!(format!("{value:0digits$X}")),
                     other => signal_value(other)["state"].clone(),
                 })
                 .collect::<Vec<_>>(),
         }))
+    }
+
+    pub(super) fn tool_export_memory(&mut self, a: &Args) -> Reply {
+        let path = export_path(a)?;
+        let index = self.memory_node(a)?;
+        let start = index_or(a, "start", 0)?;
+        let count = index_or(a, "count", 0)?;
+        if count == 0 {
+            return Err("count must be at least 1".into());
+        }
+        if !self.settle() {
+            return Err("The simulation worker has not published the current memory yet.".into());
+        }
+        let node = &self.visible_circuit().nodes[index];
+        let memory = self.memory_view(index, node);
+        let end = start
+            .checked_add(count)
+            .filter(|&end| end <= memory.len())
+            .ok_or_else(|| format!("The range must fit within {} words.", memory.len()))?;
+        write_export(path, |output| memory.export(output, start..end))
+            .map_err(|error| error.source.to_string())?;
+        Ok(json!({"saved": path, "component": index, "start": start, "count": count,
+            "word_bits": node.bits, "format": if node.bits == 8 { "binary" } else { "hex" }}))
     }
 
     pub(super) fn tool_memory_write(&mut self, a: &Args) -> Reply {
