@@ -177,6 +177,15 @@ pub(super) fn pin_exits(circuit: &Circuit) -> HashMap<Point, Point> {
     exits
 }
 
+/// The representative of `index` in a union-find forest, halving the path.
+fn root(parent: &mut [usize], mut index: usize) -> usize {
+    while parent[index] != index {
+        parent[index] = parent[parent[index]];
+        index = parent[index];
+    }
+    index
+}
+
 fn describe(node: &Node) -> String {
     let name = node.name();
     if node.label.is_empty() || node.label == name {
@@ -293,13 +302,6 @@ pub(super) fn lint(circuit: &Circuit) -> Vec<Finding> {
     // a detour around its own trunk.
     let mut group = HashMap::<Point, usize>::new();
     let mut parent: Vec<usize> = Vec::new();
-    fn root(parent: &mut [usize], mut index: usize) -> usize {
-        while parent[index] != index {
-            parent[index] = parent[parent[index]];
-            index = parent[index];
-        }
-        index
-    }
     let mut wire_cells = HashMap::<(i32, i32), Vec<usize>>::new();
     for (index, wire) in circuit.wires.iter().enumerate() {
         let [a, b] = [wire.0, wire.1].map(|end| {
