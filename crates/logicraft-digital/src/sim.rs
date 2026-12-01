@@ -16,6 +16,8 @@ use std::sync::{Arc, OnceLock};
 
 #[path = "sim/dirty.rs"]
 mod dirty;
+#[path = "sim/execute.rs"]
+mod execute;
 #[path = "sim/feed.rs"]
 mod feed;
 #[path = "sim/instructions.rs"]
@@ -746,6 +748,9 @@ pub enum Kernel {
     FullScan,
     Dirty,
     Planned,
+    /// Whole-subcircuit execution. Optimizes each subcircuit instance as
+    /// one unit; not listed in the UI or the MCP kernel names.
+    Execute,
 }
 
 enum Scheduler {
@@ -1073,7 +1078,9 @@ impl Simulator {
                 self.next_nets.clone_from(&self.view.nets);
                 self.scheduler = Scheduler::FullScan;
             }
-            Kernel::Dirty | Kernel::Planned if self.kernel() != kernel => {
+            Kernel::Dirty | Kernel::Planned | Kernel::Execute
+                if self.kernel() != kernel =>
+            {
                 self.scheduler = if kernel == Kernel::Planned
                     && let Some(plan) = FeedForward::build(self)
                 {
@@ -1083,7 +1090,7 @@ impl Simulator {
                 };
                 self.next_nets = Vec::new();
             }
-            Kernel::Dirty | Kernel::Planned => {}
+            Kernel::Dirty | Kernel::Planned | Kernel::Execute => {}
         }
     }
 
