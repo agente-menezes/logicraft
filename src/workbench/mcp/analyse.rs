@@ -774,10 +774,14 @@ impl Workbench {
     }
 
     pub(super) fn tool_memory_write(&mut self, a: &Args) -> Reply {
-        self.root_editable()?;
         let index = self.memory_node(a)?;
-        let node = &self.circuit.nodes[index];
+        let node = &self.visible_circuit().nodes[index];
         let kind = node.kind;
+        let startup = flag(a, "startup");
+        let persistent = kind.read_only_memory() || startup;
+        if persistent {
+            self.root_editable()?;
+        }
         if !(kind.read_only_memory() || kind.writable_memory()) {
             return Err("This memory cannot be written from outside the circuit.".into());
         }
@@ -816,9 +820,8 @@ impl Workbench {
         if image.is_empty() || !image.fits(start, length, mask(node.bits)) {
             return Err("The data is empty, too wide, or exceeds memory at this address.".into());
         }
-        let startup = flag(a, "startup");
         let written = image.len();
-        if kind.read_only_memory() || startup {
+        if persistent {
             let mut draft = node.clone();
             let stored = if kind.read_only_memory() {
                 &mut draft.rom
@@ -834,12 +837,10 @@ impl Workbench {
             self.edit_node(index, draft);
             self.property = None;
         } else {
-            self.command(Command::PatchRam {
-                scope: 0,
-                node: index,
-                start,
-                image,
-            });
+            if !self.settle() {
+                return Err("Timed out waiting for the active memory.".into());
+            }
+            self.patch_live_memory(index, start, image)?;
         }
         let sample_current = self.settle();
         Ok(json!({
